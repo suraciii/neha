@@ -750,6 +750,7 @@ const app: Record<AppKey, string> = {
   "chat.computerConnecting": "正在连接这台电脑…",
   "chat.hostedComputer": "托管计算机",
   "chat.loading": "加载中…",
+  "chat.loadEarlier": "加载更早消息",
   "chat.localComputer": "本地计算机",
   "chat.message.actions": "消息操作",
   "chat.message.copied": "已复制消息",

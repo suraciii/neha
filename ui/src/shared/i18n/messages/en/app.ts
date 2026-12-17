@@ -770,6 +770,7 @@ const app = {
   "chat.computerConnecting": "Connecting to this computer…",
   "chat.hostedComputer": "Hosted Computer",
   "chat.loading": "Loading…",
+  "chat.loadEarlier": "Load earlier messages",
   "chat.localComputer": "Local Computer",
   "chat.message.actions": "Message actions",
   "chat.message.copied": "Message copied",

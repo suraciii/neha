@@ -113,7 +113,13 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
 

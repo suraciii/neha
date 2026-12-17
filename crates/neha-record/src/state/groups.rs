@@ -106,6 +106,7 @@ where
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
             description: data.description,
         },
     );

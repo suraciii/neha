@@ -105,6 +105,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         },
     );
     for (id, author, text) in [
@@ -1453,6 +1454,7 @@ async fn a_group_question_notices_its_acting_member() {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     let (_directory, push) = push().await;
@@ -1671,6 +1673,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     let source = Id::new();
@@ -1976,6 +1979,7 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     let source_id = state.runs[&run].message;
@@ -2469,6 +2473,7 @@ fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     state

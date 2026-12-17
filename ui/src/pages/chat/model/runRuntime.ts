@@ -22,7 +22,7 @@ import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
 import { hasUsage } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
-import { preserveMessages, previewOf } from "./messages";
+import { mergeRefreshedMessages, previewOf, unpackMessagePage } from "./messages";
 import type { LiveRetention } from "./retention";
 import type { RunRegistry } from "./runRegistry";
 import type { RunOutcome, RunStep } from "./runs";
@@ -34,6 +34,7 @@ import { historyRun, isUnfinished, newestRequestRun, ownGroupRun, projectRuns } 
 import type { ChatState } from "./store";
 import {
   adoptChatCredentials,
+  compareTimestamps,
   forgetRunAttention,
   mergeFiles,
   rememberApprovalSeqs,
@@ -745,23 +746,43 @@ export function createRunRuntime(deps: RunDeps) {
     if (!isCurrentChat(chat, generation)) return;
     try {
       let messages: Message[];
+      let hasMore = false;
+      let olderCursor: string | null = null;
       let approvals: GroupApproval[];
       let files: FileSummary[] = [];
       let vault: VaultList | null = null;
       if (isGroup(chat)) {
-        [messages, approvals, files, vault] = await Promise.all([
-          deps.commands.command("conversation_read", { conversation: chat.id }),
+        const [raw, cards, listed, requests] = await Promise.all([
+          deps.commands.command("conversation_read", {
+            conversation: chat.id,
+            roots_only: true,
+            limit: 50,
+          }),
           deps.commands.command("approval_list", { chat: chat.id }),
           deps.commands.command("file_list", { chat: chat.id }),
           deps.readChatVault(chat.id),
         ]);
+        const page = unpackMessagePage(raw);
+        messages = page.messages;
+        hasMore = page.has_more;
+        olderCursor = page.older_cursor ?? null;
+        approvals = cards;
+        files = listed;
+        vault = requests;
       } else {
-        [messages, files, approvals, vault] = await Promise.all([
-          deps.commands.command("chat_read", { chat: chat.id }),
+        const [raw, listed, cards, requests] = await Promise.all([
+          deps.commands.command("chat_read", { chat: chat.id, limit: 50 }),
           deps.commands.command("file_list", { chat: chat.id }),
           deps.commands.command("approval_list", { chat: chat.id }),
           deps.readChatVault(chat.id),
         ]);
+        const page = unpackMessagePage(raw);
+        messages = page.messages;
+        hasMore = page.has_more;
+        olderCursor = page.older_cursor ?? null;
+        files = listed;
+        approvals = cards;
+        vault = requests;
       }
       if (!isCurrentChat(chat, generation)) return;
       if (vault) {
@@ -770,10 +791,12 @@ export function createRunRuntime(deps: RunDeps) {
       }
       const shown = deps.retention.withCards(chat.id, messages);
       if (isGroup(chat)) deps.noteThreads(shown);
+      const merged = mergeRefreshedMessages(deps.chat.messages, shown, hasMore);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
       deps.updateChat({
-        messages: preserveMessages(deps.chat.messages, shown),
+        messages: merged,
+        ...(merged.length === shown.length ? { hasEarlierMessages: hasMore, olderCursor } : {}),
         approvals: !isGroup(chat)
           ? mergeApprovals(
               approvals.filter((card): card is Approval => !isAudienceApproval(card)),
@@ -795,7 +818,18 @@ export function createRunRuntime(deps: RunDeps) {
       }
       mergeFiles(deps.setChatState, files);
       const last = shown.at(-1);
-      if (last) setPreview(deps.setChatState, chat.id, previewOf(last));
+      if (last) {
+        // A Group refresh reads `roots_only: true`, so never let an older root
+        // message overwrite a newer Thread-reply preview already on the roster.
+        const existing = deps.chat.previews[chat.id];
+        const staleGroupRoot =
+          isGroup(chat) &&
+          existing &&
+          "at" in existing &&
+          existing.at !== undefined &&
+          compareTimestamps(existing.at, last.at) > 0;
+        if (!staleGroupRoot) setPreview(deps.setChatState, chat.id, previewOf(last));
+      }
       await reconcileRun(chat, shown, generation);
     } catch (reason) {
       if (isCurrentChat(chat, generation)) deps.updateShell({ error: reason });

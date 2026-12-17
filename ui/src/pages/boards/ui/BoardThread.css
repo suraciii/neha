@@ -54,6 +54,12 @@
     color: var(--ink-3);
   }
 
+  .board-thread__load-earlier {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--sp-2);
+  }
+
   .board-thread__messages {
     display: grid;
     margin: 0;

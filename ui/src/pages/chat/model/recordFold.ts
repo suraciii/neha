@@ -411,10 +411,21 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       replied?.thread_id ??
       replied?.id ??
       runThread;
+    if (shown) {
+      host.setChatState((draft) => {
+        draft.groupMessageVersion += 1;
+      });
+    }
+    const isGroupThreadReply =
+      host.chat.activeGroup?.id === chat &&
+      Boolean((threadId && threadId !== id) || replyTo !== null);
     if (shown && card && id && !known?.card) host.retention.keepCard(id, chat, card);
     // The read that follows may predate the record's write of this Message,
-    // so the live event keeps the whole Message, not only its Card.
-    if (shown && id && !known) {
+    // so the live event keeps the whole Message, not only its Card. Non-root
+    // Group Thread replies are excluded so `roots_only` Group reads do not
+    // leave them unretired in the root stream; `groupMessageVersion` triggers
+    // open ThreadView reloads directly.
+    if (shown && id && !known && !isGroupThreadReply) {
       host.retention.keepMessage({
         id,
         chat,

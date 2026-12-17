@@ -187,6 +187,7 @@ fn group(state: &mut State, owner: Id) -> Id {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     id

@@ -2289,6 +2289,7 @@ fn a_chat_view_crosses_the_wire_with_its_state() {
         plan: Some(PlanProgress { done: 2, total: 5 }),
         waiting: None,
         background: None,
+        last_message_preview: None,
     };
     let value = serde_json::to_value(&view).unwrap();
     assert_eq!(value["id"], serde_json::json!(id));

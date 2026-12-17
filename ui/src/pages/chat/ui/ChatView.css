@@ -1065,11 +1065,25 @@
   }
 
   .chat-row,
+  .chat__load-earlier,
   .chat__stream > .approval,
   .chat__stream > .activity,
   .chat__empty {
     width: min(100%, var(--chat-read));
     margin-inline: auto;
+  }
+
+  .chat__load-earlier {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--sp-2) var(--sp-3);
+  }
+
+  .chat__load-earlier-btn {
+    min-height: var(--h-ctl-sm);
+    padding-inline: var(--sp-4);
+    font-size: var(--text-sm);
+    color: var(--ink-3);
   }
 
   /* The root whose Thread is open keeps a quiet rail beside it while the two

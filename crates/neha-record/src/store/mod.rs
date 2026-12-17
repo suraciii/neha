@@ -1616,6 +1616,33 @@ impl StoreReader {
             .messages()
     }
 
+    /// Reads a bounded page or single targeted Message for a Conversation.
+    pub async fn message_page(
+        &self,
+        query: read::MessagePageQuery,
+    ) -> Result<read::MessagePageRows, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::MessagePage(query))
+            .await?
+            .message_page()
+    }
+
+    /// Reads the latest Message preview for each named Conversation in one batched query.
+    pub async fn last_message_previews(
+        &self,
+        chats: &[Id],
+    ) -> Result<std::collections::BTreeMap<Id, crate::state::LastMessagePreview>, StoreError> {
+        if chats.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::LastMessagePreviews {
+                chats: chats.to_vec(),
+            })
+            .await?
+            .last_message_previews()
+    }
+
     /// Reads every Thread of a Group, most recently active first.
     pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
@@ -1632,6 +1659,24 @@ impl StoreReader {
             .files()
     }
 
+    /// Reads up to `limit` newest Files in a Conversation (strictly before `before` when set),
+    /// returned in chronological ascending `seq` order.
+    pub async fn files_page(
+        &self,
+        chat: Id,
+        before: Option<Seq>,
+        limit: usize,
+    ) -> Result<Vec<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::FilesPage {
+                chat,
+                before,
+                limit,
+            })
+            .await?
+            .files()
+    }
+
     /// Reads the Tasks of the named Groups in one projection snapshot.
     pub async fn tasks_for_groups(
         &self,
@@ -1642,9 +1687,47 @@ impl StoreReader {
             .projection_read(read::ReadRequest::Tasks {
                 groups: groups.to_vec(),
                 ready_only,
+                after_task: None,
+                limit: None,
             })
             .await?
             .tasks()
+    }
+
+    /// Reads a keyset-bounded page of Tasks for the named Groups.
+    pub async fn tasks_page(
+        &self,
+        groups: &[Id],
+        after_task: Option<Id>,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                ready_only: false,
+                after_task,
+                limit,
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Reads Pages by ID in a single batched query, sorted newest updated first.
+    pub async fn pages_by_ids(
+        &self,
+        ids: &[Id],
+        limit: Option<usize>,
+    ) -> Result<Vec<neha::surface::PageView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::PagesByIds {
+                ids: ids.to_vec(),
+                limit,
+            })
+            .await?
+            .pages()
     }
 
     /// Reads one Task from its projection row.

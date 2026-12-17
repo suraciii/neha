@@ -624,7 +624,11 @@ bot_usable: boolean,
 /**
  * Subagents working in this Chat.
  */
-background?: Array<SubagentView>, };
+background?: Array<SubagentView>,
+/**
+ * Compact preview of this Chat's latest Message, when populated by list reads.
+ */
+last_message_preview?: LastMessagePreview, };
 
 /**
  * The live state of a Chat, projected from its runs.
@@ -683,7 +687,11 @@ waiting?: RunWaitView | null,
 /**
  * Subagents working in this Chat.
  */
-background?: Array<SubagentView>, };
+background?: Array<SubagentView>,
+/**
+ * Compact preview of this Chat's latest Message, when populated by list reads.
+ */
+last_message_preview?: LastMessagePreview, };
 
 /**
  * The file access a Bot's owner granted on one Computer.
@@ -993,7 +1001,32 @@ canvas?: CanvasView,
 /**
  * Whether a non-empty Canvas exists, for a list that carries no body.
  */
-canvas_present?: boolean, };
+canvas_present?: boolean,
+/**
+ * Compact preview of this Group's latest Message, when populated by list reads.
+ */
+last_message_preview?: LastMessagePreview, };
+
+/**
+ * Compact preview of a Conversation's latest Message for list rows.
+ */
+export type LastMessagePreview = {
+/**
+ * Bounded preview text (empty when the latest Message is only a File or Card).
+ */
+text: string,
+/**
+ * True when the latest Message carries a File attachment.
+ */
+file: boolean,
+/**
+ * True when the latest Message carries a Card.
+ */
+card: boolean,
+/**
+ * Timestamp of the latest Message.
+ */
+at: string, };
 
 /**
  * What a Computer reports about one configured MCP server.

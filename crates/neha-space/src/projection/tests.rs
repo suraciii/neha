@@ -3062,6 +3062,7 @@ fn owned_chat(id: Id, owner: Id) -> ChatView {
         plan: None,
         waiting: None,
         background: None,
+        last_message_preview: None,
     }
 }
 

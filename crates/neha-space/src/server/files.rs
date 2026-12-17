@@ -735,19 +735,15 @@ async fn bot_library_items(
             .collect::<Vec<_>>()
     };
     let reader = server.store.reader();
-    let mut pages = Vec::new();
-    for id in page_ids {
-        if let Some(page) = reader
-            .page_by_id(id)
-            .await
-            .map_err(|_| ApiError::internal("the Page could not be read"))?
-        {
-            pages.push(crate::store::read::page_summary(page, token.acting));
-        }
-    }
-    pages.sort_by_key(|page| std::cmp::Reverse((page.updated, page.id)));
+    let mut pages = reader
+        .pages_by_ids(&page_ids, Some(neha::surface::MAX_LIBRARY_ITEMS))
+        .await
+        .map_err(|_| ApiError::internal("the Page could not be read"))?
+        .into_iter()
+        .map(|page| crate::store::read::page_summary(page, token.acting))
+        .collect::<Vec<_>>();
     let files = reader
-        .files_after(token.chat, neha::seq::Seq::ZERO)
+        .files_page(token.chat, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await
         .map_err(|_| ApiError::internal("the Files could not be read"))?;
     {

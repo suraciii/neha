@@ -3837,6 +3837,7 @@ mod lifecycle {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             }),
             bot: BotView {
                 working_dir: None,

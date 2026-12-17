@@ -324,27 +324,25 @@ pub(crate) async fn fill_run_summaries(
         .filter(|run| ensure_resolved_readable(state, account, run).is_ok())
         .map(|run| (run.run().id, run))
         .collect::<HashMap<_, _>>();
-    // One Run shows its entry once: on its reply, or on its last Bot Message
-    // when the page does not carry that reply. An intermediate File or Card
-    // Message never repeats the entry.
-    let mut entries = HashMap::new();
+    // One Run shows its entry once: on its reply when the Run produced one, or
+    // on its last Bot Message in the slice when the Run has no reply. When a
+    // Run has a reply that sits on another page, intermediate Card/File
+    // Messages on this page must not repeat the summary.
+    let mut entries: HashMap<Id, Option<usize>> = HashMap::new();
     for (index, message) in messages.iter().enumerate() {
         if matches!(message.author, neha::record::Author::Bot(_))
             && let Some(run) = message.run
         {
-            entries.insert(run, index);
+            entries.insert(run, Some(index));
         }
     }
     for (run, index) in entries.iter_mut() {
         let Some(reply) = by_id.get(run).and_then(|run| run.run().reply) else {
             continue;
         };
-        if let Some(found) = messages
+        *index = messages
             .iter()
-            .position(|message| message.id == reply && message.run == Some(*run))
-        {
-            *index = found;
-        }
+            .position(|message| message.id == reply && message.run == Some(*run));
     }
     for (index, message) in messages.iter_mut().enumerate() {
         message.run_summary = None;
@@ -354,7 +352,7 @@ pub(crate) async fn fill_run_summaries(
         let Some(run) = message.run.and_then(|run| by_id.get(&run)) else {
             continue;
         };
-        if entries.get(&run.run().id) != Some(&index) {
+        if entries.get(&run.run().id).copied().flatten() != Some(index) {
             continue;
         }
         let action_count = run.action_count();

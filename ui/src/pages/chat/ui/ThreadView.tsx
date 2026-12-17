@@ -11,6 +11,7 @@ import type {
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
+import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
@@ -19,6 +20,7 @@ import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Icon from "@/shared/ui/Icon";
 import { appContextKey } from "../model/appContext";
 import { canPostGroup } from "../model/groupAuthority";
+import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
 import { SubagentPanel } from "./chat/ChatHeader";
 import Composer from "./chat/Composer";
 import { createChatIdentity } from "./chat/identity";
@@ -69,6 +71,9 @@ type ThreadViewProps = ChatViewProps & {
 // Questions, identities, and Handoffs keep the same rendering and authority.
 export default function ThreadView(props: ThreadViewProps) {
   const [messages, setMessages] = createSignal<Message[]>([]);
+  const [hasEarlier, setHasEarlier] = createSignal(false);
+  const [olderCursor, setOlderCursor] = createSignal<string | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -78,6 +83,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const [sendError, setSendError] = createSignal<string | null>(null);
   let threadRoot: HTMLElement | undefined;
   let generation = 0;
+  let visitGeneration = 0;
   let disposed = false;
   let reloadPending = false;
   const identity = createChatIdentity(props);
@@ -111,15 +117,48 @@ export default function ThreadView(props: ThreadViewProps) {
       const answer = await commands.command("conversation_read", {
         conversation,
         thread,
+        limit: 50,
       });
       if (current !== generation) return;
-      setMessages(Array.isArray(answer) ? answer : []);
+      const page = unpackMessagePage(answer);
+      const next = mergeRefreshedMessages(untrack(messages), page.messages, page.has_more);
+      setMessages(next);
+      if (next.length === page.messages.length) {
+        setHasEarlier(page.has_more);
+        setOlderCursor(page.older_cursor ?? null);
+      }
       setLoaded(true);
       settleLoad();
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
       settleLoad();
+    }
+  }
+
+  async function loadEarlier(): Promise<boolean> {
+    const cursor = olderCursor();
+    if (!cursor || !hasEarlier() || loadingEarlier()) return false;
+    const currentVisit = visitGeneration;
+    setLoadingEarlier(true);
+    try {
+      const answer = await props.commands.command("conversation_read", {
+        conversation: props.group.id,
+        thread: props.thread,
+        before_seq: cursor,
+        limit: 50,
+      });
+      if (currentVisit !== visitGeneration) return false;
+      const page = unpackMessagePage(answer);
+      setMessages((previous) => prependEarlierMessages(previous, page.messages));
+      setHasEarlier(page.has_more);
+      setOlderCursor(page.older_cursor ?? null);
+      return page.messages.length > 0;
+    } catch (reason) {
+      if (currentVisit === visitGeneration) setError(messageFor(reason));
+      return false;
+    } finally {
+      if (currentVisit === visitGeneration) setLoadingEarlier(false);
     }
   }
 
@@ -138,7 +177,11 @@ export default function ThreadView(props: ThreadViewProps) {
       const split = key.indexOf("\0");
       const group = key.slice(0, split);
       const thread = key.slice(split + 1);
+      visitGeneration += 1;
       setMessages([]);
+      setHasEarlier(false);
+      setOlderCursor(null);
+      setLoadingEarlier(false);
       setLoaded(false);
       void load(
         thread,
@@ -150,9 +193,9 @@ export default function ThreadView(props: ThreadViewProps) {
   // The Group record remains authoritative while this Thread is open. A new
   // Message anywhere in the Group is a cheap cue to read this Thread again.
   createEffect(
-    () => props.messages.at(-1)?.id,
-    (last, previous) => {
-      if (previous === undefined || last === previous) return;
+    () => `${props.messages.at(-1)?.id ?? ""}\0${props.groupMessageVersion ?? 0}`,
+    (signal, previous) => {
+      if (previous === undefined || signal === previous) return;
       if (untrack(loading)) {
         reloadPending = true;
         return;
@@ -163,6 +206,7 @@ export default function ThreadView(props: ThreadViewProps) {
   );
   onCleanup(() => {
     generation += 1;
+    visitGeneration += 1;
     disposed = true;
   });
 
@@ -497,6 +541,9 @@ export default function ThreadView(props: ThreadViewProps) {
     ...props,
     conversationId: appContextKey(props.group.id, props.thread),
     conversationLoaded: !loading() && error() === null,
+    hasEarlierMessages: hasEarlier(),
+    loadingEarlierMessages: loadingEarlier(),
+    onLoadEarlierMessages: loadEarlier,
     bot: null,
     messages: visibleMessages(),
     groupApprovals: threadApprovals(),

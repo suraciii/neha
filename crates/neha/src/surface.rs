@@ -25,7 +25,7 @@ use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 38;
+pub const PROTOCOL_VERSION: u16 = 39;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -40,7 +40,9 @@ pub const PROTOCOL_VERSION: u16 = 38;
 /// change notification; version 36 adds the per-Computer execution policy
 /// command; version 37 adds the Space review Model command and
 /// `neha.space.review_model`; version 38 adds the Local Computer
-/// permission-guide command. This build serves `33..=38`.
+/// permission-guide command; version 39 adds paginated message reads behind
+/// [`MESSAGE_PAGINATION_CAPABILITY`] while keeping older callers on bounded
+/// array responses. This build serves `33..=39`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -263,6 +265,41 @@ pub const CURSOR_EXPIRY_CAPABILITY: &str = "cursor_expiry";
 /// vocabulary, and `GroupUpdated` is a kind a client without this capability
 /// cannot decode: only a caller that names it receives either.
 pub const ENTITY_DESCRIPTION_CAPABILITY: &str = "entity_description";
+
+/// The capability a caller names to receive paginated `MessagePage` answers
+/// from `chat_read` and `conversation_read`.
+///
+/// A caller that does not declare this capability receives the legacy bare
+/// `MessageView` array capped to the newest [`MAX_MESSAGE_PAGE_LIMIT`] entries.
+pub const MESSAGE_PAGINATION_CAPABILITY: &str = "message_pagination_v1";
+
+/// Default page size for paginated `chat_read` and `conversation_read`.
+pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
+
+/// Maximum page size for `chat_read` and `conversation_read`, and the tail cap
+/// enforced for legacy clients without [`MESSAGE_PAGINATION_CAPABILITY`].
+pub const MAX_MESSAGE_PAGE_LIMIT: usize = 200;
+
+/// Default and maximum number of Files returned by one `file_list` call.
+pub const DEFAULT_FILE_LIST_LIMIT: usize = 200;
+
+/// Maximum number of Files returned by one `file_list` call.
+pub const MAX_FILE_LIST_LIMIT: usize = 200;
+
+/// Default number of Tasks returned by one `task_list` call.
+pub const DEFAULT_TASK_LIST_LIMIT: usize = 500;
+
+/// Maximum number of Tasks returned by one `task_list` call.
+pub const MAX_TASK_LIST_LIMIT: usize = 500;
+
+/// Default number of Subagent Runs scanned by one `subagent_list` call.
+pub const DEFAULT_SUBAGENT_LIST_LIMIT: usize = 100;
+
+/// Maximum number of Subagent Runs scanned by one `subagent_list` call.
+pub const MAX_SUBAGENT_LIST_LIMIT: usize = 200;
+
+/// Maximum number of Pages or Files returned by one Library listing.
+pub const MAX_LIBRARY_ITEMS: usize = 200;
 
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
@@ -776,6 +813,14 @@ pub enum CommandCall {
         /// The Board, when a Board owns the list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         board: Option<Id>,
+        /// Keyset cursor returning Tasks strictly after this Task ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after_task: Option<Id>,
+        /// Maximum number of Tasks to return (clamped to [`MAX_TASK_LIST_LIMIT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
     },
     /// Shows one Task.
     TaskShow {
@@ -921,6 +966,14 @@ pub enum CommandCall {
     FileList {
         /// The Chat.
         chat: Id,
+        /// Keyset cursor returning Files strictly older than this sequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before_seq: Option<Seq>,
+        /// Maximum number of Files to return (clamped to [`MAX_FILE_LIST_LIMIT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
     },
     /// Shows one Page the caller may read.
     PageShow {
@@ -955,21 +1008,51 @@ pub enum CommandCall {
     ChatRead {
         /// The Chat.
         chat: Id,
-        /// Starts after this cursor.
+        /// Starts after this cursor (forward catch-up; mutually exclusive with `before_seq`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         from: Option<Seq>,
+        /// Reads older Messages strictly before this sequence (mutually exclusive with `from`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before_seq: Option<Seq>,
+        /// Maximum number of Messages to return (default 50, max 200).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
+        /// Reads one specific Message in this Chat by ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        message: Option<Id>,
     },
     /// Reads a Chat's or Group's Messages.
     ConversationRead {
         /// The Conversation.
         conversation: Id,
-        /// Starts after this cursor.
+        /// Starts after this cursor (forward catch-up; mutually exclusive with `before_seq`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         from: Option<Seq>,
         /// Only this Thread's root and replies, when named.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         thread: Option<Id>,
+        /// Reads older Messages strictly before this sequence (mutually exclusive with `from`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before_seq: Option<Seq>,
+        /// Maximum number of Messages to return (default 50, max 200).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
+        /// Reads only root Messages (omitting Thread replies; mutually exclusive with `thread`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        roots_only: bool,
+        /// Reads one specific Message in this Conversation by ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        message: Option<Id>,
     },
     /// Searches the record the caller can read.
     ///
@@ -1001,6 +1084,10 @@ pub enum CommandCall {
     SubagentList {
         /// The Chat or Group.
         chat: Id,
+        /// Maximum number of recent Subagent Runs to aggregate (clamped to [`MAX_SUBAGENT_LIST_LIMIT`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
     },
     /// Shows one Subagent in detail.
     SubagentShow {

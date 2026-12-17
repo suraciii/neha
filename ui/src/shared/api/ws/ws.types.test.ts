@@ -4,9 +4,8 @@
 // `expectTypeOf` assertions fail when a generated shape drifts.
 
 import { describe, expectTypeOf, it } from "vitest";
-import type { BotListEntry } from "@/generated/commands";
+import type { BotListEntry, MessagePage } from "@/generated/commands";
 import type { EventKind, NotificationScope } from "@/generated/record";
-import type { MessageView } from "@/generated/state";
 import type { FakeCommands } from "@/test/fakeSpace";
 import type { CommandResultMap } from "../wire";
 import type { CommandArgs, Commands } from "./ws";
@@ -65,7 +64,10 @@ describe("the generated command surface", () => {
   it("derives each command's arguments from CommandCall", () => {
     expectTypeOf<CommandArgs<"chat_read">>().toEqualTypeOf<{
       chat: string;
-      from?: string | null;
+      from?: string;
+      before_seq?: string;
+      limit?: number;
+      message?: string;
     }>();
     expectTypeOf<CommandArgs<"provider_list">>().toEqualTypeOf<undefined>();
     expectTypeOf<CommandArgs<"skill_list">>().toEqualTypeOf<{ bot?: string | null }>();
@@ -76,6 +78,6 @@ describe("the generated command surface", () => {
     expectTypeOf<CommandResultMap["notification_list"]>().toEqualTypeOf<{
       mutes: { scope: NotificationScope; muted: boolean }[];
     }>();
-    expectTypeOf<CommandResultMap["chat_read"]>().toEqualTypeOf<MessageView[]>();
+    expectTypeOf<CommandResultMap["chat_read"]>().toEqualTypeOf<MessagePage>();
   });
 });

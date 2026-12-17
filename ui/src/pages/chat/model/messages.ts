@@ -3,7 +3,10 @@
 
 import type { Handoff, Message, Preview } from "@/shared/api";
 
+export { unpackMessagePage } from "@/shared/api";
+
 import { sameJson } from "@/shared/lib/same-json";
+import { compareSeq } from "@/shared/lib/seq";
 
 // Reads the handoff projection carried by a Bot Message. A malformed chain is
 // ignored rather than rendered as a route the Space never recorded.
@@ -69,6 +72,47 @@ export function preserveMessages(previous: Message[], next: Message[]): Message[
     const old = known.get(message.id);
     return old && sameMessage(old, message) ? old : message;
   });
+}
+
+// Merges a refreshed latest page into the stream while retaining earlier loaded
+// pages (when `hasMore` indicates older history exists beyond `latest` AND the
+// refreshed window overlaps what is already loaded) and preserving object
+// identity on unchanged rows. A disjoint refresh snaps cleanly to `latest` so
+// no unreachable middle gap can form.
+export function mergeRefreshedMessages(
+  previous: Message[],
+  latest: Message[],
+  hasMore: boolean,
+): Message[] {
+  if (previous.length === 0) return latest;
+  if (!hasMore) return preserveMessages(previous, latest);
+  const firstLatest = latest[0];
+  if (firstLatest === undefined) return [];
+  const latestIds = new Set(latest.map((message) => message.id));
+  if (!previous.some((message) => latestIds.has(message.id))) {
+    return preserveMessages(previous, latest);
+  }
+  const earlier = previous.filter(
+    (message) =>
+      message.seq !== "optimistic" &&
+      !latestIds.has(message.id) &&
+      compareSeq(message.seq, firstLatest.seq) < 0,
+  );
+  return [...earlier, ...preserveMessages(previous, latest)];
+}
+
+// Merges an older page (or deep-linked target) into already-loaded messages in
+// chronological `seq` order, deduplicating by ID while preserving existing
+// object identity on unchanged rows and keeping optimistic drafts at the tail.
+export function prependEarlierMessages(previous: Message[], earlier: Message[]): Message[] {
+  if (earlier.length === 0) return previous;
+  const known = new Set(previous.map((message) => message.id));
+  const fresh = earlier.filter((message) => !known.has(message.id));
+  if (fresh.length === 0) return previous;
+  const optimistic = previous.filter((message) => message.seq === "optimistic");
+  const committed = previous.filter((message) => message.seq !== "optimistic");
+  const merged = [...fresh, ...committed].sort((left, right) => compareSeq(left.seq, right.seq));
+  return optimistic.length === 0 ? merged : [...merged, ...optimistic];
 }
 
 // What the roster shows for a Chat's last Message.

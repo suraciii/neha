@@ -148,6 +148,9 @@ impl Fixture {
             CommandCall::ChatRead {
                 chat: self.chat,
                 from: None,
+                before_seq: None,
+                limit: None,
+                message: None,
             },
         )
         .await;
@@ -1000,6 +1003,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         CommandCall::TaskList {
             group: None,
             board: Some(board),
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1178,6 +1183,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         CommandCall::TaskList {
             group: None,
             board: Some(board),
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -3222,6 +3229,8 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
         CommandCall::TaskList {
             group: Some(group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;

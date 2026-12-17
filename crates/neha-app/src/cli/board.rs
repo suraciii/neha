@@ -334,8 +334,16 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             show_task(&credential, task).await?;
         }
         TaskCommand::List { group, board, json } => {
-            let result: Vec<TaskView> =
-                client::command_typed(&credential, CommandCall::TaskList { group, board }).await?;
+            let result: Vec<TaskView> = client::command_typed(
+                &credential,
+                CommandCall::TaskList {
+                    group,
+                    board,
+                    after_task: None,
+                    limit: None,
+                },
+            )
+            .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
@@ -609,6 +617,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 CommandCall::TaskList {
                     group: None,
                     board: Some(board),
+                    after_task: None,
+                    limit: None,
                 },
             )
             .await?;

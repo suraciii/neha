@@ -625,35 +625,39 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
                                 "run_status": "succeeded",
                                 "future_fire_field": 42,
                             }]),
-                            Some("chat_read") => serde_json::json!([{
-                                "id": message,
-                                "chat": chat,
-                                "author": {"kind": "bot", "id": bot},
-                                "acting": sender,
-                                "text": "Done",
-                                "file": null,
-                                "card": {
-                                    "kind": "app",
-                                    "file": file,
-                                    "future_card_field": "vNext",
-                                },
-                                "at": "2026-01-01T00:00:02Z",
-                                "seq": "2",
-                                "run": run,
-                                "handoff": {
-                                    "root": message,
-                                    "hop": 1,
-                                    "path": [bot, Id::new()],
-                                    "command": Id::new(),
-                                    "future_handoff_field": true,
-                                },
-                                "automation": {
-                                    "id": work,
-                                    "name": "Daily check",
-                                    "future_automation_field": "vNext",
-                                },
-                                "future_message_field": 7,
-                            }]),
+                            Some("chat_read") => serde_json::json!({
+                                "messages": [{
+                                    "id": message,
+                                    "chat": chat,
+                                    "author": {"kind": "bot", "id": bot},
+                                    "acting": sender,
+                                    "text": "Done",
+                                    "file": null,
+                                    "card": {
+                                        "kind": "app",
+                                        "file": file,
+                                        "future_card_field": "vNext",
+                                    },
+                                    "at": "2026-01-01T00:00:02Z",
+                                    "seq": "2",
+                                    "run": run,
+                                    "handoff": {
+                                        "root": message,
+                                        "hop": 1,
+                                        "path": [bot, Id::new()],
+                                        "command": Id::new(),
+                                        "future_handoff_field": true,
+                                    },
+                                    "automation": {
+                                        "id": work,
+                                        "name": "Daily check",
+                                        "future_automation_field": "vNext",
+                                    },
+                                    "future_message_field": 7,
+                                }],
+                                "has_more": false,
+                                "future_page_field": "vNext",
+                            }),
                             Some("run_show") => serde_json::json!({
                                 "id": run,
                                 "chat": chat,
@@ -753,12 +757,20 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
         neha::record::StandingOutcome::Started { run, check: None }
     );
 
-    let messages: Vec<neha_space::state::MessageView> = neha_app::client::command_typed(
+    let page: neha_space::commands::responses::MessagePage = neha_app::client::command_typed(
         &credential,
-        neha::surface::CommandCall::ChatRead { chat, from: None },
+        neha::surface::CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await
-    .expect("chat_read decodes additive fields on message, card, handoff, and automation");
+    .expect("chat_read decodes additive fields on page, message, card, handoff, and automation");
+    let messages = page.messages;
+    assert!(!page.has_more);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].id, message);
     assert_eq!(messages[0].card.as_ref().unwrap().file, Some(file));

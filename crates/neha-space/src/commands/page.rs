@@ -326,15 +326,15 @@ pub(crate) async fn board_library(
             .collect::<Vec<_>>()
     };
     let reader = context.store.reader();
-    let mut pages = Vec::new();
-    for id in ids {
-        if let Some(page) = reader.page_by_id(id).await.map_err(store_error)? {
-            pages.push(crate::store::read::page_summary(page, account.id));
-        }
-    }
-    pages.sort_by_key(|page| std::cmp::Reverse((page.updated, page.id)));
+    let mut pages = reader
+        .pages_by_ids(&ids, Some(neha::surface::MAX_LIBRARY_ITEMS))
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|page| crate::store::read::page_summary(page, account.id))
+        .collect::<Vec<_>>();
     let files = reader
-        .files_after(board, neha::seq::Seq::ZERO)
+        .files_page(board, None, neha::surface::MAX_LIBRARY_ITEMS)
         .await
         .map_err(store_error)?;
     super::read(context.state, |state| {

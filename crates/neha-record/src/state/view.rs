@@ -539,6 +539,20 @@ pub struct SubagentView {
     pub can_stop: Option<bool>,
 }
 
+/// Compact preview of a Conversation's latest Message for list rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct LastMessagePreview {
+    /// Bounded preview text (empty when the latest Message is only a File or Card).
+    pub text: String,
+    /// True when the latest Message carries a File attachment.
+    pub file: bool,
+    /// True when the latest Message carries a Card.
+    pub card: bool,
+    /// Timestamp of the latest Message.
+    pub at: Timestamp,
+}
+
 /// A Chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -579,6 +593,10 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// Compact preview of this Chat's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A Chat in the caller's roster, with the Bot identity needed to read it.
@@ -610,6 +628,10 @@ pub struct ChatListEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// Compact preview of this Chat's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A User or Bot member of a Group.
@@ -698,6 +720,10 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canvas_present: Option<bool>,
+    /// Compact preview of this Group's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A Group's shared Markdown Canvas.

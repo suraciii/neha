@@ -17,7 +17,7 @@ use neha_space::commands::responses::BotListEntry;
 use neha_space::commands::responses::{
     ChatOpenResult, GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult,
     GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
-    GroupMemberResult, GroupUpdateResult, RunShowResult,
+    GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
 };
 use neha_space::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
 
@@ -139,7 +139,7 @@ pub(super) enum ThreadCommand {
         bots: Vec<String>,
         text: String,
     },
-    /// Print the Root and all Replies, oldest first.
+    /// Print one page of the Root and Replies, oldest first.
     Read {
         thread: Id,
         #[arg(long, conflicts_with = "board")]
@@ -234,22 +234,20 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             json,
         } => {
             let conversation = thread_container(&credential, group.or(board), thread).await?;
-            let mut messages: Vec<MessageView> = client::command_typed(
+            let page: MessagePage = client::command_typed(
                 &credential,
                 CommandCall::ConversationRead {
                     conversation,
                     thread: Some(thread),
                     from: None,
+                    before_seq,
+                    limit: tail,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await?;
-            if let Some(before) = before_seq {
-                messages.retain(|message| message.seq < before);
-            }
-            if let Some(tail) = tail {
-                let skip = messages.len().saturating_sub(tail);
-                messages.drain(..skip);
-            }
+            let messages = page.messages;
             if json {
                 println!("{}", serde_json::to_string_pretty(&messages)?);
             } else {
@@ -704,9 +702,15 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                     (None, None) => resolve_chat(&credential, None, None).await?,
                 },
             };
-            let result: Vec<neha::surface::FileSummary> =
-                client::command_typed(&credential, CommandCall::FileList { chat: conversation })
-                    .await?;
+            let result: Vec<neha::surface::FileSummary> = client::command_typed(
+                &credential,
+                CommandCall::FileList {
+                    chat: conversation,
+                    before_seq: None,
+                    limit: None,
+                },
+            )
+            .await?;
             for file in &result {
                 println!(
                     "{}  {}  {} bytes  {}",
@@ -715,9 +719,19 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
             }
         }
         ChatCommand::Read { chat, group, from } => {
-            let result: Vec<MessageView> = match (chat, group) {
+            let page: MessagePage = match (chat, group) {
                 (Some(chat), None) => {
-                    client::command_typed(&credential, CommandCall::ChatRead { chat, from }).await?
+                    client::command_typed(
+                        &credential,
+                        CommandCall::ChatRead {
+                            chat,
+                            from,
+                            before_seq: None,
+                            limit: None,
+                            message: None,
+                        },
+                    )
+                    .await?
                 }
                 (None, Some(group)) => {
                     client::command_typed(
@@ -726,17 +740,31 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                             conversation: group,
                             from,
                             thread: None,
+                            before_seq: None,
+                            limit: None,
+                            roots_only: false,
+                            message: None,
                         },
                     )
                     .await?
                 }
                 (None, None) => {
                     let chat = resolve_chat(&credential, None, None).await?;
-                    client::command_typed(&credential, CommandCall::ChatRead { chat, from }).await?
+                    client::command_typed(
+                        &credential,
+                        CommandCall::ChatRead {
+                            chat,
+                            from,
+                            before_seq: None,
+                            limit: None,
+                            message: None,
+                        },
+                    )
+                    .await?
                 }
                 _ => bail!("a Chat read names a Chat or a Group, not both"),
             };
-            for row in chat_read_rows(&result) {
+            for row in chat_read_rows(&page.messages) {
                 println!("{row}");
             }
         }
@@ -1270,20 +1298,23 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             limit,
         } => {
             if let Some(thread) = thread {
-                let messages: Vec<MessageView> = client::command_typed(
+                let page: MessagePage = client::command_typed(
                     &credential,
                     CommandCall::ConversationRead {
                         conversation: group,
                         from: None,
                         thread: Some(thread),
+                        before_seq: None,
+                        limit,
+                        roots_only: false,
+                        message: None,
                     },
                 )
                 .await?;
-                let omitted = limit.map_or(0, |limit| messages.len().saturating_sub(limit));
-                if omitted > 0 {
-                    println!("[{omitted} earlier Messages omitted; raise --limit to read more]");
+                if page.has_more {
+                    println!("[earlier Messages omitted; raise --limit to read more]");
                 }
-                for row in group_read_rows(&messages[omitted..]) {
+                for row in group_read_rows(&page.messages) {
                     println!("{row}");
                 }
             } else {
@@ -1727,20 +1758,35 @@ async fn reply_text(
     group: bool,
 ) -> Result<String> {
     let reply = run.reply.context("the run has no reply Message")?;
-    let messages: Vec<MessageView> = if group {
+    let page: MessagePage = if group {
         client::command_typed(
             credential,
             CommandCall::ConversationRead {
                 conversation: chat,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: Some(reply),
             },
         )
         .await?
     } else {
-        client::command_typed(credential, CommandCall::ChatRead { chat, from: None }).await?
+        client::command_typed(
+            credential,
+            CommandCall::ChatRead {
+                chat,
+                from: None,
+                before_seq: None,
+                limit: None,
+                message: Some(reply),
+            },
+        )
+        .await?
     };
-    let message = messages
+    let message = page
+        .messages
         .iter()
         .find(|message| message.id == reply)
         .with_context(|| format!("the reply Message {reply} is not in the Chat"))?;

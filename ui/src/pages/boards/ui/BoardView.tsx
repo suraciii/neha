@@ -14,6 +14,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   attentionId,
@@ -309,21 +310,19 @@ export default function BoardView(props: BoardViewProps) {
     const direct = locateBoardRequestTask(entry, boardId, tasks());
     if (direct !== null || entry.kind !== "question") return direct;
     try {
-      const messages = await props.commands.command("conversation_read", {
-        conversation: boardId,
-      });
+      const page = unpackMessagePage(
+        await props.commands.command("conversation_read", {
+          conversation: boardId,
+          message: entry.question.message,
+        }),
+      );
       if (
         boardId !== props.boardId ||
         !boardRequests().some((known) => attentionId(known) === id)
       ) {
         return null;
       }
-      return locateBoardRequestTask(
-        entry,
-        boardId,
-        tasks(),
-        Array.isArray(messages) ? messages : [],
-      );
+      return locateBoardRequestTask(entry, boardId, tasks(), page.messages);
     } catch {
       return null;
     }
@@ -402,11 +401,14 @@ export default function BoardView(props: BoardViewProps) {
       }
       void (async () => {
         try {
-          const messages = await props.commands.command("conversation_read", {
-            conversation: props.boardId,
-          });
+          const page = unpackMessagePage(
+            await props.commands.command("conversation_read", {
+              conversation: props.boardId,
+              message,
+            }),
+          );
           if (props.focus?.request !== focus.request) return;
-          const found = messages.find((known) => known.id === message);
+          const found = page.messages.find((known) => known.id === message);
           const thread = found?.thread_id ?? found?.id ?? null;
           if (thread === null) return;
           const task = rows.find(

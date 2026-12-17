@@ -1942,6 +1942,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     base.tasks.insert(
