@@ -626,6 +626,7 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
         "打开 Neha",
         "separator",
         "本地电脑：离线",
+        "在浏览器中打开",
         "远程访问：未开启",
         "separator",
         "关闭窗口时退出",

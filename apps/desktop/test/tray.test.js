@@ -264,6 +264,28 @@ test("without a saved Local Space, Remote Access hides Connect Phone when on and
   );
 });
 
+test("the tray offers Open Local Space in Browser only with a saved Local Space", () => {
+  let opened = 0;
+  const { options, instances } = fixture({
+    remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true },
+    openLocalSpaceInBrowser: () => opened++,
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  const item = native.menu.find((entry) => entry.label === "Open Local Space in Browser");
+  assert.ok(item);
+  assert.notEqual(item.enabled, false);
+  item.click();
+  assert.equal(opened, 1);
+  assertNoRemovedActions(native.menu);
+
+  tray.update({ remoteAccess: { enabled: false, port: 7337, hasLocalSpace: false } });
+  assert.equal(
+    native.menu.some((entry) => entry.label === "Open Local Space in Browser"),
+    false,
+  );
+});
+
 test("tray localizes its tooltip, statuses, and submenus when locale changes", () => {
   const { options, instances } = fixture({
     locale: "zh-CN",
@@ -279,13 +301,16 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
       "打开 Neha",
       "separator",
       "本地电脑：离线",
+      "在浏览器中打开",
       "远程访问：未开启",
       "separator",
       "退出 Neha",
     ],
   );
   assert.deepEqual(
-    native.menu[3].submenu.map((item) => item.label),
+    native.menu.find((item) => item.label?.startsWith("远程访问：")).submenu.map(
+      (item) => item.label,
+    ),
     ["远程访问设置…"],
   );
   for (const label of labels(native.menu)) {
@@ -303,13 +328,16 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
       "打开 Neha",
       "separator",
       "本地电脑：正被 本地 Space 使用",
+      "在浏览器中打开",
       "远程访问：已开启 (127.0.0.1:7337)",
       "separator",
       "退出 Neha",
     ],
   );
   assert.deepEqual(
-    native.menu[3].submenu.map((item) => item.label ?? item.type),
+    native.menu.find((item) => item.label?.startsWith("远程访问：")).submenu.map(
+      (item) => item.label ?? item.type,
+    ),
     ["连接手机…", "远程访问设置…", "separator", "关闭远程访问"],
   );
 

@@ -640,6 +640,7 @@ const core = {
   "settings.account.group.signin": "Sign-in and security",
   "settings.account.kind.browser": "Browser",
   "settings.account.kind.cli": "Terminal",
+  "settings.account.kind.desktop": "Desktop app",
   "settings.account.loginMethods": "Password & sign-in",
   "settings.account.passkeys": "Passkeys",
   "settings.account.passkeys.add": "Add a passkey",
@@ -695,6 +696,8 @@ const core = {
   "settings.account.password.setAction": "Set password",
   "settings.account.password.setHint":
     "Add a password so you can also sign in without an email code.",
+  "settings.account.password.setHintLocal":
+    "Set a password so you can sign in from another browser with this username and password.",
   "settings.account.password.setTitle": "Set a password",
   "settings.account.password.title": "Change password",
   "settings.account.phone.approve": "Approve",

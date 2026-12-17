@@ -1032,6 +1032,59 @@ async fn a_workspace_root_descriptor_opens_one_bot_folder() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_desktop_session_ticket_in_the_configuration_directory_is_hidden() {
+    // The Desktop session ticket lives beside local-computer.ticket in the
+    // configuration directory the Computer hides from every Bot file tool.
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config").join("neha");
+    let ticket = config
+        .join("spaces")
+        .join("0123456789abcdef")
+        .join("desktop-session.ticket");
+    std::fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+    std::fs::write(
+        &ticket,
+        r#"{"ticket":"desktop-secret-must-not-leak","url":"http://neha.localhost"}"#,
+    )
+    .unwrap();
+    let root = directory.path().join("bot");
+    std::fs::create_dir(&root).unwrap();
+    let runtime = file_runtime(&root, &config);
+
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: ticket.to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(
+        read.output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        read.output.text
+    );
+    assert!(!read.output.text.contains("desktop-secret-must-not-leak"));
+    let error = runtime
+        .read_bytes(&ticket.to_string_lossy())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("the path is hidden from this Computer"),
+        "{error}"
+    );
+    let listed = runtime
+        .execute(Action::ListFiles {
+            path: ticket.parent().unwrap().to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(listed.status, ActionStatus::Failed, "{listed:?}");
+    assert!(!listed.output.text.contains("desktop-session.ticket"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_special_file_does_not_block_a_read_or_a_write() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = file_machine_runtime(&directory.path().join("bot"));

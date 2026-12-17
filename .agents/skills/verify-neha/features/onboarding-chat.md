@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-- `setup-owner`: First-run Owner registration through the one-time `#token` setup URL printed by `neha serve`.
+- `setup-owner`: First-run Owner registration through the one-time `#token` setup URL printed by `neha serve`; Neha Desktop's **Start on this computer** completes the same Owner setup automatically with the OS username and no password form, and the `/setup` URL stays the manual fallback.
 - `provider-connect`: Connecting a catalog or custom OpenAI-compatible Provider, diagnosing a missing `/v1` suffix, and selecting Models.
 - `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and opening the Run process beside the reply.
 - `bot-overview`: The Chat title toggles Activity and Library. The gear opens Bot settings separately.

@@ -37,6 +37,7 @@ import TerminalLoginSection from "./TerminalLoginSection";
 function sessionKind(kind: string): string {
   if (kind === "browser") return t("settings.account.kind.browser");
   if (kind === "cli") return t("settings.account.kind.cli");
+  if (kind === "desktop") return t("settings.account.kind.desktop");
   return kind;
 }
 
@@ -634,7 +635,11 @@ export default function AccountSection(props: {
                   <p class="panel__note">
                     {needsCurrentPassword()
                       ? t("settings.account.password.hint")
-                      : t("settings.account.password.setHint")}
+                      : t(
+                          soloLocal()
+                            ? "settings.account.password.setHintLocal"
+                            : "settings.account.password.setHint",
+                        )}
                   </p>
                   <Show when={needsCurrentPassword()}>
                     <Field label={t("settings.account.password.current")}>

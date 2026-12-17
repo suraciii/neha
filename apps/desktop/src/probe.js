@@ -52,7 +52,7 @@ function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body =
           response.resume();
           response.on("end", () => {
             signal?.removeEventListener("abort", onAbort);
-            resolve({ status: response.statusCode ?? 0, body: "" });
+            resolve({ status: response.statusCode ?? 0, body: "", headers: response.headers });
           });
           response.on("error", (error) => {
             signal?.removeEventListener("abort", onAbort);
@@ -74,7 +74,7 @@ function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body =
         });
         response.on("end", () => {
           signal?.removeEventListener("abort", onAbort);
-          resolve({ status: response.statusCode ?? 0, body: responseBody });
+          resolve({ status: response.statusCode ?? 0, body: responseBody, headers: response.headers });
         });
       },
     );
@@ -89,7 +89,7 @@ function sendWithBody(origin, { method = "GET", path = "/", headers = {}, body =
   });
 }
 
-/** One request to a Space, including its bounded text answer. */
+/** One request to a Space, including its bounded text answer and headers. */
 function request(origin, options) {
   return sendWithBody(origin, options);
 }

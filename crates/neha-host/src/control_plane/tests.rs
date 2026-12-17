@@ -10,6 +10,7 @@
 const CONTROL_PLANE: &[(&str, &str)] = &[
     ("control_plane/mod.rs", include_str!("mod.rs")),
     ("control_plane/identity.rs", include_str!("identity.rs")),
+    ("control_plane/desktop.rs", include_str!("desktop.rs")),
     ("control_plane/directory.rs", include_str!("directory.rs")),
     ("control_plane/external.rs", include_str!("external.rs")),
     ("control_plane/handoff.rs", include_str!("handoff.rs")),

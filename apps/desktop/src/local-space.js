@@ -100,6 +100,120 @@ function portConflict(stderr, code) {
   return PORT_CONFLICT_PATTERN.test(String(stderr ?? ""));
 }
 
+/** How long the desktop waits for the Local Space's account and session exchanges. */
+const DESKTOP_AUTH_TIMEOUT_MS = 10_000;
+/** The longest OS-derived Username or display name the desktop sends. */
+const OWNER_NAME_MAX = 64;
+
+/**
+ * Collapses control characters and whitespace into single spaces and bounds
+ * the length of one OS-derived identity field.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function printableOwnerText(value) {
+  if (typeof value !== "string") return "";
+  const collapsed = value.replace(/[\p{C}\s]+/gu, " ").trim();
+  return Array.from(collapsed).slice(0, OWNER_NAME_MAX).join("").trim();
+}
+
+/**
+ * The local owner's Username and display name derived from the OS identity.
+ *
+ * A shell account name becomes the Neha Username after control characters and
+ * whitespace are cleaned and the 64-character cap applies; an OS full name,
+ * when the platform offers one, becomes the display name. Nothing usable
+ * falls back to `owner`.
+ *
+ * @param {{ username?: unknown, fullName?: unknown, displayName?: unknown, gecos?: unknown } | null | undefined} userInfo
+ * @returns {{ username: string, displayName: string }}
+ */
+function desktopOwnerIdentity(userInfo) {
+  const info = userInfo && typeof userInfo === "object" ? userInfo : {};
+  const username = printableOwnerText(info.username) || "owner";
+  const fullName = [
+    info.fullName,
+    info.displayName,
+    typeof info.gecos === "string" ? info.gecos.split(",")[0] : "",
+  ].find((value) => printableOwnerText(value) !== "");
+  return {
+    username,
+    displayName: printableOwnerText(fullName) || username,
+  };
+}
+
+/**
+ * The one-time Setup token from a Setup link's fragment, URL-decoded.
+ *
+ * @param {unknown} setupUrl
+ * @returns {string | null}
+ */
+function setupTokenFromUrl(setupUrl) {
+  if (typeof setupUrl !== "string" || setupUrl.trim() === "") return null;
+  let url;
+  try {
+    url = new URL(setupUrl);
+  } catch {
+    return null;
+  }
+  if (url.pathname !== "/setup") return null;
+  const fragment = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (fragment === "") return null;
+  let token;
+  try {
+    token = decodeURIComponent(fragment);
+  } catch {
+    return null;
+  }
+  token = token.trim();
+  return token === "" ? null : token;
+}
+
+/**
+ * Reads one Set-Cookie header into its cookie and attributes.
+ *
+ * @param {unknown} header
+ * @returns {{ name: string, value: string, maxAge: number | null, secure: boolean, httpOnly: boolean, sameSite: string | null } | null}
+ */
+function parseSessionCookie(header) {
+  if (typeof header !== "string") return null;
+  const parts = header.split(";");
+  const pair = parts[0] ?? "";
+  const separator = pair.indexOf("=");
+  if (separator <= 0) return null;
+  const name = pair.slice(0, separator).trim();
+  const value = pair.slice(separator + 1).trim();
+  if (name === "" || value === "") return null;
+  const cookie = {
+    name,
+    value,
+    maxAge: /** @type {number | null} */ (null),
+    secure: false,
+    httpOnly: false,
+    sameSite: /** @type {string | null} */ (null),
+  };
+  for (const raw of parts.slice(1)) {
+    const attribute = raw.trim();
+    if (attribute === "") continue;
+    const index = attribute.indexOf("=");
+    const key = (index === -1 ? attribute : attribute.slice(0, index)).trim().toLowerCase();
+    const val = index === -1 ? "" : attribute.slice(index + 1).trim();
+    if (key === "max-age") {
+      const seconds = Number.parseInt(val, 10);
+      if (Number.isFinite(seconds)) cookie.maxAge = seconds;
+    } else if (key === "secure") {
+      cookie.secure = true;
+    } else if (key === "httponly") {
+      cookie.httpOnly = true;
+    } else if (key === "samesite") {
+      const mode = val.toLowerCase();
+      if (mode === "strict" || mode === "lax" || mode === "none") cookie.sameSite = mode;
+    }
+  }
+  return cookie;
+}
+
 /**
  * The shared shell every domain module reads and writes: configuration, live
  * state, and the functions the modules call by name. The composition root
@@ -111,13 +225,18 @@ function portConflict(stderr, code) {
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createLocalSpace({ ctx, electron, lib }) {
-  const { URL, clearTimeout, cliInvocation, fetch, fs, parseStartupLine, path, process, readline, selection, setTimeout, spawn, spawnSync, startupUrl } = lib;
+  const { AbortSignal, URL, clearTimeout, cliInvocation, fetch, fs, os, parseStartupLine, path, process, readline, selection, setTimeout, spawn, spawnSync, startupUrl } = lib;
+  const { session } = electron;
   /** The one Local Space start in flight, shared by every caller. */
   let startTask = null;
   /** The Remote Access restart barrier; starts and stops run one at a time. */
   let restartTask = null;
   /** The restart a caller is waiting for, cleared when it settles. */
   let pendingRestart = null;
+  /** Whether the one local 401 recovery hook is registered on this session. */
+  let sessionRecoveryInstalled = false;
+  /** Origins whose one guarded 401 recovery already ran for the current child. */
+  const unauthorizedRecoveryAttempts = new Set();
 
 /** Whether a start or restart is still in flight. */
 function localSpaceTransitionsPending() {
@@ -191,6 +310,8 @@ function computerEnv() {
   // settings must not leak into them either.
   delete env.NEHA_RELAY_URL;
   delete env.NEHA_RELAY_TOKEN;
+  // The desktop-hosted sign-in channels belong to the Local Space child only.
+  delete env.NEHA_DESKTOP_LOCAL_AUTH;
   return env;
 }
 
@@ -201,6 +322,9 @@ function spaceEnv() {
     // The bundled Space's `stdio` sandbox denies this directory. The CLI's
     // Computer resolver reads the same variable.
     NEHA_COMPUTER_HOME: ctx.computerHome(),
+    // Only the bundled Local Space child may use the desktop sign-in
+    // channels; an inherited shell value must not decide that for the child.
+    NEHA_DESKTOP_LOCAL_AUTH: "1",
   };
   // The bundled Space is private. A shell configured for a public proxy must
   // not change its origin or cookie host.
@@ -436,6 +560,283 @@ async function discoverOrigin(loopback) {
   return new URL(loopback).origin;
 }
 
+// ------------------------------------------------------------ desktop sign-in ---
+
+/** Every Set-Cookie value in one response, whether or not getSetCookie exists. */
+function responseSetCookies(response) {
+  const headers = response?.headers;
+  if (!headers) return [];
+  if (typeof headers.getSetCookie === "function") {
+    const list = headers.getSetCookie();
+    if (Array.isArray(list) && list.length > 0) return list;
+  }
+  if (Array.isArray(headers["set-cookie"])) return headers["set-cookie"];
+  const combined =
+    typeof headers.get === "function" ? headers.get("set-cookie") : (headers["set-cookie"] ?? null);
+  if (typeof combined !== "string" || combined === "") return [];
+  // A combined header separates cookies with a comma that starts the next
+  // `Name=value` pair; an Expires date's comma never does.
+  return combined.split(/,\s*(?=[^;,\s=]+=)/);
+}
+
+/**
+ * Sends one Desktop sign-in request through the probe transport.
+ *
+ * Probe connects to loopback while preserving the `*.localhost` Host, so the
+ * Desktop auth path works where Node's resolver cannot resolve that name.
+ */
+async function desktopAuthRequest(origin, path, payload) {
+  if (typeof lib.sendSpaceRequest !== "function") {
+    throw new Error("the Space request transport is unavailable");
+  }
+  return lib.sendSpaceRequest(origin, {
+    method: "POST",
+    path,
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(payload),
+    timeout: DESKTOP_AUTH_TIMEOUT_MS,
+  });
+}
+
+/** The Host Session cookie a desktop sign-in response sets, or null. */
+function hostSessionCookieFromResponse(response) {
+  for (const header of responseSetCookies(response)) {
+    const cookie = parseSessionCookie(header);
+    if (cookie !== null && selection.isHostCookie(cookie.name)) return cookie;
+  }
+  return null;
+}
+
+/**
+ * Writes the Host Session cookie into the Local Space's Electron session.
+ *
+ * The cookie keeps its server-issued name, value, security attributes, and
+ * lifetime; the shell always marks it HttpOnly and SameSite=Strict.
+ */
+async function writeHostSessionCookie(origin, cookie) {
+  if (cookie === null || !selection.isHostCookie(cookie.name)) return false;
+  // A `__Host-` cookie is only valid over HTTPS; never downgrade it.
+  if (cookie.name.startsWith("__Host-") && cookie.secure !== true) return false;
+  const store = session?.defaultSession?.cookies;
+  if (!store || typeof store.set !== "function") return false;
+  /** @type {Record<string, any>} */
+  const details = {
+    url: origin,
+    name: cookie.name,
+    value: cookie.value,
+    path: "/",
+    httpOnly: true,
+    secure: cookie.secure === true,
+    sameSite: "strict",
+  };
+  if (Number.isFinite(cookie.maxAge) && cookie.maxAge > 0) {
+    details.expirationDate = Math.floor(Date.now() / 1000) + cookie.maxAge;
+  }
+  await store.set(details);
+  return true;
+}
+
+/** Whether this Local Space already holds a Host Session cookie. */
+async function hasHostSessionCookie(origin) {
+  const store = session?.defaultSession?.cookies;
+  if (!store || typeof store.get !== "function") return false;
+  const cookies = await store.get({ url: origin });
+  return (
+    Array.isArray(cookies) &&
+    cookies.some((cookie) => selection.isHostCookie(cookie.name) && Boolean(cookie.value))
+  );
+}
+
+/** Reads and validates the one-use desktop Session ticket for this origin. */
+function readDesktopSessionTicket(origin) {
+  const file =
+    typeof ctx.desktopSessionTicketFileFor === "function"
+      ? ctx.desktopSessionTicketFileFor(origin)
+      : null;
+  if (typeof file !== "string" || file === "") return null;
+  let body;
+  try {
+    body = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      ctx.log("the Local Space has no desktop session ticket");
+    } else {
+      ctx.log("the desktop session ticket could not be read:", error?.code || "I/O error");
+    }
+    return null;
+  }
+  if (!body || typeof body.ticket !== "string" || body.ticket === "") {
+    ctx.log("the desktop session ticket is unreadable");
+    return null;
+  }
+  let ticketOrigin = null;
+  try {
+    ticketOrigin = new URL(body.url).origin;
+  } catch {
+    ticketOrigin = null;
+  }
+  if (ticketOrigin !== origin) {
+    ctx.log("the desktop session ticket belongs to another origin");
+    return null;
+  }
+  return body.ticket;
+}
+
+/** Exchanges the one-use desktop Session ticket for a Host Session cookie. */
+async function exchangeDesktopSessionTicket(origin) {
+  const ticket = readDesktopSessionTicket(origin);
+  if (ticket === null) return false;
+  let response;
+  try {
+    response = await desktopAuthRequest(origin, "/api/host/session/desktop", { ticket });
+  } catch (error) {
+    ctx.log(
+      "the Local Space desktop session could not be restored:",
+      error?.name || "request failed",
+    );
+    return false;
+  }
+  if (response.status < 200 || response.status >= 300) {
+    ctx.log(`the Local Space refused the desktop session ticket (${response.status})`);
+    return false;
+  }
+  const cookie = hostSessionCookieFromResponse(response);
+  if (cookie === null) {
+    ctx.log("the Local Space desktop session returned no Host Session cookie");
+    return false;
+  }
+  try {
+    if (!(await writeHostSessionCookie(origin, cookie))) {
+      ctx.log("the Local Space desktop session returned no usable Host Session cookie");
+      return false;
+    }
+  } catch (error) {
+    ctx.log(
+      "the Local Space Host Session cookie could not be saved:",
+      error?.name || "cookie error",
+    );
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Ensures the running Local Space has a Host Session cookie.
+ *
+ * An existing cookie is reused. When it is missing, the one-use desktop
+ * Session ticket is exchanged once. Returns whether a cookie is now present.
+ */
+async function ensureLocalSession(origin) {
+  if (typeof origin !== "string" || origin === "") return false;
+  try {
+    if (await hasHostSessionCookie(origin)) return true;
+  } catch (error) {
+    ctx.log("the Local Space cookies could not be read:", error?.name || "cookie error");
+  }
+  return exchangeDesktopSessionTicket(origin);
+}
+
+/**
+ * Creates the passwordless local owner from a fresh Space's Setup link.
+ *
+ * The Setup token stays in the request body; it never reaches a URL or a log
+ * line. On success the Host Session cookie is written and the view can open
+ * the app at `/`; on failure the caller keeps the normal Setup page.
+ */
+async function setupLocalDesktopAccount(origin, setupUrl) {
+  const token = setupTokenFromUrl(setupUrl);
+  if (token === null) {
+    ctx.log("the Local Space Setup link carries no desktop setup token");
+    return false;
+  }
+  let userInfo = null;
+  try {
+    userInfo = os.userInfo();
+  } catch {
+    userInfo = null;
+  }
+  const identity = desktopOwnerIdentity(userInfo);
+  let response;
+  try {
+    response = await desktopAuthRequest(origin, "/api/host/setup/desktop", {
+      token,
+      username: identity.username,
+      display_name: identity.displayName,
+    });
+  } catch (error) {
+    ctx.log(
+      "the Local Space desktop account could not be set up:",
+      error?.name || "request failed",
+    );
+    return false;
+  }
+  if (response.status < 200 || response.status >= 300) {
+    ctx.log(`the Local Space refused the desktop account setup (${response.status})`);
+    return false;
+  }
+  const cookie = hostSessionCookieFromResponse(response);
+  if (cookie === null) {
+    ctx.log("the Local Space desktop account setup returned no Host Session cookie");
+    return false;
+  }
+  try {
+    if (!(await writeHostSessionCookie(origin, cookie))) {
+      ctx.log("the Local Space desktop account setup returned no usable Host Session cookie");
+      return false;
+    }
+  } catch (error) {
+    ctx.log(
+      "the Local Space Host Session cookie could not be saved:",
+      error?.name || "cookie error",
+    );
+    return false;
+  }
+  ctx.log("the Local Space desktop account is ready");
+  return true;
+}
+
+/**
+ * Restores a refused Local Space session once from the desktop ticket, then
+ * reloads the Local view. The guard keeps a rejected ticket from looping.
+ */
+async function recoverLocalSession(origin) {
+  if (unauthorizedRecoveryAttempts.has(origin)) return;
+  unauthorizedRecoveryAttempts.add(origin);
+  ctx.log("the Local Space session was refused; restoring it from the desktop ticket");
+  const restored = await exchangeDesktopSessionTicket(origin);
+  if (!restored) {
+    ctx.log("the Local Space session could not be restored from its ticket");
+    return;
+  }
+  const entry = ctx.spaces.get(selection.LOCAL_KEY);
+  const contents = entry?.view?.webContents;
+  if (!contents || contents.isDestroyed?.() || typeof contents.reload !== "function") return;
+  try {
+    await contents.reload();
+  } catch {}
+}
+
+/**
+ * Watches for a refused Local Space response and runs the guarded recovery.
+ *
+ * Registered on the first Local Space start rather than at module load, when
+ * Electron's default session does not exist yet.
+ */
+function installLocalSessionRecovery() {
+  if (sessionRecoveryInstalled) return;
+  const webRequest = session?.defaultSession?.webRequest;
+  if (typeof webRequest?.onHeadersReceived !== "function") return;
+  sessionRecoveryInstalled = true;
+  webRequest.onHeadersReceived((details, callback) => {
+    if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
+    else callback({});
+    if (details?.statusCode !== 401) return;
+    const origin = selection.originKey(details.url);
+    if (origin === null || origin !== ctx.localOrigin) return;
+    void recoverLocalSession(origin);
+  });
+}
+
 function killTree(child, signal = "SIGTERM") {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32" && child.pid) {
@@ -509,12 +910,16 @@ async function ensureLocalSpace({ fromRestart = false } = {}) {
   if (restartTask !== null && !fromRestart) {
     await restartTask;
     if (ctx.localUrl) {
+      await ensureLocalSession(ctx.localOrigin);
       ctx.resumeLocalComputer();
       return ctx.localUrl;
     }
     if (startTask !== null) return startTask;
   }
   if (ctx.localUrl) {
+    // A page opened after the cookie was cleared (or a fresh app profile)
+    // restores the Host Session from the one-use ticket before it loads.
+    await ensureLocalSession(ctx.localOrigin);
     // A Local Space that is already running still owns this computer: a
     // daemon that dropped while another Space was shown must come back.
     ctx.resumeLocalComputer();
@@ -550,7 +955,29 @@ async function startLocalSpaceOnce() {
   ctx.log(`the browser origin is ${origin}`);
   ctx.localOrigin = origin;
   ctx.localListening = started.listening;
-  ctx.localUrl = startupUrl(started, origin);
+  // A fresh child prints a one-time Setup link: the desktop exchanges its
+  // token for the passwordless local owner and a Host Session so the view
+  // opens the app instead of Setup. An already initialized Space restores a
+  // missing Host Session from the one-use desktop ticket. A failure leaves
+  // the normal page (Setup or the signed-out page) for the User.
+  unauthorizedRecoveryAttempts.clear();
+  installLocalSessionRecovery();
+  let localUrl;
+  if (started.setup) {
+    const ready = await setupLocalDesktopAccount(origin, started.setup);
+    if (ctx.quitting) await abortStart(started);
+    localUrl = ready ? `${origin}/` : startupUrl(started, origin);
+  } else {
+    await ensureLocalSession(origin);
+    if (ctx.quitting) await abortStart(started);
+    localUrl = `${origin}/`;
+  }
+  // A child that exited while the session exchange ran took its origin with
+  // it; never point the shell at an address that no longer answers.
+  if (ctx.localOrigin !== origin) {
+    throw new Error("the Space closed before its session was ready");
+  }
+  ctx.localUrl = localUrl;
   // A start on a new port must replace a view whose guard still names the old
   // one; this also reconciles the entry after a failed rebind is retried.
   reconcileLocalSpaceEntry();
@@ -688,9 +1115,15 @@ async function openLocalSpace() {
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSession, ensureLocalSpace, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
 };
 
 // The launch rules stay callable without an Electron shell: the tests exercise
 // the exact arguments and environment a pinned Remote Access start uses.
-module.exports = Object.assign(module.exports, { spaceLaunch, portConflict });
+module.exports = Object.assign(module.exports, {
+  desktopOwnerIdentity,
+  parseSessionCookie,
+  portConflict,
+  setupTokenFromUrl,
+  spaceLaunch,
+});

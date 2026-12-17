@@ -304,11 +304,22 @@ function cliComputerConfigFile() {
   return home == null ? null : path.join(home, "computer.json");
 }
 
-function ticketFileFor(origin) {
+/** The per-Space configuration directory a Local Space's one-use tickets live in. */
+function spaceTicketDirectory(origin) {
   const match = /^neha-([^.]+)\.localhost$/.exec(new URL(origin).hostname);
   const config = ctx.standardConfigDirectory();
   if (!match || !config) return null;
-  return path.join(config, "spaces", match[1], "local-computer.ticket");
+  return path.join(config, "spaces", match[1]);
+}
+
+function ticketFileFor(origin) {
+  const directory = spaceTicketDirectory(origin);
+  return directory === null ? null : path.join(directory, "local-computer.ticket");
+}
+
+function desktopSessionTicketFileFor(origin) {
+  const directory = spaceTicketDirectory(origin);
+  return directory === null ? null : path.join(directory, "desktop-session.ticket");
 }
 
 function binaryPath() {
@@ -1308,6 +1319,7 @@ function installMenu() {
       ctx.showRemoteAccessSettings();
     },
     onConnectPhone: () => void ctx.connectPhoneFromMenu(),
+    onOpenInBrowser: () => void ctx.openLocalSpaceInBrowser(),
     onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     onRetryDriver: ctx.retryDriverInstallation,
     onQuitOnClose: setQuitOnClose,
@@ -1376,6 +1388,7 @@ function installTray() {
       ctx.showRemoteAccessSettings();
     },
     connectPhone: () => void ctx.connectPhoneFromMenu(),
+    openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowser(),
     turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     onQuitOnClose: setQuitOnClose,
     quit: () => app.quit(),
@@ -2169,6 +2182,100 @@ function isSetupPath(url) {
   }
 }
 
+/** The Host Session cookie the running Local Space holds in this session. */
+async function localHostSessionCookie(origin) {
+  const cookies = await session.defaultSession.cookies.get({ url: origin });
+  const cookie = Array.isArray(cookies)
+    ? cookies.find((item) => selection.isHostCookie(item.name) && item.value)
+    : null;
+  return cookie ? { name: cookie.name, value: cookie.value } : null;
+}
+
+/**
+ * Opens the running Local Space in the system browser.
+ *
+ * The shell trades its Host Session for a one-use browser handoff code and
+ * opens the page with the code in the fragment, so the browser redeems it and
+ * clears it without any session credential reaching a URL. Without a session
+ * the shell opens the origin normally and lets the sign-in page show.
+ */
+async function openLocalSpaceInBrowser() {
+  let origin;
+  try {
+    await ctx.ensureLocalSpace();
+    origin = selection.originKey(ctx.localOrigin ?? ctx.localUrl ?? "");
+  } catch (error) {
+    ctx.log("the Local Space could not open in the browser:", navigationError(error));
+    return { ok: false, message: "The Local Space could not start." };
+  }
+  if (origin === null) {
+    return { ok: false, message: "The Local Space is not running on this computer." };
+  }
+  let cookie = null;
+  try {
+    cookie = await localHostSessionCookie(origin);
+    if (cookie === null && typeof ctx.ensureLocalSession === "function") {
+      await ctx.ensureLocalSession(origin);
+      cookie = await localHostSessionCookie(origin);
+    }
+  } catch (error) {
+    ctx.log("the Local Space session could not be read:", navigationError(error));
+    cookie = null;
+  }
+  if (cookie === null) {
+    return openBrowserUrl(`${origin}/`);
+  }
+  let response;
+  try {
+    // Probe connects to loopback while keeping the `*.localhost` Host, which
+    // Node's resolver and fetch cannot do on every platform.
+    response = await sendSpaceRequest(origin, {
+      method: "POST",
+      path: "/api/host/session/browser-handoff",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        cookie: `${cookie.name}=${cookie.value}`,
+      },
+      body: "{}",
+      timeout: 8_000,
+    });
+  } catch (error) {
+    ctx.log(
+      "the Local Space browser handoff could not be requested:",
+      navigationError(error),
+    );
+    return { ok: false, message: "The Local Space could not open in the browser." };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    ctx.log(`the Local Space refused the browser handoff (${response.status})`);
+    return { ok: false, message: "The Local Space could not open in the browser." };
+  }
+  let body = null;
+  try {
+    body = JSON.parse(response.body);
+  } catch {
+    body = null;
+  }
+  const code = typeof body?.code === "string" ? body.code.trim() : "";
+  if (code === "") {
+    ctx.log("the Local Space returned no browser handoff code");
+    return { ok: false, message: "The Local Space could not open in the browser." };
+  }
+  return openBrowserUrl(`${origin}/#browser-handoff=${encodeURIComponent(code)}`);
+}
+
+/** Opens one system-browser URL and reports a failure without its contents. */
+async function openBrowserUrl(url) {
+  try {
+    await shell.openExternal(url);
+    return { ok: true };
+  } catch (error) {
+    ctx.log("the browser could not be opened:", navigationError(error));
+    return { ok: false, message: "The browser could not be opened." };
+  }
+}
+
 // ------------------------------------------------------------------------ ipc ---
 
 /** The Space key a webContents belongs to, or null when it is not one of ours. */
@@ -2295,6 +2402,7 @@ const shellFunctions = {
   computerConfigFile,
   computerHome,
   connectPhoneFromMenu,
+  desktopSessionTicketFileFor,
   desktopUpdateAvailableMenu,
   desktopUpdateMenuItems,
   downloadUpdateFromMenu,
@@ -2321,6 +2429,7 @@ const shellFunctions = {
   markLocalServiceStarted,
   maybeCapture,
   navigationError,
+  openLocalSpaceInBrowser,
   openReleaseNotesFromMenu,
   openSavedSpace,
   preferencesView,

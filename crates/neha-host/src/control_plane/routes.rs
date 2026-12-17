@@ -356,7 +356,8 @@ impl HostApiError {
         }
     }
 
-    fn forbidden(message: impl Into<String>) -> Self {
+    /// The request is not allowed to perform this action.
+    pub fn forbidden(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
             code: "forbidden",

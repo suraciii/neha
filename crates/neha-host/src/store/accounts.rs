@@ -186,6 +186,23 @@ impl HostStore {
         Ok(())
     }
 
+    /// Returns whether a known operator token was spent or has expired.
+    ///
+    /// An unknown token is not reported here: setup reports it as invalid or
+    /// as an already-initialized deployment depending on the account count.
+    /// This answers only the replay of a token this deployment issued.
+    pub async fn operator_token_unusable(&self, token_hash: &[u8; 32]) -> Result<bool, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM operator_tokens WHERE token_hash = ")
+            .bind(token_hash)
+            .push(" AND (used_at IS NOT NULL OR expires_at <= ")
+            .bind(Timestamp::now().as_microseconds())
+            .push(")");
+        Ok(exec.fetch_optional(q).await?.is_some())
+    }
+
     /// Claims the first Operator in one write transaction.
     ///
     /// The "no host_accounts yet" check, the one-time token, and the insert commit
