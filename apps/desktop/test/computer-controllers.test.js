@@ -515,7 +515,15 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   const saved = read(path.join(main.home, "computer", "computer.json"));
   assert.equal(saved.spaces.length, 1);
   assert.equal(saved.spaces[0].computer, repaired);
+  assert.equal(
+    saved.spaces[0].workspace,
+    workspace,
+    "the repair keeps the Workspace already saved for this Space, not the new default",
+  );
   await until(() => spawned.calls.length === 2, "the repaired pairing starts its daemon");
+  assert.deepEqual(cliArgs(spawned.calls[1]), [
+    "computer", "run", "--space", ACME, "--workspace", workspace,
+  ]);
   await until(
     () => controllerState(main, ACME, "credentialRejected") === false,
     "the repaired pairing clears the refused credential state",

@@ -95,7 +95,35 @@ function desktopPairing(main, key, workspace) {
   pair(path.join(main.home, "computer", "computer.json"), key, workspace);
 }
 
+/**
+ * Points `os.tmpdir()` at a test-owned root for the rest of this test.
+ *
+ * The shell writes Files it opens under `<os.tmpdir()>/neha-opened-files`,
+ * so the test's own TMPDIR keeps that folder inside a root the teardown
+ * removes. The gate's per-run TMPDIR is restored for any later test.
+ */
+function isolateTemp(t) {
+  const previous = {
+    TMPDIR: process.env.TMPDIR,
+    TEMP: process.env.TEMP,
+    TMP: process.env.TMP,
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-opened-files-test-"));
+  process.env.TMPDIR = root;
+  process.env.TEMP = root;
+  process.env.TMP = root;
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+  return root;
+}
+
 function loadBridge(t) {
+  isolateTemp(t);
   const main = loadMain(t);
   main.context.registerIpc();
   return main;
@@ -112,14 +140,6 @@ function download(body = "file bytes", status = 200) {
 
 function openedRoot() {
   return path.join(os.tmpdir(), "neha-opened-files");
-}
-
-function cleanupOpened(t, ...fileIds) {
-  t.after(() => {
-    for (const fileId of fileIds) {
-      fs.rmSync(path.join(openedRoot(), fileId), { recursive: true, force: true });
-    }
-  });
 }
 
 test("bot folder names, File names, ids, and executable extensions follow the shared rules", () => {
@@ -413,7 +433,6 @@ test("a dropped path is returned only for a directory the active Space may see",
 });
 
 test("opening a Space File uses only the active Space's own origin and session", async (t) => {
-  cleanupOpened(t, FILE_ID, EXECUTABLE_FILE_ID, TRAVERSAL_FILE_ID);
   const main = loadBridge(t);
   const open = registered(main, "openSpaceFile");
   const downloads = [];

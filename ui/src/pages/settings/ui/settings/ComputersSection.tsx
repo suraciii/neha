@@ -12,7 +12,11 @@ import {
   type ScreenGeometry,
   type SshProbeResult,
 } from "@/shared/api";
-import { localSpacePage, spacePageBridge } from "@/shared/desktop";
+import {
+  localSpacePage,
+  openLocalWorkspaceOnThisComputer,
+  spacePageBridge,
+} from "@/shared/desktop";
 import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   botDisplayName,
@@ -287,6 +291,8 @@ export default function ComputersSection(
   } | null>(null);
   const [workspaceError, setWorkspaceError] = createSignal<string | null>(null);
   const [workspaceSaving, setWorkspaceSaving] = createSignal(false);
+  const [workspaceOpening, setWorkspaceOpening] = createSignal(false);
+  const [workspaceOpenError, setWorkspaceOpenError] = createSignal<string | null>(null);
   const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
   const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
   createEffect(
@@ -294,6 +300,7 @@ export default function ComputersSection(
     () => {
       setWorkspaceDraft(null);
       setWorkspaceError(null);
+      setWorkspaceOpenError(null);
       setPermissionBusy(null);
       setPermissionFeedback(null);
     },
@@ -1911,6 +1918,11 @@ export default function ComputersSection(
   // Only the owner of a Local Computer changes its working directory. Another
   // User reads no path and no control for a machine they do not own.
   const ownsComputer = (computer: Computer) => computer.owner === props.account.id;
+  // Opening the working directory is the desktop shell's own action on this
+  // machine. A browser has no folder to open, and another machine's path is
+  // not here; the shell also owns the pairing check.
+  const canOpenWorkspace = (computer: Computer) =>
+    isThisComputer(computer) && typeof bridge()?.openLocalWorkspace === "function";
   const editingWorkspace = (computer: Computer) => {
     const draft = workspaceDraft();
     return draft !== null && draft.computer === computer.id;
@@ -1931,6 +1943,7 @@ export default function ComputersSection(
     if (computer.online !== true || props.busy) return;
     setWorkspaceDraft({ computer: computer.id, value: computer.workspace });
     setWorkspaceError(null);
+    setWorkspaceOpenError(null);
   }
 
   function cancelWorkspaceEdit() {
@@ -1970,6 +1983,17 @@ export default function ComputersSection(
     });
   }
 
+  // The shell reads the saved Workspace and opens it in the file manager. A
+  // refusal stays on the row as a quiet sentence rather than a banner.
+  async function openWorkspace(): Promise<void> {
+    if (props.busy || workspaceOpening()) return;
+    setWorkspaceOpenError(null);
+    setWorkspaceOpening(true);
+    const result = await openLocalWorkspaceOnThisComputer();
+    setWorkspaceOpening(false);
+    if (!result.ok) setWorkspaceOpenError(t("settings.computers.workspace.openFailed"));
+  }
+
   function renderWorkspace(computer: Computer) {
     return (
       <Show when={computer.kind === "local" && ownsComputer(computer)}>
@@ -1985,6 +2009,16 @@ export default function ComputersSection(
                 >
                   {computer.workspace.trim() === "" ? "—" : computer.workspace}
                 </span>
+                <Show when={canOpenWorkspace(computer)}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.busy || workspaceOpening()}
+                    onClick={() => void openWorkspace()}
+                  >
+                    {t("settings.computers.workspace.open")}
+                  </Button>
+                </Show>
                 <Button
                   variant="quiet"
                   size="sm"
@@ -2038,6 +2072,13 @@ export default function ComputersSection(
             <p class="computer-working-dir__offline" role="status">
               {t("settings.computers.workspace.offline")}
             </p>
+          </Show>
+          <Show when={workspaceOpenError()}>
+            {(message) => (
+              <p class="computer-working-dir__open-error" role="status">
+                {message()}
+              </p>
+            )}
           </Show>
           <Show when={workspaceError()}>
             {(message) => (

@@ -19,6 +19,8 @@ const chatActions: Record<ChatActionsKey, string> = {
     "此运行读取了外部或远程内容，现在请求操作 {computer}。仅在信任该请求时允许。",
   "chatActions.approval.reason.crossComputerPivot.generic":
     "此运行读取了外部或远程内容，现在请求操作你的电脑。仅在信任该请求时允许。",
+  // 拖入的文件夹无法作为附件上传：网页拿不到文件夹的路径，引导用桌面端或直接粘贴路径。
+  "chatActions.composer.dropFolderHint": "要引用文件夹，请拖入 Neha 桌面端，或直接粘贴其路径。",
 };
 
 export default chatActions;

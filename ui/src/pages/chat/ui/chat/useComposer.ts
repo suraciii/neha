@@ -1,5 +1,7 @@
 import { createEffect, createSignal, createUniqueId } from "solid-js";
-import type { Message, MessageRoute } from "@/shared/api";
+import type { Bot, Message, MessageRoute } from "@/shared/api";
+import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
+import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
@@ -45,6 +47,35 @@ export interface ComposerContextKeep {
   ) => ComposerContextAccepted | null;
 }
 
+// Whether this window's desktop shell resolves dropped folders into local
+// paths. A browser page never learns a folder's path, so only the shell can.
+function shellResolvesDroppedFolders(): boolean {
+  return typeof spacePageBridge()?.resolveDroppedFolderPath === "function";
+}
+
+// The folder in a drop, if there is one. A directory arrives with a
+// DataTransfer entry that says so; the zero-byte, typeless File is the shape a
+// drop leaves when that entry API is unavailable. A real empty file carries a
+// type, so it stays an attachment.
+function droppedFolder(event: DragEvent): File | null {
+  const transfer = event.dataTransfer;
+  if (!transfer) return null;
+  for (let index = 0; index < transfer.items.length; index += 1) {
+    const item = transfer.items[index];
+    if (!item) continue;
+    const entry = (
+      item as DataTransferItem & {
+        webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+      }
+    ).webkitGetAsEntry?.();
+    if (entry?.isDirectory) return item.getAsFile();
+  }
+  for (const file of transfer.files) {
+    if (file.size === 0 && file.type === "") return file;
+  }
+  return null;
+}
+
 // One mounted Chat's composer state. The page owns the draft and its edit
 // count; this owns the visit-local File, Group mentions, and reply target.
 export function createComposer(
@@ -74,6 +105,9 @@ export function createComposer(
   );
   const [allBots, setAllBotsSignal] = createSignal(initialSlot?.context.allBots ?? false);
   const [reply, setReplySignal] = createSignal<Message | null>(initialSlot?.context.reply ?? null);
+  // Why the last dropped folder did not become a path, when it did not. One
+  // quiet line replaces the attachment the drop would otherwise have left.
+  const [dropNotice, setDropNotice] = createSignal<string | null>(null);
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
@@ -173,6 +207,7 @@ export function createComposer(
       setVisit((count) => count + 1);
       setAttachment(null);
       setDragging(false);
+      setDropNotice(null);
       setMentionOpen(false);
       setReply(null);
     },
@@ -250,6 +285,58 @@ export function createComposer(
     queueMicrotask(() => {
       composer?.focus();
       composer?.setSelectionRange(next.length, next.length);
+    });
+  }
+
+  // The Bots this draft addresses. A direct Chat addresses its own Bot; a
+  // Group addresses the Bots its mentions name, or every Bot member when the
+  // draft names none, because the path has to make sense to whoever runs it.
+  function addressedBots(): Bot[] {
+    if (props.group === null || props.group === undefined) {
+      return props.bot ? [props.bot] : [];
+    }
+    const members = identity
+      .groupMembers()
+      .filter((member) => member.kind === "bot")
+      .map((member) => identity.botOf(member.id))
+      .filter((bot): bot is Bot => bot !== null);
+    const mentioned = mentions()
+      .map((id) => identity.botOf(id))
+      .filter((bot): bot is Bot => bot !== null);
+    return mentioned.length > 0 ? mentioned : members;
+  }
+
+  // Whether any addressed Bot works on this machine's own Local Computer:
+  // only then can a folder path name a place that Bot can reach.
+  async function anAddressedBotWorksHere(): Promise<boolean> {
+    const bots = addressedBots();
+    const answers = await Promise.all(bots.map((bot) => localComputerId(bot.computer)));
+    return bots.some((bot, index) => answers[index] === bot.computer);
+  }
+
+  // A folder lands as a path at the caret, or as one calm line: only the
+  // shell can turn a dropped folder into a path, and only a Bot on this
+  // machine can use one. Every other case says what works instead, and no
+  // folder ever becomes a broken attachment.
+  async function admitDroppedFolder(folder: File) {
+    const usable = shellResolvesDroppedFolders() && (await anAddressedBotWorksHere());
+    const path = usable ? await resolveDroppedFolderPath(folder) : null;
+    if (path === null) setDropNotice(t("chatActions.composer.dropFolderHint"));
+    else insertFolderPath(path);
+  }
+
+  // The folder path joins the draft at the caret, kept apart from the text
+  // around it the way a mention is, and the caret ends up after it.
+  function insertFolderPath(path: string) {
+    const caret = composer?.selectionStart ?? props.draft.length;
+    const before = props.draft.slice(0, caret);
+    const lead = before === "" || /\s$/.test(before) ? "" : " ";
+    const inserted = `${lead}${path} `;
+    props.onEdit(`${before}${inserted}${props.draft.slice(caret)}`);
+    queueMicrotask(() => {
+      composer?.focus();
+      const settled = before.length + inserted.length;
+      composer?.setSelectionRange(settled, settled);
     });
   }
 
@@ -408,7 +495,15 @@ export function createComposer(
 
   function onDrop(event: DragEvent) {
     setDragging(false);
+    setDropNotice(null);
     if (blocked() || (!props.bot && !props.group) || props.submitting) return;
+    const folder = droppedFolder(event);
+    if (folder !== null) {
+      // A folder is never an attachment, whatever the shell answers later.
+      event.preventDefault();
+      void admitDroppedFolder(folder);
+      return;
+    }
     const dropped = event.dataTransfer?.files?.[0];
     if (!dropped) return;
     event.preventDefault();
@@ -430,6 +525,7 @@ export function createComposer(
     attachment,
     setAttachment,
     dragging,
+    dropNotice,
     mentionOpen,
     setMentionOpen,
     mentionQuery,

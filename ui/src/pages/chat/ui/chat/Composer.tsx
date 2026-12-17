@@ -159,6 +159,13 @@ export default function Composer(props: ComposerProps) {
           </p>
         )}
       </Show>
+      <Show when={composer.dropNotice()}>
+        {(text) => (
+          <p class="composer__pending" role="status">
+            {text()}
+          </p>
+        )}
+      </Show>
       <div class="composer__pill">
         <button
           class="composer__attach"

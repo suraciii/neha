@@ -268,6 +268,9 @@ const app = {
   "bot.computer.approvals": "Change in Settings → Approvals",
   "bot.computer.folder": "Folder",
   "bot.computer.kind": "Kind",
+  "bot.computer.openFolder": "Open folder",
+  "bot.computer.openFolderFailed":
+    "The folder could not be opened. Open it from your file manager instead.",
   "bot.computer.move": "Move to another Computer",
   "bot.computer.move.action": "Move",
   "bot.computer.move.choose": "Choose a Computer",
@@ -2075,6 +2078,9 @@ const app = {
   "settings.computers.workspace.hint":
     "Assistants each keep their own folder here. Changing the location does not move existing files.",
   "settings.computers.workspace.offline": "You can change this when the computer is online.",
+  "settings.computers.workspace.open": "Open",
+  "settings.computers.workspace.openFailed":
+    "The folder could not be opened. Open it from your file manager instead.",
   "settings.computers.workspace.saved":
     "New files will now be saved in {next}. Existing files stay in {previous}.",
   "settings.computers.workspace.title": "Working directory",

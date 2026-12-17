@@ -504,6 +504,10 @@ const core: Record<CoreKey, string> = {
   "error.session": "会话已结束。请刷新页面并重新登录。",
   "error.username": "用户名需要 1 至 64 个可打印字符，且前后不能有空格。",
   "error.unreachable": "客户端无法连接这个 Space。它还在运行吗？",
+  // 桌面端的文件操作，File 卡片、图片查看器与资料库行共用。
+  "file.open": "打开",
+  "file.revealed": "已在文件管理器中显示该文件",
+  "file.saveAs": "另存为…",
   "format.today": "今天",
   "group.threads.retry": "重试",
   "console.login.forgot": "重置密码？",

@@ -6,6 +6,11 @@ import {
   computerOffersScreen,
   type LocalExecutionPolicy,
 } from "@/shared/api";
+import {
+  localComputerId,
+  openLocalWorkspaceOnThisComputer,
+  spacePageBridge,
+} from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
@@ -231,6 +236,39 @@ export default function ComputerTab(props: ComputerTabProps) {
   }
 
   const kindLabel = () => computerKindLabel(props.computer());
+  // Only this machine's paired Local Computer has a folder the desktop shell
+  // can open, and the shell names no path: it reads the saved Workspace and
+  // validates the Bot's single folder name.
+  const [folderPairedId, setFolderPairedId] = createSignal<string | null>(null);
+  const [folderOpening, setFolderOpening] = createSignal(false);
+  const [folderOpenError, setFolderOpenError] = createSignal<string | null>(null);
+  let folderIdRead = 0;
+  createEffect(
+    () => {
+      const computer = props.computer();
+      return computer?.kind === "local" ? computer.id : null;
+    },
+    (id) => {
+      const read = ++folderIdRead;
+      setFolderPairedId(null);
+      setFolderOpenError(null);
+      if (id === null) return;
+      void localComputerId(id)
+        .then((answer) => {
+          if (read !== folderIdRead) return;
+          setFolderPairedId(typeof answer === "string" && answer === id ? answer : null);
+        })
+        .catch(() => {
+          if (read === folderIdRead) setFolderPairedId(null);
+        });
+    },
+  );
+  createEffect(
+    () => props.bot().id,
+    () => {
+      setFolderOpenError(null);
+    },
+  );
   // The folder this Bot works in on its Computer. A Local Computer joins its
   // Workspace root with the Bot's locked folder name, or the Bot's id for a
   // Bot that predates the folder name; a Hosted Computer names its own
@@ -251,6 +289,21 @@ export default function ComputerTab(props: ComputerTabProps) {
     if (kind === "local") return t("bot.computer.folder");
     return t("bot.computer.workspace");
   };
+  const canOpenFolder = () =>
+    props.isOwner() &&
+    props.computer()?.kind === "local" &&
+    typeof spacePageBridge()?.openLocalWorkspace === "function" &&
+    folderPairedId() === props.computer()?.id;
+  async function openFolder() {
+    if (folderOpening()) return;
+    setFolderOpenError(null);
+    setFolderOpening(true);
+    const result = await openLocalWorkspaceOnThisComputer(
+      props.bot().workspace_dir ?? props.bot().id,
+    );
+    setFolderOpening(false);
+    if (!result.ok) setFolderOpenError(t("bot.computer.openFolderFailed"));
+  }
   const sharingLabel = () => {
     const computer = props.computer();
     return computer === null ? t("common.loading") : computerSharing(computer.sharing);
@@ -319,6 +372,23 @@ export default function ComputerTab(props: ComputerTabProps) {
               <span class="mono detail-row__path" title={workspacePath()}>
                 {workspacePath()}
               </span>
+              <Show when={canOpenFolder()}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={folderOpening()}
+                  onClick={() => void openFolder()}
+                >
+                  {t("bot.computer.openFolder")}
+                </Button>
+              </Show>
+              <Show when={folderOpenError()}>
+                {(message) => (
+                  <span class="bot-section__note" role="status">
+                    {message()}
+                  </span>
+                )}
+              </Show>
             </Row>
           </Show>
           <Show when={props.computer()?.space}>

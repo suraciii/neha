@@ -6,6 +6,23 @@
     box-shadow: var(--elev-card);
   }
 
+  /* The desktop shell's open and save controls sit where the download link
+     would, and a revealed executable leaves one quiet line under them. */
+  .file-card__actions {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .file-card__notice {
+    margin: 0;
+    padding: 0 var(--sp-3) var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   @media (forced-colors: active) {
     .file-card {
       outline: 1px solid CanvasText;

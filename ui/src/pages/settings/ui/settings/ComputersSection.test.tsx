@@ -2986,6 +2986,76 @@ describe("ComputersSection working directory", () => {
     expect(input.value).toBe("/missing/folder");
   });
 
+  it("opens the working directory on this machine and keeps a refusal on the row", async () => {
+    const openLocalWorkspace = vi.fn(
+      async (): Promise<{ ok: boolean; error?: string }> => ({ ok: true }),
+    );
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        localComputerId: async () => "c1",
+        openLocalWorkspace,
+      }),
+    });
+    const view = renderSection({ computers: [localComputer()] });
+    const detail = openDetail(view, "Work");
+    const open = await waitFor(() =>
+      within(detail).getByRole<HTMLButtonElement>("button", { name: "Open" }),
+    );
+    expect(within(detail).getByRole("button", { name: "Change" })).toBeTruthy();
+
+    flush(() => fireEvent.click(open));
+    await waitFor(() => expect(openLocalWorkspace).toHaveBeenCalledTimes(1));
+    expect(openLocalWorkspace).toHaveBeenCalledWith();
+    await waitFor(() => expect(open.disabled).toBe(false));
+    expect(within(detail).queryByText(/could not be opened/)).toBeNull();
+
+    openLocalWorkspace.mockResolvedValueOnce({ ok: false, error: "drive E: is not connected" });
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(
+        within(detail).getByText(
+          "The folder could not be opened. Open it from your file manager instead.",
+        ),
+      ).toBeTruthy(),
+    );
+    // The quiet sentence leaves Change beside Open.
+    expect(within(detail).getByRole("button", { name: "Change" })).toBeTruthy();
+  });
+
+  it("shows Open only when the desktop shell can open this machine's folder", async () => {
+    // No desktop shell: a browser tab shows Change only.
+    const browser = renderSection({ computers: [localComputer()] });
+    expect(within(openDetail(browser, "Work")).queryByRole("button", { name: "Open" })).toBeNull();
+    cleanup();
+
+    // Another paired Computer is not this machine.
+    const otherId = vi.fn(async () => "p9");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        localComputerId: otherId,
+        openLocalWorkspace: async () => ({ ok: true }),
+      }),
+    });
+    const other = renderSection({ computers: [localComputer()] });
+    const otherDetail = openDetail(other, "Work");
+    await waitFor(() => expect(otherId).toHaveBeenCalled());
+    expect(within(otherDetail).queryByRole("button", { name: "Open" })).toBeNull();
+    cleanup();
+
+    // An older shell knows the id but has no action to open the folder.
+    const oldId = vi.fn(async () => "c1");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ localComputerId: oldId }),
+    });
+    const old = renderSection({ computers: [localComputer()] });
+    const oldDetail = openDetail(old, "Work");
+    await waitFor(() => expect(oldId).toHaveBeenCalled());
+    expect(within(oldDetail).queryByRole("button", { name: "Open" })).toBeNull();
+  });
+
   it("keeps the working directory to a Local Computer's owner", () => {
     const otherOwner = renderSection({
       computers: [localComputer({ owner: "u2" })],

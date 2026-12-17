@@ -1271,6 +1271,15 @@ async function connectLocalComputer(key) {
   if (controller.connect || controller.pairingRequest) {
     return { ok: false, message: "this computer is already connecting to a Space" };
   }
+  let workspace;
+  try {
+    // An explicit Add may be repairing an existing pairing. That Space's saved
+    // Workspace stays authoritative for the consent detail and for the record
+    // the fresh pairing writes; only a new pairing gets the default.
+    workspace = ctx.computerWorkspaceFor(controller);
+  } catch {
+    return { ok: false, message: "this computer's saved pairings are unreadable" };
+  }
   const request = {
     key,
     controller,
@@ -1279,7 +1288,6 @@ async function connectLocalComputer(key) {
     cancelled: false,
   };
   controller.pairingRequest = request;
-  const workspace = controller.workspace;
   const copy = desktopMessages(ctx.effectiveLocale());
   const answer = await ctx.showMessageDialog({
     type: "question",
@@ -1330,7 +1338,9 @@ async function connectLocalComputer(key) {
 async function beginLocalComputerPairing(controller, origin, request) {
   const key = spaceKey(origin);
   if (key === null) throw new Error("the Space address is not usable");
-  const workspace = controller.workspace;
+  // A repair keeps the Workspace the pairing table already saved for this
+  // Space; a new pairing gets the default.
+  const workspace = ctx.computerWorkspaceFor(controller);
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   if (!ctx.requestIsLive(request)) throw ctx.stalePairing();
   if (ctx.workspaceConflict(controller, workspace)) {
