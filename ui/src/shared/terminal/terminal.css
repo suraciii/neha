@@ -59,20 +59,10 @@
     line-height: 1.55;
   }
 
+  /* The shared VerificationCode draws the code itself; this surface only
+     centres it above the actions. */
   .terminal-approval__code {
-    width: fit-content;
-    max-width: 100%;
     margin: 0 auto var(--sp-5);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    font-family: var(--font-mono);
-    font-size: 28px;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    line-height: 1.2;
-    white-space: nowrap;
   }
 
   .terminal-approval__note,
@@ -121,8 +111,9 @@
     font-size: var(--text-sm);
   }
 
-  .terminal-approval__details summary {
-    cursor: pointer;
+  .terminal-approval__details .disclosure__trigger {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
 
   .terminal-approval__command {
@@ -165,13 +156,6 @@
      it keeps both from touching it. */
   .terminal-approval__retry {
     margin-bottom: var(--sp-5);
-  }
-
-  .terminal-approval__unknown {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-3);
   }
 
   .terminal-approval__status {

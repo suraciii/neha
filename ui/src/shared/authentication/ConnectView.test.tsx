@@ -90,6 +90,7 @@ describe("ConnectView", () => {
 
     expect(start).toHaveBeenCalledWith("nonce-1");
     expect(view.getByText("ABCD-1234")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Copy code" })).toBeTruthy();
     expect(view.getByText("Expires in 15:00")).toBeTruthy();
     expect(poll).not.toHaveBeenCalled();
 

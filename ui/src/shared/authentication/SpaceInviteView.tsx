@@ -7,6 +7,9 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
@@ -345,36 +348,40 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   return (
     <AuthShell title={t("auth.spaceInvite.title")} hint={t("auth.spaceInvite.hint")}>
       <Show when={loading()}>
-        <p class="auth__status" role="status">
-          {t("auth.spaceInvite.lookupLoading")}
-        </p>
+        <Banner tone="info">{t("auth.spaceInvite.lookupLoading")}</Banner>
       </Show>
       {/* The callback returns here even when the invitation token cannot, so
           the reason renders above whatever the invitation lookup answered. */}
       <Show when={oauthError()}>
         {(code) => (
-          <p class="form__error auth__oauth-error" role="alert">
+          <Banner tone="error" class="auth__oauth-error">
             {oauthErrorText(code())}
-          </p>
+          </Banner>
         )}
       </Show>
       <Show when={!loading() && failure()}>
-        <div class="auth__error" role="alert">
-          <p>{failureText()}</p>
-          <Show when={failure() === "failed"}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={pending()}
-              onClick={() => setAttempt((value) => value + 1)}
-            >
-              {t("common.retry")}
-            </button>
-          </Show>
-          <a class="btn btn--quiet" href="/">
-            {t("auth.spaceInvite.back")}
-          </a>
-        </div>
+        <Banner
+          tone="error"
+          action={
+            <>
+              <Show when={failure() === "failed"}>
+                <Button
+                  variant="quiet"
+                  type="button"
+                  disabled={pending()}
+                  onClick={() => setAttempt((value) => value + 1)}
+                >
+                  {t("common.retry")}
+                </Button>
+              </Show>
+              <Button variant="quiet" href="/">
+                {t("auth.spaceInvite.back")}
+              </Button>
+            </>
+          }
+        >
+          {failureText()}
+        </Banner>
       </Show>
       <Show when={!loading() && lookup()}>
         {(known) => (
@@ -407,18 +414,14 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                     {t("auth.spaceInvite.signedIn", { account: accountLabel(account()) })}
                   </p>
                   <Show when={error()}>
-                    {(message) => (
-                      <p class="form__error" role="alert">
-                        {message()}
-                      </p>
-                    )}
+                    {(message) => <Banner tone="error">{message()}</Banner>}
                   </Show>
                   <Show
                     when={deviceCode === ""}
                     fallback={
-                      <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
+                      <Button variant="primary" wide type="submit" disabled={pending()}>
                         {pending() ? t("auth.working") : t("auth.spaceInvite.joinBrowser")}
-                      </button>
+                      </Button>
                     }
                   >
                     <div class="auth__actions auth__actions--stack">
@@ -426,17 +429,14 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         when={prefersDesktop()}
                         fallback={
                           <>
-                            <button
-                              class="btn btn--primary btn--wide"
-                              type="submit"
-                              disabled={pending()}
-                            >
+                            <Button variant="primary" wide type="submit" disabled={pending()}>
                               {pendingAction() === "browser"
                                 ? t("auth.working")
                                 : t("auth.spaceInvite.joinBrowser")}
-                            </button>
-                            <button
-                              class="btn btn--quiet btn--wide"
+                            </Button>
+                            <Button
+                              variant="quiet"
+                              wide
                               type="button"
                               disabled={pending()}
                               onClick={() => void openInDesktop()}
@@ -444,12 +444,13 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                               {pendingAction() === "desktop"
                                 ? t("auth.working")
                                 : t("auth.spaceInvite.openDesktop")}
-                            </button>
+                            </Button>
                           </>
                         }
                       >
-                        <button
-                          class="btn btn--primary btn--wide"
+                        <Button
+                          variant="primary"
+                          wide
                           type="button"
                           disabled={pending()}
                           onClick={() => void openInDesktop()}
@@ -457,12 +458,12 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           {pendingAction() === "desktop"
                             ? t("auth.working")
                             : t("auth.spaceInvite.openDesktop")}
-                        </button>
-                        <button class="btn btn--quiet btn--wide" type="submit" disabled={pending()}>
+                        </Button>
+                        <Button variant="quiet" wide type="submit" disabled={pending()}>
                           {pendingAction() === "browser"
                             ? t("auth.working")
                             : t("auth.spaceInvite.joinBrowser")}
-                        </button>
+                        </Button>
                       </Show>
                     </div>
                     <Show when={prefersDesktop()}>
@@ -488,9 +489,9 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
               <Show
                 when={passwordLogin()}
                 fallback={
-                  <a class="auth__link" href={loginHref()}>
+                  <Button variant="link" href={loginHref()} class="auth__link">
                     {t("auth.spaceInvite.haveAccount")}
-                  </a>
+                  </Button>
                 }
               >
                 <Show
@@ -501,10 +502,8 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       aria-busy={pending() ? "true" : "false"}
                       onSubmit={(event) => void register(event)}
                     >
-                      <label class="field">
-                        <span class="field__label">{t("auth.identifier.username")}</span>
-                        <input
-                          class="input"
+                      <Field label={t("auth.identifier.username")}>
+                        <Input
                           name="username"
                           autocomplete="username"
                           autocapitalize="none"
@@ -514,11 +513,9 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           value={identifier()}
                           onInput={(event) => setIdentifier(event.currentTarget.value)}
                         />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("auth.password")}</span>
-                        <input
-                          class="input"
+                      </Field>
+                      <Field label={t("auth.password")}>
+                        <Input
                           name="password"
                           type="password"
                           autocomplete="new-password"
@@ -528,33 +525,30 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
                         />
-                      </label>
+                      </Field>
                       <Show when={error()}>
-                        {(message) => (
-                          <p class="form__error" role="alert">
-                            {message()}
-                          </p>
-                        )}
+                        {(message) => <Banner tone="error">{message()}</Banner>}
                       </Show>
                       <Show when={provisionPending()}>
                         <p class="auth__hint" role="status">
                           {t("auth.spaceInvite.provisionPending")}
                         </p>
-                        <button
-                          class="btn btn--primary btn--wide"
+                        <Button
+                          variant="primary"
+                          wide
                           type="button"
                           disabled={pending()}
                           onClick={() => void accept()}
                         >
                           {t("auth.spaceInvite.provisionRetry")}
-                        </button>
+                        </Button>
                       </Show>
-                      <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
+                      <Button variant="primary" wide type="submit" disabled={pending()}>
                         {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
-                      </button>
-                      <a class="auth__link" href={loginHref()}>
+                      </Button>
+                      <Button variant="link" href={loginHref()} class="auth__link">
                         {t("auth.spaceInvite.haveAccount")}
-                      </a>
+                      </Button>
                     </form>
                   }
                 >
@@ -562,12 +556,12 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                     when={props.register === true}
                     fallback={
                       <div class="auth__actions auth__actions--stack">
-                        <a class="btn btn--primary btn--wide" href={registerHref()}>
+                        <Button variant="primary" wide href={registerHref()}>
                           {t("auth.spaceInvite.createAccount")}
-                        </a>
-                        <a class="btn btn--quiet btn--wide" href={loginHref()}>
+                        </Button>
+                        <Button variant="quiet" wide href={loginHref()}>
                           {t("auth.spaceInvite.haveAccount")}
-                        </a>
+                        </Button>
                       </div>
                     }
                   >
@@ -576,10 +570,8 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                       aria-busy={pending() ? "true" : "false"}
                       onSubmit={(event) => void registerHosted(event)}
                     >
-                      <label class="field">
-                        <span class="field__label">{t("auth.identifier.email")}</span>
-                        <input
-                          class="input"
+                      <Field label={t("auth.identifier.email")}>
+                        <Input
                           name="email"
                           type="email"
                           autocomplete="email"
@@ -588,22 +580,21 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           value={identifier()}
                           onInput={(event) => setIdentifier(event.currentTarget.value)}
                         />
-                      </label>
+                      </Field>
                       <Show when={props.config?.email_delivery === true}>
-                        <button
-                          class="btn btn--quiet"
+                        <Button
+                          variant="quiet"
                           type="button"
                           disabled={pending() || cooldown.active() || identifier().trim() === ""}
                           onClick={() => void sendCode()}
                         >
                           {sendCodeLabel()}
-                        </button>
+                        </Button>
                       </Show>
                       <Show when={codeSent()}>
-                        <label class="field">
-                          <span class="field__label">{t("auth.verification.code")}</span>
-                          <input
-                            class="input mono"
+                        <Field label={t("auth.verification.code")}>
+                          <Input
+                            class="mono"
                             name="verification_code"
                             inputmode="numeric"
                             autocomplete="one-time-code"
@@ -614,12 +605,10 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                             value={code()}
                             onInput={(event) => setCode(normalizeCode(event.currentTarget.value))}
                           />
-                        </label>
+                        </Field>
                       </Show>
-                      <label class="field">
-                        <span class="field__label">{t("auth.displayName")}</span>
-                        <input
-                          class="input"
+                      <Field label={t("auth.displayName")}>
+                        <Input
                           name="display_name"
                           autocomplete="name"
                           maxlength={64}
@@ -628,11 +617,9 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           value={displayName()}
                           onInput={(event) => setDisplayName(event.currentTarget.value)}
                         />
-                      </label>
-                      <label class="field">
-                        <span class="field__label">{t("auth.password")}</span>
-                        <input
-                          class="input"
+                      </Field>
+                      <Field label={t("auth.password")}>
+                        <Input
                           name="password"
                           type="password"
                           autocomplete="new-password"
@@ -642,39 +629,37 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
                         />
-                      </label>
+                      </Field>
                       <Show when={error()}>
-                        {(message) => (
-                          <p class="form__error" role="alert">
-                            {message()}
-                          </p>
-                        )}
+                        {(message) => <Banner tone="error">{message()}</Banner>}
                       </Show>
                       <Show when={provisionPending()}>
                         <p class="auth__hint" role="status">
                           {t("auth.spaceInvite.provisionPending")}
                         </p>
-                        <button
-                          class="btn btn--primary btn--wide"
+                        <Button
+                          variant="primary"
+                          wide
                           type="button"
                           disabled={pending()}
                           onClick={() => void accept()}
                         >
                           {t("auth.spaceInvite.provisionRetry")}
-                        </button>
+                        </Button>
                       </Show>
-                      <button
-                        class="btn btn--primary btn--wide"
+                      <Button
+                        variant="primary"
+                        wide
                         type="submit"
                         disabled={
                           pending() || (props.config?.email_delivery === true && !codeSent())
                         }
                       >
                         {pending() ? t("auth.working") : t("auth.spaceInvite.createAccount")}
-                      </button>
-                      <a class="auth__link" href={loginHref()}>
+                      </Button>
+                      <Button variant="link" href={loginHref()} class="auth__link">
                         {t("auth.spaceInvite.haveAccount")}
-                      </a>
+                      </Button>
                     </form>
                   </Show>
                 </Show>

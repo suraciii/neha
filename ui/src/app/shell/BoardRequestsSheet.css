@@ -1,10 +1,4 @@
 @layer shell {
-  .board-requests-sheet__empty {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-md);
-  }
-
   .board-requests-sheet__group + .board-requests-sheet__group {
     margin-top: var(--sp-4);
     padding-top: var(--sp-4);
@@ -20,28 +14,31 @@
 
   .board-requests-sheet__list {
     display: grid;
-    gap: var(--sp-4);
+    gap: 0;
     margin: 0;
     padding: 0;
+    border-top: 1px solid var(--line);
     list-style: none;
   }
 
+  /* The sheet already draws the dialog's edge; each request is a flat
+     hairline row rather than a bordered card nested inside it. */
   .board-requests-sheet__row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--sp-1) var(--sp-3);
+    gap: var(--gap-detail) var(--gap-item);
     width: 100%;
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
+    padding: var(--sp-3) var(--sp-1);
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: transparent;
     color: var(--ink);
     text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .board-requests-sheet__row:hover:not(:disabled) {
-    border-color: var(--control-line);
-    background: var(--accent-wash);
+    background: var(--ink-hover-soft);
   }
 
   .board-requests-sheet__meta {

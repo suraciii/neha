@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import { resolveProviderIcon } from "./providerIcons";
 import "./ProviderMark.css";
 
@@ -10,6 +10,8 @@ export interface ProviderMarkProps {
   size?: "sm" | "md";
   /** Omit the soft background tile when nested inside an already-bordered card control. */
   bare?: boolean;
+  /** The neutral mark for an unknown provider; an identity provider uses its shield. */
+  fallback?: IconName;
 }
 
 export default function ProviderMark(props: ProviderMarkProps) {
@@ -22,10 +24,11 @@ export default function ProviderMark(props: ProviderMarkProps) {
     ]
       .filter(Boolean)
       .join(" ");
+  const fallback = () => props.fallback ?? "server";
 
   return (
     <span class={classes()} aria-hidden="true">
-      <Show when={icon()} fallback={<Icon name="server" size="sm" />}>
+      <Show when={icon()} fallback={<Icon name={fallback()} size="sm" />}>
         {(spec) => (
           <svg
             class="provider-mark__svg"

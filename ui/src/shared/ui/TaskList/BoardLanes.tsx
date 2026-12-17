@@ -17,7 +17,11 @@ import {
   unknownNeeds,
 } from "@/shared/lib/domain";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -110,6 +114,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     onCleanup(() => observer.disconnect());
   });
 
+  // Lane order, the folded Canceled list, and the jump grid follow the
+  // Board's measured content width. The stacked visuals in BoardLanes.css use
+  // the same 880px threshold through the Board's size container, so a docked
+  // Thread on a wide window never changes a card's style without stacking the
+  // lanes.
   const stacked = () => {
     const measured = width();
     if (measured > 0) return measured < STACKED_WIDTH;
@@ -311,9 +320,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${stacked() ? " board-lanes--stacked" : ""}${
-        sparse() ? " board-lanes--sparse" : ""
-      }`}
+      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
@@ -358,9 +365,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             </label>
           </Show>
           <Show when={filtered()}>
-            <button class="btn btn--quiet board-lanes__clear" type="button" onClick={clearFilters}>
+            <Button variant="quiet" class="board-lanes__clear" onClick={clearFilters}>
               {t("task.filter.clear")}
-            </button>
+            </Button>
           </Show>
         </div>
       </Show>
@@ -380,11 +387,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
       <Show
         when={visible().length > 0}
-        fallback={
-          <p class="board-lanes__empty" role="status">
-            {t("task.filter.empty")}
-          </p>
-        }
+        fallback={<EmptyState class="board-lanes__empty" live title={t("task.filter.empty")} />}
       >
         <div class="board-lanes__lanes">
           <For each={lanes()}>
@@ -419,10 +422,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                             <span class="board-lanes__card-head">
                               <span class="board-lanes__card-name">{titleOf(task)}</span>
                               <Show when={(props.requestsByTask?.[task.task] ?? 0) > 0}>
-                                <span class="board-lanes__request">
+                                <Badge tone="accent" class="board-lanes__request">
                                   <Icon name="message" size="sm" />
                                   <span>{t("boards.task.waitingOnYou")}</span>
-                                </span>
+                                </Badge>
                               </Show>
                             </span>
                             <Show when={reasonFor(task)}>
@@ -481,15 +484,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         </div>
 
         <Show when={canceled().length > 0}>
-          <details
+          <Disclosure
             class="board-lanes__canceled"
             open={canceledOpen()}
-            onToggle={(event) => setCanceledOpen(event.currentTarget.open)}
+            onToggle={(open) => setCanceledOpen(open)}
+            summary={
+              <>
+                <span>{t("boards.lane.canceled")}</span>
+                <span class="board-lanes__count">{canceled().length}</span>
+              </>
+            }
           >
-            <summary>
-              <span>{t("boards.lane.canceled")}</span>
-              <span class="board-lanes__count">{canceled().length}</span>
-            </summary>
             <ul class="board-lanes__stack">
               <For each={canceled()}>
                 {(task) => (
@@ -518,7 +523,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 )}
               </For>
             </ul>
-          </details>
+          </Disclosure>
         </Show>
       </Show>
     </section>

@@ -169,31 +169,6 @@
     color: var(--ink-3);
   }
 
-  .settings-account__more {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    width: 100%;
-    min-height: var(--h-ctl-md);
-    padding: 0;
-    border: 0;
-    border-top: 1px solid var(--line);
-    background: none;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    text-align: start;
-    transition: color var(--dur-fast) var(--ease-soft);
-  }
-
-  .settings-account__more:hover {
-    color: var(--ink);
-  }
-
-  .settings-account__more > .icon {
-    margin-inline-start: auto;
-    flex: none;
-  }
-
   /* A device enters the Space one way: a phone's QR code or a terminal's
      one-time code. Both are rows with their action beside them, so neither
      command nor setup form occupies the pane before the User asks. */
@@ -208,28 +183,19 @@
     border-top: 0;
     color: var(--ink);
     font-size: var(--text-md);
-    cursor: pointer;
-    list-style: none;
   }
 
-  .settings-account__device > summary > span {
+  .settings-account__device > summary .disclosure__summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .settings-account__device > summary .host__muted {
     color: var(--ink-4);
     font-size: var(--text-sm);
-    margin-inline-start: auto;
     text-align: end;
-  }
-
-  .settings-account__device > summary .icon,
-  .phone-connect__fallback > summary .icon {
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .settings-account__device > summary .icon {
-    margin-inline-start: 0;
-  }
-
-  .settings-account__device[open] > summary .icon {
-    transform: rotate(180deg);
   }
 
   .settings-account__device + .settings-account__device {
@@ -265,51 +231,17 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .phone-connect__fallback > summary {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: var(--h-ctl-md);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    cursor: pointer;
-    list-style: none;
-  }
-
-  .phone-connect__fallback > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .phone-connect__fallback[open] > summary .icon {
-    transform: rotate(180deg);
-  }
-
-  .phone-connect__fallback > summary:hover {
-    color: var(--ink);
-  }
-
   .phone-connect__fallback-body {
     display: grid;
     gap: var(--sp-3);
     padding-bottom: var(--sp-2);
   }
 
-  /* The code a waiting phone shows: one large mono group the reader compares
-     against the phone's screen. */
+  /* The shared VerificationCode draws the code; the dialog only centres it. */
   .phone-connect__code {
     width: fit-content;
     max-width: 100%;
     margin: 0 auto;
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    font-family: var(--font-mono);
-    font-size: 24px;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    line-height: 1.2;
-    white-space: nowrap;
   }
 
   /* The typed-code path sits under the QR or the waiting phone, in the same

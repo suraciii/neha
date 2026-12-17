@@ -180,6 +180,15 @@ afterEach(() => {
 });
 
 describe("DesktopLauncher", () => {
+  it("uses the shared page header with the Brand and the language switch", () => {
+    bridges();
+    const view = render(() => <DesktopLauncher />);
+    const head = view.container.querySelector("header.page__head.launcher__head");
+    expect(head).toBeTruthy();
+    expect(head?.querySelector(".brand")).toBeTruthy();
+    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+  });
+
   it("lists the remembered Spaces and opens the one the User chooses", async () => {
     const shell = bridges([local, acme]);
     const view = render(() => <DesktopLauncher />);
@@ -502,7 +511,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const toggle = view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    const toggle = view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     // While disabled and never saved on, no address input or Save CTA clutters the view.
     expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
@@ -510,7 +519,7 @@ describe("DesktopLauncher", () => {
     expect(view.container.querySelector('button[type="submit"]')).toBeNull();
     expect(view.container.textContent).not.toContain("docs/remote-access.md");
 
-    // Turning the switch on opens the default relay form: no prefilled relay
+    // Turning the checkbox on opens the default relay form: no prefilled relay
     // address, a password token field, keep-awake, and Save.
     flush(() => fireEvent.click(toggle));
     const relayUrl = remoteField(view, "remote_access_relay_url");
@@ -936,7 +945,7 @@ describe("DesktopLauncher", () => {
         target: { value: "https://relay.new.example" },
       }),
     );
-    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() =>
       expect(shell.setRemoteAccess).toHaveBeenCalledWith(
@@ -986,7 +995,7 @@ describe("DesktopLauncher", () => {
     );
     expect(view.queryByRole("button", { name: "Clear saved invite token" })).toBeNull();
     expect(
-      (view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
+      (view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
     ).toBe(false);
   });
 
@@ -1311,7 +1320,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
     await waitFor(() =>
       expect(shell.setRemoteAccess).toHaveBeenCalledWith({
@@ -1584,7 +1593,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_origin"), {
         target: { value: "https://pc.example" },
@@ -1896,7 +1905,7 @@ describe("DesktopLauncher", () => {
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_port"), { target: { value: "999" } }),
     );
-    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
 
     await waitFor(() =>
@@ -1923,7 +1932,7 @@ describe("DesktopLauncher", () => {
     await waitFor(() =>
       expect(document.activeElement?.classList.contains("desktop__remote-title")).toBe(true),
     );
-    const toggle = view.getByRole("switch", { name: "Enable Remote Access" });
+    const toggle = view.getByRole("checkbox", { name: "Enable Remote Access" });
     flush(() => fireEvent.click(toggle));
     expect(view.container.querySelector(".desktop__remote-security")).toBeTruthy();
     flush(() => fireEvent.click(toggle));
@@ -1959,7 +1968,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    const toggle = view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+    const toggle = view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement;
     flush(() => fireEvent.click(toggle));
     expect(toggle.checked).toBe(true);
     flush(() => fireEvent.click(button(view, "Reset")));
@@ -1993,7 +2002,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_origin"), {
         target: { value: "https://pc.example" },
@@ -2057,7 +2066,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>
-      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+      view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement;
     await waitFor(() => expect(toggle().checked).toBe(true));
 
     // The native menu's "Turn off Remote Access" broadcasts the saved view.
@@ -2183,7 +2192,7 @@ describe("DesktopLauncher", () => {
     await openRemoteAccessView(view);
     await waitFor(() =>
       expect(
-        (view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
+        (view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
       ).toBe(true),
     );
 
@@ -2200,15 +2209,15 @@ describe("DesktopLauncher", () => {
     expect(view.queryByText("Applied; the Local Space restarted.")).toBeNull();
   });
 
-  it("preserves a draft Enable switch when an unrelated shell preference changes", async () => {
+  it("preserves a draft Enable checkbox when an unrelated shell preference changes", async () => {
     const shell = remoteBridges({ enabled: false, mode: "proxy", quitOnClose: false });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>
-      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+      view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement;
     await waitFor(() => expect(toggle().checked).toBe(false));
 
-    // User turns the switch on in draft and starts typing a URL.
+    // User ticks the checkbox in draft and starts typing a URL.
     flush(() => fireEvent.click(toggle()));
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_origin"), {
@@ -2229,7 +2238,7 @@ describe("DesktopLauncher", () => {
     expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
   });
 
-  it("turns off the Enable switch when the shell disables Remote Access while the form is dirty", async () => {
+  it("turns off the Enable checkbox when the shell disables Remote Access while the form is dirty", async () => {
     const shell = remoteBridges({
       enabled: true,
       mode: "proxy",
@@ -2238,7 +2247,7 @@ describe("DesktopLauncher", () => {
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>
-      view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
+      view.getByRole("checkbox", { name: "Enable Remote Access" }) as HTMLInputElement;
     await waitFor(() => expect(toggle().checked).toBe(true));
 
     // User has an unsaved edit to the external origin.
@@ -2249,7 +2258,7 @@ describe("DesktopLauncher", () => {
     );
 
     // Clicking "Turn off Remote Access" in the native menu changes the saved
-    // enabled state from true to false; the switch must follow while keeping
+    // enabled state from true to false; the checkbox must follow while keeping
     // the unsaved URL draft.
     flush(() => shell.push({ ...shell.current, enabled: false }));
     await waitFor(() => expect(toggle().checked).toBe(false));

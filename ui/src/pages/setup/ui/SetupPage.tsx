@@ -2,9 +2,11 @@ import { Show } from "solid-js";
 import type { Account, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
+import { Input } from "@/shared/ui/Field";
 import HelpPopover from "@/shared/ui/HelpPopover";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import PageHeader from "@/shared/ui/PageHeader";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectFormProps,
@@ -49,31 +51,36 @@ export default function SetupPage(props: SetupPageProps) {
 
   return (
     <div class="setup">
-      <header class="setup__head">
-        <div class="setup__bot-identity" aria-hidden="true">
-          <img
-            class="setup__bot-mark"
-            src="/icons/neha-mark.png"
-            alt=""
-            width="26"
-            height="26"
-            decoding="async"
-          />
-          <span class="setup__bot-name">Neha</span>
-        </div>
-        <div class="setup__top">
-          <LocaleSwitch class="setup__locale" />
-          <Show when={props.account.is_admin}>
-            <HelpPopover
-              class="setup__help"
-              label={t("setup.help")}
-              title={t("setup.provider.panelTitle")}
-              closeLabel={t("common.close")}
-              entries={helpEntries()}
+      <PageHeader
+        class="setup__head"
+        measure="read"
+        start={
+          <div class="setup__bot-identity">
+            <img
+              class="setup__bot-mark"
+              src="/icons/neha-mark.png"
+              alt=""
+              width="26"
+              height="26"
+              decoding="async"
             />
-          </Show>
-        </div>
-      </header>
+            <span class="setup__bot-name">Neha</span>
+          </div>
+        }
+        actions={
+          <>
+            <LocaleSwitch />
+            <Show when={props.account.is_admin}>
+              <HelpPopover
+                label={t("setup.help")}
+                title={t("setup.provider.panelTitle")}
+                closeLabel={t("common.close")}
+                entries={helpEntries()}
+              />
+            </Show>
+          </>
+        }
+      />
 
       <div class="setup__stage">
         <div class="setup__turn">
@@ -123,12 +130,20 @@ export default function SetupPage(props: SetupPageProps) {
         </div>
       </div>
 
-      <div class="setup__composer-wrap" aria-hidden="true">
+      {/* The composer is locked until a Provider connects, so it is a real
+          disabled field carrying the calm placeholder instead of a painted
+          imitation. */}
+      <div class="setup__composer-wrap">
         <div class="setup__composer-bar">
-          <span class="setup__composer-plus">
+          <span class="setup__composer-plus" aria-hidden="true">
             <Icon name="plus" size="sm" />
           </span>
-          <span class="setup__composer-text">{t("setup.composer.placeholder")}</span>
+          <Input
+            class="setup__composer-input"
+            ariaLabel={t("setup.composer.placeholder")}
+            placeholder={t("setup.composer.placeholder")}
+            disabled
+          />
         </div>
       </div>
     </div>

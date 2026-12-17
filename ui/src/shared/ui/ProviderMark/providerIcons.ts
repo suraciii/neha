@@ -115,6 +115,14 @@ const ICONS: Record<string, ProviderIconSpec> = {
       },
     ],
   },
+  microsoft: {
+    viewBox: "0 0 24 24",
+    shapes: [
+      {
+        d: "M11.4 11.4H2V2h9.4v9.4Zm10.6 0h-9.4V2H22v9.4ZM11.4 22H2v-9.4h9.4V22Zm10.6 0h-9.4v-9.4H22V22Z",
+      },
+    ],
+  },
   xai: {
     viewBox: "0 0 40 40",
     shapes: [
@@ -267,6 +275,7 @@ const ALIASES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^minimax\b/i, "minimax"],
   [/^openrouter\b/i, "openrouter"],
   [/^google\b|\bgemini\b|\bvertex\b/i, "google"],
+  [/^microsoft\b|\bazure ad\b/i, "microsoft"],
   [/^xai\b|\bx\.ai\b|\bgrok\b/i, "xai"],
   [/^groq\b/i, "groq"],
   [/^mistral\b/i, "mistral"],

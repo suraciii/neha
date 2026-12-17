@@ -698,14 +698,6 @@ const S1_SPACING_TARGETS: {
     props: /^(?:gap|padding(?:-.*)?)$/,
   },
   {
-    label: "board stacked phone card gap",
-    matches: (selector, media) =>
-      normalizedSelector(selector).includes(".board-lanes--stacked") &&
-      targetsClass(selector, "board-lanes__card") &&
-      media.some((query) => /\(max-width:\s*900px\)/.test(query)),
-    props: /^(?:gap|row-gap|column-gap)$/,
-  },
-  {
     label: "preferences stack",
     matches: (selector) => targetsClass(selector, "settings-section--preferences"),
     props: /^(?:gap|row-gap)$/,

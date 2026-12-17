@@ -2,7 +2,9 @@ import { createSignal, Show } from "solid-js";
 import type { AuthenticatorSetup, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import QrCode from "./QrCode";
 
 interface AccountAuthenticatorProps {
@@ -176,27 +178,29 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 <Show
                   when={enabled()}
                   fallback={
-                    <button
-                      ref={addTrigger}
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
+                      variant="quiet"
+                      icon="plus"
+                      ref={(element) => {
+                        addTrigger = element;
+                      }}
                       disabled={props.busy}
                       onClick={() => void start()}
                     >
-                      <Icon name="plus" size="sm" />
                       {t("settings.account.authenticator.add")}
-                    </button>
+                    </Button>
                   }
                 >
-                  <button
-                    ref={removeTrigger}
-                    class="btn btn--quiet"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    ref={(element) => {
+                      removeTrigger = element;
+                    }}
                     disabled={props.busy}
                     onClick={beginRemove}
                   >
                     {t("settings.account.authenticator.remove")}
-                  </button>
+                  </Button>
                 </Show>
               </Show>
             </div>
@@ -215,10 +219,9 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 void remove();
               }}
             >
-              <label class="field">
-                <span class="field__label">{t("settings.account.authenticator.remove.code")}</span>
-                <input
-                  class="input mono"
+              <Field label={t("settings.account.authenticator.remove.code")}>
+                <Input
+                  class="mono"
                   name="authenticator_remove_code"
                   inputmode="numeric"
                   autocomplete="one-time-code"
@@ -235,30 +238,15 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                     setError(null);
                   }}
                 />
-              </label>
-              <Show when={error()}>
-                {(message) => (
-                  <p class="form__error" role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
+              </Field>
+              <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
               <div class="invite__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={cancelRemove}
-                >
+                <Button variant="quiet" disabled={props.busy} onClick={cancelRemove}>
                   {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="submit"
-                  disabled={props.busy || !validCode()}
-                >
+                </Button>
+                <Button variant="danger" type="submit" disabled={props.busy || !validCode()}>
                   {props.busy ? t("common.working") : t("settings.account.authenticator.confirm")}
-                </button>
+                </Button>
               </div>
             </form>
           </Show>
@@ -303,17 +291,16 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 >
                   {setup().secret}
                 </code>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
+                  icon={copyFeedback.state() === "copied" ? "check" : "copy"}
                   disabled={props.busy || copyFeedback.state() === "working"}
                   onClick={() => void copySecret()}
                 >
-                  <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
                   {copyFeedback.state() === "copied"
                     ? t("settings.account.authenticator.copied")
                     : t("settings.account.authenticator.copy")}
-                </button>
+                </Button>
                 <span class="sr-only" role="status" aria-live="polite">
                   {copyFeedback.state() === "copied"
                     ? t("settings.account.authenticator.copied")
@@ -323,56 +310,36 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
               <span class="field__hint">{t("settings.account.authenticator.once")}</span>
             </div>
             <Show when={copyFeedback.state() === "failed"}>
-              <p class="form__error" role="alert">
-                {t("settings.account.authenticator.copy.failed")}
-              </p>
+              <Banner tone="error">{t("settings.account.authenticator.copy.failed")}</Banner>
             </Show>
-            <label class="field">
-              <span class="field__label">{t("settings.account.authenticator.confirm.code")}</span>
-              <div class="detail-row__form">
-                <input
-                  class="input mono"
-                  name="authenticator_confirm_code"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  pattern="[0-9]{6}"
-                  maxlength={6}
-                  required
-                  ref={(element) => {
-                    confirmInput = element;
-                    focusCode(element);
-                  }}
-                  value={code()}
-                  onInput={(event) => {
-                    setCode(event.currentTarget.value);
-                    setError(null);
-                  }}
-                />
-                <button
-                  class="btn btn--primary"
-                  type="submit"
-                  disabled={props.busy || !validCode()}
-                >
-                  {props.busy ? t("common.working") : t("settings.account.authenticator.confirm")}
-                </button>
-              </div>
-            </label>
-            <Show when={error()}>
-              {(message) => (
-                <p class="form__error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
+            <Field label={t("settings.account.authenticator.confirm.code")}>
+              <Input
+                class="mono"
+                name="authenticator_confirm_code"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxlength={6}
+                required
+                ref={(element) => {
+                  confirmInput = element;
+                  focusCode(element);
+                }}
+                value={code()}
+                onInput={(event) => {
+                  setCode(event.currentTarget.value);
+                  setError(null);
+                }}
+              />
+            </Field>
+            <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
             <div class="invite__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={cancelEnrollment}
-              >
+              <Button variant="quiet" disabled={props.busy} onClick={cancelEnrollment}>
                 {t("common.cancel")}
-              </button>
+              </Button>
+              <Button variant="primary" type="submit" disabled={props.busy || !validCode()}>
+                {props.busy ? t("common.working") : t("settings.account.authenticator.confirm")}
+              </Button>
             </div>
           </form>
           <QrCode value={setup().uri} label={t("settings.account.authenticator.qr")} />

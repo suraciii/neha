@@ -3,7 +3,12 @@ import type { Account, BoardView, Bot, CanvasView, Commands, User } from "@/shar
 import { t } from "@/shared/i18n";
 import { canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Textarea } from "@/shared/ui/Field";
 import Markdown from "@/shared/ui/Markdown";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { boardCommandError, canvasRevision, isCanvasConflict } from "../model/errors";
 import "./BoardCanvas.css";
 
@@ -188,33 +193,36 @@ export default function BoardCanvas(props: BoardCanvasProps) {
           </Show>
         </div>
         <Show when={writable() && !editing() && !reloading() && !loadError()}>
-          <button class="btn btn--quiet" type="button" onClick={startEdit}>
+          <Button variant="quiet" onClick={startEdit}>
             {t("canvas.edit")}
-          </button>
+          </Button>
         </Show>
       </header>
 
       <Show when={!writable()}>
-        <p class="field__hint board-canvas__hint">
+        <Banner tone="info" class="board-canvas__hint">
           {props.board.archived ? t("boards.canvasLocked") : t("boards.canvasReadOnly")}
-        </p>
+        </Banner>
       </Show>
 
       <Show when={loadError()}>
         {(said) => (
-          <div class="board-canvas__state">
-            <p role="alert">{said()}</p>
-            <button class="btn btn--quiet" type="button" onClick={() => void reload()}>
-              {t("canvas.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            class="board-canvas__state"
+            action={
+              <Button variant="quiet" onClick={() => void reload()}>
+                {t("canvas.retry")}
+              </Button>
+            }
+          >
+            {said()}
+          </Banner>
         )}
       </Show>
 
       <Show when={!loadError() && reloading()}>
-        <p class="board-canvas__state" role="status">
-          {t("common.loading")}
-        </p>
+        <LoadingState class="board-canvas__state" label={t("common.loading")} />
       </Show>
 
       <Show when={!loadError() && !reloading()}>
@@ -224,12 +232,12 @@ export default function BoardCanvas(props: BoardCanvasProps) {
             <Show
               when={content() !== ""}
               fallback={
-                <div class="board-canvas__blank">
-                  <h3>{t("boards.canvasEmpty")}</h3>
-                  <Show when={writable()}>
-                    <p>{t("boards.canvasEmpty.edit")}</p>
-                  </Show>
-                </div>
+                <EmptyState
+                  class="board-canvas__blank"
+                  align="start"
+                  title={t("boards.canvasEmpty")}
+                  description={writable() ? t("boards.canvasEmpty.edit") : undefined}
+                />
               }
             >
               <div class="board-canvas__read">
@@ -239,44 +247,45 @@ export default function BoardCanvas(props: BoardCanvasProps) {
           }
         >
           <div class="board-canvas__editor">
-            <textarea
-              class="input board-canvas__textarea"
-              aria-label={t("canvas.editor")}
+            <Textarea
+              class="board-canvas__textarea"
+              ariaLabel={t("canvas.editor")}
               value={draft()}
               disabled={saving()}
               onInput={(event) => setDraft(event.currentTarget.value)}
             />
             <Show when={conflict() !== null}>
-              <div class="board-canvas__conflict" role="alert">
-                <p>{t("boards.canvasConflict")}</p>
-                <p class="field__hint">
-                  {t("canvas.conflict.revision", { revision: conflict() ?? 0 })}
-                </p>
-                <button class="btn btn--quiet" type="button" onClick={() => void reload()}>
-                  {t("canvas.reload")}
-                </button>
-              </div>
+              <Banner
+                tone="error"
+                class="board-canvas__conflict"
+                action={
+                  <Button variant="quiet" onClick={() => void reload()}>
+                    {t("canvas.reload")}
+                  </Button>
+                }
+              >
+                {t("boards.canvasConflict")}{" "}
+                {t("canvas.conflict.revision", { revision: conflict() ?? 0 })}
+              </Banner>
             </Show>
             <Show when={saveError()}>
               {(said) => (
-                <div class="board-canvas__conflict" role="alert">
-                  <p>{t("canvas.saveFailed")}</p>
-                  <p class="field__hint">{said()}</p>
-                </div>
+                <Banner tone="error" class="board-canvas__conflict">
+                  {t("canvas.saveFailed")} {said()}
+                </Banner>
               )}
             </Show>
             <div class="board-canvas__actions">
-              <button class="btn btn--quiet" type="button" disabled={saving()} onClick={cancelEdit}>
+              <Button variant="quiet" disabled={saving()} onClick={cancelEdit}>
                 {t("canvas.cancel")}
-              </button>
-              <button
-                class="btn btn--primary"
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
                 disabled={saving() || !writable()}
                 onClick={() => void save()}
               >
                 {saving() ? t("canvas.saving") : t("canvas.save")}
-              </button>
+              </Button>
             </div>
           </div>
         </Show>

@@ -12,7 +12,13 @@ import type {
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input, Select } from "@/shared/ui/Field";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { boardCommandError } from "../model/errors";
 
 interface BoardSettingsSheetProps {
@@ -43,6 +49,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [addUser, setAddUser] = createSignal("");
   const [addBot, setAddBot] = createSignal("");
+  // One Grant row asks for confirmation at a time; Cancel or a successful
+  // revoke closes it.
+  const [revokeArmed, setRevokeArmed] = createSignal<string | null>(null);
 
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
@@ -53,8 +62,6 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     const known = props.bots.find((bot) => bot.id === id);
     return known ? botLabel(known) : id;
   };
-  const roleName = (role: GroupRole | undefined): string =>
-    role === undefined ? "—" : t(`group.role.${role}`);
   const userMembers = () =>
     props
       .board()
@@ -176,17 +183,41 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     );
   }
 
-  function revoke(principal: GroupPrincipal) {
-    void apply(() =>
+  async function revoke(principal: GroupPrincipal): Promise<void> {
+    const saved = await apply(() =>
       props.commands.command("board_grant_revoke", {
         board: props.board().board,
         principal,
       }),
-    ).then((saved) => {
-      if (saved && principal.kind === "bot") {
-        setClaimants((known) => known.filter((id) => id !== principal.id));
-      }
-    });
+    );
+    if (!saved) return;
+    setRevokeArmed(null);
+    if (principal.kind === "bot") {
+      setClaimants((known) => known.filter((id) => id !== principal.id));
+    }
+  }
+
+  function revokeKey(principal: GroupPrincipal): string {
+    return principal.kind === "everyone" ? "everyone" : `${principal.kind}:${principal.id}`;
+  }
+
+  function revokeConfirm(name: string, principal: GroupPrincipal) {
+    const key = revokeKey(principal);
+    return (
+      <InlineConfirm
+        armed={revokeArmed() === key}
+        label={t("boards.grants.removeShort")}
+        ariaLabel={t("boards.grants.remove", { name })}
+        confirmLabel={t("boards.grants.removeShort")}
+        hint={t("boards.grants.removeConfirm", { name })}
+        disabled={busy()}
+        working={busy()}
+        actionClass="btn btn--quiet board-settings__remove"
+        onArm={() => setRevokeArmed(key)}
+        onCancel={() => setRevokeArmed((current) => (current === key ? null : current))}
+        onConfirm={() => revoke(principal)}
+      />
+    );
   }
 
   function addMember(kind: "user" | "bot") {
@@ -224,69 +255,59 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       footer={{ cancel: { label: t("common.close"), onClick: props.onClose, disabled: busy() } }}
     >
       <Show when={props.board().archived}>
-        <p class="banner banner--info board-settings__note" role="status">
+        <Banner tone="info" class="board-settings__note">
           {t("boards.archivedManage")}
-        </p>
+        </Banner>
       </Show>
 
       <form class="board-settings__form" onSubmit={(event) => void save(event)}>
-        <label class="field">
-          <span class="field__label">{t("boards.name")}</span>
-          <input
-            class="input"
+        <Field label={t("boards.name")}>
+          <Input
             name="settings_name"
-            type="text"
             value={name()}
             disabled={busy()}
             onInput={(event) => setName(event.currentTarget.value)}
           />
-        </label>
-        <label class="field">
-          <span class="field__label">{t("boards.description")}</span>
-          <input
-            class="input"
+        </Field>
+        <Field label={t("boards.description")}>
+          <Input
             name="settings_description"
-            type="text"
             maxlength={280}
             value={description()}
             disabled={busy()}
             placeholder={t("boards.descriptionPlaceholder")}
             onInput={(event) => setDescription(event.currentTarget.value)}
           />
-        </label>
+        </Field>
         <fieldset class="board-settings__choices">
           <legend class="field__label">{t("boards.claimants")}</legend>
           <span class="field__hint">{t("boards.claimantsHint")}</span>
           <For each={props.bots}>
             {(bot) => (
-              <label class="check board-settings__choice">
-                <input
-                  type="checkbox"
-                  checked={claimants().includes(bot.id)}
-                  disabled={busy()}
-                  onChange={() => void toggleClaimant(bot.id)}
-                />
+              <Checkbox
+                class="board-settings__choice"
+                checked={claimants().includes(bot.id)}
+                disabled={busy()}
+                onChange={() => void toggleClaimant(bot.id)}
+              >
                 <span>{botLabel(bot)}</span>
-              </label>
+              </Checkbox>
             )}
           </For>
         </fieldset>
-        <label class="field">
-          <span class="field__label">{t("boards.tags")}</span>
-          <input
-            class="input"
+        <Field label={t("boards.tags")}>
+          <Input
             name="settings_tags"
-            type="text"
             value={tags()}
             disabled={busy()}
             placeholder={t("boards.tagsPlaceholder")}
             onInput={(event) => setTags(event.currentTarget.value)}
           />
-        </label>
+        </Field>
         <div class="board-settings__actions">
-          <button class="btn btn--primary" type="submit" disabled={busy() || name().trim() === ""}>
+          <Button variant="primary" type="submit" disabled={busy() || name().trim() === ""}>
             {busy() ? t("boards.saving") : t("boards.save")}
-          </button>
+          </Button>
         </div>
       </form>
 
@@ -295,15 +316,15 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
         <div class="board-settings__grant board-settings__grant--owner">
           <span class="board-settings__who">{userName(owner())}</span>
-          <span class="badge">{t("boards.grants.owner")}</span>
-          <span class="badge">{t("group.role.manage")}</span>
+          <Badge>{t("boards.grants.owner")}</Badge>
+          <Badge>{t("group.role.manage")}</Badge>
         </div>
 
         <div class="board-settings__grant">
           <span class="board-settings__who">{t("boards.grants.everyone")}</span>
-          <select
-            class="input board-settings__role"
-            aria-label={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
+          <Select
+            class="board-settings__role"
+            ariaLabel={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
             value={props.board().everyone ?? "none"}
             disabled={busy()}
             onChange={(event) => everyoneRole(event.currentTarget.value)}
@@ -311,7 +332,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             <option value="none">{t("boards.grants.noneRole")}</option>
             <option value="read">{t("group.role.read")}</option>
             <option value="post">{t("group.role.post")}</option>
-          </select>
+          </Select>
           <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
         </div>
 
@@ -319,9 +340,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           {(member) => (
             <div class="board-settings__grant">
               <span class="board-settings__who">{userName(member.member.id)}</span>
-              <select
-                class="input board-settings__role"
-                aria-label={t("boards.grants.roleFor", { name: userName(member.member.id) })}
+              <Select
+                class="board-settings__role"
+                ariaLabel={t("boards.grants.roleFor", { name: userName(member.member.id) })}
                 value={member.role ?? "read"}
                 disabled={busy()}
                 onChange={(event) => {
@@ -334,16 +355,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                 <For each={ROLES}>
                   {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
                 </For>
-              </select>
-              <button
-                class="btn btn--quiet board-settings__remove"
-                type="button"
-                aria-label={t("boards.grants.remove", { name: userName(member.member.id) })}
-                disabled={busy()}
-                onClick={() => revoke({ kind: "user", id: member.member.id })}
-              >
-                {t("boards.grants.removeShort")}
-              </button>
+              </Select>
+              {revokeConfirm(userName(member.member.id), {
+                kind: "user",
+                id: member.member.id,
+              })}
             </div>
           )}
         </For>
@@ -352,16 +368,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           {(member) => (
             <div class="board-settings__grant">
               <span class="board-settings__who">{botName(member.member.id)}</span>
-              <span class="badge">{t("group.role.post")}</span>
-              <button
-                class="btn btn--quiet board-settings__remove"
-                type="button"
-                aria-label={t("boards.grants.remove", { name: botName(member.member.id) })}
-                disabled={busy()}
-                onClick={() => revoke({ kind: "bot", id: member.member.id })}
-              >
-                {t("boards.grants.removeShort")}
-              </button>
+              <Badge>{t("group.role.post")}</Badge>
+              {revokeConfirm(botName(member.member.id), {
+                kind: "bot",
+                id: member.member.id,
+              })}
             </div>
           )}
         </For>
@@ -371,10 +382,10 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         </Show>
 
         <div class="board-settings__add">
-          <label class="field board-settings__pick">
+          <label class="field board-settings__pick" for="board-add-user">
             <span class="field__label">{t("boards.grants.addUser")}</span>
-            <select
-              class="input"
+            <Select
+              id="board-add-user"
               value={addUser()}
               disabled={busy()}
               onChange={(event) => setAddUser(event.currentTarget.value)}
@@ -383,23 +394,22 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               <For each={grantableUsers()}>
                 {(user) => <option value={user.id}>{user.display_name}</option>}
               </For>
-            </select>
+            </Select>
           </label>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-label={t("boards.grants.addUser")}
+          <Button
+            variant="quiet"
+            ariaLabel={t("boards.grants.addUser")}
             disabled={busy() || addUser() === ""}
             onClick={() => addMember("user")}
           >
             {t("boards.grants.add")}
-          </button>
+          </Button>
         </div>
         <div class="board-settings__add">
-          <label class="field board-settings__pick">
+          <label class="field board-settings__pick" for="board-add-bot">
             <span class="field__label">{t("boards.grants.addBot")}</span>
-            <select
-              class="input"
+            <Select
+              id="board-add-bot"
               value={addBot()}
               disabled={busy()}
               onChange={(event) => setAddBot(event.currentTarget.value)}
@@ -408,27 +418,20 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               <For each={grantableBots()}>
                 {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
               </For>
-            </select>
+            </Select>
           </label>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-label={t("boards.grants.addBot")}
+          <Button
+            variant="quiet"
+            ariaLabel={t("boards.grants.addBot")}
             disabled={busy() || addBot() === ""}
             onClick={() => addMember("bot")}
           >
             {t("boards.grants.add")}
-          </button>
+          </Button>
         </div>
       </section>
 
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
-          </p>
-        )}
-      </Show>
+      <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
       <Show when={localBotInvolved() && boardShared()}>
         <p class="field__hint" data-local-bot-note>
           {t("collaboration.localBotNote")}

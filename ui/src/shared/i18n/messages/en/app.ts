@@ -113,6 +113,7 @@ const app = {
   "boards.grants.owner": "Board Owner",
   "boards.grants.readOnly": "Only a Board manager changes these Grants.",
   "boards.grants.remove": "Remove {name}",
+  "boards.grants.removeConfirm": "Remove {name} from this Board?",
   "boards.grants.removeShort": "Remove",
   "boards.grants.removeEveryone": "Remove Everyone",
   "boards.grants.roleFor": "Role for {name}",

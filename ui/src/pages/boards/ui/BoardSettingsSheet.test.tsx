@@ -167,6 +167,48 @@ describe("BoardSettingsSheet", () => {
     expect(new Set(labels).size).toBe(2);
   });
 
+  it("asks before revoking a Grant and keeps it when the confirmation is cancelled", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        members: [{ member: { kind: "bot", id: "bot-1" }, role: "post" }],
+      }),
+    );
+
+    const trigger = document.querySelector<HTMLButtonElement>(".board-settings__remove");
+    if (!trigger) throw new Error("no Grant remove trigger");
+    expect(trigger.getAttribute("aria-label")).toContain("Scout");
+    flush(() => fireEvent.click(trigger));
+
+    await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeTruthy());
+    expect(command).not.toHaveBeenCalled();
+    const buttons = [
+      ...document.querySelectorAll<HTMLButtonElement>(".inline-confirm__actions button"),
+    ];
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(["Cancel", "Remove"]);
+
+    // Cancel keeps the Grant and returns to the row's trigger.
+    flush(() => fireEvent.click(buttons[0]!));
+    await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeNull());
+    expect(command).not.toHaveBeenCalled();
+
+    // Only the confirm control writes the revoke.
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".board-settings__remove")!),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm .btn--danger")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "bot", id: "bot-1" },
+      }),
+    );
+  });
+
   it("saves a new description and clears it when the field is emptied", async () => {
     const { command } = renderSheet(boardOf({ description: "Old line" }));
     const field = document.querySelector<HTMLInputElement>('[name="settings_description"]');

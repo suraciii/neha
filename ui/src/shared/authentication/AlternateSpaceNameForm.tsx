@@ -2,6 +2,9 @@ import { createSignal, Show } from "solid-js";
 import { api, type HostAccount } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import { accountLabel, entryError, openAnswer } from "./model";
 
 export default function AlternateSpaceNameForm(props: { token: string; account: HostAccount }) {
@@ -37,13 +40,11 @@ export default function AlternateSpaceNameForm(props: { token: string; account: 
       aria-busy={pending() ? "true" : "false"}
       onSubmit={(event) => void submit(event)}
     >
-      <p class="auth__status" role="status">
+      <Banner tone="info">
         {t("auth.spaceInvite.nameTakenHint", { account: accountLabel(props.account) })}
-      </p>
-      <label class="field">
-        <span class="field__label">{t("auth.spaceInvite.alternateName")}</span>
-        <input
-          class="input"
+      </Banner>
+      <Field label={t("auth.spaceInvite.alternateName")}>
+        <Input
           name="alternate_name"
           autocomplete="name"
           maxlength={64}
@@ -52,17 +53,11 @@ export default function AlternateSpaceNameForm(props: { token: string; account: 
           value={name()}
           onInput={(event) => setName(event.currentTarget.value)}
         />
-      </label>
-      <Show when={error()}>
-        {(message) => (
-          <p class="form__error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
-      <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
+      </Field>
+      <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
+      <Button variant="primary" wide type="submit" disabled={pending()}>
         {pending() ? t("auth.working") : t("auth.spaceInvite.joinWithName")}
-      </button>
+      </Button>
     </form>
   );
 }

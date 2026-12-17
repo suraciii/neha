@@ -42,6 +42,16 @@ describe("LoginView device code", () => {
   });
 });
 
+describe("LoginView entry head", () => {
+  it("uses the shared page header with the Brand and the language switch", () => {
+    const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);
+    const head = view.container.querySelector("header.page__head.auth__head");
+    expect(head).toBeTruthy();
+    expect(head?.querySelector(".brand")).toBeTruthy();
+    expect(head?.querySelector(".locale-switch")).toBeTruthy();
+  });
+});
+
 describe("LoginView admission and Email OTP", () => {
   it("hides open registration and email OTP when invite_only without email delivery", () => {
     const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);

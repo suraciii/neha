@@ -4,8 +4,16 @@ import { createSignal, For, Show } from "solid-js";
 import type { ProviderProtocol } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { formatModelRate } from "@/shared/lib/usage";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
@@ -208,9 +216,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
         </div>
 
         <Show when={props.billing.loadingModels() && props.billing.adminProviders().length === 0}>
-          <p class="host__muted" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState label={t("common.loading")} />
         </Show>
 
         <div class="host__card">
@@ -236,21 +242,17 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               fallback={
                 <>
                   <div class="host__billing-grid">
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.models.providerName")}</span>
-                      <input
-                        class="input"
+                    <Field label={t("console.admin.models.providerName")}>
+                      <Input
                         type="text"
                         name="deployment_provider_name"
                         value={providerName()}
                         disabled={props.busy}
                         onInput={(event) => setProviderName(event.currentTarget.value)}
                       />
-                    </label>
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.models.providerProtocol")}</span>
-                      <select
-                        class="input"
+                    </Field>
+                    <Field label={t("console.admin.models.providerProtocol")}>
+                      <Select
                         name="deployment_provider_protocol"
                         value={protocol()}
                         disabled={props.busy}
@@ -268,12 +270,10 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         <option value="anthropic_messages">
                           {t("settings.protocol.anthropic_messages")}
                         </option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.models.providerUrl")}</span>
-                      <input
-                        class="input"
+                      </Select>
+                    </Field>
+                    <Field label={t("console.admin.models.providerUrl")}>
+                      <Input
                         type="url"
                         name="deployment_provider_url"
                         required
@@ -284,11 +284,9 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           resetDiscovery();
                         }}
                       />
-                    </label>
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.models.providerKey")}</span>
-                      <input
-                        class="input"
+                    </Field>
+                    <Field label={t("console.admin.models.providerKey")}>
+                      <Input
                         type="password"
                         name="deployment_provider_key"
                         required
@@ -300,13 +298,12 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           resetDiscovery();
                         }}
                       />
-                    </label>
+                    </Field>
                   </div>
 
                   <div class="host__billing-actions">
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
+                      variant="quiet"
                       disabled={props.busy || props.billing.previewingProvider()}
                       onClick={() => void fetchAvailableModels()}
                     >
@@ -315,46 +312,39 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           ? "common.loading"
                           : "console.admin.models.discover",
                       )}
-                    </button>
+                    </Button>
                   </div>
 
                   <Show when={discoveryError()}>
-                    {(message) => (
-                      <p class="field__error" role="alert">
-                        {message()}
-                      </p>
-                    )}
+                    {(message) => <Banner tone="error">{message()}</Banner>}
                   </Show>
 
                   <Show when={discoveredModels().length > 0}>
                     <fieldset class="host__billing-discovery">
                       <legend>{t("console.admin.models.discovered")}</legend>
                       <div class="host__billing-discovery-tools">
-                        <input
-                          class="input"
+                        <Input
                           type="search"
-                          aria-label={t("console.admin.models.searchModels")}
+                          ariaLabel={t("console.admin.models.searchModels")}
                           placeholder={t("console.admin.models.searchModels")}
                           value={modelFilter()}
                           disabled={props.busy}
                           onInput={(event) => setModelFilter(event.currentTarget.value)}
                         />
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
+                        <Button
+                          variant="quiet"
                           disabled={props.busy}
                           onClick={selectFilteredModels}
                         >
                           {t("console.admin.models.selectAll")}
-                        </button>
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="quiet"
                           disabled={props.busy}
                           onClick={() => setSelectedModels([])}
                         >
                           {t("console.admin.models.clearSelection")}
-                        </button>
+                        </Button>
                         <span class="host__muted">
                           {t("console.admin.models.selectedCount", {
                             selected: selectedModels().length,
@@ -367,14 +357,13 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           <For each={filteredModels()}>
                             {(model) => (
                               <li>
-                                <label class="check host__billing-model-option">
-                                  <input
-                                    type="checkbox"
-                                    aria-label={model.name}
-                                    checked={selectedModels().includes(model.name)}
-                                    disabled={props.busy}
-                                    onChange={() => toggleModelSelection(model.name)}
-                                  />
+                                <Checkbox
+                                  class="host__billing-model-option"
+                                  ariaLabel={model.name}
+                                  checked={selectedModels().includes(model.name)}
+                                  disabled={props.busy}
+                                  onChange={() => toggleModelSelection(model.name)}
+                                >
                                   <span>{model.display_name ?? model.name}</span>
                                   <Show
                                     when={
@@ -384,24 +373,26 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                                   >
                                     <code class="host__id">{model.name}</code>
                                   </Show>
-                                </label>
+                                </Checkbox>
                               </li>
                             )}
                           </For>
                         </ul>
                       </Show>
                       <Show when={filteredModels().length === 0}>
-                        <p class="host__muted">{t("console.admin.models.noMatch")}</p>
+                        <EmptyState
+                          align="start"
+                          size="sm"
+                          title={t("console.admin.models.noMatch")}
+                        />
                       </Show>
                     </fieldset>
                   </Show>
 
-                  <details class="host__billing-manual">
-                    <summary>{t("console.admin.models.manualModels")}</summary>
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.models.providerModels")}</span>
-                      <input
-                        class="input mono"
+                  <Disclosure title={t("console.admin.models.manualModels")}>
+                    <Field label={t("console.admin.models.providerModels")}>
+                      <Input
+                        class="mono"
                         type="text"
                         name="deployment_provider_models"
                         placeholder="gpt-4o-mini, claude-sonnet-4-5"
@@ -409,8 +400,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         disabled={props.busy}
                         onInput={(event) => setCustomModels(event.currentTarget.value)}
                       />
-                    </label>
-                  </details>
+                    </Field>
+                  </Disclosure>
                 </>
               }
             >
@@ -420,8 +411,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                   <Show
                     when={props.billing.catalogVendors().length > 0}
                     fallback={
-                      <input
-                        class="input"
+                      <Input
                         type="text"
                         name="deployment_provider_vendor"
                         required
@@ -447,10 +437,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                     />
                   </Show>
                 </div>
-                <label class="field">
-                  <span class="field__label">{t("console.admin.models.providerKey")}</span>
-                  <input
-                    class="input"
+                <Field label={t("console.admin.models.providerKey")}>
+                  <Input
                     type="password"
                     name="deployment_provider_key"
                     required
@@ -462,47 +450,37 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                       resetDiscovery();
                     }}
                   />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("console.admin.models.providerName")}</span>
-                  <input
-                    class="input"
+                </Field>
+                <Field label={t("console.admin.models.providerName")}>
+                  <Input
                     type="text"
                     name="deployment_provider_name"
                     value={providerName()}
                     disabled={props.busy}
                     onInput={(event) => setProviderName(event.currentTarget.value)}
                   />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("console.admin.models.providerUrl")}</span>
-                  <input
-                    class="input"
+                </Field>
+                <Field label={t("console.admin.models.providerUrl")}>
+                  <Input
                     type="url"
                     name="deployment_provider_url"
                     value={baseUrl()}
                     disabled={props.busy}
                     onInput={(event) => setBaseUrl(event.currentTarget.value)}
                   />
-                </label>
+                </Field>
               </div>
             </Show>
 
-            <Show when={formError()}>
-              {(message) => (
-                <p class="field__error" role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
+            <Show when={formError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
             <div class="host__billing-actions">
-              <button
-                class="btn btn--primary"
+              <Button
+                variant="primary"
                 type="submit"
                 disabled={props.busy || props.billing.previewingProvider()}
               >
                 {t("console.admin.models.providerConnect")}
-              </button>
+              </Button>
             </div>
           </form>
         </div>
@@ -511,7 +489,11 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           when={props.billing.adminProviders().length > 0}
           fallback={
             <Show when={!props.billing.loadingModels()}>
-              <p class="host__muted">{t("console.admin.models.providersEmpty")}</p>
+              <EmptyState
+                align="start"
+                size="sm"
+                title={t("console.admin.models.providersEmpty")}
+              />
             </Show>
           }
         >
@@ -552,7 +534,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           when={props.billing.adminModels().length > 0}
           fallback={
             <Show when={!props.billing.loadingModels()}>
-              <p class="host__muted">{t("console.admin.models.modelsEmpty")}</p>
+              <EmptyState align="start" size="sm" title={t("console.admin.models.modelsEmpty")} />
             </Show>
           }
         >
@@ -584,37 +566,33 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                             <span class="host__num">
                               {rate() ?? t("settings.models.pricing.unpriced")}
                             </span>
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
+                            <Button
+                              variant="quiet"
                               disabled={props.busy}
                               onClick={() => setConfiguringModel(model)}
                             >
                               {t("settings.models.edit")}
-                            </button>
+                            </Button>
                           </div>
                         </td>
                         <td data-label={t("console.admin.credits.col.status")}>
                           <div class="host__billing-badges">
-                            <span class="host__badge badge">
+                            <Badge class="host__badge">
                               {t(
                                 model.published
                                   ? "console.admin.models.published"
                                   : "console.admin.models.draft",
                               )}
-                            </span>
+                            </Badge>
                             <Show when={model.is_default}>
-                              <span class="host__badge badge">
-                                {t("console.admin.models.default")}
-                              </span>
+                              <Badge class="host__badge">{t("console.admin.models.default")}</Badge>
                             </Show>
                           </div>
                         </td>
                         <td data-label={t("console.admin.credits.col.actions")}>
                           <div class="host__billing-row-actions">
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
+                            <Button
+                              variant="quiet"
                               disabled={props.busy || (!model.published && model.pricing === null)}
                               title={
                                 !model.published && model.pricing === null
@@ -632,18 +610,17 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                                   ? "console.admin.models.unpublish"
                                   : "console.admin.models.publish",
                               )}
-                            </button>
+                            </Button>
                             <Show when={model.published && !model.is_default && model.tools}>
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
+                              <Button
+                                variant="quiet"
                                 disabled={props.busy}
                                 onClick={() =>
                                   void props.billing.updateModel(model.id, { is_default: true })
                                 }
                               >
                                 {t("console.admin.models.setDefault")}
-                              </button>
+                              </Button>
                             </Show>
                           </div>
                         </td>

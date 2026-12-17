@@ -9,6 +9,9 @@ import {
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
@@ -355,9 +358,9 @@ export default function LoginView(props: LoginViewProps) {
     <AuthShell title={title()} hint={hint()}>
       <Show when={props.deviceCode}>
         {(code) => (
-          <div class="banner auth__banner" role="status">
+          <Banner tone="info" class="auth__banner">
             {t("device.signin.banner", { code: formatDeviceCode(code()) })}
-          </div>
+          </Banner>
         )}
       </Show>
       <Show
@@ -365,16 +368,10 @@ export default function LoginView(props: LoginViewProps) {
         fallback={
           <>
             <Show when={oauthError()}>
-              {(code) => (
-                <p class="form__error" role="alert">
-                  {oauthErrorText(code())}
-                </p>
-              )}
+              {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
             </Show>
             <Show when={noSignInMethod()}>
-              <p class="form__error" role="alert">
-                {t("auth.external.noneAvailable")}
-              </p>
+              <Banner tone="error">{t("auth.external.noneAvailable")}</Banner>
             </Show>
             <form
               class="form"
@@ -386,10 +383,8 @@ export default function LoginView(props: LoginViewProps) {
                 fallback={
                   <>
                     <Show when={passwordLogin() || canUsePasskey() || mode() === "otp"}>
-                      <label class="field">
-                        <span class="field__label">{identifierLabel(props.config)}</span>
-                        <input
-                          class="input"
+                      <Field label={identifierLabel(props.config)}>
+                        <Input
                           name="identifier"
                           type={props.config?.require_email === true ? "email" : "text"}
                           autocomplete={props.config?.require_email === true ? "email" : "username"}
@@ -408,13 +403,12 @@ export default function LoginView(props: LoginViewProps) {
                             }
                           }}
                         />
-                      </label>
+                      </Field>
                     </Show>
                     <Show when={mode() === "otp" && emailCodeSent()}>
-                      <label class="field">
-                        <span class="field__label">{t("auth.verification.code")}</span>
-                        <input
-                          class="input mono"
+                      <Field label={t("auth.verification.code")}>
+                        <Input
+                          class="mono"
                           name="email_code"
                           inputmode="numeric"
                           autocomplete="one-time-code"
@@ -428,12 +422,12 @@ export default function LoginView(props: LoginViewProps) {
                             setEmailCode(normalizeCode(event.currentTarget.value))
                           }
                         />
-                      </label>
+                      </Field>
                     </Show>
                     <Show when={mode() === "register" && emailOtpEnabled()}>
                       <div class="auth__actions">
-                        <button
-                          class="btn btn--quiet"
+                        <Button
+                          variant="quiet"
                           type="button"
                           disabled={
                             pending() ||
@@ -450,13 +444,12 @@ export default function LoginView(props: LoginViewProps) {
                                   ? t("auth.verification.resend")
                                   : t("auth.verification.send"),
                               )}
-                        </button>
+                        </Button>
                       </div>
                       <Show when={emailCodeSent()}>
-                        <label class="field">
-                          <span class="field__label">{t("auth.verification.code")}</span>
-                          <input
-                            class="input mono"
+                        <Field label={t("auth.verification.code")}>
+                          <Input
+                            class="mono"
                             name="register_code"
                             inputmode="numeric"
                             autocomplete="one-time-code"
@@ -469,14 +462,12 @@ export default function LoginView(props: LoginViewProps) {
                               setEmailCode(normalizeCode(event.currentTarget.value))
                             }
                           />
-                        </label>
+                        </Field>
                       </Show>
                     </Show>
                     <Show when={mode() === "register"}>
-                      <label class="field">
-                        <span class="field__label">{t("auth.register.displayName")}</span>
-                        <input
-                          class="input"
+                      <Field label={t("auth.register.displayName")}>
+                        <Input
                           name="display_name"
                           autocomplete="name"
                           maxlength={64}
@@ -484,13 +475,11 @@ export default function LoginView(props: LoginViewProps) {
                           value={displayName()}
                           onInput={(event) => setDisplayName(event.currentTarget.value)}
                         />
-                      </label>
+                      </Field>
                     </Show>
                     <Show when={mode() !== "otp" && passwordLogin()}>
-                      <label class="field">
-                        <span class="field__label">{t("auth.password")}</span>
-                        <input
-                          class="input"
+                      <Field label={t("auth.password")}>
+                        <Input
                           name="password"
                           type="password"
                           autocomplete={mode() === "register" ? "new-password" : "current-password"}
@@ -500,15 +489,14 @@ export default function LoginView(props: LoginViewProps) {
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
                         />
-                      </label>
+                      </Field>
                     </Show>
                   </>
                 }
               >
-                <label class="field">
-                  <span class="field__label">{t("auth.totp.code")}</span>
-                  <input
-                    class="input mono"
+                <Field label={t("auth.totp.code")}>
+                  <Input
+                    class="mono"
                     name="totp"
                     inputmode="numeric"
                     autocomplete="one-time-code"
@@ -522,76 +510,65 @@ export default function LoginView(props: LoginViewProps) {
                       setTotp(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))
                     }
                   />
-                </label>
+                </Field>
               </Show>
-              <Show when={note()}>
-                {(message) => (
-                  <p class="field__hint" role="status">
-                    {message()}
-                  </p>
-                )}
-              </Show>
-              <Show when={error()}>
-                {(message) => (
-                  <p class="form__error" role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
+              <Show when={note()}>{(message) => <Banner tone="info">{message()}</Banner>}</Show>
+              <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
               <Show when={passwordLogin() || mode() === "otp"}>
-                <button
-                  class="btn btn--primary btn--wide"
+                <Button
+                  variant="primary"
+                  wide
                   type="submit"
                   disabled={
                     pending() || (mode() === "register" && emailOtpEnabled() && !emailCodeSent())
                   }
                 >
                   {submitLabel()}
-                </button>
+                </Button>
               </Show>
               <Show when={needsCode()}>
                 <div class="auth__actions">
-                  <button
-                    class="link-btn"
+                  <Button
+                    variant="link"
                     type="button"
                     disabled={pending()}
                     onClick={backToPassword}
                   >
                     {t("auth.totp.back")}
-                  </button>
+                  </Button>
                   <Show when={mode() === "password"}>
-                    <button
-                      class="link-btn"
+                    <Button
+                      variant="link"
                       type="button"
                       disabled={pending()}
                       onClick={() => void resend()}
                     >
                       {t("auth.totp.resend")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               </Show>
               <Show when={!needsCode() && mode() === "otp" && emailCodeSent()}>
                 <div class="auth__actions">
-                  <button
-                    class="link-btn"
+                  <Button
+                    variant="link"
                     type="button"
                     disabled={pending() || sendingCode() || cooldown.active()}
                     onClick={() => void sendEmailOtp()}
                   >
                     {withCooldown(t("auth.verification.resend"))}
-                  </button>
+                  </Button>
                 </div>
               </Show>
               <Show when={canUsePasskey()}>
-                <button
-                  class="link-btn"
+                <Button
+                  variant="link"
                   type="button"
                   disabled={pending() || identifier().trim() === ""}
                   onClick={() => void signInWithPasskey()}
                 >
                   {t("auth.passkey.action")}
-                </button>
+                </Button>
               </Show>
               <Show when={passkeyUnavailable()}>
                 <p class="field__hint" role="status">
@@ -614,8 +591,8 @@ export default function LoginView(props: LoginViewProps) {
                   !needsCode() && emailOtpEnabled() && (passwordLogin() || mode() === "password")
                 }
               >
-                <button
-                  class="link-btn"
+                <Button
+                  variant="link"
                   type="button"
                   disabled={pending()}
                   onClick={() => switchMode(mode() === "otp" ? "password" : "otp")}
@@ -625,11 +602,11 @@ export default function LoginView(props: LoginViewProps) {
                     : openRegistration()
                       ? t("auth.otp.useCodeOpen")
                       : t("auth.otp.useCode")}
-                </button>
+                </Button>
               </Show>
               <Show when={!needsCode() && openRegistration()}>
-                <button
-                  class="link-btn"
+                <Button
+                  variant="link"
                   type="button"
                   disabled={pending()}
                   onClick={() => switchMode(mode() === "register" ? "password" : "register")}
@@ -637,7 +614,7 @@ export default function LoginView(props: LoginViewProps) {
                   {mode() === "register"
                     ? t("auth.register.haveAccount")
                     : t("auth.register.switch")}
-                </button>
+                </Button>
               </Show>
             </form>
             <Show
@@ -648,15 +625,15 @@ export default function LoginView(props: LoginViewProps) {
                 props.config.email_delivery === true
               }
             >
-              <a class="auth__link" href="/reset">
+              <Button variant="link" href="/reset" class="auth__link">
                 {t("console.login.forgot")}
-              </a>
+              </Button>
             </Show>
             <Show when={props.inviteRegisterHref}>
               {(href) => (
-                <a class="auth__link auth__link--invite" href={href()}>
+                <Button variant="link" href={href()} class="auth__link auth__link--invite">
                   {t("auth.login.inviteRegister")}
-                </a>
+                </Button>
               )}
             </Show>
           </>

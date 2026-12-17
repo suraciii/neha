@@ -12,9 +12,15 @@ import {
   USAGE_KINDS,
   type UsageKind,
 } from "@/shared/lib/usage";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
@@ -117,9 +123,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
         <p class="host__muted">{t("console.admin.credits.hint")}</p>
 
         <Show when={props.billing.loadingCredits() && overview() === null}>
-          <p class="host__muted" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState label={t("common.loading")} />
         </Show>
 
         <Show when={overview()}>
@@ -167,10 +171,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                   onSubmit={(event) => void saveInitial(event)}
                 >
                   <div class="host__initial-credit-row">
-                    <label class="field">
-                      <span class="field__label">{t("console.admin.credits.initialCredit")}</span>
-                      <input
-                        class="input host__num"
+                    <Field label={t("console.admin.credits.initialCredit")}>
+                      <Input
+                        class="host__num"
                         type="text"
                         name="default_initial_credit_usd"
                         inputmode="decimal"
@@ -178,18 +181,14 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                         disabled={props.busy}
                         onInput={(event) => setInitialInput(event.currentTarget.value)}
                       />
-                    </label>
-                    <button class="btn btn--primary" type="submit" disabled={props.busy}>
+                    </Field>
+                    <Button variant="primary" type="submit" disabled={props.busy}>
                       {t("console.admin.credits.saveInitial")}
-                    </button>
+                    </Button>
                   </div>
                   <p class="host__muted">{t("console.admin.credits.initialCreditHint")}</p>
                   <Show when={initialError()}>
-                    {(message) => (
-                      <p class="field__error" role="alert">
-                        {message()}
-                      </p>
-                    )}
+                    {(message) => <Banner tone="error">{message()}</Banner>}
                   </Show>
                 </form>
 
@@ -235,9 +234,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                 />
 
                 <Show when={props.billing.loadingUsage() && usage() === null}>
-                  <p class="host__muted" role="status">
-                    {t("common.loading")}
-                  </p>
+                  <LoadingState label={t("common.loading")} />
                 </Show>
 
                 <Show when={usage()}>
@@ -360,7 +357,13 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
 
                       <Show
                         when={data().by_space.length > 0}
-                        fallback={<p class="host__muted">{t("console.admin.usage.empty")}</p>}
+                        fallback={
+                          <EmptyState
+                            align="start"
+                            size="sm"
+                            title={t("console.admin.usage.empty")}
+                          />
+                        }
                       >
                         <div class="host__table-wrap">
                           <table class="host__table">
@@ -501,7 +504,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
 
               <Show
                 when={data().spaces.length > 0}
-                fallback={<p class="host__muted">{t("console.admin.credits.empty")}</p>}
+                fallback={
+                  <EmptyState align="start" size="sm" title={t("console.admin.credits.empty")} />
+                }
               >
                 <div class="host__table-wrap">
                   <table class="host__table">
@@ -593,11 +598,11 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   <div class="host__credit-actions">
                                     <Show when={!isDeleted()}>
                                       <div class="host__credit-inputs">
-                                        <input
-                                          class="input host__credit-amount"
+                                        <Input
+                                          class="host__credit-amount"
                                           type="text"
                                           inputmode="decimal"
-                                          aria-label={`${t("console.admin.credits.grant")} ${row.space_name}`}
+                                          ariaLabel={`${t("console.admin.credits.grant")} ${row.space_name}`}
                                           placeholder={t("console.admin.credits.amountPlaceholder")}
                                           value={amounts()[row.space_id] ?? ""}
                                           disabled={props.busy}
@@ -608,10 +613,10 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                             }))
                                           }
                                         />
-                                        <input
-                                          class="input host__credit-note"
+                                        <Input
+                                          class="host__credit-note"
                                           type="text"
-                                          aria-label={t("console.admin.credits.notePlaceholder")}
+                                          ariaLabel={t("console.admin.credits.notePlaceholder")}
                                           placeholder={t("console.admin.credits.notePlaceholder")}
                                           value={notes()[row.space_id] ?? ""}
                                           disabled={props.busy}
@@ -633,26 +638,24 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                     </Show>
                                     <div class="host__billing-row-actions">
                                       <Show when={!isDeleted()}>
-                                        <button
-                                          class="btn btn--primary"
-                                          type="button"
+                                        <Button
+                                          variant="primary"
                                           disabled={props.busy}
                                           onClick={() =>
                                             void submitAdjustment(row.space_id, "grant")
                                           }
                                         >
                                           {t("console.admin.credits.grant")}
-                                        </button>
-                                        <button
-                                          class="btn btn--quiet"
-                                          type="button"
+                                        </Button>
+                                        <Button
+                                          variant="quiet"
                                           disabled={props.busy || row.remaining_micro_usd === 0}
                                           onClick={() =>
                                             void submitAdjustment(row.space_id, "revoke")
                                           }
                                         >
                                           {t("console.admin.credits.revoke")}
-                                        </button>
+                                        </Button>
                                         <InlineConfirm
                                           armed={
                                             props.billing.armedSuspendCredit() === row.space_id
@@ -680,16 +683,15 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                           onConfirm={() => props.billing.toggleSuspendCredit(row)}
                                         />
                                       </Show>
-                                      <button
-                                        class="btn btn--quiet"
-                                        type="button"
-                                        aria-expanded={isExpanded() ? "true" : "false"}
+                                      <Button
+                                        variant="quiet"
+                                        ariaExpanded={isExpanded()}
                                         onClick={() =>
                                           void props.billing.toggleLedger(row.space_id)
                                         }
                                       >
                                         {t("console.admin.credits.ledger")}
-                                      </button>
+                                      </Button>
                                     </div>
                                   </div>
                                 </td>
@@ -699,19 +701,17 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                   <td colspan={6}>
                                     <Show
                                       when={detail()}
-                                      fallback={
-                                        <p class="host__muted" role="status">
-                                          {t("common.loading")}
-                                        </p>
-                                      }
+                                      fallback={<LoadingState label={t("common.loading")} />}
                                     >
                                       {(loaded) => (
                                         <Show
                                           when={loaded().grants.length > 0}
                                           fallback={
-                                            <p class="host__muted">
-                                              {t("console.admin.credits.ledgerEmpty")}
-                                            </p>
+                                            <EmptyState
+                                              align="start"
+                                              size="sm"
+                                              title={t("console.admin.credits.ledgerEmpty")}
+                                            />
                                           }
                                         >
                                           <ul class="host__ledger-list">
@@ -721,9 +721,9 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                                                   <span class="host__num">
                                                     {formatSignedMicroUsd(grant.amount_micro_usd)}
                                                   </span>
-                                                  <span class="host__badge badge">
+                                                  <Badge class="host__badge">
                                                     {creditGrantKindLabel(grant.kind)}
-                                                  </span>
+                                                  </Badge>
                                                   <span class="host__muted">
                                                     {grant.note ?? "—"}
                                                   </span>

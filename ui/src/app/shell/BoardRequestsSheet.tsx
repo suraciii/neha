@@ -3,6 +3,7 @@ import type { Account, AttentionEntry, BoardView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { attentionId, boardRequestSummary, boardRequestsByBoard } from "@/shared/lib/domain";
 import DialogShell from "@/shared/ui/DialogShell";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import "./BoardRequestsSheet.css";
 
@@ -27,7 +28,13 @@ export default function BoardRequestsSheet(props: {
     >
       <Show
         when={groups().size > 0}
-        fallback={<p class="board-requests-sheet__empty">{t("boards.requests.empty")}</p>}
+        fallback={
+          <EmptyState
+            class="board-requests-sheet__empty"
+            size="sm"
+            title={t("boards.requests.empty")}
+          />
+        }
       >
         <For each={[...groups().entries()]}>
           {([board, entries]) => (
