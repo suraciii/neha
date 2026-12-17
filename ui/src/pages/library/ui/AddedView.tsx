@@ -233,10 +233,14 @@ export default function AddedView(props: AddedViewProps) {
     },
   );
 
+  // A package's server leaves with its package; a row for one never offers a
+  // standalone removal the backend refuses.
   const removableServer = (server: McpServer) =>
-    server.by === props.accountId || (props.isAdmin && server.scope === "space");
+    server.plugin == null &&
+    (server.by === props.accountId || (props.isAdmin && server.scope === "space"));
   const removableSkill = (skill: Skill) =>
-    skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot);
+    skill.plugin == null &&
+    (skill.library === "space" ? props.isAdmin : bots().some((bot) => bot.id === skill.bot));
 
   const searchFilter = (): BrowseFilter => ({ query: query(), source: "all", category: "all" });
   const matchesPackageSearch = (pkg: InstalledPackage) =>
@@ -347,9 +351,11 @@ export default function AddedView(props: AddedViewProps) {
     return (
       <div class="added__row" data-package={pkg.plugin}>
         {rowContent({
-          // Official artwork belongs to the official source; an older record
-          // without a source identity must not borrow a same-name logo.
-          icon: () => (pkg.source === "builtin://official" ? (entry()?.icon ?? null) : null),
+          // Every installed package shows the icon its stored bytes carry.
+          // The built-in directory's own entry is a fallback for an installed
+          // built-in package whose answer carries no icon.
+          icon: () =>
+            pkg.icon ?? (pkg.source === "builtin://official" ? (entry()?.icon ?? null) : null),
           glyph: "server",
           name: () => displayPackageName(pkg.name, pkg.source),
           description: () => {

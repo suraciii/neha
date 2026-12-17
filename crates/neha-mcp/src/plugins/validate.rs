@@ -15,6 +15,7 @@ use super::{MAX_PACKAGE_FILE_BYTES, PluginError};
 
 mod mcp;
 pub use mcp::{MCP_SCHEMA, PackageServer, PackageTransport};
+pub(crate) use mcp::{check_http_server, valid_server_name};
 
 #[cfg(test)]
 mod test_support;
@@ -26,6 +27,31 @@ mod test_support;
 pub const MAX_PACKAGE_ASSET_BYTES: u64 = 256 * 1024;
 /// The most bytes a homepage may carry to be shown as the page's link.
 pub const MAX_HOMEPAGE_BYTES: usize = 2048;
+
+/// Whether the text is a homepage address: an HTTP or HTTPS URL with a host,
+/// at most [`MAX_HOMEPAGE_BYTES`] bytes, with no whitespace, control character,
+/// or user information.
+///
+/// A page shows its homepage as a link, so `javascript:` or `data:` text, a
+/// credential-bearing URL, or an address without a host is refused rather than
+/// stored as a destination.
+#[must_use]
+pub fn safe_homepage(text: &str) -> bool {
+    if text.len() > MAX_HOMEPAGE_BYTES
+        || text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return false;
+    }
+    let Ok(address) = reqwest::Url::parse(text) else {
+        return false;
+    };
+    matches!(address.scheme(), "http" | "https")
+        && address.has_host()
+        && address.username().is_empty()
+        && address.password().is_none()
+}
 /// The Agent Plugins version this Space reads.
 pub const PLUGIN_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 /// The client extension namespace this Space reads in `plugin.json`.
@@ -171,6 +197,29 @@ impl AssetMediaType {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
+        }
+    }
+
+    /// Returns the file extension a package asset of this type carries.
+    #[must_use]
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Svg => "svg",
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+        }
+    }
+
+    /// Parses the media type a data URL names, for the image types an asset may carry.
+    #[must_use]
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        match mime {
+            "image/svg+xml" => Some(Self::Svg),
+            "image/png" => Some(Self::Png),
+            "image/jpeg" => Some(Self::Jpeg),
+            "image/webp" => Some(Self::Webp),
+            _ => None,
         }
     }
 }
@@ -445,18 +494,121 @@ fn read_engines(
 /// The extension and the leading bytes must name the same type, so a file
 /// renamed to an image extension is not rendered as one.
 fn asset_media_type(path: &str, bytes: &[u8]) -> Option<AssetMediaType> {
+    let declared = asset_media_type_of(path)?;
+    (detect_image(bytes) == Some(declared)).then_some(declared)
+}
+
+/// Returns the image type a package asset path's extension names, when it
+/// names one of the types a package asset may carry.
+#[must_use]
+pub fn asset_media_type_of(path: &str) -> Option<AssetMediaType> {
     let extension = Path::new(path)
         .extension()
         .and_then(std::ffi::OsStr::to_str)?
         .to_ascii_lowercase();
-    let declared = match extension.as_str() {
-        "svg" => AssetMediaType::Svg,
-        "png" => AssetMediaType::Png,
-        "jpg" | "jpeg" => AssetMediaType::Jpeg,
-        "webp" => AssetMediaType::Webp,
-        _ => return None,
+    match extension.as_str() {
+        "svg" => Some(AssetMediaType::Svg),
+        "png" => Some(AssetMediaType::Png),
+        "jpg" | "jpeg" => Some(AssetMediaType::Jpeg),
+        "webp" => Some(AssetMediaType::Webp),
+        _ => None,
+    }
+}
+
+/// Returns the image type of untrusted icon bytes, refusing an SVG that can
+/// script or embed content.
+///
+/// A raster image is recognized by its leading bytes. An SVG must be a UTF-8
+/// document whose root element is `svg` and must not carry a `<script`, a
+/// `<foreignObject`, an `on*=` event attribute, a `javascript:` URL, or a
+/// nested `data:` reference. A caller that knows the declared type compares the
+/// answer to it. No size cap is enforced here: the caller bounds the bytes it
+/// reads.
+///
+/// A package's own archive keeps the loader's reading, which recognizes an SVG
+/// by its root element alone; this stricter check is for bytes from an index or
+/// another remote source.
+#[must_use]
+pub fn safe_icon(bytes: &[u8]) -> Option<AssetMediaType> {
+    let media_type = detect_image(bytes)?;
+    if media_type == AssetMediaType::Svg && !safe_svg(bytes) {
+        return None;
+    }
+
+    Some(media_type)
+}
+
+/// Whether the bytes are an SVG document with no active or embedded content.
+fn safe_svg(bytes: &[u8]) -> bool {
+    if !looks_like_svg(bytes) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
     };
-    (detect_image(bytes) == Some(declared)).then_some(declared)
+    // The markup is ASCII, and folding case only ASCII keeps every byte
+    // position the same, so the checks below read the same characters.
+    let lower = text.to_ascii_lowercase();
+    !lower.contains("<script")
+        && !lower.contains("<foreignobject")
+        && !contains_url_scheme(&lower, "javascript:")
+        && !contains_url_scheme(&lower, "data:")
+        && !has_event_attribute(&lower)
+}
+
+/// Whether the text carries a URL scheme in a value position.
+///
+/// The scheme is refused after a delimiter a URL starts after — a quote, a
+/// parenthesis, whitespace, or an equals sign — so a word that merely ends in
+/// the same letters (`metadata:`) is not one.
+fn contains_url_scheme(text: &str, scheme: &str) -> bool {
+    let bytes = text.as_bytes();
+    let scheme = scheme.as_bytes();
+    bytes
+        .windows(scheme.len())
+        .enumerate()
+        .any(|(start, window)| {
+            window == scheme
+                && (start == 0
+                    || matches!(
+                        bytes[start - 1],
+                        b'"' | b'\'' | b'(' | b'=' | b' ' | b'\t' | b'\r' | b'\n'
+                    ))
+        })
+}
+
+/// Whether the markup carries an `on*=` event attribute.
+///
+/// The attribute name begins at a boundary an XML attribute begins at, so a
+/// word such as `version=` does not read as one.
+fn has_event_attribute(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let boundary =
+        |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b'<' | b'/' | b'"' | b'\'');
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'o'
+            && bytes[index + 1] == b'n'
+            && (index == 0 || boundary(bytes[index - 1]))
+        {
+            let mut cursor = index + 2;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
+                cursor += 1;
+            }
+            if cursor > index + 2 {
+                let mut look = cursor;
+                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                    look += 1;
+                }
+                if look < bytes.len() && bytes[look] == b'=' {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+
+    false
 }
 
 /// Recognizes the image types a package asset may carry from their leading
@@ -786,7 +938,7 @@ fn read_skill_files(
 }
 
 /// Whether the name is one the plugin name rules of §5.5 allow.
-fn valid_plugin_name(name: &str) -> bool {
+pub(super) fn valid_plugin_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     (1..=64).contains(&bytes.len())
         && bytes.iter().all(|byte| {

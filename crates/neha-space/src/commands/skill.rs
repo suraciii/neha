@@ -455,6 +455,14 @@ pub(super) async fn skill_remove(
             .skill(skill)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such skill"))?;
+        // A package's skill leaves with its package, which also removes the
+        // rules and assets it brought; a direct removal would leave the
+        // record disagreeing with the package.
+        if view.plugin.is_some() {
+            return Err(ApiError::forbidden(
+                "a package's skill is removed by removing its package with plugin_remove",
+            ));
+        }
         let allowed = match view.library {
             SkillLibrary::Space => account.is_admin,
             SkillLibrary::Bot => state

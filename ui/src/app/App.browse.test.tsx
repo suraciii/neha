@@ -6,7 +6,16 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { IndexEntryView, InstalledPackage, PackageView, Skill } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { browseView, indexEntry, indexPreview, indexState, space } from "@/test/fakeSpace";
+import {
+  browseView,
+  directoryEntry,
+  indexEntry,
+  indexPreview,
+  indexState,
+  readyIndex,
+  space,
+  urlPluginPreview,
+} from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -337,6 +346,32 @@ describe("Plugins Discover", () => {
     );
   });
 
+  it("installs a trusted index's package in one press without preview or confirmation", async () => {
+    const index = space.browse.indexes[1];
+    if (index === undefined) throw new Error("the fake Space has no configured index");
+    index.trusted = true;
+    const view = await boot();
+
+    click(rowButton(row(view, "search"), "Add"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
+      ),
+    );
+    expect(view.container.querySelector("[data-package-detail]")).toBeNull();
+    expect(maybeButton(view, "Confirm")).toBeNull();
+    expect(
+      space.asked.filter(
+        (name) => name === "plugin_preview_index" || name === "plugin_install_index",
+      ),
+    ).toEqual(["plugin_preview_index", "plugin_install_index"]);
+    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
+    expect(install?.args).toMatchObject({
+      index: "https://index.example.com",
+      name: "search",
+    });
+  });
+
   it("updates an installed package from Discover", async () => {
     const view = await boot();
     const installedDigest = space.packages.find((pkg) => pkg.plugin === "g1")?.digest;
@@ -471,6 +506,21 @@ describe("Plugins Discover", () => {
 
   it("waits for the library to become writable before auto-enabling one Bot", async () => {
     space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    // A Space-scoped token attaches to the server the package installed, so
+    // the preview names it apart from the fixture's existing server.
+    const search = space.browse.packages.find((known) => known.name === "search");
+    if (!search) throw new Error("no search entry");
+    space.indexPreviews[`${readyIndex} search`] = indexPreview(search, {
+      servers: [
+        {
+          server: null,
+          name: "Query",
+          transport: "streamable-http",
+          url: "https://mcp.example.com/query",
+          command: null,
+        },
+      ],
+    });
     const view = await boot();
     click(rowButton(row(view, "search"), "Add"));
     await waitFor(() => expect(button(view, "Install")).toBeTruthy());
@@ -634,354 +684,473 @@ describe("Plugins Discover", () => {
     expect(view.container.querySelector(".banner--error")).toBeNull();
     await drain();
   });
-});
-
-describe("Coding, the built-in pure Skill package", () => {
-  it("reads as 编程 under 开发 and matches every Chinese and tool-name search", async () => {
-    offerCoding();
+  it("offers no public directory search when the Deployment enables none", async () => {
     const view = await boot();
-    flush(() => setLocale("zh-CN"));
-
-    const card = row(view, "coding");
-    expect(card.getAttribute("data-browse-category")).toBe("development");
-    expect(card.querySelector(".browse__name")?.textContent).toBe("编程");
-    expect(card.textContent).toContain("安装、配置并运行 dsh、pi 等本机编程 CLI");
-    expect(rowButton(card, "添加").getAttribute("aria-label")).toBe("添加 编程");
-
-    click(button(view, "开发"));
-    expect(row(view, "coding")).toBeTruthy();
-    expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
-    click(button(view, "全部"));
-
-    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
-    for (const query of ["coding", "编程", "开发", "dsh", "pi", "codex", "claude"]) {
-      type(search, query);
-      expect(row(view, "coding")).toBeTruthy();
-      expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
-    }
+    expect(space.browse.public_directory_kind ?? null).toBeNull();
+    expect(view.container.querySelector("[data-public-directory]")).toBeNull();
+    expect(maybeButton(view, "Search public MCP directory")).toBeNull();
+    expect(space.asked).not.toContain("public_directory_search");
   });
 
-  it("finds an installed Coding by 编程 in Added when the directory is unavailable", async () => {
-    // The operator turned the built-in index off, so no entry names Coding.
-    space.browse = browseView(
-      [indexState()],
-      [
-        indexEntry({
-          index: 0,
-          name: "reports",
-          version: "1.3.0",
-          description: "Writes the weekly report.",
-          category: "Writing",
-          keywords: ["report"],
-          installed: true,
-          installed_version: "1.2.0",
-          update_available: true,
-        }),
-      ],
+  it("searches the public MCP directory only on request with at least three characters", async () => {
+    space.browse = { ...space.browse, public_directory_kind: "integrations_sh" };
+    const view = await boot();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-directory-search-toggle]")).toBeTruthy(),
     );
-    space.packages = [
-      ...space.packages,
-      {
-        plugin: "g2",
+    expect(space.asked).not.toContain("public_directory_search");
+
+    click(button(view, "Search public MCP directory"));
+    const input = element<HTMLInputElement>(view, 'input[name="directory_search"]');
+    const submit = () => element<HTMLButtonElement>(view, "[data-directory-submit]");
+    expect(submit().disabled).toBe(true);
+    type(input, "dr");
+    expect(submit().disabled).toBe(true);
+    expect(element(view, "[data-directory-hint]").textContent).toContain(
+      "Enter at least 3 characters",
+    );
+    flush(() => fireEvent.submit(element(view, 'form[data-form="directory-search"]')));
+    expect(space.asked).not.toContain("public_directory_search");
+
+    space.directoryResults = [directoryEntry()];
+    type(input, "  draw  ");
+    expect(submit().disabled).toBe(false);
+    click(submit());
+    await waitFor(() => expect(space.asked).toContain("public_directory_search"));
+    expect(space.frames.find((frame) => frame.name === "public_directory_search")?.args).toEqual({
+      query: "draw",
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-directory-name="drawio"]')).toBeTruthy(),
+    );
+    expect(element(view, "[data-directory-entry]").textContent).toContain(
+      "Official domain verified",
+    );
+  });
+
+  it("previews a directory entry with its published hints and installs it with provenance", async () => {
+    space.browse = {
+      ...space.browse,
+      public_directory_kind: "integrations_sh",
+      allow_custom_mcp_urls: false,
+    };
+    const entry = directoryEntry({
+      headers: { "X-Tenant": "public-tenant" },
+      version: "1.3.0",
+      description: "Create and edit diagrams.",
+      homepage: "https://www.drawio.example/",
+      auth_required: false,
+    });
+    space.directoryResults = [entry];
+    const preview = urlPluginPreview({
+      plugin: {
+        url: entry.mcp_url,
+        name: "drawio",
+        version: "1.3.0",
+        description: "Create and edit diagrams.",
+        homepage: "https://www.drawio.example/",
+        headers: { "X-Tenant": "public-tenant" },
+        auth_required: false,
+        from_public_directory: true,
+        directory_query: "draw",
+      },
+    });
+    space.urlPreviews[entry.mcp_url] = preview;
+    const view = await boot();
+
+    click(button(view, "Search public MCP directory"));
+    type(element<HTMLInputElement>(view, 'input[name="directory_search"]'), "draw");
+    click(element<HTMLButtonElement>(view, "[data-directory-submit]"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-directory-name="drawio"]')).toBeTruthy(),
+    );
+    const open = element<HTMLButtonElement>(view, `[data-directory-open="${entry.mcp_url}"]`);
+    click(open);
+
+    await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toEqual({
+      url: entry.mcp_url,
+      version: entry.version,
+      description: entry.description,
+      homepage: entry.homepage,
+      headers: entry.headers,
+      auth_required: false,
+      from_public_directory: true,
+      directory_query: "draw",
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(element(view, ".library__head h1").textContent).toBe("drawio");
+    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+      "No sign-in needed",
+    );
+
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_install_url")?.args).toEqual({
+      plugin: preview.plugin,
+      expected_digest: preview.package.digest,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
+      ),
+    );
+  });
+
+  describe("Coding, the built-in pure Skill package", () => {
+    it("reads as 编程 under 开发 and matches every Chinese and tool-name search", async () => {
+      offerCoding();
+      const view = await boot();
+      flush(() => setLocale("zh-CN"));
+
+      const card = row(view, "coding");
+      expect(card.getAttribute("data-browse-category")).toBe("development");
+      expect(card.querySelector(".browse__name")?.textContent).toBe("编程");
+      expect(card.textContent).toContain("安装、配置并运行 dsh、pi 等本机编程 CLI");
+      expect(rowButton(card, "添加").getAttribute("aria-label")).toBe("添加 编程");
+
+      click(button(view, "开发"));
+      expect(row(view, "coding")).toBeTruthy();
+      expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
+      click(button(view, "全部"));
+
+      const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+      for (const query of ["coding", "编程", "开发", "dsh", "pi", "codex", "claude"]) {
+        type(search, query);
+        expect(row(view, "coding")).toBeTruthy();
+        expect(view.container.querySelector('[data-browse-name="context7"]')).toBeNull();
+      }
+    });
+
+    it("finds an installed Coding by 编程 in Added when the directory is unavailable", async () => {
+      // The operator turned the built-in index off, so no entry names Coding.
+      space.browse = browseView(
+        [indexState()],
+        [
+          indexEntry({
+            index: 0,
+            name: "reports",
+            version: "1.3.0",
+            description: "Writes the weekly report.",
+            category: "Writing",
+            keywords: ["report"],
+            installed: true,
+            installed_version: "1.2.0",
+            update_available: true,
+          }),
+        ],
+      );
+      space.packages = [
+        ...space.packages,
+        {
+          plugin: "g2",
+          name: "coding",
+          version: "1.0.0",
+          commit: null,
+          digest: `sha256:${"2".repeat(64)}`,
+          source: "builtin://official",
+          enabled: true,
+          servers: [],
+          skills: [{ skill: "k2", name: "coding" }],
+        },
+      ];
+      space.skills = [
+        ...space.skills,
+        {
+          id: "k2",
+          name: "coding",
+          description: CODING_SKILL_DESCRIPTION,
+          body: "",
+          scripts: [],
+          references: [],
+          assets: [],
+          library: "space",
+          bot: null,
+          plugin: "g2",
+        },
+      ];
+      const view = await boot();
+      flush(() => setLocale("zh-CN"));
+      click(element(view, '[data-plugins-tab-button="added"]'));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      );
+
+      const search = element<HTMLInputElement>(view, 'input[name="added_search"]');
+      type(search, "编程");
+      expect(view.container.querySelector('[data-package="g2"]')?.textContent).toContain("编程");
+      expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
+    });
+
+    it("adds Coding straight to Enable with its display name and installs only the Skill", async () => {
+      space.chats = [space.chat, space.otherChat];
+      const preview = previewCoding();
+      const view = await boot();
+      const release = space.holdCommand("plugin_preview_index");
+      try {
+        click(rowButton(row(view, "coding"), "Add"));
+        await waitFor(() => expect(space.holds.plugin_preview_index?.length ?? 0).toBe(0));
+        expect(element(view, ".library__head h1").textContent).toBe("Coding");
+        expect(element(view, "[data-add-flow] h2").textContent).toBe("Adding Coding");
+        expect(view.container.textContent).not.toContain("Adding coding");
+        release();
+        await waitFor(() =>
+          expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+        );
+      } finally {
+        release();
+      }
+
+      expect(element(view, ".library__head h1").textContent).toBe("Coding");
+      expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
+      expect(view.container.textContent).not.toContain("Connect");
+      expect(view.container.textContent).not.toContain("Enabled for Scout");
+      expect(view.container.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
+      expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
+
+      const install = space.frames.find((frame) => frame.name === "plugin_install_index");
+      expect(install?.args).toEqual({
+        index: "builtin://official",
         name: "coding",
-        version: "1.0.0",
-        commit: null,
-        digest: `sha256:${"2".repeat(64)}`,
+        expected_digest: preview.digest,
+        expected_source: "builtin://official",
+      });
+      const installed = space.packages.find((pkg) => pkg.name === "coding");
+      expect(installed).toMatchObject({
         source: "builtin://official",
         enabled: true,
         servers: [],
-        skills: [{ skill: "k2", name: "coding" }],
-      },
-    ];
-    space.skills = [
-      ...space.skills,
-      {
-        id: "k2",
-        name: "coding",
-        description: CODING_SKILL_DESCRIPTION,
-        body: "",
-        scripts: [],
-        references: [],
-        assets: [],
-        library: "space",
-        bot: null,
-        plugin: "g2",
-      },
-    ];
-    const view = await boot();
-    flush(() => setLocale("zh-CN"));
-    click(element(view, '[data-plugins-tab-button="added"]'));
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
-    );
+        skills: [{ skill: expect.any(String), name: "coding" }],
+      });
+      expect(space.servers.some((server) => server.plugin === installed?.plugin)).toBe(false);
+      expect(space.asked).toContain("plugin_install_index");
+      expect(space.asked).not.toContain("mcp_sign_in_start");
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      expect(space.asked).not.toContain("bot_skill_enable");
+      expect(space.bot.skills).toEqual(["k1"]);
+      expect(space.otherBot.skills).toEqual([]);
+    });
 
-    const search = element<HTMLInputElement>(view, 'input[name="added_search"]');
-    type(search, "编程");
-    expect(view.container.querySelector('[data-package="g2"]')?.textContent).toContain("编程");
-    expect(view.container.querySelector('[data-package="g1"]')).toBeNull();
-  });
-
-  it("adds Coding straight to Enable with its display name and installs only the Skill", async () => {
-    space.chats = [space.chat, space.otherChat];
-    const preview = previewCoding();
-    const view = await boot();
-    const release = space.holdCommand("plugin_preview_index");
-    try {
+    it("enables Coding for the only Bot and Undo takes the Skill off it", async () => {
+      previewCoding();
+      const view = await boot();
       click(rowButton(row(view, "coding"), "Add"));
-      await waitFor(() => expect(space.holds.plugin_preview_index?.length ?? 0).toBe(0));
-      expect(element(view, ".library__head h1").textContent).toBe("Coding");
-      expect(element(view, "[data-add-flow] h2").textContent).toBe("Adding Coding");
-      expect(view.container.textContent).not.toContain("Adding coding");
-      release();
+      await waitFor(() => expect(view.container.textContent).toContain("Enabled for Scout"));
+
+      const { installed, skill } = installedCoding();
+      expect(installed.enabled).toBe(true);
+      expect(skill.name).toBe("coding");
+      expect(space.bot.skills).toContain(skill.id);
+      expect(space.asked).toContain("bot_skill_enable");
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      expect(space.frames.find((frame) => frame.name === "bot_skill_enable")?.args).toEqual({
+        bot: "b1",
+        skill: skill.id,
+      });
+      expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
+
+      click(button(view, "Undo"));
+      await waitFor(() => expect(space.bot.skills).not.toContain(skill.id));
+      expect(space.asked).toContain("bot_skill_disable");
+      expect(space.frames.find((frame) => frame.name === "bot_skill_disable")?.args).toEqual({
+        bot: "b1",
+        skill: skill.id,
+      });
+      await waitFor(() => expect(view.container.textContent).not.toContain("Enabled for Scout"));
+      expect(space.packages.find((pkg) => pkg.name === "coding")?.enabled).toBe(true);
+    });
+
+    it("never reports Coding as enabled when a same-name Space Skill leaves nothing to enable", async () => {
+      const skipped = ["skills/coding: a Space Skill named coding already exists"];
+      space.skills = [
+        ...space.skills,
+        {
+          id: "k-space-coding",
+          name: "coding",
+          description: "A Space Skill named coding.",
+          body: "",
+          scripts: [],
+          references: [],
+          assets: [],
+          library: "space",
+          bot: null,
+          plugin: null,
+        },
+      ];
+      previewCoding({ servers: [], skills: [], skipped });
+      space.packageSkips["coding"] = skipped;
+      const view = await boot();
+
+      click(rowButton(row(view, "coding"), "Add"));
       await waitFor(() =>
         expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
       );
-    } finally {
-      release();
-    }
+      await waitFor(() =>
+        expect(view.container.textContent).toContain(
+          "Installed with no active Skills or MCP servers.",
+        ),
+      );
+      expect(view.container.textContent).not.toContain("Enabled for Scout");
+      expect(view.container.querySelector(".plugin-flow__enabled")).toBeNull();
+      expect(maybeButton(view, "Undo")).toBeNull();
+      expect(space.asked).not.toContain("bot_skill_enable");
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      expect(space.bot.skills).toEqual(["k1"]);
+      const installed = space.packages.find((pkg) => pkg.name === "coding");
+      expect(installed).toMatchObject({ enabled: true, servers: [], skills: [] });
+      expect(space.skills.filter((known) => known.plugin === installed?.plugin)).toEqual([]);
 
-    expect(element(view, ".library__head h1").textContent).toBe("Coding");
-    expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
-    expect(view.container.textContent).not.toContain("Connect");
-    expect(view.container.textContent).not.toContain("Enabled for Scout");
-    expect(view.container.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
-
-    const install = space.frames.find((frame) => frame.name === "plugin_install_index");
-    expect(install?.args).toEqual({
-      index: "builtin://official",
-      name: "coding",
-      expected_digest: preview.digest,
-      expected_source: "builtin://official",
+      click(button(view, "View details"));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")).toBeTruthy(),
+      );
+      const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
+      expect(details.textContent).toContain("Skipped");
+      expect(details.textContent).toContain("a Space Skill named coding already exists");
+      flush(() => fireEvent.click(element(view, "[data-technical-details] summary")));
+      expect(details.open).toBe(true);
     });
-    const installed = space.packages.find((pkg) => pkg.name === "coding");
-    expect(installed).toMatchObject({
-      source: "builtin://official",
-      enabled: true,
-      servers: [],
-      skills: [{ skill: expect.any(String), name: "coding" }],
+
+    it("offers per-Bot switches for Coding and enables it for every Bot at once", async () => {
+      space.chats = [space.chat, space.otherChat];
+      previewCoding();
+      const view = await boot();
+      click(rowButton(row(view, "coding"), "Add"));
+      await waitFor(() =>
+        expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+      );
+      expect(view.container.textContent).not.toContain("Enabled for Scout");
+      expect(view.container.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
+      expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
+      click(button(view, "Enable all"));
+
+      const { skill } = installedCoding();
+      await waitFor(() => expect(space.bot.skills).toContain(skill.id));
+      await waitFor(() => expect(space.otherBot.skills).toContain(skill.id));
+      expect(space.asked).toContain("bot_skill_enable");
+      const enables = space.frames.filter((frame) => frame.name === "bot_skill_enable");
+      expect(enables.map((frame) => frame.args)).toEqual(
+        expect.arrayContaining([
+          { bot: "b1", skill: skill.id },
+          { bot: "b2", skill: skill.id },
+        ]),
+      );
+      expect(space.asked).not.toContain("bot_mcp_enable");
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-plugin-bot="b1"]')?.textContent).toContain(
+          "Enabled",
+        ),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-plugin-bot="b2"]')?.textContent).toContain(
+          "Enabled",
+        ),
+      );
     });
-    expect(space.servers.some((server) => server.plugin === installed?.plugin)).toBe(false);
-    expect(space.asked).toContain("plugin_install_index");
-    expect(space.asked).not.toContain("mcp_sign_in_start");
-    expect(space.asked).not.toContain("bot_mcp_enable");
-    expect(space.asked).not.toContain("bot_skill_enable");
-    expect(space.bot.skills).toEqual(["k1"]);
-    expect(space.otherBot.skills).toEqual([]);
-  });
 
-  it("enables Coding for the only Bot and Undo takes the Skill off it", async () => {
-    previewCoding();
-    const view = await boot();
-    click(rowButton(row(view, "coding"), "Add"));
-    await waitFor(() => expect(view.container.textContent).toContain("Enabled for Scout"));
+    it("shows Coding's Skill and references in its detail and removes it without credentials", async () => {
+      space.chats = [space.chat, space.otherChat];
+      previewCoding();
+      const view = await boot();
 
-    const { installed, skill } = installedCoding();
-    expect(installed.enabled).toBe(true);
-    expect(skill.name).toBe("coding");
-    expect(space.bot.skills).toContain(skill.id);
-    expect(space.asked).toContain("bot_skill_enable");
-    expect(space.asked).not.toContain("bot_mcp_enable");
-    expect(space.frames.find((frame) => frame.name === "bot_skill_enable")?.args).toEqual({
-      bot: "b1",
-      skill: skill.id,
-    });
-    expect(element(view, "[data-add-flow] h2").textContent).toBe("Enable Coding for Bots");
+      // The pre-install page states what the package brings and has no
+      // connection or tool sections to offer.
+      click(openRow(row(view, "coding")));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")).toBeTruthy(),
+      );
+      expect(element(view, "[data-package-detail]").getAttribute("data-package-detail")).toBe(
+        "preview",
+      );
+      const contents = element(view, '[data-group="contents"]');
+      expect(contents.textContent).toContain("What it brings");
+      expect(contents.textContent).toContain("coding");
+      expect(contents.textContent).toContain(CODING_SKILL_DESCRIPTION);
+      expect(view.container.querySelector('[data-group="connections"]')).toBeNull();
+      expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
 
-    click(button(view, "Undo"));
-    await waitFor(() => expect(space.bot.skills).not.toContain(skill.id));
-    expect(space.asked).toContain("bot_skill_disable");
-    expect(space.frames.find((frame) => frame.name === "bot_skill_disable")?.args).toEqual({
-      bot: "b1",
-      skill: skill.id,
-    });
-    await waitFor(() => expect(view.container.textContent).not.toContain("Enabled for Scout"));
-    expect(space.packages.find((pkg) => pkg.name === "coding")?.enabled).toBe(true);
-  });
+      click(element(view, "[data-plugins-back]"));
+      await waitFor(() => expect(row(view, "coding")).toBeTruthy());
+      click(rowButton(row(view, "coding"), "Add"));
+      await waitFor(() =>
+        expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
+      );
 
-  it("never reports Coding as enabled when a same-name Space Skill leaves nothing to enable", async () => {
-    const skipped = ["skills/coding: a Space Skill named coding already exists"];
-    space.skills = [
-      ...space.skills,
-      {
-        id: "k-space-coding",
-        name: "coding",
-        description: "A Space Skill named coding.",
-        body: "",
-        scripts: [],
-        references: [],
-        assets: [],
+      const { installed, skill } = installedCoding();
+      space.skillDetails[skill.id] = {
+        skill: skill.id,
         library: "space",
         bot: null,
-        plugin: null,
-      },
-    ];
-    previewCoding({ servers: [], skills: [], skipped });
-    space.packageSkips["coding"] = skipped;
-    const view = await boot();
+        name: "coding",
+        description: CODING_SKILL_DESCRIPTION,
+        body: "Load the matching reference before installing or running a coding CLI.",
+        scripts: [],
+        references: [
+          { name: "dsh.md", sha256: `sha256:${"d".repeat(64)}` },
+          { name: "pi.md", sha256: `sha256:${"p".repeat(64)}` },
+          { name: "other-agents.md", sha256: `sha256:${"o".repeat(64)}` },
+        ],
+        assets: [],
+        by: space.account.id,
+        plugin: installed.plugin,
+        truncated: false,
+      };
 
-    click(rowButton(row(view, "coding"), "Add"));
-    await waitFor(() =>
-      expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
-    );
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "Installed with no active Skills or MCP servers.",
-      ),
-    );
-    expect(view.container.textContent).not.toContain("Enabled for Scout");
-    expect(view.container.querySelector(".plugin-flow__enabled")).toBeNull();
-    expect(maybeButton(view, "Undo")).toBeNull();
-    expect(space.asked).not.toContain("bot_skill_enable");
-    expect(space.asked).not.toContain("bot_mcp_enable");
-    expect(space.bot.skills).toEqual(["k1"]);
-    const installed = space.packages.find((pkg) => pkg.name === "coding");
-    expect(installed).toMatchObject({ enabled: true, servers: [], skills: [] });
-    expect(space.skills.filter((known) => known.plugin === installed?.plugin)).toEqual([]);
+      click(button(view, "Done"));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(`[data-package="${installed.plugin}"] .plugin-row__action`),
+        ).toBeTruthy(),
+      );
+      click(element(view, `[data-package="${installed.plugin}"] .plugin-row__action`));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-package-detail]")).toBeTruthy(),
+      );
+      expect(element(view, ".library__head h1").textContent).toBe("Coding");
+      expect(view.container.querySelector('[data-group="connections"]')).toBeNull();
+      expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
+      const skills = element(view, '[data-group="skills"]');
+      expect(skills.textContent).toContain("coding");
+      await waitFor(() =>
+        expect(view.container.querySelector(".package-detail__skill")).toBeTruthy(),
+      );
+      const folded = element<HTMLDetailsElement>(view, ".package-detail__skill");
+      flush(() => fireEvent.click(element(view, ".package-detail__skill summary")));
+      expect(folded.open).toBe(true);
+      expect(folded.textContent).toContain("References");
+      expect(folded.textContent).toContain("dsh.md");
+      expect(folded.textContent).toContain("pi.md");
+      expect(folded.textContent).toContain("other-agents.md");
 
-    click(button(view, "View details"));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
-    expect(details.textContent).toContain("Skipped");
-    expect(details.textContent).toContain("a Space Skill named coding already exists");
-    flush(() => fireEvent.click(element(view, "[data-technical-details] summary")));
-    expect(details.open).toBe(true);
-  });
-
-  it("offers per-Bot switches for Coding and enables it for every Bot at once", async () => {
-    space.chats = [space.chat, space.otherChat];
-    previewCoding();
-    const view = await boot();
-    click(rowButton(row(view, "coding"), "Add"));
-    await waitFor(() =>
-      expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
-    );
-    expect(view.container.textContent).not.toContain("Enabled for Scout");
-    expect(view.container.querySelector('[data-plugin-bot="b1"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-plugin-bot="b2"]')).toBeTruthy();
-    click(button(view, "Enable all"));
-
-    const { skill } = installedCoding();
-    await waitFor(() => expect(space.bot.skills).toContain(skill.id));
-    await waitFor(() => expect(space.otherBot.skills).toContain(skill.id));
-    expect(space.asked).toContain("bot_skill_enable");
-    const enables = space.frames.filter((frame) => frame.name === "bot_skill_enable");
-    expect(enables.map((frame) => frame.args)).toEqual(
-      expect.arrayContaining([
-        { bot: "b1", skill: skill.id },
-        { bot: "b2", skill: skill.id },
-      ]),
-    );
-    expect(space.asked).not.toContain("bot_mcp_enable");
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-plugin-bot="b1"]')?.textContent).toContain(
-        "Enabled",
-      ),
-    );
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-plugin-bot="b2"]')?.textContent).toContain(
-        "Enabled",
-      ),
-    );
-  });
-
-  it("shows Coding's Skill and references in its detail and removes it without credentials", async () => {
-    space.chats = [space.chat, space.otherChat];
-    previewCoding();
-    const view = await boot();
-
-    // The pre-install page states what the package brings and has no
-    // connection or tool sections to offer.
-    click(openRow(row(view, "coding")));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    expect(element(view, "[data-package-detail]").getAttribute("data-package-detail")).toBe(
-      "preview",
-    );
-    const contents = element(view, '[data-group="contents"]');
-    expect(contents.textContent).toContain("What it brings");
-    expect(contents.textContent).toContain("coding");
-    expect(contents.textContent).toContain(CODING_SKILL_DESCRIPTION);
-    expect(view.container.querySelector('[data-group="connections"]')).toBeNull();
-    expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
-
-    click(element(view, "[data-plugins-back]"));
-    await waitFor(() => expect(row(view, "coding")).toBeTruthy());
-    click(rowButton(row(view, "coding"), "Add"));
-    await waitFor(() =>
-      expect(element(view, "[data-add-flow]").getAttribute("data-add-flow")).toBe("enable"),
-    );
-
-    const { installed, skill } = installedCoding();
-    space.skillDetails[skill.id] = {
-      skill: skill.id,
-      library: "space",
-      bot: null,
-      name: "coding",
-      description: CODING_SKILL_DESCRIPTION,
-      body: "Load the matching reference before installing or running a coding CLI.",
-      scripts: [],
-      references: [
-        { name: "dsh.md", sha256: `sha256:${"d".repeat(64)}` },
-        { name: "pi.md", sha256: `sha256:${"p".repeat(64)}` },
-        { name: "other-agents.md", sha256: `sha256:${"o".repeat(64)}` },
-      ],
-      assets: [],
-      by: space.account.id,
-      plugin: installed.plugin,
-      truncated: false,
-    };
-
-    click(button(view, "Done"));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector(`[data-package="${installed.plugin}"] .plugin-row__action`),
-      ).toBeTruthy(),
-    );
-    click(element(view, `[data-package="${installed.plugin}"] .plugin-row__action`));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    expect(element(view, ".library__head h1").textContent).toBe("Coding");
-    expect(view.container.querySelector('[data-group="connections"]')).toBeNull();
-    expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
-    const skills = element(view, '[data-group="skills"]');
-    expect(skills.textContent).toContain("coding");
-    await waitFor(() =>
-      expect(view.container.querySelector(".package-detail__skill")).toBeTruthy(),
-    );
-    const folded = element<HTMLDetailsElement>(view, ".package-detail__skill");
-    flush(() => fireEvent.click(element(view, ".package-detail__skill summary")));
-    expect(folded.open).toBe(true);
-    expect(folded.textContent).toContain("References");
-    expect(folded.textContent).toContain("dsh.md");
-    expect(folded.textContent).toContain("pi.md");
-    expect(folded.textContent).toContain("other-agents.md");
-
-    // Removing a package with no servers says nothing about credentials and
-    // names the package as the reader sees it.
-    const remove = button(view, "Remove");
-    expect(remove.getAttribute("aria-label")).toBe("Remove Coding");
-    click(remove);
-    expect(element(view, ".inline-confirm").textContent).toContain(
-      "Remove Coding? It will be removed from Bots that use it.",
-    );
-    expect(element(view, ".inline-confirm").textContent).not.toContain("credential");
-    flush(() => setLocale("zh-CN"));
-    expect(element(view, ".inline-confirm").textContent).toContain(
-      "移除 编程？将从使用它的 Bot 移除。",
-    );
-    expect(element(view, ".inline-confirm").textContent).not.toContain("凭据");
-    expect(element(view, ".library__head h1").textContent).toBe("编程");
-    click(button(view, "移除 编程"));
-    await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "coding")).toBe(false));
-    expect(space.asked).toContain("plugin_remove");
-    expect(space.frames.find((frame) => frame.name === "plugin_remove")?.args).toEqual({
-      plugin: installed.plugin,
+      // Removing a package with no servers says nothing about credentials and
+      // names the package as the reader sees it.
+      const remove = button(view, "Remove");
+      expect(remove.getAttribute("aria-label")).toBe("Remove Coding");
+      click(remove);
+      expect(element(view, ".inline-confirm").textContent).toContain(
+        "Remove Coding? It will be removed from Bots that use it.",
+      );
+      expect(element(view, ".inline-confirm").textContent).not.toContain("credential");
+      flush(() => setLocale("zh-CN"));
+      expect(element(view, ".inline-confirm").textContent).toContain(
+        "移除 编程？将从使用它的 Bot 移除。",
+      );
+      expect(element(view, ".inline-confirm").textContent).not.toContain("凭据");
+      expect(element(view, ".library__head h1").textContent).toBe("编程");
+      click(button(view, "移除 编程"));
+      await waitFor(() => expect(space.packages.some((pkg) => pkg.name === "coding")).toBe(false));
+      expect(space.asked).toContain("plugin_remove");
+      expect(space.frames.find((frame) => frame.name === "plugin_remove")?.args).toEqual({
+        plugin: installed.plugin,
+      });
+      expect(space.skills.some((known) => known.plugin === installed.plugin)).toBe(false);
+      await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+      await waitFor(() => expect(row(view, "coding")).toBeTruthy());
+      await waitFor(() => expect(rowButton(row(view, "coding"), "添加")).toBeTruthy());
+      await waitFor(() =>
+        expect(view.container.querySelector(`[data-package="${installed.plugin}"]`)).toBeNull(),
+      );
     });
-    expect(space.skills.some((known) => known.plugin === installed.plugin)).toBe(false);
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    await waitFor(() => expect(row(view, "coding")).toBeTruthy());
-    await waitFor(() => expect(rowButton(row(view, "coding"), "添加")).toBeTruthy());
-    await waitFor(() =>
-      expect(view.container.querySelector(`[data-package="${installed.plugin}"]`)).toBeNull(),
-    );
   });
 });

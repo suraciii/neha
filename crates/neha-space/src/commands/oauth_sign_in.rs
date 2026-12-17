@@ -581,6 +581,9 @@ pub(super) async fn mcp_sign_in_start(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return sign_in_start_replay(context, account, command_id, outcome).await;
     }
+    // One Deployment snapshot decides the custom-URL policy and the OAuth
+    // client this sign-in uses, read before any outbound request.
+    let deployment = context.deployment_plugins().await?;
     let McpSignInStart {
         server,
         name,
@@ -647,6 +650,14 @@ pub(super) async fn mcp_sign_in_start(
             )
         }
         None => {
+            // A new server enters the record only when its sign-in finishes,
+            // and a Deployment that forbids custom MCP URLs forbids that entry
+            // as much as it forbids `mcp add`.
+            if !deployment.plugins.allow_custom_mcp_urls {
+                return Err(ApiError::forbidden(
+                    "this Deployment does not allow adding a custom MCP URL",
+                ));
+            }
             let (Some(name), Some(url)) = (name, url) else {
                 return Err(ApiError::invalid_argument(
                     "a new MCP server needs a name and an address",
@@ -737,7 +748,14 @@ pub(super) async fn mcp_sign_in_start(
             false,
         ),
     };
-    let choice = sign_in_client(context, target, &url, space_client.as_ref()).await?;
+    let choice = sign_in_client_with(
+        context,
+        &deployment.oauth_clients,
+        target,
+        &url,
+        space_client.as_ref(),
+    )
+    .await?;
     let plan = context
         .oauth
         .begin(&url, &redirect_base, &headers, &choice)
@@ -941,8 +959,22 @@ pub(super) fn loopback_redirect_base(redirect: &str) -> Option<String> {
 /// registration. A Space Admin's client keeps its secret in the Vault, so the
 /// choice reads the slot rather than the record; a new server has no Space
 /// client yet and uses the deployment's or a registered one.
+// Only tests resolve a client without starting a sign-in.
+#[cfg(test)]
 pub(super) async fn sign_in_client(
     context: &CommandContext<'_>,
+    server: Option<Id>,
+    url: &str,
+    space: Option<&crate::state::McpOAuthClientView>,
+) -> Result<OAuthClientChoice, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    sign_in_client_with(context, &deployment.oauth_clients, server, url, space).await
+}
+
+/// Resolves the OAuth client one sign-in uses from one Deployment snapshot.
+async fn sign_in_client_with(
+    context: &CommandContext<'_>,
+    oauth_clients: &[crate::config::OAuthClientConfig],
     server: Option<Id>,
     url: &str,
     space: Option<&crate::state::McpOAuthClientView>,
@@ -996,12 +1028,7 @@ pub(super) async fn sign_in_client(
             }),
         });
     }
-    let deployment = context.deployment_plugins().await?;
-    if let Some(client) = deployment
-        .oauth_clients
-        .iter()
-        .find(|client| client.matches(url))
-    {
+    if let Some(client) = oauth_clients.iter().find(|client| client.matches(url)) {
         return Ok(OAuthClientChoice {
             client_id: Some(client.client_id.clone()),
             client_secret: client.client_secret.clone(),

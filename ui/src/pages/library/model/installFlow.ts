@@ -60,7 +60,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   const name = () => packageView()?.name ?? entry()?.name ?? "";
   const displayName = () => displayPackageName(name(), packageView()?.source ?? entrySource());
   const error = () => failure() ?? deps.error();
-  const canChooseScope = () => deps.isAdmin() && deps.members() > 1;
+  const canChooseScope = () => deps.isAdmin();
   const connectionScope = (): "space" | "user" => (canChooseScope() ? scope() : "user");
   const servers = () => {
     const ids = new Set(packageServerIds(packageView() ?? { servers: [], skills: [] }));

@@ -436,6 +436,10 @@ pub(super) async fn mcp_remove(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    // A removal deletes approval rules naming the server in the same append, so
+    // serialize with rule changes using the same `library` -> `approvals` order
+    // as package and Bot deletion.
+    let _decisions = context.locks.approvals().await;
     let view = {
         let state = context
             .state
@@ -446,6 +450,14 @@ pub(super) async fn mcp_remove(
     let Some(view) = view else {
         return Err(ApiError::not_found("no such MCP server"));
     };
+    // A package's server leaves with its package, and that removal clears the
+    // credentials, rules, and record together; a direct removal would leave
+    // the package holding a server the record no longer has.
+    if view.plugin.is_some() {
+        return Err(ApiError::forbidden(
+            "a package's MCP server is removed by removing its package with plugin_remove",
+        ));
+    }
     let admin_space = view.scope == neha::record::McpScope::Space && account.is_admin;
     if view.by != account.id && !admin_space {
         return Err(ApiError::forbidden(
@@ -456,7 +468,31 @@ pub(super) async fn mcp_remove(
         .secrets
         .delete_mcp_server_write(server)
         .map_err(|_| ApiError::internal("cannot remove the MCP credential"))?;
-    let draft = EventDraft::new(
+    // Rules that name the removed server, or one of its tools, can never match
+    // again: remove them in the same append. A plugin-owned server was refused
+    // above, so this is a legacy direct server.
+    let rule_drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .rules
+            .iter()
+            .filter(|rule| rule.server == Some(server))
+            .map(|rule| {
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(account.id),
+                    json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
+                )
+                .acting(account.id)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
+    drafts.extend(rule_drafts);
+    drafts.push(EventDraft::new(
         EventKind::McpServerRemoved,
         Author::User(account.id),
         json!({
@@ -465,7 +501,7 @@ pub(super) async fn mcp_remove(
             // stays its owner's.
             "scope": view.scope,
         }),
-    );
+    ));
     let result = json!({
         "server": server,
         "name": view.name,
@@ -476,7 +512,7 @@ pub(super) async fn mcp_remove(
         context.store,
         command_id,
         fingerprint,
-        vec![draft],
+        drafts,
         Some(result.clone()),
         vec![secret_write],
     )
@@ -601,6 +637,9 @@ pub(super) async fn mcp_add(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    // One Deployment snapshot per command: the custom-URL policy below applies
+    // to every remote URL add, whichever account or scope asks.
+    let deployment = context.deployment_plugins().await?;
     let name = arguments.name.trim().to_owned();
     if !neha::record::McpServerAdded::valid_name(&name) {
         return Err(ApiError::invalid_argument(format!(
@@ -676,6 +715,26 @@ pub(super) async fn mcp_add(
                 "only the Admin connects an MCP server for the Space",
             ));
         }
+        // A probe is an outbound request. When the Deployment turns custom
+        // URLs off, only a server the Space already holds under this name and
+        // address may be probed; an arbitrary address is refused before any
+        // request.
+        if !deployment.plugins.allow_custom_mcp_urls {
+            let known = {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .mcp_named(&name)
+                    .is_some_and(|server| server.url.as_deref() == Some(url.as_str()))
+            };
+            if !known {
+                return Err(ApiError::forbidden(
+                    "this Deployment does not allow probing a custom MCP URL",
+                ));
+            }
+        }
         let connection = mcp_reachable(
             &url,
             arguments.credential.as_deref(),
@@ -720,6 +779,20 @@ pub(super) async fn mcp_add(
             .map_err(|_| ApiError::internal("state lock"))?;
         state.mcp_named(&name).cloned()
     };
+    // A custom external URL is an Operator policy: when the Deployment turns
+    // custom URLs off, no account registers one through this direct path,
+    // whether for the Space or personally. Attaching a credential to a server
+    // the Space already holds under this exact name and address is not adding
+    // a URL and stays available; the stdio attach above is untouched.
+    if !deployment.plugins.allow_custom_mcp_urls
+        && !existing
+            .as_ref()
+            .is_some_and(|server| server.url.as_deref() == Some(url.as_str()))
+    {
+        return Err(ApiError::forbidden(
+            "this Deployment does not allow adding a custom MCP URL",
+        ));
+    }
     // A User who adds an existing Space server with their own credential
     // connects it for themselves; the Admin adding it for the Space attaches
     // the Space's. It is one server, not a second one, either way.

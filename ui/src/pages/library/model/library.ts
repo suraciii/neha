@@ -8,6 +8,7 @@ import type {
   Bot,
   CommandArgs,
   CommandResultMap,
+  DirectorySearchView,
   IndexEntryView,
   InstalledPackage,
   McpServer,
@@ -15,6 +16,8 @@ import type {
   PackageView,
   Skill,
   SkillUpdateInput,
+  UrlPreviewRequest,
+  UrlPreviewView,
 } from "@/shared/api";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -72,6 +75,13 @@ export function createLibrary(deps: LibraryDeps) {
     source: string;
     view: PackageView;
   } | null>(null);
+  const [urlPreview, setUrlPreview] = createSignal<{
+    request: UrlPreviewRequest;
+    view: UrlPreviewView;
+  } | null>(null);
+  const [directorySearch, setDirectorySearch] = createSignal<DirectorySearchView | null>(null);
+  const [directorySearchBusy, setDirectorySearchBusy] = createSignal(false);
+  const [directorySearchError, setDirectorySearchError] = createSignal<string | null>(null);
   const [browseLoading, setBrowseLoading] = createSignal(false);
   const [browseError, setBrowseError] = createSignal<string | null>(null);
   const [libraryBusy, setLibraryBusy] = createSignal(false);
@@ -83,6 +93,7 @@ export function createLibrary(deps: LibraryDeps) {
   let packageDetailList: InstalledPackage[] | null = null;
   let browsePreviewToken = 0;
   let sourcePreviewToken = 0;
+  let urlPreviewToken = 0;
   let browseLoaded = false;
   let browseReadInFlight = false;
   let browseRefreshPending = false;
@@ -128,6 +139,8 @@ export function createLibrary(deps: LibraryDeps) {
       closePackageDetail();
       closeBrowsePreview();
       closeSourcePreview();
+      closeUrlPreview();
+      clearDirectorySearch();
     },
   );
 
@@ -347,6 +360,7 @@ export function createLibrary(deps: LibraryDeps) {
     closePackageDetail();
     closeBrowsePreview();
     closeSourcePreview();
+    closeUrlPreview();
     setTab(next);
   }
 
@@ -926,6 +940,112 @@ export function createLibrary(deps: LibraryDeps) {
     }
   }
 
+  function urlPreviewCurrent(token: number): boolean {
+    return token === urlPreviewToken && section() === "plugins";
+  }
+
+  // Reads one MCP URL's preview: the Space probes the server and synthesizes
+  // the exact package the install would record. Nothing is installed here.
+  async function openUrlPreview(request: UrlPreviewRequest): Promise<boolean> {
+    if (!isAdmin() || libraryBusy() || request.url.trim() === "") return false;
+    const token = ++urlPreviewToken;
+    beginLibraryWork();
+    setBrowseError(null);
+    try {
+      const view = await commands.command("plugin_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
+      if (!urlPreviewCurrent(token)) return false;
+      setUrlPreview({ request, view });
+      return true;
+    } catch (reason) {
+      if (urlPreviewCurrent(token)) setBrowseError(messageFor(reason));
+      return false;
+    } finally {
+      endLibraryWork();
+    }
+  }
+
+  function closeUrlPreview(): void {
+    urlPreviewToken += 1;
+    setUrlPreview(null);
+    setBrowseError(null);
+  }
+
+  // Installs exactly the confirmation page's synthesized inputs and digest. A
+  // URL whose metadata changed between preview and install answers another
+  // digest and is refused by the Space.
+  async function installUrlPreview(): Promise<PackageView | null> {
+    const preview = urlPreview();
+    if (preview === null || !isAdmin() || libraryBusy()) return null;
+    if (!loaded.packages) {
+      setLibraryError(t("plugins.install.unconfirmed"));
+      return null;
+    }
+    if (packages().some((known) => known.name === preview.view.package.name)) return null;
+    if (installSubmitInFlight) return null;
+    installSubmitInFlight = true;
+    beginLibraryWork();
+    setBrowseError(null);
+    try {
+      let failure: unknown = null;
+      let installed: { plugin: string } | null = null;
+      try {
+        installed = await commands.command(
+          "plugin_install_url",
+          {
+            plugin: preview.view.plugin,
+            expected_digest: preview.view.package.digest,
+          },
+          INDEX_PACKAGE_TIMEOUT_MS,
+        );
+      } catch (reason) {
+        failure = reason;
+      }
+      if (failure === null && installed !== null) {
+        const warning = cleanupWarning(installed);
+        if (warning !== null) setLibraryError(warning);
+        invalidateCapabilities();
+        await refreshLibraries();
+        return await readPackage(installed.plugin);
+      }
+      setBrowseError(installRefusal(failure));
+      return null;
+    } finally {
+      installSubmitInFlight = false;
+      endLibraryWork();
+    }
+  }
+
+  // Searches the Deployment's public directory only when a reader asks. The
+  // query length rule is the Space's own minimum, checked before the call.
+  async function searchDirectory(query: string): Promise<void> {
+    if (directorySearchBusy()) return;
+    const trimmed = query.trim();
+    if ([...trimmed].length < 3) {
+      setDirectorySearchError(t("plugins.directory.min"));
+      return;
+    }
+    setDirectorySearchBusy(true);
+    setDirectorySearchError(null);
+    setDirectorySearch(null);
+    try {
+      const answer = await commands.command(
+        "public_directory_search",
+        { query: trimmed },
+        INDEX_PACKAGE_TIMEOUT_MS,
+      );
+      setDirectorySearch(answer);
+    } catch (reason) {
+      setDirectorySearchError(messageFor(reason));
+    } finally {
+      setDirectorySearchBusy(false);
+    }
+  }
+
+  function clearDirectorySearch(): void {
+    setDirectorySearch(null);
+    setDirectorySearchError(null);
+  }
+
   async function setPackageEnabled(plugin: string, enabled: boolean): Promise<boolean> {
     const saved = await libraryCommand(() =>
       commands.command(enabled ? "plugin_enable" : "plugin_disable", { plugin }),
@@ -1089,6 +1209,10 @@ export function createLibrary(deps: LibraryDeps) {
     browseError,
     browsePreview,
     sourcePreview,
+    urlPreview,
+    directorySearch,
+    directorySearchBusy,
+    directorySearchError,
     libraryBusy,
     libraryError,
     signInFallback,
@@ -1123,6 +1247,11 @@ export function createLibrary(deps: LibraryDeps) {
       openSourcePreview,
       closeSourcePreview,
       installSourcePreview,
+      openUrlPreview,
+      closeUrlPreview,
+      installUrlPreview,
+      searchDirectory,
+      clearDirectorySearch,
       addSkill,
       removeSkill,
       updateSkill,

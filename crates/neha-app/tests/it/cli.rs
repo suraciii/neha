@@ -19,6 +19,7 @@ mod groups;
 mod guide;
 mod identity;
 mod models;
+mod plugins;
 mod skills;
 
 mod files_access;

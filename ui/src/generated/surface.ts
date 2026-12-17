@@ -1147,7 +1147,11 @@ expected_source: string,
 /**
  * The installed package digest the update started from, when replacing.
  */
-expected_installed_digest?: string | null, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": {
+expected_installed_digest?: string | null, } } | { "name": "plugin_preview_url", "args": UrlPreviewRequest } | { "name": "plugin_install_url", "args": UrlInstallRequest } | { "name": "public_directory_search", "args": {
+/**
+ * The words to search for; at least three characters are needed.
+ */
+query: string, } } | { "name": "plugin_list" } | { "name": "plugin_remove", "args": {
 /**
  * The package.
  */
@@ -1420,6 +1424,64 @@ clear_default_working_dir?: boolean,
 screen_geometry?: ScreenGeometry | null, };
 
 /**
+ * One public directory entry a Space may preview and install.
+ */
+export type DirectoryEntryView = {
+/**
+ * The name the directory publishes.
+ */
+name: string,
+/**
+ * The version the directory publishes, when it publishes one.
+ */
+version: string | null,
+/**
+ * What the entry is, clipped.
+ */
+description: string | null,
+/**
+ * The directory's page or the service's homepage, when valid.
+ */
+homepage: string | null,
+/**
+ * The MCP endpoint: HTTPS with no credentials, query, or fragment.
+ */
+mcp_url: string,
+/**
+ * Fixed visible headers the directory configures; never credentials.
+ */
+headers?: { [key in string]: string },
+/**
+ * Whether the directory says the server needs a sign-in.
+ */
+auth_required: boolean,
+/**
+ * Whether the MCP URL's host is the entry's own verified domain.
+ */
+first_party: boolean,
+/**
+ * Whether the entry is published under a verified official namespace.
+ */
+official: boolean, };
+
+/**
+ * The public directory entries one on-demand search found.
+ */
+export type DirectorySearchView = {
+/**
+ * The trimmed query the search was asked for.
+ */
+query: string,
+/**
+ * The entries that answered, in the directory's order.
+ */
+entries: Array<DirectoryEntryView>,
+/**
+ * Whether some entry the directory answered is not in `entries`.
+ */
+truncated: boolean, };
+
+/**
  * One Run a Message queued or resumed.
  */
 export type DispatchTarget = { "kind": "queued",
@@ -1611,7 +1673,7 @@ keywords: Array<string>,
  */
 installed: boolean,
 /**
- * The icon as a data URL for a built-in package; remote entries have none.
+ * The icon as a data URL for a built-in or indexed package, when it has one.
  */
 icon: string | null,
 /**
@@ -2023,7 +2085,23 @@ packages: Array<IndexEntryView>,
 /**
  * Whether some package the indexes offer is not in `packages`.
  */
-truncated: boolean, };
+truncated: boolean,
+/**
+ * The public MCP directory the Deployment lets its Spaces search, when one
+ * is enabled.
+ *
+ * `"integrations_sh"` or `"mcp_registry"`; absent means no public directory
+ * search is offered, so clients make no request to one.
+ */
+public_directory_kind?: string | null,
+/**
+ * Whether this Deployment allows a Space Admin to add a custom MCP URL.
+ *
+ * Directory-sourced entries and configured indexes are unaffected. An
+ * older Space omits the field; it predates the policy gate and allows the
+ * custom URL path, so the client reads it as absent-or-true.
+ */
+allow_custom_mcp_urls?: boolean, };
 
 /**
  * One configured package index, as a browse page states it.
@@ -2044,7 +2122,16 @@ error: string | null,
 /**
  * When the index was fetched, when it was read.
  */
-fetched_at: string | null, };
+fetched_at: string | null,
+/**
+ * Whether the Operator marked this configured index as trusted.
+ *
+ * The built-in official directory is identified by its own URI and is
+ * always trusted; it reports `false` here. A configured index reports
+ * `true` when it is one of the Deployment's trusted indexes, whether or
+ * not the index answered.
+ */
+trusted: boolean, };
 
 /**
  * One MCP server a package brings, as a package view states it.
@@ -3677,6 +3764,187 @@ inlined: boolean,
  * How many bytes the stored text holds.
  */
 bytes: number, };
+
+/**
+ * What an Admin asks a URL install to record.
+ *
+ * The plugin fields and the digest are the ones the preview answered. A
+ * preview the caller did not confirm, or a URL whose metadata changed between
+ * the two commands, produces another digest and is refused.
+ */
+export type UrlInstallRequest = {
+/**
+ * The exact inputs the preview answered.
+ */
+plugin: UrlPluginInput,
+/**
+ * The content digest the preview stated.
+ */
+expected_digest: string,
+/**
+ * The installed package digest the update started from, when replacing.
+ */
+expected_installed_digest?: string | null, };
+
+/**
+ * The exact fields that determine one synthesized inline MCP Plugin's bytes.
+ *
+ * `plugin_preview_url` answers this as `plugin`, and `plugin_install_url`
+ * takes it back with the preview's digest. Every field here changes the
+ * synthesized files, so the digest pins all of them: a changed URL, name,
+ * version, description, homepage, header, sign-in flag, or icon changes the
+ * digest and is refused.
+ */
+export type UrlPluginInput = {
+/**
+ * The Streamable HTTP MCP endpoint the package reaches.
+ */
+url: string,
+/**
+ * The plugin name, as the preview resolved it.
+ */
+name: string,
+/**
+ * The version the manifest declares, when it names one.
+ */
+version?: string | null,
+/**
+ * What the package is, when it states one.
+ */
+description?: string | null,
+/**
+ * The package's homepage, when it states one.
+ */
+homepage?: string | null,
+/**
+ * The visible headers the server configures, by name; never credentials.
+ */
+headers?: { [key in string]: string },
+/**
+ * Whether the server's tools need a sign-in before they are usable.
+ */
+auth_required: boolean,
+/**
+ * The icon as a base64 `data:image/...` URL, when the preview found one.
+ */
+icon?: string | null,
+/**
+ * Whether this address came from a public MCP directory search.
+ */
+from_public_directory: boolean,
+/**
+ * The query a directory search used to find this entry, when it came from
+ * one.
+ *
+ * A provenance hint only: it never changes the synthesized files, so it is
+ * excluded from the content digest.
+ */
+directory_query?: string | null, };
+
+/**
+ * What an Admin asks a URL preview to read before installing it.
+ *
+ * The MCP address is always the subject. The remaining fields are either a
+ * public directory entry's published facts or an Admin's explicit override;
+ * a field left out is filled from what the Space's probe finds. The preview
+ * answers the resolved values it synthesized, and the install takes those
+ * values back so the installed bytes are the previewed bytes.
+ */
+export type UrlPreviewRequest = {
+/**
+ * The Streamable HTTP MCP endpoint to read.
+ */
+url: string,
+/**
+ * The plugin name to use instead of the discovered one.
+ */
+name?: string | null,
+/**
+ * The version to declare instead of the discovered one.
+ */
+version?: string | null,
+/**
+ * The description to show instead of the discovered one.
+ */
+description?: string | null,
+/**
+ * The homepage to show instead of the discovered one.
+ */
+homepage?: string | null,
+/**
+ * Fixed visible headers the server configures; never credentials.
+ */
+headers?: { [key in string]: string },
+/**
+ * Whether the server needs a sign-in, when the caller knows.
+ */
+auth_required?: boolean | null,
+/**
+ * Whether this address came from a public MCP directory search.
+ *
+ * When the Deployment disables custom URLs, the Space refuses a manual
+ * URL and accepts a directory-sourced one only after re-running the
+ * configured public directory's search and finding an entry with this
+ * exact address and fixed headers. The flag is a claim the Space checks,
+ * not a trust the client carries.
+ */
+from_public_directory: boolean,
+/**
+ * The query a directory search used to find this entry, when it came from
+ * one.
+ *
+ * A hint the Space's provenance check searches first; it never changes the
+ * synthesized package or its digest.
+ */
+directory_query?: string | null, };
+
+/**
+ * What a URL preview read and what its package would install.
+ *
+ * The package is the page the client shows: the same view an index preview
+ * states, with the content digest the install pins. `plugin` is the exact
+ * input the install needs for the same bytes. The remaining fields are what
+ * the probe learned about the live server and do not change the digest.
+ */
+export type UrlPreviewView = {
+/**
+ * The package the install would add, as a package page states one.
+ */
+package: PackageView,
+/**
+ * The exact inputs that reproduce the previewed bytes; send this back.
+ */
+plugin: UrlPluginInput,
+/**
+ * The public tool summaries the probe read, bounded.
+ */
+tools: Array<UrlToolView>,
+/**
+ * How many public tool summaries the probe read in all.
+ */
+tool_count: number,
+/**
+ * The RFC 9728 protected resource's name, when the server published one
+ * after refusing the anonymous handshake.
+ */
+resource_name: string | null,
+/**
+ * The RFC 9728 protected resource's documentation link, when valid.
+ */
+resource_documentation: string | null, };
+
+/**
+ * One public tool summary a URL preview read, clipped by the probe.
+ */
+export type UrlToolView = {
+/**
+ * The tool's name.
+ */
+name: string,
+/**
+ * What the tool does; empty when the server declares none.
+ */
+description: string, };
 
 /**
  * The entry a credential request is answered with when the User already holds

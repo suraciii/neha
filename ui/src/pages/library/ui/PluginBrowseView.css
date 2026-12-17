@@ -295,6 +295,74 @@
     font-weight: 600;
   }
 
+  /* The public directory search is its own on-demand section: a soft panel
+     that appears only when the Deployment enables one, so the default page
+     keeps the borderless directory list and makes no external request. */
+  .browse__directory {
+    margin-top: var(--sp-5);
+    padding: var(--sp-4);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-lg);
+    background: var(--sidebar);
+  }
+
+  .browse__directory-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .browse__directory-copy {
+    min-width: 0;
+  }
+
+  .browse__directory-copy h2 {
+    font-size: var(--text-lg);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+
+  .browse__directory-hint {
+    margin-top: var(--sp-1);
+    font-size: var(--text-sm);
+  }
+
+  .browse__directory-form {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+  }
+
+  .browse__directory-field {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .browse__directory-results-head {
+    margin-top: var(--sp-4);
+  }
+
+  .browse__directory-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .browse__verification {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: var(--sp-1);
+    margin-top: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .browse__open--static {
+    cursor: default;
+  }
+
   @media (max-width: 900px) {
     .browse__list {
       grid-template-columns: minmax(0, 1fr);
@@ -324,6 +392,15 @@
 
     .browse__section-head {
       margin-top: var(--sp-5);
+    }
+
+    .browse__directory-head {
+      flex-direction: column;
+    }
+
+    .browse__directory-form {
+      flex-direction: column;
+      align-items: stretch;
     }
   }
 }

@@ -553,3 +553,35 @@ async fn skill_update_enforces_custom_space_and_bot_authority() {
         ErrorCode::Forbidden
     );
 }
+
+#[tokio::test]
+async fn skill_remove_refuses_a_package_owned_skill() {
+    let (space, owner, _bot, _computer) = space_with_bot().await;
+    let skill = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Space,
+        None,
+        Some(Id::new()),
+        ("run.sh", "true"),
+    )
+    .await;
+    let context = space.context();
+    let cursor = space.plane.store.last_seq().await.unwrap();
+
+    let error = refused(
+        super::super::skill_remove(&context, &owner, Id::new(), "package".to_owned(), skill).await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+    let message = error.to_string();
+    assert!(
+        message.contains("package") && message.contains("plugin_remove"),
+        "the refusal names the package route: {message}"
+    );
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused removal appends nothing"
+    );
+    assert!(space.plane.state.read().unwrap().skill(skill).is_some());
+}

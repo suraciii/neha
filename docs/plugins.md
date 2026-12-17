@@ -137,6 +137,103 @@ replacement components. Reconnect the server, enable it for Bots again, and
 approve its tools again. Components removed by the new version lose their
 Bot bindings, Approval rules, and any stored credentials.
 
+## Install from a URL
+
+An Admin can install one remote Streamable HTTP MCP server by its address,
+with no index or repository:
+
+```bash
+target/debug/neha plugin preview-url https://mcp.example.com/mcp
+target/debug/neha plugin install-url https://mcp.example.com/mcp \
+  --name drawio --yes
+```
+
+The preview reads what the server says about itself: an MCP handshake for its
+name, version, description, website, icon, and public tool list; a server card
+at `/.well-known/mcp/server-card.json` when it publishes one; the protected
+resource metadata when it refuses the anonymous handshake with 401 or 403; and
+the homepage of the endpoint's registrable domain when its name, description,
+or icon is still missing. An unreachable server does not block the install:
+the preview answers a clean name derived from the host. Every probe request
+obeys the Deployment's outbound policy and has a four second budget; MCP and
+server-card probes follow no redirect, while a homepage fetch may follow at
+most two redirects on the same registrable domain. Server cards and metadata
+are read up to 64 KiB, homepages up to 256 KiB, and icons up to 128 KiB. An
+icon is validated as an image; a hostile SVG is refused.
+
+The preview synthesizes the package the install would add and states it: the
+name, version, description, homepage, icon, digest, target address, the fixed
+headers (never their values), the tool summaries, the sign-in requirement, and
+the protected resource's name and documentation link. `--name` overrides the
+discovered name with a name the Plugin rules accept. Nothing is recorded until
+you install.
+
+`plugin install-url` reads the preview, prints the same facts, asks a terminal
+to confirm, and installs the exact inputs and digest the preview stated. For a
+script, `--yes` is the explicit answer; with no terminal and no `--yes` the
+command refuses before anything is recorded. The installed package is the same
+standard Agent Plugin an index or archive yields, so the Admin sees it in
+Plugin details, connects its sign-in, and enables it for Bots as usual. Its
+source is the MCP address and its identity is `url:<normalized address>`, so a
+newer version from the same address updates it in place and a same-name
+package from another source replaces its components. `plugin preview-url`
+prints the same preview without installing anything. Only an Admin may preview
+or install a URL package.
+
+The Deployment's `allow_custom_mcp_urls` policy (default on) gates this flow.
+When an Operator turns it off, a manual URL preview or install is refused with
+`Forbidden`. A URL claimed as directory-sourced is accepted only after the
+Space re-runs the enabled public directory's search — for at most three
+candidate queries: the search hint the browser carried, the address's host,
+and the plugin name — and finds an entry with the same normalized address and
+the same fixed headers. A URL or other headers the directory did not return
+are refused. Packages from configured indexes stay available, and the browser
+client hides the custom URL form.
+
+## Search the public MCP directory
+
+An Operator may let a Space search a public MCP directory on demand:
+
+```toml
+[plugins]
+public_directory_kind = "integrations_sh"
+public_directory_url = "https://integrations.example.com"
+```
+
+`neha operator plugins set --public-directory integrations-sh
+--public-directory-url https://integrations.example.com` sets the same values.
+A public directory is off by default: opening Plugins, browsing indexes, or
+starting a Space never contacts one. The directory's kind and address come
+from the same Deployment snapshot as the rest of the plugin catalog, so a
+Console change applies on the next command without a restart.
+
+When enabled, Discover shows **Search public MCP directory**. A search runs
+only when the reader submits a query of at least three characters; typing does
+not send one. The two adapters read:
+
+- `integrations_sh` calls `GET <base>/api/search?q=<query>&limit=8`, keeping
+  only `mcp` surfaces whose URL is served by the entry's own domain over
+  HTTPS.
+- `mcp_registry` calls `GET <base>/v0.1/servers?search=<query>&limit=10`,
+  keeping active, latest servers with a `streamable-http` HTTPS remote.
+
+The search obeys the Deployment's outbound policy with a four second timeout
+and a 256 KiB body limit. Results state their verification: **Official domain
+verified** when the MCP address is on the entry's own verified domain,
+**Official publisher** for an official namespace whose address is elsewhere,
+and **Community registry** for a community publication such as `io.github.*`.
+The Space clips the entries it returns and drops any whose configured headers
+could carry a credential or that the client itself supplies.
+
+Every signed-in member may search the public directory; only an Admin may
+preview and install a result. Choosing a result previews it through the URL
+flow with the directory's published version, description, homepage, headers,
+and sign-in flag as hints, states the live probe's facts, and installs only
+the pinned digest the Admin confirmed. The installed package's source is the
+MCP address and its identity is `url:<normalized address>`. A directory entry
+stays installable while `allow_custom_mcp_urls` is off because the Space
+confirms it against a fresh directory search; a manual URL does not.
+
 ## What a Plugin brings
 
 Each server in `mcp.json` joins the Space's servers under the name
@@ -288,6 +385,71 @@ trusted index is an Operator-approved directory. `neha operator plugins set
 --trust-index <url>` and `--untrust-index <url>` change the mark, and removing
 an index takes the same normalized base spelling the list shows.
 
+An index may declare `"version": 2`. Its entries keep the version 1 archive
+form and may instead carry one inline MCP server, and every entry may add an
+`icon` and a `homepage`:
+
+```json
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "drawio",
+      "version": "1.0.0",
+      "description": "Create and edit interactive diagrams and flowcharts.",
+      "category": "design",
+      "keywords": ["diagram", "flowchart"],
+      "homepage": "https://www.drawio.com/",
+      "icon": "icons/drawio.svg",
+      "mcp": {
+        "url": "https://mcp.draw.io/mcp",
+        "headers": {},
+        "auth_required": false
+      }
+    },
+    {
+      "name": "reports",
+      "version": "1.2.0",
+      "description": "Writes the weekly status report from the record.",
+      "archive": "packages/reports-1.2.0.tar.gz",
+      "sha256": "<sha256 of the archive bytes>",
+      "icon": "data:image/png;base64,<base64 png>"
+    }
+  ]
+}
+```
+
+An entry names exactly one payload: `archive` with `sha256`, or `mcp` with its
+`url` and optional `headers` and `auth_required`. An entry that names both or
+neither is refused when the index is read. A version 1 index is read
+unchanged.
+
+An inline `mcp` entry is synthesized into the same standard Agent Plugin an
+archive yields: a `plugin.json` manifest, an `mcp.json` with one server named
+`mcp`, and the icon as `assets/icon.<ext>` when it has one. Its URL and
+headers follow the same server rules as a package's `mcp.json`: HTTPS (or
+loopback HTTP), no credentials, query, or fragment, and no credential-bearing
+or Space-generated headers. `auth_required` declares a server whose tools need
+a sign-in. The preview computes the package's content digest from the entry's
+fields; the install pins that digest and the entry's URL, so an index that
+changes the URL, headers, icon, or any other field between the two reads is
+refused rather than installed.
+
+`icon` is a base64 `data:image/(svg+xml|png|jpeg|webp)` URL or a path below the
+index base naming an SVG, PNG, JPEG, or WebP file. An icon is at most 256 KiB,
+its bytes must agree with its declared type, and an SVG must pass the same
+safety check as every remote icon: no script, no embedded foreign object, no
+event attribute, and no `javascript:` or `data:` reference inside it. An icon
+that breaks a rule, or a path that leaves the index base, is refused with a
+report for the entry. One index read fetches at most 32 relative icon paths
+and retains at most 2 MiB of icon bytes in all, fetching at most four at once;
+entries past either budget keep their package and lose only the icon.
+`homepage` is shown as a link only when it is an HTTP or HTTPS address with a
+host, no credentials or whitespace, and at most 2048 bytes.
+
+A browse entry and index install show the icon the entry resolved; the
+installed package keeps the same synthesized bytes.
+
 ## Manage the Deployment catalog
 
 ```bash
@@ -340,6 +502,10 @@ Added lists installed Plugins and any custom MCP servers or Skills. Search
 narrows the list, and a Bot filter shows what one Bot uses or what no Bot uses.
 A Plugin row opens its details. Back returns to Discover.
 
+An icon beside an installed Plugin is read back from its stored package. One
+list reads at most 32 packages' archives and 2 MiB of icon bytes; rows past
+either budget keep their facts and show the placeholder glyph instead.
+
 Every signed-in User can browse Discover and read installed Plugin details. An
 Admin sees Add or Update; another User sees “Added by an Admin.”
 
@@ -357,11 +523,25 @@ the Bot's owner for a Bot Skill. Editing keeps the Skill's identity and Bot
 enablement.
 
 Manual add offers a custom MCP server and a custom Skill. An Admin adds a Space
-server or Space Skill; a Bot's owner adds a personal server or Bot Skill.
+server or Space Skill; a Bot's owner adds a personal server or Bot Skill. An
+Admin's Space MCP entry asks only for the server's address and an optional
+name: **Preview & Add** reads the server's published facts, shows the name,
+icon, description, public tools, and sign-in requirement, and adds the
+synthesized package after confirmation. A one-member Space defaults an Admin's
+connection access to the Space. A Member's personal server keeps the name,
+address, and token form, and a personal server the Admin chooses keeps it too.
+When the Deployment disables custom MCP URLs, the form is hidden with a note
+that directory and index packages remain available.
 
 Only an Admin sees installation from a repository or URL. Members can connect
 their own credentials and enable components for Bots they own from Added or
 Plugin details.
+
+When the Deployment enables a public MCP directory, Discover shows **Search
+public MCP directory**. The search asks for at least three characters and runs
+only when submitted. Results carry their verification label; choosing one
+previews the live server and, for an Admin, adds the package after
+confirmation.
 
 Adding a Plugin continues to connection when needed, then to Bot enablement. A
 public server skips sign-in.
@@ -394,8 +574,10 @@ Any signed-in User can list and show installed Plugins. Only an Admin changes
 a Plugin's installation or enabled state.
 
 The main `neha` CLI is for operating a Space. Its Plugin commands install,
-show, list, enable, disable, and remove Plugins; it has no Plugin developer
-scaffolding.
+show, list, enable, disable, and remove Plugins, browse the configured indexes
+with `plugin browse`, install a directory entry with `plugin install-index`,
+and preview or install one MCP address with `plugin preview-url` and
+`plugin install-url`. It has no Plugin developer scaffolding.
 
 `plugin remove` deletes the Plugin and its MCP server credentials atomically in
 one transaction, leaving the immutable archive in the File store. A failed

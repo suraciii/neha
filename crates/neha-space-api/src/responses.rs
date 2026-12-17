@@ -203,6 +203,9 @@ macro_rules! with_command_results {
             "plugin_browse" => $crate::plugins::PackageBrowseView,
             "plugin_preview_index" => $crate::plugins::PackageView,
             "plugin_install_index" => $crate::responses::PluginInstallResult,
+            "plugin_preview_url" => $crate::plugins::UrlPreviewView,
+            "plugin_install_url" => $crate::responses::PluginInstallResult,
+            "public_directory_search" => $crate::plugins::DirectorySearchView,
             "plugin_list" => ::std::vec::Vec<$crate::responses::InstalledPackage>,
             "plugin_remove" => $crate::responses::PluginRemoveResult,
             "plugin_enable" => $crate::responses::PluginEnabledResult,
@@ -2840,6 +2843,11 @@ pub struct InstalledPackage {
     pub servers: Vec<InstalledPackageServer>,
     /// The skills it brought.
     pub skills: Vec<InstalledPackageSkill>,
+    /// The package's icon as a data URL, when its stored archive declares a
+    /// readable one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub icon: Option<String>,
 }
 
 /// One server a package brought.
@@ -4098,6 +4106,19 @@ mod tests {
                     result_type("plugin_install_index")
                         .expect("the map answers plugin_install_index");
                     "plugin_install_index"
+                }
+                CommandCall::PluginPreviewUrl(..) => {
+                    result_type("plugin_preview_url").expect("the map answers plugin_preview_url");
+                    "plugin_preview_url"
+                }
+                CommandCall::PluginInstallUrl(..) => {
+                    result_type("plugin_install_url").expect("the map answers plugin_install_url");
+                    "plugin_install_url"
+                }
+                CommandCall::PublicDirectorySearch { .. } => {
+                    result_type("public_directory_search")
+                        .expect("the map answers public_directory_search");
+                    "public_directory_search"
                 }
                 CommandCall::PluginList => {
                     result_type("plugin_list").expect("the map answers plugin_list");

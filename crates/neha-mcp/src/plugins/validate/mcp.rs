@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use neha::record::{MAX_MCP_CWD_BYTES, normalize_stdio_command, valid_mcp_env_name};
 
+use crate::mcp::{HeaderClass, header_class};
+
 use super::super::source;
 
 /// The MCP configuration schema of the Agent Plugins version this Space reads.
@@ -434,18 +436,70 @@ fn reserved_stdio_env_name(name: &str) -> bool {
     }
 }
 
+/// Checks one Streamable HTTP endpoint and its headers for a package a caller
+/// synthesizes or an index offers inline.
+///
+/// The endpoint follows §7.2.1's URL rule and each header the server schema's
+/// shape, checked by the same helpers [`read_http_server`] uses. The Space's
+/// header policy follows: a header that could carry a credential, or one the
+/// Space supplies itself, is refused rather than installed and silently
+/// dropped. The reason names the field, and never the URL or a header's value.
+pub(crate) fn check_http_server(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if !valid_server_url(url) {
+        return Err(
+            "names a `url` that is not an absolute https address, or http on a loopback \
+             address, and carries no user information, query string, or fragment"
+                .to_owned(),
+        );
+    }
+    let mut seen = HashSet::with_capacity(headers.len());
+    for (name, value) in headers {
+        // Header names are case-insensitive, so the same name under two
+        // spellings is one header named twice.
+        if !valid_header_name(name)
+            || !valid_header_value(name)
+            || !valid_header_value(value)
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            return Err(format!(
+                "names the header `{name}`, which is not a valid HTTP header field, or is named \
+                 twice"
+            ));
+        }
+        match header_class(name) {
+            Some(HeaderClass::Credential) => {
+                return Err(format!(
+                    "configures the header `{name}`, which could carry a credential; a package \
+                     configures only visible headers"
+                ));
+            }
+            Some(HeaderClass::Generated) => {
+                return Err(format!(
+                    "configures the header `{name}`, which the Space supplies itself"
+                ));
+            }
+            None => {}
+        }
+    }
+
+    Ok(())
+}
+
 /// Whether the URL is one a server may be reached at: §7.2.1.
 ///
 /// The package schema validation uses the same rule as the archive fetch: a URL
 /// that carries a query string is refused, because a query may carry a
 /// credential into the record (an endpoint configured as
 /// `?access_token=…`), and a report must never preserve it.
-fn valid_server_url(url: &str) -> bool {
+pub(crate) fn valid_server_url(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|address| source::addressable(&address))
 }
 
 /// Whether the header name is an HTTP token: RFC 9110.
-fn valid_header_name(name: &str) -> bool {
+pub(crate) fn valid_header_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
@@ -470,7 +524,7 @@ fn valid_header_name(name: &str) -> bool {
 }
 
 /// Whether the text holds no character that would end the header field.
-fn valid_header_value(text: &str) -> bool {
+pub(crate) fn valid_header_value(text: &str) -> bool {
     !text.chars().any(char::is_control)
 }
 
@@ -483,7 +537,7 @@ fn valid_server_key(key: &str) -> bool {
 }
 
 /// Whether the name is one the Space registers a server under.
-fn valid_server_name(name: &str) -> bool {
+pub(crate) fn valid_server_name(name: &str) -> bool {
     (1..=32).contains(&name.len())
         && name
             .bytes()

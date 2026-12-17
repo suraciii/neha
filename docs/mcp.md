@@ -25,6 +25,17 @@ Only an Admin connects a server for the Space. `--scope user` connects it for
 the signed-in User alone: a Bot owner may add one for themselves, or connect an
 existing Space server with their own credential.
 
+`mcp add` registers an HTTP server directly. In the browser client an Admin
+adds a Space server as a standard Plugin from its MCP address instead: **Manual
+add → Custom MCP** previews what the server publishes, confirms the synthesized
+package, and continues to sign-in. The same URL flow is available from the CLI
+as `neha plugin preview-url` and `neha plugin install-url`
+([Plugins](plugins.md#install-from-a-url)). A Deployment whose Operator turns
+off `allow_custom_mcp_urls` refuses a manual URL at both paths; entries from a
+public MCP directory and configured indexes stay available. A directory-sourced
+URL must match an entry a fresh directory search returns, with the same address
+and fixed headers.
+
 `mcp add` with an address connects an HTTP server. With no address it attaches
 the Space's credential to an existing Plugin's `stdio` server of that name,
 which only an Admin may do; the command asks for the token when
@@ -196,9 +207,23 @@ authorization server refuses a refresh, the row shows Sign-in required and
 offers Sign in again; the Bot reports the same state instead of claiming the
 server is absent.
 
-An Admin adds an HTTP server for the Space. A User adds one for themselves or
-connects a Space server with their own credential from Manual add, Added, or the
-Plugin details.
+An Admin adds a Space HTTP server from its MCP address: **Manual add → Custom
+MCP** asks for the address and an optional name, previews the server's name,
+icon, description, public tools, and sign-in requirement, and adds the
+synthesized Plugin after confirmation. A one-member Space defaults the Admin's
+connection access to the Space. A User adds a personal server with the name,
+address, and token form, or connects a Space server with their own credential
+from Manual add, Added, or the Plugin details. When the Deployment's Operator
+disables custom MCP URLs, the form is hidden and says directory and index
+packages remain available.
+
+When the Deployment enables a public MCP directory, Discover offers **Search
+public MCP directory**. A search runs only when submitted, needs at least three
+characters, and labels each result as an official verified domain, an official
+publisher, or a community registry entry. Choosing a result previews the live
+server before an Admin confirms the install; every signed-in member may search.
+[Plugins](plugins.md#search-the-public-mcp-directory) covers the directory
+settings and adapters.
 
 The token goes to the Space in that one command: the page clears the field,
 never shows the token again, and says whether the Space can reach the server. A

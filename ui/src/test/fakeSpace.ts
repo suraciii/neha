@@ -29,6 +29,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  DirectoryEntryView,
   EffectiveReviewModel,
   EventKind,
   FileSummary,
@@ -89,6 +90,10 @@ import type {
   TaskView,
   ThinkingLevel,
   ThreadSummary,
+  UrlInstallRequest,
+  UrlPluginInput,
+  UrlPreviewRequest,
+  UrlPreviewView,
   Usage,
   UsagePeriod,
   User,
@@ -560,6 +565,7 @@ export function indexState(overrides: Partial<PackageIndexView> = {}): PackageIn
     state: "ready",
     error: null,
     fetched_at: "2026-01-01T00:00:00.000Z",
+    trusted: false,
     ...overrides,
   };
 }
@@ -589,7 +595,89 @@ export function browseView(
   packages: IndexEntryView[],
   truncated = false,
 ): PackageBrowseView {
-  return { indexes, packages, truncated };
+  return {
+    indexes,
+    packages,
+    truncated,
+    public_directory_kind: null,
+    allow_custom_mcp_urls: true,
+  };
+}
+
+// One public directory entry, with the verified-domain fields a test does not
+// name left on the integrations.sh shape.
+export function directoryEntry(overrides: Partial<DirectoryEntryView> = {}): DirectoryEntryView {
+  return {
+    name: "drawio",
+    version: "1.0.0",
+    description: "Create and edit diagrams.",
+    homepage: "https://www.drawio.example/",
+    mcp_url: "https://mcp.drawio.example/mcp",
+    headers: {},
+    auth_required: false,
+    first_party: true,
+    official: true,
+    ...overrides,
+  };
+}
+
+// The page `plugin_preview_url` answers with for one URL: the synthesized
+// package and the exact inputs the install sends back. A test replaces the
+// fields that matter to it.
+export function urlPluginPreview(
+  overrides: Omit<Partial<UrlPreviewView>, "plugin" | "package"> & {
+    plugin?: Partial<UrlPluginInput>;
+    package?: Partial<PackageView>;
+  } = {},
+): UrlPreviewView {
+  const { plugin: pluginOverrides, package: packageOverrides, ...rest } = overrides;
+  const url = pluginOverrides?.url ?? "https://mcp.example.com/mcp";
+  const name = pluginOverrides?.name ?? "drawio";
+  const plugin: UrlPluginInput = {
+    url,
+    name,
+    version: "1.0.0",
+    description: "Create and edit diagrams.",
+    homepage: "https://www.drawio.example/",
+    headers: {},
+    auth_required: false,
+    icon: null,
+    from_public_directory: false,
+    ...pluginOverrides,
+  };
+  const page = indexPreview(
+    indexEntry({ name, version: plugin.version ?? null, description: plugin.description ?? null }),
+    {
+      source: url,
+      description: plugin.description ?? null,
+      homepage: plugin.homepage ?? null,
+      icon: plugin.icon ?? null,
+      servers: [
+        {
+          server: null,
+          name: `${name}-mcp`,
+          transport: "streamable-http",
+          url,
+          command: null,
+        },
+      ],
+      skills: [],
+      skipped: [],
+      ...packageOverrides,
+    },
+  );
+  return {
+    package: page,
+    plugin,
+    tools: [
+      { name: "create_diagram", description: "Create a diagram" },
+      { name: "export", description: "Export a diagram" },
+    ],
+    tool_count: 2,
+    resource_name: null,
+    resource_documentation: null,
+    ...rest,
+  };
 }
 
 // The page `plugin_preview_index` answers with for one browse entry: the
@@ -743,6 +831,11 @@ function sameEnvironment(
   const b = right ?? {};
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+function sameHeaders(left: Record<string, string>, right: Record<string, string>) {
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
 }
 
 function sameServerIdentity(existing: McpServer, declared: DeclaredServer): boolean {
@@ -1671,6 +1764,12 @@ export const space = {
   >,
   // The package a repository or URL preview reads, by source.
   sourcePreviews: {} as Record<string, PackageView>,
+  // The page `plugin_preview_url` answers with, by MCP URL. A URL a test did
+  // not register has no preview.
+  urlPreviews: {} as Record<string, UrlPreviewView>,
+  // The entries `public_directory_search` answers with, and the queries it saw.
+  directoryResults: [] as DirectoryEntryView[],
+  directoryQueries: [] as string[],
   // The package names whose index install the fake records but answers with a
   // reason the test chose: a timeout-shaped refusal whose install the Space
   // still finished.
@@ -5110,6 +5209,8 @@ export class FakeCommands {
             };
           }),
           truncated: space.browse.truncated,
+          public_directory_kind: space.browse.public_directory_kind ?? null,
+          allow_custom_mcp_urls: space.browse.allow_custom_mcp_urls !== false,
         };
         if (browseGate) await browseGate;
         return snapshot satisfies CommandResultMap["plugin_browse"];
@@ -5257,6 +5358,130 @@ export class FakeCommands {
           skipped: [],
           user: account.id,
         } satisfies CommandResultMap["plugin_install_pinned"];
+      }
+      case "plugin_preview_url": {
+        const asked = args as UrlPreviewRequest;
+        space.sent.push(asked);
+        if (previewGate) await previewGate;
+        if (space.browse.allow_custom_mcp_urls === false) {
+          if (!asked.from_public_directory) {
+            throw refuseCommand(
+              "forbidden",
+              "this Deployment does not allow adding a custom MCP URL",
+            );
+          }
+          // The Space re-runs the directory's search: a claim for a URL or
+          // fixed headers the directory never returned is refused.
+          const offered = space.directoryResults.some(
+            (entry) =>
+              entry.mcp_url === asked.url && sameHeaders(entry.headers ?? {}, asked.headers ?? {}),
+          );
+          if (!offered) {
+            throw refuseCommand(
+              "forbidden",
+              "the URL is not one the public MCP directory returned; review it in Discover before adding it",
+            );
+          }
+        }
+        const preview = space.urlPreviews[asked.url];
+        if (!preview) throw refuseCommand("not_found", "the URL preview was not prepared");
+        // The preview echoes a directory-search hint it carried so the install
+        // can repeat the same provenance check.
+        const echoed =
+          asked.directory_query === undefined ||
+          asked.directory_query === null ||
+          preview.plugin.directory_query !== undefined
+            ? preview
+            : {
+                ...preview,
+                plugin: { ...preview.plugin, directory_query: asked.directory_query },
+              };
+        return echoed satisfies CommandResultMap["plugin_preview_url"];
+      }
+      case "plugin_install_url": {
+        const asked = args as UrlInstallRequest;
+        space.sent.push(asked);
+        if (space.browse.allow_custom_mcp_urls === false) {
+          if (!asked.plugin.from_public_directory) {
+            throw refuseCommand(
+              "forbidden",
+              "this Deployment does not allow adding a custom MCP URL",
+            );
+          }
+          const offered = space.directoryResults.some(
+            (entry) =>
+              entry.mcp_url === asked.plugin.url &&
+              sameHeaders(entry.headers ?? {}, asked.plugin.headers ?? {}),
+          );
+          if (!offered) {
+            throw refuseCommand(
+              "forbidden",
+              "the URL is not one the public MCP directory returned; review it in Discover before adding it",
+            );
+          }
+        }
+        const preview = space.urlPreviews[asked.plugin.url];
+        if (!preview) throw refuseCommand("not_found", "the URL preview was not prepared");
+        // The Space refuses bytes that changed since the preview; the page the
+        // caller confirmed names the digest it showed.
+        if (preview.package.digest !== asked.expected_digest) {
+          throw refuseCommand(
+            "invalid_argument",
+            "the package changed since it was previewed; review it again before installing",
+          );
+        }
+        const installed = installPreview(
+          indexEntry({
+            index: -1,
+            name: preview.package.name,
+            version: preview.package.version ?? null,
+            description: preview.package.description,
+          }),
+          preview.package,
+          asked.plugin.url,
+          `url:${asked.plugin.url}`,
+        );
+        return {
+          plugin: installed.plugin,
+          name: installed.name,
+          version: installed.version,
+          digest: installed.digest,
+          commit: installed.commit,
+          source: installed.source,
+          servers: installed.servers.map((server) => ({
+            server: server.server,
+            name: server.name,
+            url: server.url ?? undefined,
+            command: server.command ?? undefined,
+            transport: server.transport ?? undefined,
+          })),
+          skills: installed.skills,
+          skipped: [],
+          user: account.id,
+        } satisfies CommandResultMap["plugin_install_url"];
+      }
+      case "public_directory_search": {
+        const asked = args as { query: string };
+        space.sent.push(asked);
+        const query = asked.query.trim();
+        space.directoryQueries.push(query);
+        if (
+          space.browse.public_directory_kind === undefined ||
+          space.browse.public_directory_kind === null
+        ) {
+          throw refuseCommand(
+            "forbidden",
+            "this Deployment does not enable a public MCP directory",
+          );
+        }
+        return {
+          query,
+          entries: space.directoryResults.map((entry) => ({
+            ...entry,
+            ...(entry.headers === undefined ? {} : { headers: { ...entry.headers } }),
+          })),
+          truncated: false,
+        } satisfies CommandResultMap["public_directory_search"];
       }
       case "plugin_install": {
         const asked = args as { source: string };

@@ -4,7 +4,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { bindUrl, indexPreview, space } from "@/test/fakeSpace";
+import { bindUrl, indexPreview, space, urlPluginPreview } from "@/test/fakeSpace";
 import {
   button,
   element,
@@ -580,6 +580,10 @@ describe("Plugins Added and Manual add", () => {
   });
 
   it("keeps a blocked browser sign-in reachable while it polls", async () => {
+    // The legacy sign-in-with-the-server path belongs to a Member's personal
+    // server; an Admin's Space package uses the URL preview and Add flow.
+    space.account.is_admin = false;
+    space.account.role = "member";
     vi.spyOn(window, "open").mockReturnValue(null);
     const view = renderApp();
     await openManual(view);
@@ -618,5 +622,143 @@ describe("Plugins Added and Manual add", () => {
     // Try again repeats the failed detail read rather than only refreshing
     // the list around it.
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+  });
+
+  it("previews an Admin's Space URL first and installs the pinned package", async () => {
+    const url = "https://mcp.example.com/mcp";
+    const preview = urlPluginPreview({
+      plugin: { url, name: "drawio", auth_required: true },
+      tools: [{ name: "create_diagram", description: "Create a diagram" }],
+      tool_count: 3,
+    });
+    space.urlPreviews[url] = preview;
+    const view = renderApp();
+    await openManual(view);
+
+    // The Admin's Space form is URL-first: a name is optional and no token is
+    // asked for before the server's own sign-in.
+    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
+    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
+    expect(view.container.querySelector('input[name="server_token"]')).toBeNull();
+    expect(button(view, "Preview & Add").disabled).toBe(true);
+    type(element<HTMLInputElement>(view, 'input[name="server_url"]'), url);
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-url-preview"]')));
+
+    await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toEqual({
+      url,
+      from_public_directory: false,
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    const detail = view.container.querySelector("[data-package-detail]");
+    expect(element(view, ".library__head h1").textContent).toBe("drawio");
+    expect(detail?.textContent).toContain("Create and edit diagrams.");
+    expect(detail?.textContent).toContain("Sign-in required");
+    expect(detail?.textContent).toContain("create_diagram");
+    expect(detail?.textContent).toContain("Showing 1 of 3 tools.");
+    expect(detail?.querySelector("[data-package-server]")?.textContent).toContain(url);
+    expect(space.asked).not.toContain("plugin_install_url");
+
+    // Confirming installs the exact inputs and digest the preview stated.
+    click(button(view, "Install"));
+    click(button(view, "Confirm"));
+    await waitFor(() => expect(space.asked).toContain("plugin_install_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_install_url")?.args).toEqual({
+      plugin: preview.plugin,
+      expected_digest: preview.package.digest,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+        "connect",
+      ),
+    );
+    expect(view.container.textContent).toContain("Connect drawio");
+  });
+
+  it("sends the optional name with a URL preview and keeps the URL response on failure", async () => {
+    const url = "https://mcp.example.com/docs";
+    space.urlPreviews[url] = urlPluginPreview({ plugin: { url, name: "docs" } });
+    const view = renderApp();
+    await openManual(view);
+    type(element<HTMLInputElement>(view, 'input[name="server_url"]'), url);
+    type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "  Docs  ");
+    flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-url-preview"]')));
+    await waitFor(() => expect(space.asked).toContain("plugin_preview_url"));
+    expect(space.frames.find((frame) => frame.name === "plugin_preview_url")?.args).toEqual({
+      url,
+      name: "Docs",
+      from_public_directory: false,
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+  });
+
+  it("hides the custom MCP URL form when the Deployment disables custom URLs", async () => {
+    space.browse = { ...space.browse, allow_custom_mcp_urls: false };
+    const view = renderApp();
+    await openManual(view);
+    expect(element(view, "[data-mcp-url-disabled]").textContent).toContain(
+      "Custom MCP URLs are turned off by this deployment.",
+    );
+    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
+    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
+    expect(view.container.querySelector('input[name="server_url"]')).toBeNull();
+    // Skills and source packages keep their own manual paths.
+    expect(button(view, "Custom Skills")).toBeTruthy();
+    expect(button(view, "From a repository or URL")).toBeTruthy();
+  });
+
+  it("hides a Member's personal URL form when the Deployment disables custom URLs", async () => {
+    space.account.is_admin = false;
+    space.account.role = "member";
+    space.browse = { ...space.browse, allow_custom_mcp_urls: false };
+    const view = renderApp();
+    await openManual(view);
+    expect(element(view, "[data-mcp-url-disabled]")).toBeTruthy();
+    expect(view.container.querySelector('input[name="server_url"]')).toBeNull();
+    expect(view.container.querySelector('input[name="server_token"]')).toBeNull();
+  });
+
+  it("defaults an Admin in a one-member Space to Space scope", async () => {
+    space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
+    const view = renderApp();
+    await openManual(view);
+    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
+    const scopeButtons = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"));
+    expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    // The Space choice opens the URL-first package form rather than the
+    // personal token form.
+    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
+    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
+  });
+
+  it("keeps an Admin's personal choice on the legacy token form", async () => {
+    const url = "https://mcp.example.com/personal";
+    const view = renderApp();
+    await openManual(view);
+    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
+    const personal = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
+    flush(() => fireEvent.click(personal as HTMLButtonElement));
+    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
+    const form = element(view, 'form[data-form="mcp-add"]');
+    type(
+      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_name"]'),
+      "Personal",
+    );
+    type(
+      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_url"]'),
+      url,
+    );
+    type(
+      element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_token"]'),
+      "personal-token",
+    );
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(space.asked).toContain("mcp_add"));
+    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
+      name: "Personal",
+      url,
+      scope: "user",
+      credential: "personal-token",
+    });
   });
 });

@@ -1,5 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { IndexEntryView, InstalledPackage, PackageBrowseView } from "@/shared/api";
+import type {
+  DirectoryEntryView,
+  DirectorySearchView,
+  IndexEntryView,
+  InstalledPackage,
+  PackageBrowseView,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createMediaQuery } from "@/shared/lib/viewport";
 import Button from "@/shared/ui/Button";
@@ -32,6 +38,11 @@ export interface PluginBrowseViewProps {
   onDetails: (entry: IndexEntryView) => Promise<void>;
   onInstall: (entry: IndexEntryView) => Promise<void>;
   onUpdate: (entry: IndexEntryView) => Promise<void>;
+  directory: DirectorySearchView | null;
+  directoryBusy: boolean;
+  directoryError: string | null;
+  onDirectorySearch: (query: string) => Promise<void>;
+  onDirectoryOpen: (entry: DirectoryEntryView) => Promise<void>;
   filter: BrowseFilter;
   onFilter: (filter: BrowseFilter) => void;
 }
@@ -62,6 +73,9 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
   // layout still renders the full choice and the browser only shrinks to fit.
   const [visibleCount, setVisibleCount] = createSignal(Number.POSITIVE_INFINITY);
   const [measureTick, setMeasureTick] = createSignal(0);
+  const [directorySearchOpen, setDirectorySearchOpen] = createSignal(false);
+  const [directoryQuery, setDirectoryQuery] = createSignal("");
+  let directoryInput: HTMLInputElement | undefined;
   let categoryWrap: HTMLDivElement | undefined;
   let measureRow: HTMLDivElement | undefined;
   const searchPlaceholder = () => (compact() ? t("browse.search") : t("browse.search.placeholder"));
@@ -75,6 +89,14 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     queueMicrotask(() => searchInput?.focus());
   };
   const filtersActive = () => query().trim() !== "" || source() !== "all" || category() !== "all";
+  const directoryKind = () => {
+    const kind = props.data?.public_directory_kind;
+    return kind === undefined || kind === null || kind === "" ? null : kind;
+  };
+  const directoryEnabled = () => directoryKind() !== null;
+  const directoryQueryLength = () => [...directoryQuery().trim()].length;
+  const directoryReady = () => directoryQueryLength() >= 3;
+  const directoryTooShort = () => directoryQueryLength() > 0 && !directoryReady();
 
   const installedNames = createMemo(() => new Set(props.installed.map((pkg) => pkg.name)));
 
@@ -184,6 +206,99 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
 
   function unavailable() {
     return (props.data?.indexes ?? []).filter((index) => index.state !== "ready");
+  }
+
+  function openDirectorySearch() {
+    setDirectorySearchOpen(true);
+    queueMicrotask(() => directoryInput?.focus());
+  }
+
+  // The directory is searched only when the reader asks: typing keeps the
+  // query local, and a query shorter than the directory's minimum never leaves
+  // the page.
+  function submitDirectorySearch(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.directoryBusy || !directoryReady()) return;
+    void props.onDirectorySearch(directoryQuery().trim()).catch(() => undefined);
+  }
+
+  function verificationTone(entry: DirectoryEntryView): "first-party" | "official" | "community" {
+    if (entry.first_party) return "first-party";
+    return entry.official ? "official" : "community";
+  }
+
+  function verificationLabel(entry: DirectoryEntryView): string {
+    if (entry.first_party) return t("plugins.directory.verified");
+    return entry.official ? t("plugins.directory.official") : t("plugins.directory.community");
+  }
+
+  function directoryRow(entry: DirectoryEntryView) {
+    const glyph = (
+      <span class="browse__glyph" aria-hidden="true">
+        <Icon name={entry.first_party ? "shield" : "globe"} />
+      </span>
+    );
+    const copy = (
+      <span class="browse__copy">
+        <span class="browse__name">{entry.name}</span>
+        <Show when={entry.description}>
+          {(text) => <span class="browse__description">{text()}</span>}
+        </Show>
+        <span class="browse__verification" data-directory-badge={verificationTone(entry)}>
+          <Icon name={entry.first_party ? "shield" : "globe"} size="sm" />
+          {verificationLabel(entry)}
+        </span>
+      </span>
+    );
+    return (
+      <article
+        class="browse__item browse__item--directory"
+        data-directory-entry={entry.mcp_url}
+        data-directory-name={entry.name}
+        data-directory-verification={verificationTone(entry)}
+      >
+        <Show
+          when={props.isAdmin}
+          fallback={
+            <div class="browse__open browse__open--static">
+              {glyph}
+              {copy}
+            </div>
+          }
+        >
+          <button
+            class="browse__open"
+            type="button"
+            data-directory-open={entry.mcp_url}
+            onClick={() => run(() => props.onDirectoryOpen(entry))}
+          >
+            {glyph}
+            {copy}
+          </button>
+        </Show>
+        <div class="browse__actions">
+          <Show when={entry.auth_required}>
+            <span class="browse__action browse__action--status">
+              <Icon name="lock" size="sm" />
+              {t("plugins.connection.authRequired")}
+            </span>
+          </Show>
+          <Show when={props.isAdmin}>
+            <Button
+              variant="soft"
+              size="sm"
+              class="browse__action"
+              data-directory-preview={entry.mcp_url}
+              ariaLabel={`${t("plugins.directory.review")} ${entry.name}`}
+              disabled={props.busy || props.directoryBusy}
+              onClick={() => run(() => props.onDirectoryOpen(entry))}
+            >
+              {t("plugins.directory.review")}
+            </Button>
+          </Show>
+        </div>
+      </article>
+    );
   }
 
   function noMatch(): boolean {
@@ -456,6 +571,104 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           onClick={() => run(props.onRefresh)}
         />
       </div>
+
+      <Show when={directoryEnabled()}>
+        <section
+          class="browse__directory"
+          data-public-directory={directoryKind() ?? ""}
+          aria-label={t("plugins.directory.title")}
+        >
+          <div class="browse__directory-head">
+            <div class="browse__directory-copy">
+              <h2>{t("plugins.directory.title")}</h2>
+              <p class="muted browse__directory-hint">{t("plugins.directory.hint")}</p>
+            </div>
+            <Show when={!directorySearchOpen()}>
+              <Button
+                variant="soft"
+                size="sm"
+                data-directory-search-toggle=""
+                onClick={openDirectorySearch}
+              >
+                <Icon name="globe" size="sm" />
+                {t("plugins.directory.search")}
+              </Button>
+            </Show>
+          </div>
+          <Show when={directorySearchOpen()}>
+            <form
+              class="browse__directory-form"
+              data-form="directory-search"
+              onSubmit={submitDirectorySearch}
+            >
+              <label class="field browse__directory-field">
+                <span class="field__label">{t("plugins.directory.queryLabel")}</span>
+                <input
+                  ref={(element) => {
+                    directoryInput = element;
+                  }}
+                  class="input mono"
+                  name="directory_search"
+                  type="search"
+                  autocomplete="off"
+                  spellcheck={false}
+                  placeholder={t("plugins.directory.placeholder")}
+                  value={directoryQuery()}
+                  onInput={(event) => setDirectoryQuery(event.currentTarget.value)}
+                />
+                <span
+                  class="field__hint"
+                  data-directory-hint={directoryTooShort() ? "short" : "ready"}
+                >
+                  {directoryTooShort()
+                    ? t("plugins.directory.min")
+                    : t("plugins.directory.privacy")}
+                </span>
+              </label>
+              <Button
+                variant="primary"
+                size="sm"
+                type="submit"
+                data-directory-submit=""
+                disabled={props.directoryBusy || !directoryReady()}
+              >
+                {props.directoryBusy ? t("plugins.directory.busy") : t("plugins.directory.submit")}
+              </Button>
+            </form>
+          </Show>
+          <Show when={props.directoryError}>
+            {(error) => (
+              <p class="banner banner--error" role="alert">
+                <Icon name="alert" size="sm" />
+                {error()}
+              </p>
+            )}
+          </Show>
+          <Show when={props.directory}>
+            {(answer) => (
+              <>
+                <div class="browse__section-head browse__directory-results-head">
+                  <h2>{t("plugins.directory.results")}</h2>
+                </div>
+                <Show when={!props.isAdmin}>
+                  <p class="library__member-note">{t("plugins.directory.memberNote")}</p>
+                </Show>
+                <Show
+                  when={answer().entries.length > 0}
+                  fallback={<p class="muted browse__empty">{t("plugins.directory.empty")}</p>}
+                >
+                  <div class="browse__list browse__directory-list">
+                    <For each={answer().entries}>{(entry) => directoryRow(entry)}</For>
+                  </div>
+                </Show>
+                <Show when={answer().truncated}>
+                  <p class="browse__truncated">{t("plugins.directory.truncated")}</p>
+                </Show>
+              </>
+            )}
+          </Show>
+        </section>
+      </Show>
 
       <Show when={props.data}>
         {(data) => {

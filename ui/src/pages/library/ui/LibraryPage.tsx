@@ -1,6 +1,15 @@
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
-import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Commands,
+  DirectoryEntryView,
+  IndexEntryView,
+  PackageView,
+  UrlPreviewRequest,
+  UrlPreviewView,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { hasAddedResults } from "../model/addedFilter";
@@ -73,6 +82,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   // that read instead of only rereading the lists around it.
   const [retryRead, setRetryRead] = createSignal<(() => Promise<void>) | null>(null);
   const [scope, setScope] = createSignal<"space" | "user">("user");
+  const allowCustomMcpUrls = () => library.browseView()?.allow_custom_mcp_urls !== false;
   const noop = async () => {};
   const noopOAuthInfo = async () => null;
   const noopScript = async () => "";
@@ -113,9 +123,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   });
 
   createEffect(
-    () => [isAdmin(), props.members] as const,
-    ([admin, members]) => {
-      setScope(admin && members > 1 ? "space" : "user");
+    () => isAdmin(),
+    (admin) => {
+      setScope(admin ? "space" : "user");
     },
   );
   createEffect(
@@ -133,6 +143,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   const nested = () =>
     library.sourcePreview() !== null ||
     library.browsePreview() !== null ||
+    library.urlPreview() !== null ||
     library.packageDetail() !== null ||
     flow.active() ||
     manualOpen();
@@ -146,6 +157,11 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     if (library.browsePreview() !== null) {
       actions.closeBrowsePreview();
+      restoreFocus();
+      return;
+    }
+    if (library.urlPreview() !== null) {
+      actions.closeUrlPreview();
       restoreFocus();
       return;
     }
@@ -207,13 +223,18 @@ export default function LibraryPage(props: LibraryPageProps) {
     actions.closePackageDetail();
     actions.closeBrowsePreview();
     actions.closeSourcePreview();
+    actions.closeUrlPreview();
     setManualOpen(true);
   }
 
   function installDirectoryEntry(entry: IndexEntryView): Promise<void> {
     remember(`[data-browse-open="${attribute(entry.name)}"]`);
-    const base = library.browseView()?.indexes[entry.index]?.url;
-    if (base === "builtin://official") return flow.actions.startEntry(entry, base);
+    const index = library.browseView()?.indexes[entry.index];
+    // The built-in official directory and an Operator-trusted index install in
+    // one press; any other index previews and confirms first.
+    if (index !== undefined && (index.url === "builtin://official" || index.trusted === true)) {
+      return flow.actions.startEntry(entry, index.url);
+    }
     return actions.openBrowsePreview(entry);
   }
 
@@ -255,6 +276,50 @@ export default function LibraryPage(props: LibraryPageProps) {
     const opened = await actions.openSourcePreview(source);
     if (opened) setManualOpen(false);
     return opened;
+  }
+
+  async function openUrlPreview(request: UrlPreviewRequest): Promise<boolean> {
+    const opened = await actions.openUrlPreview(request);
+    if (opened) setManualOpen(false);
+    return opened;
+  }
+
+  function previewManualUrl(input: { url: string; name?: string }): Promise<boolean> {
+    return openUrlPreview({
+      url: input.url,
+      ...(input.name === undefined ? {} : { name: input.name }),
+      from_public_directory: false,
+    });
+  }
+
+  // A directory result previews with the directory's published facts as hints;
+  // the Space still probes the live server and states what it would install.
+  function previewDirectoryEntry(entry: DirectoryEntryView): Promise<boolean> {
+    remember(`[data-directory-open="${attribute(entry.mcp_url)}"]`);
+    const headers = entry.headers ?? {};
+    const directoryQuery = library.directorySearch()?.query.trim() ?? "";
+    return openUrlPreview({
+      url: entry.mcp_url,
+      ...(entry.version === null ? {} : { version: entry.version }),
+      ...(entry.description === null ? {} : { description: entry.description }),
+      ...(entry.homepage === null ? {} : { homepage: entry.homepage }),
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      auth_required: entry.auth_required,
+      from_public_directory: true,
+      ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
+    });
+  }
+
+  async function installUrlPreview() {
+    const token = navigationGeneration;
+    const preview = library.urlPreview();
+    const installed = await actions.installUrlPreview();
+    if (installed === null) return;
+    if (disposed || token !== navigationGeneration || library.urlPreview() !== preview) {
+      return;
+    }
+    actions.closeUrlPreview();
+    await flow.actions.startInstalled(installed);
   }
 
   function viewFlowDetails(plugin: string) {
@@ -372,11 +437,62 @@ export default function LibraryPage(props: LibraryPageProps) {
     );
   }
 
+  // A URL confirmation page reuses the package page and adds what the live
+  // probe read: whether the server needs a sign-in and its public tools.
+  function urlPreviewView(view: UrlPreviewView) {
+    const installed = library.packages().find((pkg) => pkg.name === view.package.name);
+    const installNote = !library.packagesLoaded()
+      ? t("plugins.install.unconfirmed")
+      : installed !== undefined
+        ? t("plugins.manual.source.installed")
+        : undefined;
+    return (
+      <PackageDetailView
+        package={view.package}
+        servers={[]}
+        bots={bots()}
+        accountId={account().id}
+        isAdmin={isAdmin()}
+        members={props.members}
+        busy={library.libraryBusy()}
+        error={library.browseError()}
+        updateAvailable={false}
+        scope={scope()}
+        onScopeChange={setScope}
+        onConnect={noop}
+        onSignIn={noop}
+        onRetry={noop}
+        onOAuthInfo={noopOAuthInfo}
+        onOAuthClientSet={noopWrite}
+        onOAuthClientClear={noopWrite}
+        onBot={noopWrite}
+        onInstall={
+          isAdmin() && library.packagesLoaded() && installed === undefined
+            ? installUrlPreview
+            : undefined
+        }
+        installBusy={library.libraryBusy()}
+        installNote={installNote}
+        urlTools={{ tools: view.tools, total: view.tool_count }}
+        signInRequired={view.plugin.auth_required}
+        resourceName={view.resource_name}
+        serverTools={{}}
+        skillDetails={{}}
+        capabilityRevision={library.capabilityRevision()}
+        onLoadTools={noop}
+        onLoadSkill={noop}
+        onLoadScript={noopScript}
+      />
+    );
+  }
+
   function content() {
     const source = library.sourcePreview();
     if (source !== null) return previewView(source, true);
     const browse = library.browsePreview();
     if (browse !== null) return previewView(browse, false);
+    const urlPreview = library.urlPreview();
+    if (urlPreview !== null) return urlPreviewView(urlPreview.view);
     const page = library.packageDetail();
     if (page !== null) return detailView(page);
     if (flow.active()) {
@@ -409,6 +525,7 @@ export default function LibraryPage(props: LibraryPageProps) {
             accountId={account().id}
             isAdmin={isAdmin()}
             members={props.members}
+            allowCustomMcpUrls={allowCustomMcpUrls()}
             bots={bots()}
             busy={library.libraryBusy()}
             onAddIntegration={async (input) => {
@@ -423,6 +540,7 @@ export default function LibraryPage(props: LibraryPageProps) {
               return added;
             }}
             onPreviewSource={previewSource}
+            onPreviewUrl={previewManualUrl}
             kind={manualKind()}
             onKind={setManualKind}
             source={manualSource()}
@@ -525,6 +643,13 @@ export default function LibraryPage(props: LibraryPageProps) {
           await actions.openBrowsePreview(entry);
         }}
         onInstall={installDirectoryEntry}
+        directory={library.directorySearch()}
+        directoryBusy={library.directorySearchBusy()}
+        directoryError={library.directorySearchError()}
+        onDirectorySearch={actions.searchDirectory}
+        onDirectoryOpen={async (entry) => {
+          await previewDirectoryEntry(entry);
+        }}
         onUpdate={async (entry) => {
           await actions.updateEntry(entry);
         }}
@@ -544,6 +669,10 @@ export default function LibraryPage(props: LibraryPageProps) {
       return isBuiltinBrowseEntry(browse.entry, library.browseView())
         ? packageName(browse.entry.name)
         : browse.entry.name;
+    }
+    const urlPreview = library.urlPreview();
+    if (urlPreview !== null) {
+      return displayPackageName(urlPreview.view.package.name, urlPreview.view.package.source);
     }
     const page = library.packageDetail();
     if (page !== null) return displayPackageName(page.name, page.source);
