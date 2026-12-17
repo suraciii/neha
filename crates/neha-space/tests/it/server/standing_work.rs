@@ -287,8 +287,11 @@ fn schedule_every(seconds: u64) -> Value {
     json!({"kind": "schedule", "every_seconds": seconds})
 }
 
+/// One fixture lists an Automation, retries `run_now` and update commands
+/// with their owned recorded results, and refuses another User any change or
+/// removal even after the Bot is shared with them.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
+async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -299,6 +302,7 @@ async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
             }),
         ),
         text("created"),
+        text("ran"),
     ])
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
@@ -308,16 +312,140 @@ async fn a_list_without_a_bot_returns_every_usable_bots_automation() {
         &[STANDING_WORK_CAPABILITY],
     )
     .await;
+
+    // A list without a Bot returns every usable Bot's Automation.
     let listed = command(
         &mut socket,
         Id::new(),
         CommandCall::StandingWorkList { bot: None },
     )
     .await;
-    socket.close(None).await.unwrap();
     let rows = listed.as_array().expect("a list of Standing Work");
     assert_eq!(rows.len(), 1, "{listed}");
     assert_eq!(rows[0]["work"], json!(work));
+
+    // A `run_now` retry replays its atomic, owned result and writes nothing.
+    let call = CommandCall::StandingWorkRun { work };
+    let id = Id::new();
+    let first = command(&mut socket, id, call.clone()).await;
+    let before = fixture
+        .running
+        .test_fields()
+        .store
+        .command(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .last_seq;
+    let second = command(&mut socket, id, call).await;
+    assert_eq!(first, second);
+    let creator = fixture.state().standing_work[&work].creator;
+    assert_eq!(first["user"], json!(creator));
+    let after = fixture
+        .running
+        .test_fields()
+        .store
+        .command(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .last_seq;
+    assert_eq!(after, before);
+
+    // A non-creator cannot change or remove the Standing Work, even after
+    // the Bot is shared with them.
+    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
+    let other: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: fixture.local.bot,
+            access: neha::record::BotAccess::Named { users: vec![other] },
+        }),
+    )
+    .await;
+    let mut grace_socket = open_socket_with(
+        &fixture.running,
+        joined["token"].as_str().unwrap(),
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+    let refused = try_command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+            work,
+            name: Some("stolen".to_owned()),
+            trigger: None,
+            prompt: None,
+            paused: Some(true),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
+    let refused = try_command(
+        &mut grace_socket,
+        Id::new(),
+        CommandCall::StandingWorkRemove { work },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
+    grace_socket.close(None).await.unwrap();
+
+    // Update retries keep the saved result after later updates and delete.
+    let arguments_a = neha::record::StandingWorkUpdate {
+        work,
+        name: Some("A".to_owned()),
+        trigger: None,
+        prompt: None,
+        paused: None,
+    };
+    let arguments_b = neha::record::StandingWorkUpdate {
+        work,
+        name: Some("B".to_owned()),
+        trigger: None,
+        prompt: None,
+        paused: None,
+    };
+    let id_a = Id::new();
+    let first_a = command(
+        &mut socket,
+        id_a,
+        CommandCall::StandingWorkUpdate(arguments_a.clone()),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkUpdate(arguments_b),
+    )
+    .await;
+    let retried_a = command(
+        &mut socket,
+        id_a,
+        CommandCall::StandingWorkUpdate(arguments_a.clone()),
+    )
+    .await;
+    assert_eq!(retried_a, first_a);
+    assert_eq!(first_a["work"]["name"], "A");
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkRemove { work },
+    )
+    .await;
+    let after_delete = command(
+        &mut socket,
+        id_a,
+        CommandCall::StandingWorkUpdate(arguments_a),
+    )
+    .await;
+    assert_eq!(after_delete, first_a);
+    socket.close(None).await.unwrap();
+    fixture.shutdown().await;
 }
 
 pub(super) async fn answer_shell(
@@ -460,131 +588,6 @@ async fn messages(fixture: &Fixture) -> Vec<Value> {
     .clone();
     socket.close(None).await.unwrap();
     messages
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_now_retry_replays_its_atomic_owned_result() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "retry",
-                "when": schedule_every(300),
-                "prompt": "run once"
-            }),
-        ),
-        text("created"),
-        text("ran"),
-    ])
-    .await;
-    let (_created, work, _) = create_work(&mut fixture).await;
-    let call = CommandCall::StandingWorkRun { work };
-    let id = Id::new();
-    let mut socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let first = command(&mut socket, id, call.clone()).await;
-    let before = fixture
-        .running
-        .test_fields()
-        .store
-        .command(id)
-        .await
-        .unwrap()
-        .unwrap()
-        .last_seq;
-    let second = command(&mut socket, id, call).await;
-    assert_eq!(first, second);
-    let creator = fixture.state().standing_work[&work].creator;
-    assert_eq!(first["user"], json!(creator));
-    let after = fixture
-        .running
-        .test_fields()
-        .store
-        .command(id)
-        .await
-        .unwrap()
-        .unwrap()
-        .last_seq;
-    assert_eq!(after, before);
-    socket.close(None).await.unwrap();
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn update_retries_return_the_saved_result_after_later_updates_and_delete() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "retry result",
-                "when": schedule_every(300),
-                "prompt": "do it"
-            }),
-        ),
-        text("created"),
-    ])
-    .await;
-    let (_created, work, _) = create_work(&mut fixture).await;
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let arguments_a = neha::record::StandingWorkUpdate {
-        work,
-        name: Some("A".to_owned()),
-        trigger: None,
-        prompt: None,
-        paused: None,
-    };
-    let arguments_b = neha::record::StandingWorkUpdate {
-        work,
-        name: Some("B".to_owned()),
-        trigger: None,
-        prompt: None,
-        paused: None,
-    };
-    let id_a = Id::new();
-    let first_a = command(
-        &mut manager,
-        id_a,
-        CommandCall::StandingWorkUpdate(arguments_a.clone()),
-    )
-    .await;
-    command(
-        &mut manager,
-        Id::new(),
-        CommandCall::StandingWorkUpdate(arguments_b),
-    )
-    .await;
-    let retried_a = command(
-        &mut manager,
-        id_a,
-        CommandCall::StandingWorkUpdate(arguments_a.clone()),
-    )
-    .await;
-    assert_eq!(retried_a, first_a);
-    assert_eq!(first_a["work"]["name"], "A");
-    command(
-        &mut manager,
-        Id::new(),
-        CommandCall::StandingWorkRemove { work },
-    )
-    .await;
-    let after_delete = command(
-        &mut manager,
-        id_a,
-        CommandCall::StandingWorkUpdate(arguments_a),
-    )
-    .await;
-    assert_eq!(after_delete, first_a);
-    manager.close(None).await.unwrap();
-    fixture.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2113,64 +2116,6 @@ async fn an_expired_quiet_check_approval_cancels_without_executing() {
             .iter()
             .all(|event| event.kind != EventKind::ActionStarted || event.data["run"] != json!(run))
     );
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_non_creator_cannot_change_or_remove_standing_work() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "owned",
-                "when": schedule_every(300),
-                "prompt": "do it"
-            }),
-        ),
-        text("created"),
-    ])
-    .await;
-    let (_created, work, _) = create_work(&mut fixture).await;
-    let joined = join(&fixture.running, "", "Grace", "correct horse battery").await;
-    let other: Id = serde_json::from_value(joined["account"]["id"].clone()).unwrap();
-    command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::BotSharing(neha::surface::BotSharing {
-            bot: fixture.local.bot,
-            access: neha::record::BotAccess::Named { users: vec![other] },
-        }),
-    )
-    .await;
-    let mut socket = open_socket_with(
-        &fixture.running,
-        joined["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
-            work,
-            name: Some("stolen".to_owned()),
-            trigger: None,
-            prompt: None,
-            paused: Some(true),
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::StandingWorkRemove { work },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
-    socket.close(None).await.unwrap();
     fixture.shutdown().await;
 }
 

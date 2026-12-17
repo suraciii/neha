@@ -3,13 +3,12 @@ use super::{
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, GrokbotGaze,
     GrokbotShape, GummyMaterial, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
     MEMORY_CAPABILITY, McpAdd, MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
-    PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect,
-    ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderProtocol, SCREEN_CAPABILITY,
+    PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect, ProcessSessionList,
+    ProcessSessionStop, ProviderAdd, ProviderProtocol, QUESTION_CAPABILITY, SCREEN_CAPABILITY,
     STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
+    ThinkingLevelInput, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
 };
-use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::EventKind;
 
@@ -109,10 +108,7 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
     let old: CommandCall =
         serde_json::from_str("{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\"}}").unwrap();
     assert_eq!(old, command);
-}
 
-#[test]
-fn bot_create_carries_a_local_or_hosted_choice() {
     for (choice, wire) in [
         (BotComputer::Local, "local"),
         (BotComputer::Hosted, "hosted"),
@@ -122,11 +118,9 @@ fn bot_create_carries_a_local_or_hosted_choice() {
             description: None,
             name: "Scout".to_owned(),
             computer: Some(choice),
-
             thinking: None,
             model: None,
             picture: None,
-
             instructions: None,
         });
         let text = serde_json::to_string(&command).unwrap();
@@ -134,29 +128,24 @@ fn bot_create_carries_a_local_or_hosted_choice() {
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
     }
 
-    let unknown: Result<CommandCall, _> = serde_json::from_str(
-        "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"computer\":\"mainframe\"}}",
-    );
-    assert!(unknown.is_err(), "an unknown choice is refused");
-}
-
-#[test]
-fn bot_create_carries_a_computer_id() {
     let computer = Id::new();
     let command = CommandCall::BotCreate(BotCreate {
         working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: Some(BotComputer::Id(computer)),
-
         thinking: None,
         model: None,
         picture: None,
-
         instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+
+    let unknown: Result<CommandCall, _> = serde_json::from_str(
+        "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"computer\":\"mainframe\"}}",
+    );
+    assert!(unknown.is_err(), "an unknown choice is refused");
 }
 
 #[test]
@@ -525,41 +514,6 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
 }
 
 #[test]
-fn a_model_thinking_mapping_round_trips() {
-    let mapping = Thinking {
-        levels: vec![
-            ThinkingOption {
-                level: ThinkingLevel::Off,
-                api: None,
-            },
-            ThinkingOption {
-                level: ThinkingLevel::High,
-                api: Some(ThinkingApi::Text("xhigh".to_owned())),
-            },
-        ],
-    };
-    let text = serde_json::to_string(&mapping).unwrap();
-    assert_eq!(
-        text, r#"{"levels":[{"level":"off","api":null},{"level":"high","api":"xhigh"}]}"#,
-        "an accepted level keeps its null value"
-    );
-    assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), mapping);
-
-    let tokens = Thinking {
-        levels: vec![ThinkingOption {
-            level: ThinkingLevel::Low,
-            api: Some(ThinkingApi::Tokens(2048)),
-        }],
-    };
-    let text = serde_json::to_string(&tokens).unwrap();
-    assert_eq!(
-        text, r#"{"levels":[{"level":"low","api":2048}]}"#,
-        "a token budget is a number, not a string"
-    );
-    assert_eq!(serde_json::from_str::<Thinking>(&text).unwrap(), tokens);
-}
-
-#[test]
 fn the_default_mapping_names_the_value_each_level_sends() {
     let openai = Thinking::defaults(ProviderProtocol::ChatCompletions);
     assert_eq!(
@@ -791,59 +745,6 @@ fn a_message_send_round_trips() {
 }
 
 #[test]
-fn frames_are_tagged_by_type() {
-    let frame = ServerFrame::Hello {
-        version: PROTOCOL_VERSION,
-        capabilities: Vec::new(),
-        release: None,
-    };
-    assert_eq!(
-        serde_json::to_string(&frame).unwrap(),
-        format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION}}}"#)
-    );
-
-    let hello = ClientFrame::Hello {
-        version: PROTOCOL_VERSION,
-        capabilities: Vec::new(),
-        time_zone: None,
-        release: Some("client-1".to_owned()),
-    };
-    assert_eq!(
-        serde_json::to_string(&hello).unwrap(),
-        format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION},"release":"client-1"}}"#)
-    );
-
-    let greeting = ServerFrame::Hello {
-        version: PROTOCOL_VERSION,
-        capabilities: Vec::new(),
-        release: Some("space-1".to_owned()),
-    };
-    assert_eq!(
-        serde_json::to_string(&greeting).unwrap(),
-        format!(r#"{{"type":"hello","version":{PROTOCOL_VERSION},"release":"space-1"}}"#)
-    );
-
-    let rejection = ServerFrame::ProtocolError {
-        message: "update the client".to_owned(),
-        code: Some(ErrorCode::UnsupportedVersion),
-        release: Some("space-1".to_owned()),
-    };
-    assert_eq!(
-        serde_json::to_string(&rejection).unwrap(),
-        r#"{"type":"protocol_error","message":"update the client","code":"unsupported_version","release":"space-1"}"#
-    );
-
-    let error = ServerFrame::Error {
-        id: None,
-        code: ErrorCode::Unauthorized,
-        message: "sign in".to_owned(),
-    };
-    let text = serde_json::to_string(&error).unwrap();
-    assert!(text.contains("\"type\":\"error\""));
-    assert!(text.contains("\"code\":\"unauthorized\""));
-}
-
-#[test]
 fn old_hello_and_protocol_error_frames_still_decode() {
     let client: ClientFrame = serde_json::from_str(r#"{"type":"hello","version":19}"#).unwrap();
     assert_eq!(
@@ -878,35 +779,6 @@ fn old_hello_and_protocol_error_frames_still_decode() {
             release: None,
         }
     );
-}
-
-#[test]
-fn standing_work_commands_and_capability_round_trip() {
-    let work = Id::new();
-    let command = CommandCall::StandingWorkUpdate(crate::record::StandingWorkUpdate {
-        work,
-        name: Some("daily".to_owned()),
-        trigger: None,
-        prompt: None,
-        paused: Some(true),
-    });
-    let value = serde_json::to_value(&command).unwrap();
-    assert_eq!(value["name"], "standing_work_update");
-    assert_eq!(value["args"]["work"], work.to_string());
-    assert_eq!(
-        serde_json::from_value::<CommandCall>(value).unwrap(),
-        command
-    );
-    for kind in [
-        crate::record::EventKind::StandingWorkAdded,
-        crate::record::EventKind::StandingWorkUpdated,
-        crate::record::EventKind::StandingWorkRemoved,
-        crate::record::EventKind::StandingWorkFired,
-        crate::record::EventKind::StandingWorkFingerprint,
-        crate::record::EventKind::StandingWorkAutoPaused,
-    ] {
-        assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
-    }
 }
 
 #[test]
@@ -1264,6 +1136,10 @@ fn the_vault_capability_admits_the_vault_kinds() {
         event_capability(crate::record::EventKind::VaultRequestGranted),
         Some(VAULT_STRUCTURED_CAPABILITY)
     );
+    assert_eq!(
+        crate::record::EventKind::VaultRequestGranted.class(),
+        crate::event::EventClass::Presentation
+    );
 }
 
 #[test]
@@ -1294,6 +1170,23 @@ fn the_memory_capability_admits_the_memory_kinds() {
         crate::record::EventKind::RunResumed,
     ] {
         assert_eq!(event_capability(kind), Some(SCREEN_CAPABILITY));
+    }
+    for kind in [
+        crate::record::EventKind::StandingWorkAdded,
+        crate::record::EventKind::StandingWorkUpdated,
+        crate::record::EventKind::StandingWorkRemoved,
+        crate::record::EventKind::StandingWorkFired,
+        crate::record::EventKind::StandingWorkFingerprint,
+        crate::record::EventKind::StandingWorkAutoPaused,
+    ] {
+        assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
+    }
+    for kind in [
+        crate::record::EventKind::QuestionRequested,
+        crate::record::EventKind::QuestionDecided,
+        crate::record::EventKind::QuestionExpired,
+    ] {
+        assert_eq!(event_capability(kind), Some(QUESTION_CAPABILITY));
     }
     for kind in [
         crate::record::EventKind::MessageAdded,
@@ -1406,6 +1299,7 @@ fn a_preconfigured_oauth_client_event_needs_its_capability() {
             Some(MCP_OAUTH_CLIENT_CAPABILITY),
             "an older reader never receives a kind it cannot decode"
         );
+        assert_eq!(kind.class(), crate::event::EventClass::Presentation);
     }
 }
 

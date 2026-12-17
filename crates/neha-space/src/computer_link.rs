@@ -29,6 +29,25 @@ use neha_computer::{Action, ActionResult, ActionStatus};
 use tokio::sync::Notify;
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// Channel-change notifications for test waits.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_bus {
+    use std::sync::LazyLock;
+
+    use super::Id;
+    use tokio::sync::broadcast;
+
+    static LINKS: LazyLock<broadcast::Sender<Id>> = LazyLock::new(|| broadcast::channel(256).0);
+
+    pub(crate) fn publish(computer: Id) {
+        let _ = LINKS.send(computer);
+    }
+
+    pub(crate) fn subscribe() -> broadcast::Receiver<Id> {
+        LINKS.subscribe()
+    }
+}
+
 /// Why a request failed because its Computer left.
 pub const OFFLINE: &str = "the Computer went offline";
 
@@ -1406,6 +1425,8 @@ impl ComputerLinks {
     fn notify_channel_change(&self, computer: Id) {
         let _ = self.channel_changes.send(computer);
         let _ = self.changes.send(computer);
+        #[cfg(any(test, feature = "test-support"))]
+        test_bus::publish(computer);
     }
 
     pub(crate) fn local_viewer<'a>(&'a self, link: &'a ComputerLink) -> LocalViewer<'a> {

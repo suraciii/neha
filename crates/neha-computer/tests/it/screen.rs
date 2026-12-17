@@ -1629,48 +1629,7 @@ async fn written_line(path: &Path, count: usize) -> String {
 }
 
 #[tokio::test]
-async fn a_typing_client_receives_the_text_and_keeps_its_keyboard_map() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
-    let before = keyboard_mapping(&desktop.display);
-
-    // Upper case, punctuation, and characters this keyboard map has no keysym
-    // for: the driver borrows spare keycodes for the whole line.
-    let text = "Hello, 世界!";
-    assert_eq!(
-        desktop.driver.type_text(text).expect("the text types"),
-        text.chars().count()
-    );
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 1).await, text);
-    assert_eq!(
-        keyboard_mapping(&desktop.display),
-        before,
-        "typing must leave the keyboard map exactly as it found it"
-    );
-
-    // A second call relies on the map the first one restored.
-    let text = "Again, 世界!";
-    assert_eq!(
-        desktop
-            .driver
-            .type_text(text)
-            .expect("the second text types"),
-        text.chars().count()
-    );
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 2).await, text);
-    assert_eq!(keyboard_mapping(&desktop.display), before);
-
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
+async fn viewer_and_hosted_input_reach_the_desktop_and_keep_its_keyboard_map() {
     let root = tempfile::tempdir().expect("a temporary workspace");
     let displays = TestDisplays::new(4);
     let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
@@ -1750,286 +1709,34 @@ async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
         "a viewer's key events must leave the keyboard map exactly as they found it"
     );
 
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
-
-    // A viewer holds Shift while a text submission arrives. Typing the text
-    // under Shift would turn it into upper case and break passwords/CJK, so
-    // the held modifier goes up for the text and back afterwards.
-    desktop
-        .driver
-        .key_sym(0xffe1, true)
-        .expect("Shift goes down");
-    desktop
-        .desktops
-        .inject(
-            "bot-1",
-            &[ControlEvent::Text {
-                text: "abc".to_owned(),
-            }],
-        )
-        .expect("the text types");
+    // Upper case, punctuation, and characters this keyboard map has no keysym
+    // for: the driver borrows spare keycodes for the whole line.
+    let text = "Hello, 世界!";
+    assert_eq!(
+        desktop.driver.type_text(text).expect("the text types"),
+        text.chars().count()
+    );
     desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 1).await, "abc");
+    assert_eq!(written_line(&desktop.received, 2).await, text);
+    assert_eq!(
+        keyboard_mapping(&desktop.display),
+        before,
+        "typing must leave the keyboard map exactly as it found it"
+    );
 
-    // Shift was restored: the next letter is still shifted.
-    desktop.driver.key_sym(0x61, true).expect("a goes down");
-    desktop.driver.key_sym(0x61, false).expect("a goes up");
-    desktop
-        .driver
-        .key_sym(0xffe1, false)
-        .expect("Shift goes up");
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 2).await, "A");
-
-    // A held Control must not turn the text into a shortcut either.
-    desktop
-        .driver
-        .key_sym(0xffe3, true)
-        .expect("Control goes down");
-    desktop
-        .desktops
-        .inject(
-            "bot-1",
-            &[ControlEvent::Text {
-                text: "xa".to_owned(),
-            }],
-        )
-        .expect("the text types with Control held");
-    desktop
-        .driver
-        .key_sym(0xffe3, false)
-        .expect("Control goes up");
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 3).await, "xa");
-
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn a_cancelled_injection_sends_no_keys_clicks_wheel_or_modifier_changes() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
-
-    // Hold Shift so a text path that released modifiers before checking
-    // cancellation would leave it up.
-    desktop
-        .driver
-        .key_sym(0xffe1, true)
-        .expect("Shift goes down");
-    let pointer_before = desktop
-        .driver
-        .pointer_position()
-        .expect("the pointer is read");
-    let cancel = InjectCancel::new();
-    cancel.cancel();
-    for event in [
-        ControlEvent::Key {
-            keysym: 0x61,
-            pressed: true,
-        },
-        ControlEvent::Key {
-            keysym: 0x61,
-            pressed: false,
-        },
-        ControlEvent::Text {
-            text: "abc".to_owned(),
-        },
-        ControlEvent::Pointer { x: 300, y: 200 },
-        ControlEvent::Button {
-            button: 1,
-            pressed: true,
-        },
-        ControlEvent::Button {
-            button: 1,
-            pressed: false,
-        },
-        ControlEvent::Wheel { delta: -3, dx: 2 },
-        ControlEvent::Text {
-            text: "你好".to_owned(),
-        },
-    ] {
-        desktop
-            .driver
-            .inject_cancellable_for_test(event, &cancel)
-            .expect("a cancelled event is a no-op");
-    }
+    // A second call relies on the map the first one restored.
+    let text = "Again, 世界!";
     assert_eq!(
         desktop
             .driver
-            .pointer_position()
-            .expect("the pointer is read"),
-        pointer_before,
-        "a cancelled pointer, click, or wheel moved nothing"
+            .type_text(text)
+            .expect("the second text types"),
+        text.chars().count()
     );
-
-    // Shift is still down and the cancelled events typed nothing: the next
-    // un-cancelled letter is shifted, and only it reaches the receiver.
-    desktop.driver.key_sym(0x61, true).expect("a goes down");
-    desktop.driver.key_sym(0x61, false).expect("a goes up");
-    desktop
-        .driver
-        .key_sym(0xffe1, false)
-        .expect("Shift goes up");
     desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 1).await, "A");
-    assert_eq!(
-        std::fs::read_to_string(&desktop.received)
-            .expect("the receiver output is read")
-            .lines()
-            .count(),
-        1,
-        "the cancelled events typed nothing into the terminal"
-    );
+    assert_eq!(written_line(&desktop.received, 3).await, text);
+    assert_eq!(keyboard_mapping(&desktop.display), before);
 
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn a_release_after_route_verification_cancels_the_send() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
-
-    desktop
-        .driver
-        .key_sym(0xffe1, true)
-        .expect("Shift goes down");
-    let pointer_before = desktop
-        .driver
-        .pointer_position()
-        .expect("the pointer is read");
-
-    // The token is cancelled by the route verification itself: the backend
-    // must recheck before sending any discrete event or releasing modifiers.
-    let pointer_cancel = InjectCancel::new();
-    desktop
-        .driver
-        .inject_cancelled_after_verification_for_test(
-            ControlEvent::Pointer { x: 300, y: 200 },
-            &pointer_cancel,
-        )
-        .expect("a cancelled pointer is a no-op");
-    assert_eq!(
-        desktop
-            .driver
-            .pointer_position()
-            .expect("the pointer is read"),
-        pointer_before,
-        "the pointer did not move after verification was cancelled"
-    );
-    let click_cancel = InjectCancel::new();
-    desktop
-        .driver
-        .inject_cancelled_after_verification_for_test(
-            ControlEvent::Button {
-                button: 1,
-                pressed: true,
-            },
-            &click_cancel,
-        )
-        .expect("a cancelled click is a no-op");
-    let wheel_cancel = InjectCancel::new();
-    desktop
-        .driver
-        .inject_cancelled_after_verification_for_test(
-            ControlEvent::Wheel { delta: -3, dx: 2 },
-            &wheel_cancel,
-        )
-        .expect("a cancelled wheel is a no-op");
-    let text_cancel = InjectCancel::new();
-    desktop
-        .driver
-        .inject_cancelled_after_verification_for_test(
-            ControlEvent::Text {
-                text: "abc".to_owned(),
-            },
-            &text_cancel,
-        )
-        .expect("a cancelled text is a no-op");
-
-    // Shift is still down and the cancelled text typed nothing.
-    desktop.driver.key_sym(0x61, true).expect("a goes down");
-    desktop.driver.key_sym(0x61, false).expect("a goes up");
-    desktop
-        .driver
-        .key_sym(0xffe1, false)
-        .expect("Shift goes up");
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 1).await, "A");
-    assert_eq!(
-        std::fs::read_to_string(&desktop.received)
-            .expect("the receiver output is read")
-            .lines()
-            .count(),
-        1,
-        "no cancelled event reached the terminal"
-    );
-
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn a_cancelled_button_press_is_reported_cancelled_and_later_input_works() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
-
-    // The backend must report `Cancelled` for a press it never sent, so the
-    // worker does not synthesize an impossible release for a button with no
-    // verified target.
-    let cancel = InjectCancel::new();
-    cancel.cancel();
-    assert_eq!(
-        desktop
-            .driver
-            .inject_cancellable_for_test(
-                ControlEvent::Button {
-                    button: 1,
-                    pressed: true,
-                },
-                &cancel,
-            )
-            .expect("a cancelled press is a no-op"),
-        InjectOutcome::Cancelled
-    );
-
-    // The same desktop keeps accepting input afterwards.
-    desktop.driver.key_sym(0x61, true).expect("a goes down");
-    desktop.driver.key_sym(0x61, false).expect("a goes up");
-    desktop.driver.key_chord("Enter").expect("Enter presses");
-    assert_eq!(written_line(&desktop.received, 1).await, "a");
-
-    desktop.desktops.stop("bot-1").await;
-}
-
-#[tokio::test]
-async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
-    let root = tempfile::tempdir().expect("a temporary workspace");
-    let displays = TestDisplays::new(4);
-    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
-        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
-        return;
-    };
     // A mapped-only line first: the terminal client is live and has caught up
     // with its input before the composed text that makes the Hosted driver
     // publish keyboard-map generations.
@@ -2042,7 +1749,7 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
             }],
         )
         .expect("the warm-up line reaches the desktop");
-    assert_eq!(written_line(&desktop.received, 1).await, "ready");
+    assert_eq!(written_line(&desktop.received, 4).await, "ready");
     let before = keyboard_mapping(&desktop.display);
     let spares = spare_keycode_count(&desktop.display, &before);
     let mapped: std::collections::HashSet<u32> = before
@@ -2083,7 +1790,7 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
             }],
         )
         .expect("the viewer's text reaches the desktop");
-    assert_eq!(written_line(&desktop.received, 2).await, text);
+    assert_eq!(written_line(&desktop.received, 5).await, text);
     assert_eq!(
         keyboard_mapping(&desktop.display),
         before,
@@ -2102,7 +1809,7 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
             }],
         )
         .expect("mixed text reaches the desktop");
-    assert_eq!(written_line(&desktop.received, 3).await, mixed);
+    assert_eq!(written_line(&desktop.received, 6).await, mixed);
     assert_eq!(
         keyboard_mapping(&desktop.display),
         before,
@@ -2181,6 +1888,227 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
         }
         assert_eq!(observed, expected);
     }
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // A viewer holds Shift while a text submission arrives. Typing the text
+    // under Shift would turn it into upper case and break passwords/CJK, so
+    // the held modifier goes up for the text and back afterwards.
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "abc".to_owned(),
+            }],
+        )
+        .expect("the text types");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "abc");
+
+    // Shift was restored: the next letter is still shifted.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 2).await, "A");
+
+    // A held Control must not turn the text into a shortcut either.
+    desktop
+        .driver
+        .key_sym(0xffe3, true)
+        .expect("Control goes down");
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "xa".to_owned(),
+            }],
+        )
+        .expect("the text types with Control held");
+    desktop
+        .driver
+        .key_sym(0xffe3, false)
+        .expect("Control goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 3).await, "xa");
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn cancelled_input_is_a_no_op_and_later_input_works() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // Hold Shift so a text path that released modifiers before checking
+    // cancellation would leave it up.
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    let pointer_before = desktop
+        .driver
+        .pointer_position()
+        .expect("the pointer is read");
+
+    // Cancelled before verification: no key, click, wheel, or modifier change
+    // reaches the X server.
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    for event in [
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: false,
+        },
+        ControlEvent::Text {
+            text: "abc".to_owned(),
+        },
+        ControlEvent::Pointer { x: 300, y: 200 },
+        ControlEvent::Button {
+            button: 1,
+            pressed: true,
+        },
+        ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        },
+        ControlEvent::Wheel { delta: -3, dx: 2 },
+        ControlEvent::Text {
+            text: "你好".to_owned(),
+        },
+    ] {
+        desktop
+            .driver
+            .inject_cancellable_for_test(event, &cancel)
+            .expect("a cancelled event is a no-op");
+    }
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "a cancelled pointer, click, or wheel moved nothing"
+    );
+
+    // The token is cancelled by the route verification itself: the backend
+    // must recheck before sending any discrete event or releasing modifiers.
+    let pointer_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Pointer { x: 300, y: 200 },
+            &pointer_cancel,
+        )
+        .expect("a cancelled pointer is a no-op");
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "the pointer did not move after verification was cancelled"
+    );
+    let click_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            },
+            &click_cancel,
+        )
+        .expect("a cancelled click is a no-op");
+    let wheel_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Wheel { delta: -3, dx: 2 },
+            &wheel_cancel,
+        )
+        .expect("a cancelled wheel is a no-op");
+    let text_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Text {
+                text: "abc".to_owned(),
+            },
+            &text_cancel,
+        )
+        .expect("a cancelled text is a no-op");
+
+    // The backend must report `Cancelled` for a press it never sent, so the
+    // worker does not synthesize an impossible release for a button with no
+    // verified target.
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    assert_eq!(
+        desktop
+            .driver
+            .inject_cancellable_for_test(
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+                &cancel,
+            )
+            .expect("a cancelled press is a no-op"),
+        InjectOutcome::Cancelled
+    );
+
+    // Shift is still down and the cancelled events typed nothing: the next
+    // un-cancelled letter is shifted, and only it reaches the receiver.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "A");
+    assert_eq!(
+        std::fs::read_to_string(&desktop.received)
+            .expect("the receiver output is read")
+            .lines()
+            .count(),
+        1,
+        "the cancelled events typed nothing into the terminal"
+    );
+
+    // The same desktop keeps accepting input afterwards.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 2).await, "a");
 
     desktop.desktops.stop("bot-1").await;
 }
@@ -2485,12 +2413,13 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         })
     };
 
-    // The channel limit exercises the engine's normal text path; the observer
-    // below proves no keycode is borrowed.
+    // Long enough to cross a text batch boundary and exercise the engine's
+    // normal multi-character commit path; the observer below proves no
+    // keycode is borrowed.
     let mut text = String::from("你好世界，测试123 🙂 Hello, World!");
     let mut seen: std::collections::HashSet<char> = text.chars().collect();
     let mut next = 0x4e00u32;
-    while text.chars().count() < 2000 {
+    while text.chars().count() < 128 {
         let character = char::from_u32(next).expect("a CJK scalar");
         next += 1;
         if seen.insert(character) {

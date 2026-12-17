@@ -5,6 +5,7 @@
 //! plus Computer pairing and ticket state.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -44,6 +45,13 @@ pub use pairing::{
 pub(crate) fn database<E: std::fmt::Display>(error: E) -> IdentityError {
     IdentityError::Database(error.to_string())
 }
+
+/// Test fixtures trade crash durability for speed; production keeps the
+/// normal synchronous setting.
+#[cfg(any(test, feature = "test-support"))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Off;
+#[cfg(not(any(test, feature = "test-support")))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
 
 /// One claimed local ticket and the User it admits.
 pub type LocalTicketClaim = (Id, [u8; 32]);
@@ -98,24 +106,63 @@ impl Identity {
         }
     }
 
-    /// Opens the Membership and pairing tables in a home.
-    pub async fn open(home: &Home) -> Result<Self, IdentityError> {
-        let options = SqliteConnectOptions::new()
-            .filename(home.db_path())
+    fn connect_options(db_path: &Path) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(SQLITE_SYNCHRONOUS)
             // Pairing writes are short transactions, but two of them can meet
             // on the writer lock (a claim, a reconciliation, two machines
             // starting at once). Wait for the other side like the record store
             // does instead of surfacing SQLITE_BUSY as a 500.
-            .busy_timeout(Duration::from_secs(5));
-        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .busy_timeout(Duration::from_secs(5))
+    }
+
+    async fn connect_and_migrate(db_path: &Path) -> Result<sqlx::SqliteConnection, IdentityError> {
+        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(crate::identity::database)?;
-        schema::migrate(&mut connection).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .map_err(crate::identity::database)?;
+        if version != crate::schema::SCHEMA_VERSION {
+            schema::migrate(&mut connection).await?;
+        }
+        Ok(connection)
+    }
+
+    /// Opens the Membership and pairing tables in a home.
+    pub async fn open(home: &Home) -> Result<Self, IdentityError> {
+        let db_path = home.db_path();
+        // Test fixtures start from a pre-migrated template when one is
+        // available; a damaged copy falls back to the real cold migration.
+        #[cfg(any(test, feature = "test-support"))]
+        let used_template = if db_path.exists() {
+            false
+        } else {
+            crate::schema::sqlite_template::copy_to(&db_path).await
+        };
+        let connection = match Self::connect_and_migrate(&db_path).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                #[cfg(any(test, feature = "test-support"))]
+                if used_template {
+                    crate::schema::sqlite_template::remove_database_files(&db_path);
+                    Self::connect_and_migrate(&db_path).await?
+                } else {
+                    return Err(error);
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    return Err(error);
+                }
+            }
+        };
         drop(connection);
 
+        let options = Self::connect_options(&db_path);
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(options)

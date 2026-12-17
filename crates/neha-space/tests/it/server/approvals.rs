@@ -2108,14 +2108,46 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
     running.shutdown().await;
 }
 
+/// Rule commands confirm one replayable answer for their owner, keep a
+/// Hosted screen Allow under the first-use answer, and refuse lasting rules
+/// for tools that can never ask.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rule_remove_replays_one_confirmation() {
+async fn rule_commands_enforce_replay_ownership_and_tool_limits() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (computer, _machine) =
         paired_computer_with_token(&mut socket, &running, &machine_token_n(52)).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    // A recorded rule add confirms the same result on retry; a retry of a
+    // confirmed duplicate survives the rule's deletion without recreating it.
+    let command_id = Id::new();
+    let call = add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None);
+    let first = command(&mut socket, command_id, call.clone()).await;
+    let second = command(&mut socket, command_id, call.clone()).await;
+    assert_eq!(
+        first, second,
+        "a recorded rule add must confirm the same result on retry"
+    );
+    let duplicate_id = Id::new();
+    let duplicate = command(&mut socket, duplicate_id, call.clone()).await;
+    assert_eq!(duplicate["rule"], first["rule"]);
+    let rule: Id = serde_json::from_value(duplicate["rule"].clone()).unwrap();
+    command(&mut socket, Id::new(), CommandCall::RuleRemove { rule }).await;
+    let retried = command(&mut socket, duplicate_id, call).await;
+    assert_eq!(
+        retried["rule"], duplicate["rule"],
+        "a confirmed duplicate rule add survives the rule's deletion"
+    );
+    let rules = approvals_of(&mut socket, bot).await;
+    assert!(
+        rules.iter().all(|view| view["rule"] != json!(rule)),
+        "the retry must not recreate a deleted rule: {rules:?}"
+    );
+
+    // One command identifier returns one removal confirmation naming its User,
+    // and removes the rule once.
     let made = command(
         &mut socket,
         Id::new(),
@@ -2147,24 +2179,15 @@ async fn a_rule_remove_replays_one_confirmation() {
         "the rule is removed once"
     );
 
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    // A Hosted Computer runs its sandbox actions without asking, so an Ask
-    // rule is exactly how the User tightens one of them.
+    // A Hosted Bot accepts Ask rules, but a screen Allow still comes from
+    // consent, not from a rule command.
+    let created = command(&mut socket, Id::new(), add_bot("HostedScout", None)).await;
+    let hosted: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let before = running.test_fields().store.last_seq().await.unwrap();
     let added = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "shell", None, None),
+        add_rule(hosted, neha::record::RuleEffect::Ask, "shell", None, None),
     )
     .await;
     assert!(added["rule"].is_string(), "{added}");
@@ -2172,12 +2195,11 @@ async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
         running.test_fields().store.last_seq().await.unwrap() > before,
         "the Ask rule is recorded"
     );
-    // A screen Allow rule still comes from consent, not from a rule command.
     let refused = try_command(
         &mut socket,
         Id::new(),
         add_rule(
-            bot,
+            hosted,
             neha::record::RuleEffect::Allow,
             "screen_act",
             None,
@@ -2190,60 +2212,46 @@ async fn a_hosted_bot_accepts_ask_rules_but_no_screen_allow() {
                 if message.contains("screen rule comes from the answer")),
         "{refused:?}"
     );
-
-    // An Ask rule for a screen tool is accepted too.
     let added = command(
         &mut socket,
         Id::new(),
-        add_rule(bot, neha::record::RuleEffect::Ask, "screen_act", None, None),
+        add_rule(
+            hosted,
+            neha::record::RuleEffect::Ask,
+            "screen_act",
+            None,
+            None,
+        ),
     )
     .await;
     assert!(added["rule"].is_string(), "{added}");
     let rules = command(
         &mut socket,
         Id::new(),
-        CommandCall::RuleList { bot: Some(bot) },
+        CommandCall::RuleList { bot: Some(hosted) },
     )
     .await;
     assert_eq!(rules.as_array().unwrap().len(), 2, "{rules}");
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_add_replays_its_recorded_result() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (computer, _machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(53)).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let command_id = Id::new();
-    let call = add_rule(bot, neha::record::RuleEffect::Allow, "shell", None, None);
-    let first = command(&mut socket, command_id, call.clone()).await;
-    let second = command(&mut socket, command_id, call.clone()).await;
-    assert_eq!(
-        first, second,
-        "a recorded rule add must confirm the same result on retry"
-    );
-
-    // Adding the same rule under another command is idempotent; a retry
-    // after that rule is deleted must not create a new rule.
-    let duplicate_id = Id::new();
-    let duplicate = command(&mut socket, duplicate_id, call.clone()).await;
-    assert_eq!(duplicate["rule"], first["rule"]);
-    let rule: Id = serde_json::from_value(duplicate["rule"].clone()).unwrap();
-    command(&mut socket, Id::new(), CommandCall::RuleRemove { rule }).await;
-    let retried = command(&mut socket, duplicate_id, call).await;
-    assert_eq!(
-        retried["rule"], duplicate["rule"],
-        "a confirmed duplicate rule add survives the rule's deletion"
-    );
-    let rules = approvals_of(&mut socket, bot).await;
-    assert!(
-        rules.iter().all(|view| view["rule"] != json!(rule)),
-        "the retry must not recreate a deleted rule: {rules:?}"
-    );
+    // A lasting rule for a session tool that never asks is refused instead of
+    // pretending it protects anything.
+    for tool_name in [
+        "process_read",
+        "process_write",
+        "process_stop",
+        "process_list",
+    ] {
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            add_rule(bot, neha::record::RuleEffect::Ask, tool_name, None, None),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+            "{tool_name} must not accept a lasting rule: {refused:?}"
+        );
+    }
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -2853,42 +2861,6 @@ async fn a_hand_written_managed_start_rule_asks_the_same_command() {
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
     );
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-/// A lasting rule for a session tool that never asks could never match, so the
-/// Space refuses to record it instead of pretending it protects anything.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rule_for_a_process_tool_that_never_asks_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let mut local = local_bot(&running, &invite, vec![text("done")]).await;
-    for tool_name in [
-        "process_read",
-        "process_write",
-        "process_stop",
-        "process_list",
-    ] {
-        let refused = try_command(
-            &mut local.socket,
-            Id::new(),
-            add_rule(
-                local.bot,
-                neha::record::RuleEffect::Ask,
-                tool_name,
-                None,
-                None,
-            ),
-        )
-        .await;
-        assert!(
-            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
-            "{tool_name} must not accept a lasting rule: {refused:?}"
-        );
-    }
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

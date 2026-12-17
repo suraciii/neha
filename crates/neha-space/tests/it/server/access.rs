@@ -3,6 +3,753 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn grant_updates_keep_exact_names_and_survive_concurrent_writes() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    // Grants belong to a Local Computer; a Hosted Bot has none to change.
+    // The machine greets first, so its access capability is known.
+    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        add_bot_on("Scout", Some(BotComputer::Local)),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let add = |grant: &str| bot_update(bot, None, None, Some(grant), None);
+    let remove = |grant: &str| bot_update(bot, None, None, None, Some(grant));
+
+    // An add joins the current list; the stored spelling is normalized.
+    let added = command(&mut socket, Id::new(), add("/data/shared")).await;
+    assert_eq!(added["grants"], json!(["/data/shared"]));
+    let folded = command(&mut socket, Id::new(), add("/data//team/./notes")).await;
+    assert_eq!(
+        folded["grants"],
+        json!(["/data/shared", "/data/team/notes"])
+    );
+
+    // Adding a grant the Bot already has, and removing one it lacks, are
+    // refused where the whole list would otherwise be written.
+    let duplicate = try_command(&mut socket, Id::new(), add("/data/shared")).await;
+    assert!(
+        matches!(
+            duplicate,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("already has a grant")
+        ),
+        "{duplicate:?}"
+    );
+    let missing = try_command(&mut socket, Id::new(), remove("/data/never")).await;
+    assert!(
+        matches!(
+            missing,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("has no grant")
+        ),
+        "{missing:?}"
+    );
+    // A replacement and a one-grant change cannot share one command.
+    let mixed = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(
+            bot,
+            None,
+            Some(vec!["/data/replaced".to_owned()]),
+            Some("/data/added"),
+            None,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(mixed, Err((ErrorCode::InvalidArgument, _))),
+        "{mixed:?}"
+    );
+
+    // A remove takes exactly the folder it names, and the record still
+    // holds the complete list in the event's existing shape.
+    let removed = command(&mut socket, Id::new(), remove("/data/shared")).await;
+    assert_eq!(removed["grants"], json!(["/data/team/notes"]));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let updates: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::BotUpdated)
+        .collect();
+    assert_eq!(updates.len(), 3, "each accepted change records one event");
+    for event in updates {
+        let data = event.data.as_object().expect("an object");
+        assert!(
+            data.keys()
+                .all(|key| ["bot", "full_access", "grants"].contains(&key.as_str())),
+            "the event keeps its shape: {data:?}"
+        );
+        assert!(
+            data.get("grants").is_some_and(Value::is_array),
+            "the event writes the complete list: {data:?}"
+        );
+    }
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["grants"], json!(["/data/team/notes"]));
+
+    // `logs` and `logs ` are two folders: a fold keeps them apart, and a
+    // grant that ends in a space keeps its name when another is added.
+    let cleared = command(&mut socket, Id::new(), remove("/data/team/notes")).await;
+    assert_eq!(cleared["grants"], json!([]));
+    let folded = command(&mut socket, Id::new(), add("/data/logs/")).await;
+    assert_eq!(folded["grants"], json!(["/data/logs"]));
+    let spaced = command(&mut socket, Id::new(), add("/data/logs ")).await;
+    assert_eq!(spaced["grants"], json!(["/data/logs", "/data/logs "]));
+    let both = command(&mut socket, Id::new(), add("/data/archive")).await;
+    assert_eq!(
+        both["grants"],
+        json!(["/data/archive", "/data/logs", "/data/logs "])
+    );
+
+    // A remove drops exactly the named folder, and the event keeps both
+    // of the remaining names exactly.
+    let removed = command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, None, Some("/data/logs ")),
+    )
+    .await;
+    assert_eq!(removed["grants"], json!(["/data/archive", "/data/logs"]));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let last = events
+        .iter()
+        .rfind(|event| event.kind == EventKind::BotUpdated)
+        .expect("the update is recorded");
+    assert_eq!(last.data["grants"], json!(["/data/archive", "/data/logs"]));
+
+    // A second Bot carries the concurrent writes; each add joins the list
+    // the Space holds, so no update loses another.
+    let created = command(
+        &mut socket,
+        Id::new(),
+        add_bot_on("Runner", Some(BotComputer::Local)),
+    )
+    .await;
+    let runner: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let mut sockets = Vec::new();
+    for _ in 0..4 {
+        sockets.push(open_socket(&running, &token).await);
+    }
+    let mut pending = Vec::new();
+    for (position, connection) in sockets.iter_mut().enumerate() {
+        let grant = format!("/data/folder-{position}");
+        pending.push(try_command(
+            connection,
+            Id::new(),
+            bot_update(runner, None, None, Some(&grant), None),
+        ));
+    }
+    let outcomes = futures_util::future::join_all(pending).await;
+    for outcome in outcomes {
+        assert!(outcome.is_ok(), "{outcome:?}");
+    }
+    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot: runner }).await;
+    let mut grants: Vec<String> = listed["bot"]["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| grant.as_str().unwrap().to_owned())
+        .collect();
+    grants.sort();
+    assert_eq!(
+        grants,
+        vec![
+            "/data/folder-0".to_owned(),
+            "/data/folder-1".to_owned(),
+            "/data/folder-2".to_owned(),
+            "/data/folder-3".to_owned(),
+        ]
+    );
+
+    // An add and a remove that arrive together keep the other grants too.
+    let mut adding = open_socket(&running, &token).await;
+    let mut removing = open_socket(&running, &token).await;
+    let (added, removed) = tokio::join!(
+        try_command(
+            &mut adding,
+            Id::new(),
+            bot_update(runner, None, None, Some("/data/added"), None)
+        ),
+        try_command(
+            &mut removing,
+            Id::new(),
+            bot_update(runner, None, None, None, Some("/data/folder-0"))
+        )
+    );
+    assert!(added.is_ok(), "{added:?}");
+    assert!(removed.is_ok(), "{removed:?}");
+    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot: runner }).await;
+    let grants = listed["bot"]["grants"].clone();
+    assert!(
+        grants.as_array().unwrap().contains(&json!("/data/added")),
+        "the add survives the remove: {grants}"
+    );
+    assert!(
+        !grants
+            .as_array()
+            .unwrap()
+            .contains(&json!("/data/folder-0")),
+        "the remove survives the add: {grants}"
+    );
+    for kept in ["/data/folder-1", "/data/folder-2", "/data/folder-3"] {
+        assert!(
+            grants.as_array().unwrap().contains(&json!(kept)),
+            "{kept} survives: {grants}"
+        );
+    }
+
+    for mut connection in sockets {
+        connection.close(None).await.unwrap();
+    }
+    adding.close(None).await.unwrap();
+    removing.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_and_read_grants_require_the_current_answer() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        add_bot_on("Scout", Some(BotComputer::Local)),
+    )
+    .await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let request = |consent: Option<u16>| {
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: Some(true),
+            full_access_consent: consent,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        })
+    };
+
+    // A request without the answer - what a CLI written before the answer
+    // was versioned sends - cannot widen access.
+    let refused = try_command(&mut socket, Id::new(), request(None)).await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("current answer")
+        ),
+        "{refused:?}"
+    );
+    // An answer this build does not know cannot widen it either.
+    let stale = try_command(
+        &mut socket,
+        Id::new(),
+        request(Some(neha::record::FULL_ACCESS_CONSENT_VERSION + 1)),
+    )
+    .await;
+    assert!(
+        matches!(stale, Err((ErrorCode::InvalidArgument, _))),
+        "{stale:?}"
+    );
+    // Neither refusal recorded anything or changed the Bot.
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["full_access"], json!(false));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::BotUpdated),
+        "a refused request records no Bot update"
+    );
+
+    // A read-only grant is its own list: the Bot may read the folder and the
+    // write list stays empty.
+    let read_update = |read_grants: Option<Vec<String>>,
+                       read_add: Option<String>,
+                       read_remove: Option<String>| {
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            grant_remove: None,
+            read_grants,
+            read_grant_add: read_add,
+            read_grant_remove: read_remove,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        })
+    };
+    let added = command(
+        &mut socket,
+        Id::new(),
+        read_update(None, Some("/tmp/library".to_owned()), None),
+    )
+    .await;
+    assert_eq!(added["read_grants"], json!(["/tmp/library"]));
+    assert_eq!(added["grants"], json!([]));
+
+    // The same folder cannot be both writable and read-only, in either
+    // direction, so a client cannot silently widen a read grant.
+    let write_add = CommandCall::BotUpdate(BotUpdate {
+        working_dir: None,
+        clear_working_dir: false,
+        description: None,
+        clear_description: false,
+        picture: None,
+        bot,
+        name: None,
+        reset_model: false,
+        reset_thinking: false,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: Some("/tmp/library".to_owned()),
+        grant_remove: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        model: None,
+        thinking: None,
+        response_mode: None,
+        manage_bots: None,
+        instructions: None,
+        clear_instructions: false,
+        computer: None,
+    });
+    let refused = try_command(&mut socket, Id::new(), write_add).await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("only read")),
+        "{refused:?}"
+    );
+
+    // Removing it leaves no read-only grant and keeps the rest.
+    let removed = command(
+        &mut socket,
+        Id::new(),
+        read_update(None, None, Some("/tmp/library".to_owned())),
+    )
+    .await;
+    assert_eq!(removed["read_grants"], json!([]));
+
+    // The current answer is recorded and turns full access on.
+    let on = command(
+        &mut socket,
+        Id::new(),
+        request(Some(neha::record::FULL_ACCESS_CONSENT_VERSION)),
+    )
+    .await;
+    assert_eq!(on["full_access"], json!(true));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let widened = events
+        .iter()
+        .rfind(|event| event.kind == EventKind::BotUpdated)
+        .expect("the answer is recorded");
+    assert_eq!(
+        widened.data["full_access_version"],
+        json!(neha::record::FULL_ACCESS_CONSENT_VERSION)
+    );
+
+    // A full access and grant replacement records its versioned widening and
+    // replays the confirmation on a retry.
+    let command_id = Id::new();
+    let update = CommandCall::BotUpdate(neha::surface::BotUpdate {
+        working_dir: None,
+        clear_working_dir: false,
+        description: None,
+        clear_description: false,
+        picture: None,
+        bot,
+        name: None,
+        reset_model: false,
+        reset_thinking: false,
+        full_access: Some(true),
+        full_access_consent: Some(neha::record::FULL_ACCESS_CONSENT_VERSION),
+        grants: Some(vec!["/data/shared".to_owned(), "/data/team".to_owned()]),
+        grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        grant_remove: None,
+        model: None,
+        thinking: None,
+        response_mode: None,
+        manage_bots: None,
+        instructions: None,
+        clear_instructions: false,
+        computer: None,
+    });
+    let first = command(&mut socket, command_id, update.clone()).await;
+    assert_eq!(first["full_access"], json!(true));
+    assert_eq!(first["grants"], json!(["/data/shared", "/data/team"]));
+    assert!(
+        first["user"].is_string(),
+        "the result names the User it belongs to"
+    );
+    // The answer that widens access is versioned in the record, so an old
+    // record can never restore full access by itself.
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let widened = events
+        .iter()
+        .rfind(|event| event.kind == EventKind::BotUpdated)
+        .expect("the update is recorded");
+    assert_eq!(
+        widened.data["full_access_version"],
+        json!(neha::record::FULL_ACCESS_CONSENT_VERSION)
+    );
+    let retried = command(&mut socket, command_id, update).await;
+    assert_eq!(
+        first["id"], retried["id"],
+        "a retry replays the confirmation"
+    );
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: Some(vec!["relative/folder".to_owned()]),
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "a relative grant is refused: {refused:?}"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["full_access"], json!(true));
+
+    // A Hosted Bot has no file access to change.
+    let hosted = command(&mut socket, Id::new(), add_bot("Hosted", None)).await;
+    let hosted_bot: Id = serde_json::from_value(hosted["bot"]["id"].clone()).unwrap();
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(hosted_bot, Some(true), None, None, None),
+    )
+    .await;
+    match refused {
+        Err((ErrorCode::InvalidArgument, message)) => assert!(
+            message.contains("Hosted Computer works only in its Workspace"),
+            "{message}"
+        ),
+        other => panic!("a Hosted Bot has no file access to change: {other:?}"),
+    }
+
+    // The versioned answer replays: a restart keeps full access on.
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(
+        shown["bot"]["full_access"],
+        json!(true),
+        "a versioned full-access answer replays"
+    );
+    assert_eq!(
+        shown["bot"]["grants"],
+        json!(["/data/shared", "/data/team"])
+    );
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_a_bot_is_owner_only_and_changes_only_its_name() {
+    let (dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let update = |target: Id, name: Option<String>| {
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot: target,
+            name,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        })
+    };
+
+    // The Space trims the name, exactly as `bot create` trims one.
+    let command_id = Id::new();
+    let renamed = command(
+        &mut socket,
+        command_id,
+        update(bot, Some("  Pathfinder  ".to_owned())),
+    )
+    .await;
+    assert_eq!(renamed["id"], json!(bot));
+    assert_eq!(renamed["name"], json!("Pathfinder"));
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["name"], json!("Pathfinder"));
+
+    // The rename is one event of its own and changes nothing else.
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let renames: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::BotRenamed)
+        .collect();
+    assert_eq!(renames.len(), 1, "the rename is recorded once");
+    assert_eq!(
+        renames[0].data,
+        json!({"bot": bot, "name": "Pathfinder"}),
+        "a rename names its Bot and new name"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.kind != EventKind::BotUpdated),
+        "a rename records no access update"
+    );
+
+    // A retried command replays its confirmation and records nothing.
+    let last = running.test_fields().store.last_seq().await.unwrap();
+    let retried = command(
+        &mut socket,
+        command_id,
+        update(bot, Some("  Pathfinder  ".to_owned())),
+    )
+    .await;
+    assert_eq!(retried, renamed);
+    assert_eq!(running.test_fields().store.last_seq().await.unwrap(), last);
+
+    // A name is required: a blank one is refused and records nothing.
+    let blank = try_command(&mut socket, Id::new(), update(bot, Some("   ".to_owned()))).await;
+    assert!(
+        matches!(blank, Err((ErrorCode::InvalidArgument, ref message)) if message.contains("needs a name")),
+        "{blank:?}"
+    );
+    assert_eq!(running.test_fields().store.last_seq().await.unwrap(), last);
+
+    // A rename and a selection change in one command record both events.
+    let combined = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot,
+            name: Some("Pathfinder II".to_owned()),
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: Some(ThinkingLevel::Low),
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    assert_eq!(combined["name"], json!("Pathfinder II"));
+    assert_eq!(combined["thinking"], json!("low"));
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::BotRenamed)
+            .count(),
+        2,
+        "a combined update records its rename as its own event"
+    );
+    let updates: Vec<&neha::record::Event> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::BotUpdated)
+        .collect();
+    assert_eq!(updates.len(), 1, "the selection change is one update");
+    assert_eq!(
+        updates[0].data,
+        json!({"bot": bot, "thinking": "low"}),
+        "the update event carries only its own change"
+    );
+
+    // A rename replays from the record after a restart.
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(
+        shown["bot"]["name"],
+        json!("Pathfinder II"),
+        "the record replays the renamed Bot"
+    );
+    assert_eq!(shown["bot"]["thinking"], json!("low"));
+
+    // Another account cannot rename a Bot it does not own, and nothing is
+    // recorded for the refusal.
+    let grace_token = add_joined_account(&restarted, "Grace").await;
+    let mut grace_socket = open_socket(&restarted, &grace_token).await;
+    let before = restarted.test_fields().store.last_seq().await.unwrap();
+    let refused = try_command(
+        &mut grace_socket,
+        Id::new(),
+        update(bot, Some("Hijacked".to_owned())),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, _))),
+        "a Bot the account does not own is not found: {refused:?}"
+    );
+    assert_eq!(
+        restarted.test_fields().store.last_seq().await.unwrap(),
+        before
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["name"], json!("Pathfinder II"));
+
+    // The same account renames the Bot it does own.
+    let created = command(&mut grace_socket, Id::new(), add_bot("Helper", None)).await;
+    let helper: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let renamed = command(
+        &mut grace_socket,
+        Id::new(),
+        update(helper, Some("Reader".to_owned())),
+    )
+    .await;
+    assert_eq!(renamed["name"], json!("Reader"));
+
+    grace_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hosted_run_never_asks_for_a_folder() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -217,105 +964,6 @@ async fn a_revoke_waits_for_the_run_start_it_races() {
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_update_adds_and_removes_grants_atomically() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Grants belong to a Local Computer; a Hosted Bot has none to change.
-    // The machine greets first, so its access capability is known.
-    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("Scout", Some(BotComputer::Local)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let add = |grant: &str| bot_update(bot, None, None, Some(grant), None);
-    let remove = |grant: &str| bot_update(bot, None, None, None, Some(grant));
-
-    // An add joins the current list; the stored spelling is normalized.
-    let added = command(&mut socket, Id::new(), add("/data/shared")).await;
-    assert_eq!(added["grants"], json!(["/data/shared"]));
-    let folded = command(&mut socket, Id::new(), add("/data//team/./notes")).await;
-    assert_eq!(
-        folded["grants"],
-        json!(["/data/shared", "/data/team/notes"])
-    );
-
-    // Adding a grant the Bot already has, and removing one it lacks, are
-    // refused where the whole list would otherwise be written.
-    let duplicate = try_command(&mut socket, Id::new(), add("/data/shared")).await;
-    assert!(
-        matches!(
-            duplicate,
-            Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("already has a grant")
-        ),
-        "{duplicate:?}"
-    );
-    let missing = try_command(&mut socket, Id::new(), remove("/data/never")).await;
-    assert!(
-        matches!(
-            missing,
-            Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("has no grant")
-        ),
-        "{missing:?}"
-    );
-    // A replacement and a one-grant change cannot share one command.
-    let mixed = try_command(
-        &mut socket,
-        Id::new(),
-        bot_update(
-            bot,
-            None,
-            Some(vec!["/data/replaced".to_owned()]),
-            Some("/data/added"),
-            None,
-        ),
-    )
-    .await;
-    assert!(
-        matches!(mixed, Err((ErrorCode::InvalidArgument, _))),
-        "{mixed:?}"
-    );
-
-    // A remove takes exactly the folder it names, and the record still
-    // holds the complete list in the event's existing shape.
-    let removed = command(&mut socket, Id::new(), remove("/data/shared")).await;
-    assert_eq!(removed["grants"], json!(["/data/team/notes"]));
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    let updates: Vec<&neha::record::Event> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::BotUpdated)
-        .collect();
-    assert_eq!(updates.len(), 3, "each accepted change records one event");
-    for event in updates {
-        let data = event.data.as_object().expect("an object");
-        assert!(
-            data.keys()
-                .all(|key| ["bot", "full_access", "grants"].contains(&key.as_str())),
-            "the event keeps its shape: {data:?}"
-        );
-        assert!(
-            data.get("grants").is_some_and(Value::is_array),
-            "the event writes the complete list: {data:?}"
-        );
-    }
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["bot"]["grants"], json!(["/data/team/notes"]));
-
-    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -615,158 +1263,6 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_grant_name_that_ends_in_a_space_survives_the_grant_table() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Grants belong to a Local Computer; a Hosted Bot has none to change.
-    // The machine greets first, so its access capability is known.
-    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("Scout", Some(BotComputer::Local)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let add = |grant: &str| bot_update(bot, None, None, Some(grant), None);
-
-    // `logs` and `logs ` are two folders: a fold keeps them apart, and a
-    // grant that ends in a space keeps its name when another is added.
-    let folded = command(&mut socket, Id::new(), add("/data/logs/")).await;
-    assert_eq!(folded["grants"], json!(["/data/logs"]));
-    let spaced = command(&mut socket, Id::new(), add("/data/logs ")).await;
-    assert_eq!(spaced["grants"], json!(["/data/logs", "/data/logs "]));
-    let both = command(&mut socket, Id::new(), add("/data/archive")).await;
-    assert_eq!(
-        both["grants"],
-        json!(["/data/archive", "/data/logs", "/data/logs "])
-    );
-
-    // A remove drops exactly the named folder, and the event keeps both
-    // of the remaining names exactly.
-    let removed = command(
-        &mut socket,
-        Id::new(),
-        bot_update(bot, None, None, None, Some("/data/logs ")),
-    )
-    .await;
-    assert_eq!(removed["grants"], json!(["/data/archive", "/data/logs"]));
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    let last = events
-        .iter()
-        .rfind(|event| event.kind == EventKind::BotUpdated)
-        .expect("the update is recorded");
-    assert_eq!(last.data["grants"], json!(["/data/archive", "/data/logs"]));
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_bot_updates_do_not_lose_each_other() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
-    // Grants belong to a Local Computer; a Hosted Bot has none to change.
-    // The machine greets first, so its access capability is known.
-    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("Scout", Some(BotComputer::Local)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    // Four commands from four connections arrive together; every grant
-    // must survive, because each add joins the list the Space holds.
-    let mut sockets = Vec::new();
-    for _ in 0..4 {
-        sockets.push(open_socket(&running, &token).await);
-    }
-    let mut pending = Vec::new();
-    for (position, connection) in sockets.iter_mut().enumerate() {
-        let grant = format!("/data/folder-{position}");
-        pending.push(try_command(
-            connection,
-            Id::new(),
-            bot_update(bot, None, None, Some(&grant), None),
-        ));
-    }
-    let outcomes = futures_util::future::join_all(pending).await;
-    for outcome in outcomes {
-        assert!(outcome.is_ok(), "{outcome:?}");
-    }
-    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    let mut grants: Vec<String> = listed["bot"]["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|grant| grant.as_str().unwrap().to_owned())
-        .collect();
-    grants.sort();
-    assert_eq!(
-        grants,
-        vec![
-            "/data/folder-0".to_owned(),
-            "/data/folder-1".to_owned(),
-            "/data/folder-2".to_owned(),
-            "/data/folder-3".to_owned(),
-        ]
-    );
-
-    // An add and a remove that arrive together keep the other grants too.
-    let mut adding = open_socket(&running, &token).await;
-    let mut removing = open_socket(&running, &token).await;
-    let (added, removed) = tokio::join!(
-        try_command(
-            &mut adding,
-            Id::new(),
-            bot_update(bot, None, None, Some("/data/added"), None)
-        ),
-        try_command(
-            &mut removing,
-            Id::new(),
-            bot_update(bot, None, None, None, Some("/data/folder-0"))
-        )
-    );
-    assert!(added.is_ok(), "{added:?}");
-    assert!(removed.is_ok(), "{removed:?}");
-    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    let grants = listed["bot"]["grants"].clone();
-    assert!(
-        grants.as_array().unwrap().contains(&json!("/data/added")),
-        "the add survives the remove: {grants}"
-    );
-    assert!(
-        !grants
-            .as_array()
-            .unwrap()
-            .contains(&json!("/data/folder-0")),
-        "the remove survives the add: {grants}"
-    );
-    for kept in ["/data/folder-1", "/data/folder-2", "/data/folder-3"] {
-        assert!(
-            grants.as_array().unwrap().contains(&json!(kept)),
-            "{kept} survives: {grants}"
-        );
-    }
-
-    for mut connection in sockets {
-        connection.close(None).await.unwrap();
-    }
-    adding.close(None).await.unwrap();
-    removing.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_runs_directory_is_normalized_and_cannot_climb() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -824,640 +1320,6 @@ async fn a_runs_directory_is_normalized_and_cannot_climb() {
 
     socket.close(None).await.unwrap();
     provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
-    let (dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("Scout", Some(BotComputer::Local)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let command_id = Id::new();
-    let update = CommandCall::BotUpdate(neha::surface::BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
-        description: None,
-        clear_description: false,
-        picture: None,
-        bot,
-        name: None,
-        reset_model: false,
-        reset_thinking: false,
-        full_access: Some(true),
-        full_access_consent: Some(neha::record::FULL_ACCESS_CONSENT_VERSION),
-        grants: Some(vec!["/data/shared".to_owned(), "/data/team".to_owned()]),
-        grant_add: None,
-        read_grants: None,
-        read_grant_add: None,
-        read_grant_remove: None,
-        grant_remove: None,
-
-        model: None,
-        thinking: None,
-        response_mode: None,
-        manage_bots: None,
-
-        instructions: None,
-        clear_instructions: false,
-        computer: None,
-    });
-    let first = command(&mut socket, command_id, update.clone()).await;
-    assert_eq!(first["full_access"], json!(true));
-    assert_eq!(first["grants"], json!(["/data/shared", "/data/team"]));
-    assert!(
-        first["user"].is_string(),
-        "the result names the User it belongs to"
-    );
-    // The answer that widens access is versioned in the record, so an old
-    // record can never restore full access by itself.
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    let widened = events
-        .iter()
-        .find(|event| event.kind == EventKind::BotUpdated)
-        .expect("the update is recorded");
-    assert_eq!(
-        widened.data["full_access_version"],
-        json!(neha::record::FULL_ACCESS_CONSENT_VERSION)
-    );
-    let retried = command(&mut socket, command_id, update).await;
-    assert_eq!(
-        first["id"], retried["id"],
-        "a retry replays the confirmation"
-    );
-
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: Some(vec!["relative/folder".to_owned()]),
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
-        "a relative grant is refused: {refused:?}"
-    );
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["bot"]["full_access"], json!(true));
-
-    // The versioned answer replays: a restart keeps full access on.
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
-    let token = sign_in(&restarted, "Ada").await;
-    let mut socket = open_socket(&restarted, &token).await;
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(
-        shown["bot"]["full_access"],
-        json!(true),
-        "a versioned full-access answer replays"
-    );
-    assert_eq!(
-        shown["bot"]["grants"],
-        json!(["/data/shared", "/data/team"])
-    );
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn turning_full_access_on_needs_the_current_answer() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    // Full access applies to a Local Computer; a Hosted Bot has only its
-    // Workspace and refuses the update before the answer is considered.
-    // The machine greets first, so its access capability is known.
-    let (_computer, _device) = paired_computer_online(&mut socket, &running).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("Scout", Some(BotComputer::Local)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let request = |consent: Option<u16>| {
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: Some(true),
-            full_access_consent: consent,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        })
-    };
-
-    // A request without the answer - what a CLI written before the answer
-    // was versioned sends - cannot widen access.
-    let refused = try_command(&mut socket, Id::new(), request(None)).await;
-    assert!(
-        matches!(
-            refused,
-            Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("current answer")
-        ),
-        "{refused:?}"
-    );
-    // An answer this build does not know cannot widen it either.
-    let stale = try_command(
-        &mut socket,
-        Id::new(),
-        request(Some(neha::record::FULL_ACCESS_CONSENT_VERSION + 1)),
-    )
-    .await;
-    assert!(
-        matches!(stale, Err((ErrorCode::InvalidArgument, _))),
-        "{stale:?}"
-    );
-    // Neither refusal recorded anything or changed the Bot.
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["bot"]["full_access"], json!(false));
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    assert!(
-        !events
-            .iter()
-            .any(|event| event.kind == EventKind::BotUpdated),
-        "a refused request records no Bot update"
-    );
-
-    // The current answer is recorded and turns full access on.
-    let on = command(
-        &mut socket,
-        Id::new(),
-        request(Some(neha::record::FULL_ACCESS_CONSENT_VERSION)),
-    )
-    .await;
-    assert_eq!(on["full_access"], json!(true));
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    let widened = events
-        .iter()
-        .rfind(|event| event.kind == EventKind::BotUpdated)
-        .expect("the answer is recorded");
-    assert_eq!(
-        widened.data["full_access_version"],
-        json!(neha::record::FULL_ACCESS_CONSENT_VERSION)
-    );
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
-    let (_dir, running, invite) = running().await;
-    let mut local = local_bot(&running, &invite, vec![text("hi")]).await;
-    let update = |read_grants: Option<Vec<String>>,
-                  read_add: Option<String>,
-                  read_remove: Option<String>| {
-        CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot: local.bot,
-            name: None,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            grant_remove: None,
-            read_grants,
-            read_grant_add: read_add,
-            read_grant_remove: read_remove,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        })
-    };
-
-    // A read-only grant is its own list: the Bot may read the folder and the
-    // write list stays empty.
-    let added = command(
-        &mut local.socket,
-        Id::new(),
-        update(None, Some("/tmp/library".to_owned()), None),
-    )
-    .await;
-    assert_eq!(added["read_grants"], json!(["/tmp/library"]));
-    assert_eq!(added["grants"], json!([]));
-
-    // The same folder cannot be both writable and read-only, in either
-    // direction, so a client cannot silently widen a read grant.
-    let write_add = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
-        description: None,
-        clear_description: false,
-        picture: None,
-        bot: local.bot,
-        name: None,
-        reset_model: false,
-        reset_thinking: false,
-        full_access: None,
-        full_access_consent: None,
-        grants: None,
-        grant_add: Some("/tmp/library".to_owned()),
-        grant_remove: None,
-        read_grants: None,
-        read_grant_add: None,
-        read_grant_remove: None,
-        model: None,
-        thinking: None,
-        response_mode: None,
-        manage_bots: None,
-        instructions: None,
-        clear_instructions: false,
-        computer: None,
-    });
-    let refused = try_command(&mut local.socket, Id::new(), write_add).await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("only read")),
-        "{refused:?}"
-    );
-
-    // Removing it leaves no read-only grant and keeps the rest.
-    let removed = command(
-        &mut local.socket,
-        Id::new(),
-        update(None, None, Some("/tmp/library".to_owned())),
-    )
-    .await;
-    assert_eq!(removed["read_grants"], json!([]));
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_owner_renames_its_bot() {
-    let (dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let update = |name: Option<String>| {
-        CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name,
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        })
-    };
-
-    // The Space trims the name, exactly as `bot create` trims one.
-    let command_id = Id::new();
-    let renamed = command(
-        &mut socket,
-        command_id,
-        update(Some("  Pathfinder  ".to_owned())),
-    )
-    .await;
-    assert_eq!(renamed["id"], json!(bot));
-    assert_eq!(renamed["name"], json!("Pathfinder"));
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["bot"]["name"], json!("Pathfinder"));
-
-    // The rename is one event of its own and changes nothing else.
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    let renames: Vec<&neha::record::Event> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::BotRenamed)
-        .collect();
-    assert_eq!(renames.len(), 1, "the rename is recorded once");
-    assert_eq!(
-        renames[0].data,
-        json!({"bot": bot, "name": "Pathfinder"}),
-        "a rename names its Bot and new name"
-    );
-    assert!(
-        events
-            .iter()
-            .all(|event| event.kind != EventKind::BotUpdated),
-        "a rename records no access update"
-    );
-
-    // A retried command replays its confirmation and records nothing.
-    let last = running.test_fields().store.last_seq().await.unwrap();
-    let retried = command(
-        &mut socket,
-        command_id,
-        update(Some("  Pathfinder  ".to_owned())),
-    )
-    .await;
-    assert_eq!(retried, renamed);
-    assert_eq!(running.test_fields().store.last_seq().await.unwrap(), last);
-
-    // A name is required: a blank one is refused and records nothing.
-    let blank = try_command(&mut socket, Id::new(), update(Some("   ".to_owned()))).await;
-    assert!(
-        matches!(blank, Err((ErrorCode::InvalidArgument, ref message)) if message.contains("needs a name")),
-        "{blank:?}"
-    );
-    assert_eq!(running.test_fields().store.last_seq().await.unwrap(), last);
-
-    // A rename and a selection change in one command record both events.
-    let combined = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: Some("Pathfinder II".to_owned()),
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: Some(ThinkingLevel::Low),
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    assert_eq!(combined["name"], json!("Pathfinder II"));
-    assert_eq!(combined["thinking"], json!("low"));
-    let events = running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == EventKind::BotRenamed)
-            .count(),
-        2,
-        "a combined update records its rename as its own event"
-    );
-    let updates: Vec<&neha::record::Event> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::BotUpdated)
-        .collect();
-    assert_eq!(updates.len(), 1, "the selection change is one update");
-    assert_eq!(
-        updates[0].data,
-        json!({"bot": bot, "thinking": "low"}),
-        "the update event carries only its own change"
-    );
-
-    // A rename replays from the record after a restart.
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
-    let token = sign_in(&restarted, "Ada").await;
-    let mut socket = open_socket(&restarted, &token).await;
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(
-        shown["bot"]["name"],
-        json!("Pathfinder II"),
-        "the record replays the renamed Bot"
-    );
-    assert_eq!(shown["bot"]["thinking"], json!("low"));
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_a_bots_owner_renames_it() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let grace_token = add_joined_account(&running, "Grace").await;
-    let mut grace_socket = open_socket(&running, &grace_token).await;
-
-    // Another account cannot rename a Bot it does not own, and nothing is
-    // recorded for the refusal.
-    let before = running.test_fields().store.last_seq().await.unwrap();
-    let refused = try_command(
-        &mut grace_socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: Some("Hijacked".to_owned()),
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::NotFound, _))),
-        "a Bot the account does not own is not found: {refused:?}"
-    );
-    assert_eq!(
-        running.test_fields().store.last_seq().await.unwrap(),
-        before
-    );
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["bot"]["name"], json!("Scout"));
-
-    // The same account renames the Bot it does own.
-    let created = command(&mut grace_socket, Id::new(), add_bot("Helper", None)).await;
-    let helper: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let renamed = command(
-        &mut grace_socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot: helper,
-            name: Some("Reader".to_owned()),
-            reset_model: false,
-            reset_thinking: false,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            response_mode: None,
-            manage_bots: None,
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    assert_eq!(renamed["name"], json!("Reader"));
-
-    grace_socket.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_bot_refuses_file_access_changes() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    // The answer a Local Computer needs is sent too: this Bot is Hosted,
-    // so the refusal must name the Computer rather than the answer.
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        bot_update(bot, Some(true), None, None, None),
-    )
-    .await;
-    match refused {
-        Err((ErrorCode::InvalidArgument, message)) => assert!(
-            message.contains("Hosted Computer works only in its Workspace"),
-            "{message}"
-        ),
-        other => panic!("a Hosted Bot has no file access to change: {other:?}"),
-    }
-    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

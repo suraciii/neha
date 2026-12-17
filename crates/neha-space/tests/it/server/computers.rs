@@ -1015,70 +1015,7 @@ async fn a_restarted_space_refuses_widening_an_unknown_computer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_widening_check_uses_the_computer_the_bot_moved_to() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (first, first_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(84)).await;
-    let (second, second_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(85)).await;
-    let mut first_device = connect_computer(&running, &first_machine, first).await;
-    let mut second_device = connect_computer_with(
-        &running,
-        &second_machine,
-        second,
-        AccessCapabilities::UNSUPPORTED,
-    )
-    .await;
-    wait_online(&mut socket, first).await;
-    wait_online(&mut socket, second).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(first))).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    // The machine the Bot lands on serves no granted folders, so widening
-    // is refused against that Computer, not the one it left.
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove {
-            bot,
-            computer: second,
-        },
-    )
-    .await;
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        bot_update(bot, None, None, Some("/data/b"), None),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("does not support granted folders")),
-        "{refused:?}"
-    );
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        bot_update(bot, Some(true), None, None, None),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-                if message.contains("does not support full access")),
-        "{refused:?}"
-    );
-    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(listed["bot"]["grants"], json!([]));
-
-    first_device.close(None).await.unwrap();
-    second_device.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_move_refuses_access_the_target_cannot_serve() {
+async fn a_move_refuses_access_the_target_cannot_serve_and_widening_follows_it() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (first, first_machine) =
@@ -1147,6 +1084,33 @@ async fn a_move_refuses_access_the_target_cannot_serve() {
     )
     .await;
     assert_eq!(moved["bot"]["computer"], json!(second));
+
+    // The machine the Bot landed on serves no granted folders, so widening
+    // is refused against that Computer, not the one it left.
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, None, None, Some("/data/b"), None),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("does not support granted folders")),
+        "{refused:?}"
+    );
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        bot_update(bot, Some(true), None, None, None),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("does not support full access")),
+        "{refused:?}"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(listed["bot"]["grants"], json!([]));
 
     // Back to the machine that serves access, turn full access on, then the
     // move to the unsupported machine is refused for that reason.
@@ -1383,113 +1347,10 @@ async fn concurrent_moves_and_updates_do_not_invert_the_global_lock_order() {
     running.shutdown().await;
 }
 
+/// A Bot moves between two real Computers, checks the Bot and both Computers,
+/// answers only its owner on replay, and records exactly one move event.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_moves_to_another_real_computer() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (first, _first_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(1)).await;
-    let (second, _second_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(2)).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(first))).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let command_id = Id::new();
-    let moved = command(
-        &mut socket,
-        command_id,
-        CommandCall::BotMove {
-            bot,
-            computer: second,
-        },
-    )
-    .await;
-    assert_eq!(moved["bot"]["id"], json!(bot));
-    assert_eq!(moved["bot"]["computer"], json!(second));
-    assert_eq!(moved["from"]["id"], json!(first));
-    assert_eq!(moved["from"]["kind"], "local");
-    assert_eq!(moved["to"]["id"], json!(second));
-    assert_eq!(moved["to"]["kind"], "local");
-
-    // Replaying the command answers the recorded result and writes nothing.
-    let again = command(
-        &mut socket,
-        command_id,
-        CommandCall::BotMove {
-            bot,
-            computer: second,
-        },
-    )
-    .await;
-    assert_eq!(again, moved);
-
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["computer"]["id"], json!(second));
-    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-    assert_eq!(
-        listed
-            .as_array()
-            .map(|rows| rows.iter().filter(|row| row["kind"] == "local").count()),
-        Some(2),
-        "a move never creates a local Computer"
-    );
-
-    let root = running.server_home();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-    let events = record(&root).await;
-    let moves: Vec<_> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::BotMoved)
-        .collect();
-    assert_eq!(moves.len(), 1, "one command writes one move event");
-    assert_eq!(
-        moves[0].data,
-        json!({"bot": bot, "from": first, "to": second})
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_recorded_move_answers_only_the_bots_owner() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (first, _first_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(61)).await;
-    let (second, _second_machine) =
-        paired_computer_with_token(&mut socket, &running, &machine_token_n(62)).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(first))).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let command_id = Id::new();
-    let call = CommandCall::BotMove {
-        bot,
-        computer: second,
-    };
-    let moved = command(&mut socket, command_id, call.clone()).await;
-    assert_eq!(moved["bot"]["id"], json!(bot));
-
-    // Another account that knows the identifier and parameters reads
-    // nothing, and the move happens once.
-    let grace = add_joined_account(&running, "Grace").await;
-    let mut grace_socket = open_socket(&running, &grace).await;
-    let refused = try_command(&mut grace_socket, command_id, call.clone()).await;
-    assert!(
-        matches!(refused, Err((ErrorCode::NotFound, _))),
-        "a foreign recorded move is not found: {refused:?}"
-    );
-    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
-    assert_eq!(shown["computer"]["id"], json!(second));
-
-    // The owner still gets its recorded answer.
-    let again = command(&mut socket, command_id, call).await;
-    assert_eq!(again, moved);
-
-    grace_socket.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_move_checks_the_bot_and_both_computers() {
+async fn bot_moves_check_their_owners_and_computers() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
     let (first, _first_machine) =
@@ -1614,20 +1475,97 @@ async fn a_move_checks_the_bot_and_both_computers() {
     // None of the refusals moved the Bot.
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     assert_eq!(shown["computer"]["id"], json!(first));
+    let locals_before = command(&mut socket, Id::new(), CommandCall::ComputerList)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "local")
+        .count();
+
+    let command_id = Id::new();
     let moved = command(
         &mut socket,
-        Id::new(),
+        command_id,
         CommandCall::BotMove {
             bot,
             computer: second,
         },
     )
     .await;
+    assert_eq!(moved["bot"]["id"], json!(bot));
     assert_eq!(moved["bot"]["computer"], json!(second));
+    assert_eq!(moved["from"]["id"], json!(first));
+    assert_eq!(moved["from"]["kind"], "local");
+    assert_eq!(moved["to"]["id"], json!(second));
+    assert_eq!(moved["to"]["kind"], "local");
 
+    // Replaying the command answers the recorded result and writes nothing.
+    let again = command(
+        &mut socket,
+        command_id,
+        CommandCall::BotMove {
+            bot,
+            computer: second,
+        },
+    )
+    .await;
+    assert_eq!(again, moved);
+
+    // Another account that knows the identifier and parameters reads
+    // nothing, and the move happens once.
+    let refused = try_command(
+        &mut grace,
+        command_id,
+        CommandCall::BotMove {
+            bot,
+            computer: second,
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::NotFound, _))),
+        "a foreign recorded move is not found: {refused:?}"
+    );
+
+    // The owner still gets its recorded answer.
+    let again = command(
+        &mut socket,
+        command_id,
+        CommandCall::BotMove {
+            bot,
+            computer: second,
+        },
+    )
+    .await;
+    assert_eq!(again, moved);
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["computer"]["id"], json!(second));
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(
+        listed
+            .as_array()
+            .map(|rows| rows.iter().filter(|row| row["kind"] == "local").count()),
+        Some(locals_before),
+        "a move never creates a local Computer"
+    );
+
+    let root = running.server_home();
     grace.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
+    let events = record(&root).await;
+    let moves: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::BotMoved && event.data["bot"] == json!(managed_bot)
+        })
+        .collect();
+    assert_eq!(moves.len(), 1, "one command writes one move event");
+    assert_eq!(
+        moves[0].data,
+        json!({"bot": managed_bot, "from": managed_computer, "to": second})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1858,7 +1796,9 @@ async fn a_replayed_move_does_not_wait_for_the_bots_admit_lock() {
 async fn a_run_and_a_move_agree_on_the_records_order() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
-    let rounds = 30;
+    // Five rounds still race the Run pump against a Bot move in both orders;
+    // the loop only needs to hit both record orders, not stress the scheduler.
+    let rounds = 5;
     let mut script = Vec::new();
     for round in 0..rounds {
         script.push(tool("shell", json!({"command": "echo hi"})));

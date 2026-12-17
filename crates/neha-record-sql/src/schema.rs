@@ -1800,5 +1800,170 @@ mod standing_history_schema_tests {
     }
 }
 
+/// A pre-migrated, empty SQLite database shared by test processes.
+///
+/// `nextest` runs every test in its own process, so an in-memory cache cannot
+/// skip the migration chain across tests. A template built once in `$TMPDIR`
+/// and copied into each test's private home skips forty-six migration steps
+/// per fixture. The template is built through the real [`migrate`] path into
+/// a sibling temporary file and published with an atomic rename, so a reader
+/// never sees a partial database; every test still runs on its own copy.
+///
+/// A failed copy or a damaged template falls back to the real cold migration
+/// in the caller, so tests never depend on the cache being present.
+#[cfg(any(test, feature = "test-support"))]
+pub mod sqlite_template {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use sqlx::Connection as _;
+    use sqlx::SqliteConnection;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
+
+    use super::{SCHEMA_VERSION, migrate};
+
+    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
+    static BYPASS: AtomicBool = AtomicBool::new(false);
+
+    /// Restores template use when dropped.
+    pub struct TemplateBypass(());
+
+    impl Drop for TemplateBypass {
+        fn drop(&mut self) {
+            BYPASS.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Forces this test to build the database through the real migration
+    /// chain instead of copying the template.
+    ///
+    /// A test that proves cold creation or a baseline upgrade keeps the
+    /// migration code itself covered; other tests in the same process simply
+    /// migrate normally while the bypass is active.
+    #[must_use]
+    pub fn bypass_for_test() -> TemplateBypass {
+        BYPASS.store(true, Ordering::SeqCst);
+        TemplateBypass(())
+    }
+
+    /// The name of the template for this build's schema version.
+    #[must_use]
+    pub fn path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "neha-test-sqlite-template-v{SCHEMA_VERSION}.sqlite3"
+        ))
+    }
+
+    fn temp_sibling(template: &Path) -> PathBuf {
+        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let name = template
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("neha-test-sqlite-template");
+        template.with_file_name(format!(
+            ".{name}.{}.{serial}.{nanos}.tmp",
+            std::process::id()
+        ))
+    }
+
+    fn remove_if_present(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Removes a database and every SQLite sidecar file it may have left.
+    pub fn remove_database_files(path: &Path) {
+        remove_if_present(path);
+        let base = path.as_os_str().to_string_lossy();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            remove_if_present(Path::new(&format!("{base}{suffix}")));
+        }
+    }
+
+    async fn build(path: &Path) -> bool {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .synchronous(SqliteSynchronous::Off);
+        let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+            return false;
+        };
+        let migrated = migrate(&mut connection).await.is_ok();
+        let closed = connection.close().await.is_ok();
+        migrated && closed
+    }
+
+    async fn publish_template(template: &Path) -> bool {
+        let temp = temp_sibling(template);
+        if !build(&temp).await {
+            remove_database_files(&temp);
+            return false;
+        }
+        match std::fs::rename(&temp, template) {
+            Ok(()) => true,
+            Err(_) => {
+                // Another process published a complete template first (on
+                // Windows the rename fails when the destination exists).
+                remove_database_files(&temp);
+                std::fs::metadata(template)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+            }
+        }
+    }
+
+    fn copy_into(template: &Path, db_path: &Path) -> bool {
+        if db_path.exists() {
+            return false;
+        }
+        if let Some(parent) = db_path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return false;
+        }
+        let temp = temp_sibling(db_path);
+        if std::fs::copy(template, &temp).is_err() {
+            remove_if_present(&temp);
+            return false;
+        }
+        // Never replace a database another opener created in the meantime.
+        if db_path.exists() {
+            remove_if_present(&temp);
+            return false;
+        }
+        match std::fs::rename(&temp, db_path) {
+            Ok(()) => true,
+            Err(_) => {
+                remove_if_present(&temp);
+                false
+            }
+        }
+    }
+
+    /// Copies the prepared template to `db_path`, building it first if needed.
+    ///
+    /// Returns `false` when the caller must create the database itself; the
+    /// template is an optimization, never a requirement.
+    pub async fn copy_to(db_path: &Path) -> bool {
+        if BYPASS.load(Ordering::SeqCst) {
+            return false;
+        }
+        let template = path();
+        if let Ok(metadata) = std::fs::metadata(&template)
+            && metadata.is_file()
+            && metadata.len() > 0
+            && copy_into(&template, db_path)
+        {
+            return true;
+        }
+        if !publish_template(&template).await {
+            return false;
+        }
+        copy_into(&template, db_path)
+    }
+}
+
 #[cfg(test)]
 mod tests;

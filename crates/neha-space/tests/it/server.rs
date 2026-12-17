@@ -80,6 +80,16 @@ use neha_space::{
 
 use crate::next_frame;
 
+/// One process-wide HTTP client for test helpers.
+///
+/// Building a `reqwest::Client` initializes the TLS provider and certificate
+/// roots; reusing one client keeps that cost out of every request helper.
+pub(crate) fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
+    &CLIENT
+}
+
 pub(crate) async fn running() -> (tempfile::TempDir, Running, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = test_home(dir.path());
@@ -1478,28 +1488,74 @@ fn run_of(result: &Value) -> Id {
     serde_json::from_value(result["targets"][0]["run"].clone()).expect("a run identifier")
 }
 
+/// Waits for the next test signal that matches, bounded by `deadline`.
+///
+/// A lagged broadcast is a wake-up: the caller re-reads its view, which is
+/// enough after events were dropped.
+async fn wait_for_test_signal<T: Clone>(
+    receiver: &mut tokio::sync::broadcast::Receiver<T>,
+    deadline: tokio::time::Instant,
+    matches: impl Fn(&T) -> bool,
+    failure: &str,
+) {
+    loop {
+        match tokio::time::timeout_at(deadline, receiver.recv()).await {
+            Ok(Ok(signal)) if matches(&signal) => return,
+            Ok(Ok(_)) => {}
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => return,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => panic!("{failure}"),
+            Err(_) => panic!("{failure}"),
+        }
+    }
+}
+
+/// The hang guard for an event-driven wait.
+///
+/// A loaded nextest run can schedule a settlement well past five seconds; the
+/// wait itself wakes on the event, so this only bounds a genuinely lost one.
+fn wait_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(30)
+}
+
 /// Waits until a run is in a status and returns its view.
 async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
-    for _ in 0..500 {
+    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let deadline = wait_deadline();
+    loop {
         let shown = show_run(socket, run).await;
         if shown["status"] == status {
             return shown;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        wait_for_test_signal(
+            &mut events,
+            deadline,
+            |event: &neha::record::Event| event.data["run"] == json!(run),
+            &format!("run {run} never became {status}"),
+        )
+        .await;
     }
-    panic!("run {run} never became {status}");
 }
 
 /// Waits until a run ends and returns its view.
 async fn wait_run(socket: &mut Socket, run: Id) -> Value {
-    for _ in 0..500 {
+    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let deadline = wait_deadline();
+    loop {
         let shown = show_run(socket, run).await;
         if matches!(shown["status"].as_str(), Some("succeeded" | "failed")) {
             return shown;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        wait_for_test_signal(
+            &mut events,
+            deadline,
+            |event: &neha::record::Event| {
+                event.kind == neha::record::EventKind::RunFinished
+                    && event.data["run"] == json!(run)
+            },
+            &format!("run {run} did not finish"),
+        )
+        .await;
     }
-    panic!("run {run} did not finish");
 }
 
 /// Waits for the run a command queued and returns the result a client used
@@ -1538,7 +1594,9 @@ async fn finish(socket: &mut Socket, chat: Id, queued: Value) -> Value {
 /// A Local Computer asks before its first action for a Bot and acting
 /// User; tests that exercise the action itself answer that ask first.
 async fn allow_first_use(socket: &mut Socket, chat: Id) -> Id {
-    for _ in 0..500 {
+    let mut events = neha_space::test_support::server::subscribe_test_events();
+    let deadline = wait_deadline();
+    loop {
         let approvals = command(
             socket,
             Id::new(),
@@ -1560,10 +1618,17 @@ async fn allow_first_use(socket: &mut Socket, chat: Id) -> Id {
 
             return approval;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        wait_for_test_signal(
+            &mut events,
+            deadline,
+            |event: &neha::record::Event| {
+                event.kind == neha::record::EventKind::ApprovalRequested
+                    && event.data["chat"] == json!(chat)
+            },
+            "the run never asked for its first Local use",
+        )
+        .await;
     }
-
-    panic!("the run never asked for its first Local use");
 }
 
 async fn send(socket: &mut Socket, chat: Id, text: &str) -> Value {
@@ -2505,7 +2570,7 @@ async fn upload(
     media_type: &str,
     bytes: Vec<u8>,
 ) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{}/api/chats/{chat}/files", running.url()))
         .query(&[("name", name), ("media_type", media_type)])
         .bearer_auth(token)
@@ -2516,7 +2581,7 @@ async fn upload(
 }
 
 async fn download(running: &Running, token: &str, file: Id) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .get(format!("{}/api/files/{file}", running.url()))
         .bearer_auth(token)
         .send()
@@ -2588,7 +2653,7 @@ fn pair_body(machine: &str, workspace: &str, token: &str, poll_secret: &str) -> 
 }
 
 async fn pair_start(running: &Running, body: &Value) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{}/api/computers/pair", running.url()))
         .json(body)
         .send()
@@ -2619,7 +2684,7 @@ async fn pair_machine_as(running: &Running, machine: &str, workspace: &str) -> (
 }
 
 async fn poll_pairing(running: &Running, device: &str, secret: &str) -> reqwest::Response {
-    reqwest::Client::new()
+    http_client()
         .post(format!("{}/api/computers/pair/{device}", running.url()))
         .json(&json!({"secret": secret}))
         .send()
@@ -3256,26 +3321,40 @@ fn online_of(listed: &Value, computer: Id) -> bool {
 
 /// Waits until a Computer's channel is up.
 async fn wait_online(socket: &mut Socket, computer: Id) {
-    for _ in 0..500 {
+    let mut links = neha_space::test_support::server::subscribe_test_links();
+    let deadline = wait_deadline();
+    loop {
         let listed = command(socket, Id::new(), CommandCall::ComputerList).await;
         if online_of(&listed, computer) {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        wait_for_test_signal(
+            &mut links,
+            deadline,
+            |changed| *changed == computer,
+            &format!("Computer {computer} never came online"),
+        )
+        .await;
     }
-    panic!("Computer {computer} never came online");
 }
 
 /// Waits until a Computer's channel is gone.
 async fn wait_offline(socket: &mut Socket, computer: Id) {
-    for _ in 0..500 {
+    let mut links = neha_space::test_support::server::subscribe_test_links();
+    let deadline = wait_deadline();
+    loop {
         let listed = command(socket, Id::new(), CommandCall::ComputerList).await;
         if !online_of(&listed, computer) {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        wait_for_test_signal(
+            &mut links,
+            deadline,
+            |changed| *changed == computer,
+            &format!("Computer {computer} stayed online"),
+        )
+        .await;
     }
-    panic!("Computer {computer} stayed online");
 }
 
 fn local_ticket_file(dir: &std::path::Path) -> std::path::PathBuf {

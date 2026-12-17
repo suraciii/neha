@@ -47,6 +47,13 @@ use super::{
 
 use super::sql_error::{SqlError, sql_error};
 
+/// Test databases trade crash durability for speed; production keeps the
+/// normal synchronous setting.
+#[cfg(any(test, feature = "test-support"))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Off;
+#[cfg(not(any(test, feature = "test-support")))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
+
 /// One record page.
 const PAGE_SIZE: usize = 256;
 
@@ -248,29 +255,59 @@ impl SqliteStore {
         Self::open_with_space(db_path, None).await
     }
 
-    /// Opens the record, using a known hosted Space identity on first open.
-    pub async fn open_with_space(
-        db_path: &Path,
-        space_id: Option<&str>,
-    ) -> Result<Self, StoreError> {
-        let options = SqliteConnectOptions::new()
+    fn connect_options(db_path: &Path) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
             .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .busy_timeout(Duration::from_secs(5));
+            .synchronous(SQLITE_SYNCHRONOUS)
+            .busy_timeout(Duration::from_secs(5))
+    }
 
-        let mut writer = SqliteConnection::connect_with(&options)
+    async fn open_writer(db_path: &Path) -> Result<SqliteConnection, StoreError> {
+        let mut writer = SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(sql_error)?;
         schema::migrate(&mut writer)
             .await
             .map_err(|error| StoreError::Schema(error.to_string()))?;
+        Ok(writer)
+    }
+
+    /// Opens the record, using a known hosted Space identity on first open.
+    pub async fn open_with_space(
+        db_path: &Path,
+        space_id: Option<&str>,
+    ) -> Result<Self, StoreError> {
+        // Test fixtures start from a pre-migrated template when one is
+        // available; a damaged copy falls back to the real cold migration.
+        #[cfg(any(test, feature = "test-support"))]
+        let used_template = if db_path.exists() {
+            false
+        } else {
+            schema::sqlite_template::copy_to(db_path).await
+        };
+        let mut writer = match Self::open_writer(db_path).await {
+            Ok(writer) => writer,
+            Err(error) => {
+                #[cfg(any(test, feature = "test-support"))]
+                if used_template {
+                    schema::sqlite_template::remove_database_files(db_path);
+                    Self::open_writer(db_path).await?
+                } else {
+                    return Err(error);
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    return Err(error);
+                }
+            }
+        };
         let space_scope = initialize_space_scope(&mut writer, space_id).await?;
 
         let reader = SqlitePoolOptions::new()
             .max_connections(4)
-            .connect_with(options)
+            .connect_with(Self::connect_options(db_path))
             .await
             .map_err(sql_error)?;
         let (writer, writer_task) = SqliteWriter::spawn(writer);
@@ -5876,5 +5913,37 @@ mod archive_tests {
             StoreError::Corrupt(ref message)
                 if message == "a Workspace archive object key must not be empty"
         ));
+    }
+}
+
+#[cfg(test)]
+mod sqlite_template_tests {
+    use super::SqliteStore;
+    use crate::schema::{SCHEMA_VERSION, sqlite_template};
+    use crate::store::RecordBackend as _;
+
+    /// The template is an optimization; the cold migration path must keep
+    /// creating a complete current database on its own.
+    #[tokio::test]
+    async fn a_cold_database_migrates_through_the_whole_chain() {
+        let _bypass = sqlite_template::bypass_for_test();
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("neha.sqlite3");
+        let store = SqliteStore::open(&path).await.unwrap();
+
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let scope: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(store.space_scope(), scope);
+        pool.close().await;
     }
 }

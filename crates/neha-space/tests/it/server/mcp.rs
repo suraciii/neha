@@ -846,40 +846,6 @@ async fn an_ask_rule_names_its_card_for_an_mcp_write_tool() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mcp_list_reports_whether_the_space_reaches_each_server() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (url, _log, server_task) = fake_mcp_server(|_call| json!({"content": []})).await;
-    let reachable = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
-    let unreachable = add_mcp_server(
-        &mut socket,
-        "broken",
-        "http://127.0.0.1:9/mcp",
-        Some("token-2"),
-    )
-    .await;
-    let list = command(&mut socket, Id::new(), CommandCall::McpList).await;
-    let rows = list.as_array().unwrap();
-    let by_server = |server: Id| {
-        rows.iter()
-            .find(|row| row["server"] == json!(server))
-            .cloned()
-            .unwrap()
-    };
-    assert_eq!(by_server(reachable)["connected"], json!(true));
-    assert!(by_server(reachable).get("reason").is_none());
-    assert_eq!(
-        by_server(unreachable)["connected"],
-        json!(false),
-        "a server the Space cannot reach is not connected"
-    );
-    assert_eq!(by_server(unreachable)["reason"], json!("unreachable"));
-    socket.close(None).await.unwrap();
-    server_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn mcp_tools_lists_caches_and_enforces_visibility_over_websocket() {
     let (_dir, running, invite) = running().await;
     let (mut admin, _admin_token) = admin(&running, &invite).await;

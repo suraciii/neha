@@ -20,7 +20,7 @@
 //! query or user information enters one.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -350,8 +350,9 @@ pub struct RefreshRequest<'a> {
 }
 
 pub struct OAuthClient {
-    /// The one connection pool every request of a sign-in shares.
-    http: std::sync::Arc<reqwest::Client>,
+    /// The one connection pool every request of a sign-in shares, built on
+    /// first use so a Space that never signs in does not build a TLS pool.
+    http: OnceLock<std::sync::Arc<reqwest::Client>>,
     /// The outbound address policy this deployment enforces on OAuth endpoints.
     security: SecurityPolicy,
     /// The public clients registered for one issuer and redirect URI.
@@ -444,18 +445,30 @@ impl OAuthClient {
     /// loopback reach a local MCP server needs.
     #[must_use]
     pub fn with_policy(security: SecurityPolicy) -> Self {
-        Self::with_http(std::sync::Arc::new(build_http_client(&security)), security)
+        Self {
+            http: OnceLock::new(),
+            security,
+            registrations: Mutex::new(RegistrationCache::new()),
+            nonces: crate::auth_state::local(),
+        }
     }
 
     /// Builds OAuth state around an existing connection pool.
     #[must_use]
     pub fn with_http(http: std::sync::Arc<reqwest::Client>, security: SecurityPolicy) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(http);
         Self {
-            http,
+            http: cell,
             security,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),
         }
+    }
+
+    fn http(&self) -> &std::sync::Arc<reqwest::Client> {
+        self.http
+            .get_or_init(|| std::sync::Arc::new(build_http_client(&self.security)))
     }
 
     /// Replaces the transient nonce backend.
@@ -466,7 +479,7 @@ impl OAuthClient {
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &std::sync::Arc<reqwest::Client> {
-        &self.http
+        self.http()
     }
 
     /// Remembers the browser binding for one pending sign-in.
@@ -632,7 +645,7 @@ impl OAuthClient {
         };
         let fetch = async {
             let response = self
-                .http
+                .http()
                 .get(url)
                 .headers(configured_headers(headers))
                 .send()
@@ -1005,7 +1018,7 @@ impl OAuthClient {
             },
         });
         let response = self
-            .http
+            .http()
             .post(url.clone())
             .header(ACCEPT, "application/json, text/event-stream")
             .headers(configured_headers(headers))
@@ -1061,7 +1074,7 @@ impl OAuthClient {
         require_secure_url(url, what, &self.security)?;
         let answer = tokio::time::timeout(METADATA_TIMEOUT, async {
             let response = self
-                .http
+                .http()
                 .get(url.clone())
                 .send()
                 .await
@@ -1109,7 +1122,7 @@ impl OAuthClient {
             request["scope"] = Value::String(scope.to_owned());
         }
         let response = self
-            .http
+            .http()
             .post(endpoint.clone())
             .json(&request)
             .send()
@@ -1175,7 +1188,7 @@ impl OAuthClient {
         form: &[(&str, &str)],
         basic: Option<(&str, &str)>,
     ) -> Result<OAuthTokenResponse, OAuthError> {
-        let mut request = self.http.post(endpoint).form(form);
+        let mut request = self.http().post(endpoint).form(form);
         if let Some((client_id, secret)) = basic {
             request = request.header(AUTHORIZATION, basic_authorization(client_id, secret)?);
         }
