@@ -1107,15 +1107,14 @@ export default function BoardThread(props: BoardThreadProps) {
           >
             <Show when={hasEarlier()}>
               <div class="board-thread__load-earlier">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   disabled={loadingEarlier()}
-                  aria-busy={loadingEarlier() ? "true" : undefined}
+                  ariaBusy={loadingEarlier()}
                   onClick={() => void loadEarlier()}
                 >
                   {loadingEarlier() ? t("common.working") : t("chat.loadEarlier")}
-                </button>
+                </Button>
               </div>
             </Show>
             <ol class="board-thread__messages">
