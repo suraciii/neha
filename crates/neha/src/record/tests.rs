@@ -7,7 +7,7 @@ use super::{
     MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
     MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
     MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled,
-    PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RunAccess,
+    PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RetiredField, RunAccess,
     RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded,
     SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
     TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
@@ -1777,9 +1777,9 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
         sharing: ComputerSharing::Shared,
         ssh: None,
         workspace: None,
-        default_working_dir: None,
-        clear_default_working_dir: false,
         screen_geometry: Some(ScreenGeometry::Hd),
+        _default_working_dir: RetiredField,
+        _clear_default_working_dir: RetiredField,
     };
     let value = serde_json::json!({
         "computer": computer,
@@ -1860,29 +1860,27 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
 }
 
 #[test]
-fn a_bot_working_folder_is_additive_and_clears() {
+fn retired_bot_working_folder_events_replay_and_the_locked_folder_validates() {
     let bot = Id::new();
-    // A record written before the field replays with none.
-    let old = serde_json::json!({"bot": bot, "grants": []});
-    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&old).unwrap() else {
-        panic!("bot_update decodes to its data");
-    };
-    assert_eq!(update.working_dir, None);
-    assert!(!update.clear_working_dir);
-
-    let set = serde_json::json!({"bot": bot, "working_dir": "/home/ada/project"});
-    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&set).unwrap() else {
-        panic!("bot_update decodes to its data");
-    };
-    assert_eq!(update.working_dir.as_deref(), Some("/home/ada/project"));
-    assert_eq!(serde_json::to_value(&update).unwrap(), set);
-
-    let clear = serde_json::json!({"bot": bot, "clear_working_dir": true});
-    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&clear).unwrap() else {
-        panic!("bot_update decodes to its data");
-    };
-    assert_eq!(update.working_dir, None);
-    assert!(update.clear_working_dir);
+    // Historical updates that set or clear the per-Bot working folder still
+    // decode; the retired keys are ignored and never written back.
+    for legacy in [
+        serde_json::json!({
+            "bot": bot,
+            "working_dir": "/home/ada/project",
+            "clear_working_dir": true,
+        }),
+        serde_json::json!({"bot": bot, "working_dir": "  "}),
+        serde_json::json!({"bot": bot, "clear_working_dir": true}),
+    ] {
+        let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&legacy).unwrap() else {
+            panic!("bot_update decodes to its data");
+        };
+        assert!(update.validate().is_ok());
+        let value = serde_json::to_value(&update).unwrap();
+        assert!(value.get("working_dir").is_none(), "{value}");
+        assert!(value.get("clear_working_dir").is_none(), "{value}");
+    }
 
     let created = serde_json::json!({
         "bot": Id::new(),
@@ -1895,74 +1893,128 @@ fn a_bot_working_folder_is_additive_and_clears() {
     let EventData::BotCreated(created) = EventKind::BotCreated.decode(&created).unwrap() else {
         panic!("bot_created decodes to its data");
     };
-    assert_eq!(created.working_dir.as_deref(), Some("/home/ada/project"));
+    assert_eq!(created.workspace_dir, None);
+    let value = serde_json::to_value(&created).unwrap();
+    assert!(value.get("working_dir").is_none(), "{value}");
+    assert!(value.get("workspace_dir").is_none(), "{value}");
 
-    for refused in [
-        serde_json::json!({
-            "bot": bot,
-            "working_dir": "/home/ada/project",
-            "clear_working_dir": true,
-        }),
-        serde_json::json!({"bot": bot, "working_dir": "  "}),
-        serde_json::json!({"bot": bot, "working_dir": ""}),
-    ] {
-        assert!(EventKind::BotUpdated.decode(&refused).is_err());
+    // A locked folder name travels in the base shape and must be one safe
+    // component.
+    let locked = serde_json::json!({
+        "bot": Id::new(),
+        "owner": Id::new(),
+        "name": "Scout",
+        "computer": Id::new(),
+        "chat": Id::new(),
+        "workspace_dir": "Scout",
+    });
+    let EventData::BotCreated(created) = EventKind::BotCreated.decode(&locked).unwrap() else {
+        panic!("bot_created decodes to its data");
+    };
+    assert_eq!(created.workspace_dir.as_deref(), Some("Scout"));
+    assert!(created.validate().is_ok());
+    for unsafe_name in ["shared", "../escape", "a/b", "CON", ".hidden", ""] {
+        assert!(
+            EventKind::BotCreated
+                .decode(&serde_json::json!({
+                    "bot": Id::new(),
+                    "owner": Id::new(),
+                    "name": "Scout",
+                    "computer": Id::new(),
+                    "chat": Id::new(),
+                    "workspace_dir": unsafe_name,
+                }))
+                .is_err(),
+            "{unsafe_name:?}"
+        );
     }
+
+    // The strict decoder still refuses an unknown key.
+    assert!(
+        EventKind::BotUpdated
+            .decode(&serde_json::json!({"bot": bot, "future": true}))
+            .is_err()
+    );
 }
 
 #[test]
-fn a_local_computer_default_working_folder_is_additive() {
+fn a_computer_workspace_update_round_trips_and_retired_folders_replay() {
     let computer = Id::new();
     let old = serde_json::json!({"computer": computer, "sharing": "shared"});
     let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&old).unwrap()
     else {
         panic!("computer_updated decodes to its data");
     };
-    assert_eq!(update.default_working_dir, None);
-    assert!(!update.clear_default_working_dir);
+    assert_eq!(update.workspace, None);
+    assert!(update.validate().is_ok());
 
     let set = serde_json::json!({
         "computer": computer,
         "sharing": "shared",
-        "default_working_dir": "/home/ada/project",
+        "workspace": "/home/ada/project",
     });
     let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&set).unwrap()
     else {
         panic!("computer_updated decodes to its data");
     };
-    assert_eq!(
-        update.default_working_dir.as_deref(),
-        Some("/home/ada/project")
-    );
+    assert_eq!(update.workspace.as_deref(), Some("/home/ada/project"));
     assert_eq!(serde_json::to_value(&update).unwrap(), set);
+    assert!(update.validate().is_ok());
 
-    let clear = serde_json::json!({
-        "computer": computer,
-        "sharing": "shared",
-        "clear_default_working_dir": true,
-    });
-    let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&clear).unwrap()
-    else {
-        panic!("computer_updated decodes to its data");
-    };
-    assert_eq!(update.default_working_dir, None);
-    assert!(update.clear_default_working_dir);
-
-    for refused in [
+    // Historical default-working-folder records replay and are ignored.
+    for legacy in [
         serde_json::json!({
             "computer": computer,
             "sharing": "shared",
             "default_working_dir": "/home/ada/project",
+        }),
+        serde_json::json!({
+            "computer": computer,
+            "sharing": "shared",
             "clear_default_working_dir": true,
         }),
         serde_json::json!({
             "computer": computer,
             "sharing": "shared",
             "default_working_dir": " ",
+            "clear_default_working_dir": true,
         }),
     ] {
-        assert!(EventKind::ComputerUpdated.decode(&refused).is_err());
+        let EventData::ComputerUpdated(update) =
+            EventKind::ComputerUpdated.decode(&legacy).unwrap()
+        else {
+            panic!("computer_updated decodes to its data");
+        };
+        assert!(update.validate().is_ok());
+        let value = serde_json::to_value(&update).unwrap();
+        assert!(value.get("default_working_dir").is_none(), "{value}");
+        assert!(value.get("clear_default_working_dir").is_none(), "{value}");
     }
+
+    // An SSH Computer clears its default remote directory with an empty
+    // string; the Space validates a Local Computer's directory on the machine.
+    let cleared = serde_json::json!({
+        "computer": computer,
+        "sharing": "shared",
+        "workspace": "",
+    });
+    let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&cleared).unwrap()
+    else {
+        panic!("computer_updated decodes to its data");
+    };
+    assert_eq!(update.workspace.as_deref(), Some(""));
+    assert!(update.validate().is_ok());
+
+    // `deny_unknown_fields` still refuses an unknown key.
+    assert!(
+        EventKind::ComputerUpdated
+            .decode(&serde_json::json!({
+                "computer": computer,
+                "sharing": "shared",
+                "future": true,
+            }))
+            .is_err()
+    );
 }
 
 #[test]

@@ -169,6 +169,15 @@ pub(crate) async fn finish_quiet_run(
     let shared = computer_view
         .as_ref()
         .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    // A Local Computer prepares `shared/` only when more than one Bot uses it,
+    // so a single-Bot machine keeps its Workspace clean.
+    let ensure_shared = kind.as_deref() == Some("local")
+        && state
+            .read()
+            .map(|state| {
+                crate::commands::computers::computer_users(&state, pending.computer).len() > 1
+            })
+            .unwrap_or(false);
     let hosted_worker = kind.as_deref() == Some("hosted") && links.hosted_workers();
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
@@ -207,7 +216,11 @@ pub(crate) async fn finish_quiet_run(
                 &pending.access.scoped(pending.computer, pending.computer),
                 pending.cwd.as_deref(),
             ))
-            .with_working_dir_fallback(pending.cwd_configured);
+            .with_bot_folder(pending.bot.workspace_dir.clone())
+            .with_ensure_shared(ensure_shared)
+            .with_workspace(computer_view.as_ref().and_then(|view| {
+                super::computer::pinned_workspace(links, view.id, &view.kind, &view.workspace)
+            }));
             if let Some(cwd) = &pending.cwd {
                 runtime = runtime.with_working_dir(cwd);
             }
@@ -222,7 +235,7 @@ pub(crate) async fn finish_quiet_run(
                 .ok()
                 .and_then(|runtime| runtime.hosted_workspace(pending.computer).cloned())
                 .unwrap_or_else(|| local.workspace_dir(pending.computer));
-            let bot_dir = local.bot_workspace_dir(pending.computer, pending.bot.id);
+            let bot_dir = local.bot_workspace_dir(pending.computer, &pending.bot);
             std::fs::create_dir_all(&bot_dir)
                 .map_err(|error| ApiError::internal(error.to_string()))?;
             if shared {
@@ -864,6 +877,13 @@ pub(crate) async fn finish_run_with(
     let shared = computer_view
         .as_ref()
         .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    // A Local Computer prepares `shared/` only when more than one Bot uses it,
+    // so a single-Bot machine keeps its Workspace clean.
+    let ensure_shared = kind.as_deref() == Some("local")
+        && state
+            .read()
+            .map(|state| crate::commands::computers::computer_users(&state, computer).len() > 1)
+            .unwrap_or(false);
     let runtime = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
             // An SSH Computer runs off this process's own client: the Space
@@ -923,7 +943,11 @@ pub(crate) async fn finish_run_with(
                     &pending.access.scoped(pending.computer, pending.computer),
                     pending.cwd.as_deref(),
                 ))
-                .with_working_dir_fallback(pending.cwd_configured);
+                .with_bot_folder(pending.bot.workspace_dir.clone())
+                .with_ensure_shared(ensure_shared)
+                .with_workspace(computer_view.as_ref().and_then(|view| {
+                    super::computer::pinned_workspace(links, view.id, &view.kind, &view.workspace)
+                }));
                 if let Some(cwd) = &pending.cwd {
                     runtime = runtime.with_working_dir(cwd);
                 }
@@ -972,7 +996,7 @@ pub(crate) async fn finish_run_with(
                 .ok()
                 .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
                 .unwrap_or_else(|| local.workspace_dir(computer));
-            let bot_dir = local.bot_workspace_dir(computer, pending.bot.id);
+            let bot_dir = local.bot_workspace_dir(computer, &pending.bot);
             let bot_path = bot_dir.to_string_lossy().into_owned();
             let shared_dir = workspace.join("shared");
             if shared {

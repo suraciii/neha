@@ -84,6 +84,7 @@ tempfile = "3"
 tokio-tungstenite = "0.30"
 tokio-util = { version = "0.7", features = ["compat"] }
 toml = "1.2"
+unicode-normalization = "0.1"
 yamux = "0.14"
 tower = "0.5"
 url = "2.5"

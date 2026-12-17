@@ -292,7 +292,6 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             &server,
             &local,
             CommandCall::BotCreate(neha::surface::BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Frozen".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),

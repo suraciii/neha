@@ -19,7 +19,7 @@ use super::execute::UnavailableMcp;
 use crate::error::BotError;
 use crate::memory::memory_applies;
 use crate::ports::BotLinksPort;
-use neha_record::state::{ComputerView, State};
+use neha_record::state::{ComputerView, State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
 
@@ -193,7 +193,7 @@ pub fn memory_prompt_for(
 }
 
 /// The File and CLI skill the system prompt carries.
-const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:doc` reference `collaboration` for the full list. A Message with a File carries a `[File id=<uuid> ...]` line naming its id. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network.";
+const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:doc` reference `collaboration` for the full list. A Message with a File carries a `[File id=<uuid> ...]` line naming its id. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network. Deliverables: treat your Workspace (usually a `~/.neha/...` folder) as a private draft area and never tell the User to open a file there. Deliver every requested document, spreadsheet, slide deck, image, archive, or report as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for that directory on their machine, then name the path.";
 
 /// The Group reading guidance the system prompt carries.
 ///
@@ -209,7 +209,7 @@ const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read
 /// tool alone and states the boundary outright.
 const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. You read the Canvas but cannot edit it.";
 
-/// The shared-directory guidance a Shared Hosted Computer carries.
+/// The shared-directory guidance a Computer more than one Bot uses carries.
 const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
 
 /// The longest Page title or File name a prerequisite pointer carries, in UTF-8 bytes.
@@ -637,8 +637,8 @@ fn multi_computer_prompt(
 /// It follows every static instruction so it never invalidates the cached
 /// prefix above it. The shell family comes from the machine's declared path
 /// style (covering Local Spaces whose default `"This computer"` has an empty
-/// recorded Workspace) and falls back to recorded paths (`workspace`,
-/// `default_working_dir`, and `cwd`).
+/// recorded Workspace) and falls back to recorded paths (`workspace` and
+/// `cwd`).
 fn local_computer_prompt(
     state: &State,
     run: Id,
@@ -679,13 +679,23 @@ fn local_computer_prompt(
     let mut text = format!(
         "\n\nLocal Computer: you run natively on the owner's machine in {shell}.{syntax_note}"
     );
+    // A daemon that predates workspace management always opens the folder
+    // named by the Bot's identifier; it cannot read a locked folder name.
+    let locked_folders = links
+        .and_then(|links| links.channel_version(home))
+        .is_none_or(|version| version >= neha::computer::WORKSPACE_MANAGEMENT_VERSION);
     if !computer.workspace.trim().is_empty() {
+        let folder = if locked_folders {
+            bot_view.effective_workspace_dir()
+        } else {
+            std::borrow::Cow::Owned(bot_view.id.to_string())
+        };
         text.push_str(&format!(
             " Your default directory on this machine is `{}`.",
             prompt_line(&format!(
                 "{}{separator}{}",
                 computer.workspace.trim_end_matches(['/', '\\']).to_owned(),
-                bot_view.id
+                folder
             ))
         ));
     }
@@ -695,17 +705,10 @@ fn local_computer_prompt(
         .map(str::trim)
         .filter(|cwd| !cwd.is_empty());
     if let Some(cwd) = cwd {
-        if run_view.cwd_configured {
-            text.push_str(&format!(
-                " The Run works in the Bot's configured folder `{}`.",
-                prompt_line(cwd)
-            ));
-        } else {
-            text.push_str(&format!(
-                " This Run starts in the working directory `{}` the User named.",
-                prompt_line(cwd)
-            ));
-        }
+        text.push_str(&format!(
+            " This Run starts in the working directory `{}`.",
+            prompt_line(cwd)
+        ));
     }
     text.push_str(
         " Your commands and file tools run with the machine owner's account permissions, \
@@ -715,14 +718,44 @@ fn local_computer_prompt(
     Some(text)
 }
 
-/// Whether the Run works on a Hosted Computer more than one Bot may use.
-fn shares_hosted_computer(state: &State, run: Id) -> bool {
-    let Some(computer) = state.runs.get(&run).and_then(|run| run.computer) else {
+/// Whether the Run works on a Computer more than one Bot uses: a Shared Hosted
+/// Computer, or a Local Computer that is more than one Bot's Home or Grant.
+///
+/// A Local daemon older than workspace management always works in the Bot's
+/// identifier folder and cannot create the shared directory, so it receives no
+/// `../shared/` guidance.
+fn shares_computer(state: &State, run: Id, links: Option<&dyn BotLinksPort>) -> bool {
+    let Some(computer_id) = state.runs.get(&run).and_then(|run| run.computer) else {
         return false;
     };
-    state.computers.get(&computer).is_some_and(|computer| {
-        computer.kind == "hosted" && computer.sharing == ComputerSharing::Shared
-    })
+    let Some(computer) = state.computers.get(&computer_id) else {
+        return false;
+    };
+    match computer.kind.as_str() {
+        "hosted" => computer.sharing == ComputerSharing::Shared,
+        "local" => {
+            if links
+                .and_then(|links| links.channel_version(computer_id))
+                .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION)
+            {
+                return false;
+            }
+            let mut holders: std::collections::BTreeSet<Id> = state
+                .bots
+                .values()
+                .filter(|bot| bot.computer == computer_id)
+                .map(|bot| bot.id)
+                .collect();
+            holders.extend(
+                state
+                    .computer_grants_iter()
+                    .filter(|(granted, _)| *granted == computer_id)
+                    .map(|(_, bot)| *bot),
+            );
+            holders.len() >= 2
+        }
+        _ => false,
+    }
 }
 
 /// The instruction one request's Model reads.
@@ -882,7 +915,7 @@ pub fn prompt_for_with_previews(
         }
         if state
             .read()
-            .is_ok_and(|state| shares_hosted_computer(&state, run))
+            .is_ok_and(|state| shares_computer(&state, run, links))
         {
             prompt.push_str(SHARED_FILES_PROMPT);
         }
@@ -936,7 +969,7 @@ pub fn prompt_for_with_previews(
     }
     if state
         .read()
-        .is_ok_and(|state| shares_hosted_computer(&state, run))
+        .is_ok_and(|state| shares_computer(&state, run, links))
     {
         prompt.push_str(SHARED_FILES_PROMPT);
     }
@@ -2980,7 +3013,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_hosted_computer_states_the_shared_directory() {
+    fn a_shared_computer_states_the_shared_directory() {
         let shared = fixture(false, true);
         assert!(
             prompt(&shared).contains(
@@ -2993,10 +3026,77 @@ mod tests {
         let exclusive = fixture(false, false);
         assert!(!prompt(&exclusive).contains("Shared files:"));
 
-        // A Local Computer keeps its own write fences and gets no sentence.
+        // A Local Computer used by one Bot stays clean.
         let mut local = fixture(false, true);
         local.state.computers.get_mut(&local.computer).unwrap().kind = "local".to_owned();
         assert!(!prompt(&local).contains("Shared files:"));
+
+        // A second Bot whose Home is the same Local Computer shares
+        // `../shared/` with the first.
+        let second = Id::new();
+        apply(
+            &mut local.state,
+            EventKind::BotCreated,
+            Author::User(local.owner),
+            None,
+            json!({
+                "bot": second,
+                "owner": local.owner,
+                "name": "Second",
+                "computer": local.computer,
+                "chat": Id::new(),
+            }),
+            8,
+        );
+        assert!(prompt(&local).contains("Shared files:"));
+
+        // A Bot granted the Local Computer from another machine counts too.
+        let mut granted = fixture(false, true);
+        granted
+            .state
+            .computers
+            .get_mut(&granted.computer)
+            .unwrap()
+            .kind = "local".to_owned();
+        let other_computer = Id::new();
+        let other_bot = Id::new();
+        apply(
+            &mut granted.state,
+            EventKind::ComputerCreated,
+            Author::User(granted.owner),
+            None,
+            json!({
+                "computer": other_computer,
+                "owner": granted.owner,
+                "kind": "local",
+                "workspace": "/tmp/other",
+                "sharing": "shared",
+            }),
+            8,
+        );
+        apply(
+            &mut granted.state,
+            EventKind::BotCreated,
+            Author::User(granted.owner),
+            None,
+            json!({
+                "bot": other_bot,
+                "owner": granted.owner,
+                "name": "Guest",
+                "computer": other_computer,
+                "chat": Id::new(),
+            }),
+            9,
+        );
+        apply(
+            &mut granted.state,
+            EventKind::ComputerGrantAdded,
+            Author::User(granted.owner),
+            None,
+            json!({"computer": granted.computer, "bot": other_bot}),
+            10,
+        );
+        assert!(prompt(&granted).contains("Shared files:"));
     }
 
     #[test]
@@ -3019,7 +3119,7 @@ mod tests {
         );
         assert!(
             text.contains(&format!("/home/ada/Neha/{}", local.bot)),
-            "the default Bot directory is named: {text}"
+            "a Bot recorded before names were locked uses its id: {text}"
         );
         assert!(
             text.contains("`/home/ada/project`"),
@@ -3029,57 +3129,30 @@ mod tests {
             text.contains("do not scan the whole home"),
             "the prompt warns against scanning the home directory: {text}"
         );
-
-        // A configured folder is named as configuration, and an explicit
-        // directory still wins over it.
-        local.state.bots.get_mut(&local.bot).unwrap().working_dir =
-            Some("/home/ada/configured".to_owned());
-        let text = prompt(&local);
-        assert!(
-            text.contains("the working directory `/home/ada/project` the User named"),
-            "the User's directory wins over the Bot's configured folder: {text}"
-        );
         assert!(!text.contains("configured folder"), "{text}");
 
-        // A configured folder is pinned in the Run's context, so a later
-        // configuration change never rewrites the prompt of a started Run.
-        {
-            let run = local.state.runs.get_mut(&local.run).unwrap();
-            run.cwd = Some("/home/ada/recorded".to_owned());
-            run.cwd_configured = true;
-        }
-        local
-            .state
-            .computers
-            .get_mut(&local.computer)
-            .unwrap()
-            .default_working_dir = Some("/home/ada/default".to_owned());
+        // A Bot with a locked folder name is shown under that folder.
+        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
         let text = prompt(&local);
         assert!(
-            text.contains("The Run works in the Bot's configured folder `/home/ada/recorded`."),
-            "the recorded configured folder is named: {text}"
+            text.contains("/home/ada/Neha/English"),
+            "the Bot's locked folder is named: {text}"
         );
         assert!(
-            !text.contains("/home/ada/configured") && !text.contains("/home/ada/default"),
-            "newer configuration never moves a started Run's prompt: {text}"
+            !text.contains(&format!("/home/ada/Neha/{}", local.bot)),
+            "the id folder yields to the locked one: {text}"
+        );
+
+        // A Run with no named directory stays in the Bot's folder.
+        local.state.runs.get_mut(&local.run).unwrap().cwd = None;
+        let text = prompt(&local);
+        assert!(
+            text.contains("/home/ada/Neha/English"),
+            "a Run with no named folder stays on the Bot's folder: {text}"
         );
         assert!(
             !text.contains("This Run starts in the working directory"),
-            "configuration is not called a directory the User named: {text}"
-        );
-
-        // A Run with no recorded context does not pick up configuration that
-        // appeared after it started.
-        {
-            let run = local.state.runs.get_mut(&local.run).unwrap();
-            run.cwd = None;
-            run.cwd_configured = false;
-        }
-        local.state.bots.get_mut(&local.bot).unwrap().working_dir = None;
-        let text = prompt(&local);
-        assert!(
-            !text.contains("configured folder") && !text.contains("/home/ada/default"),
-            "a Run with no recorded folder stays on the Bot's folder: {text}"
+            "{text}"
         );
 
         // A Hosted Computer is an isolated sandbox and gets no such paragraph.
@@ -3095,6 +3168,67 @@ mod tests {
         let text = prompt(&windows);
         assert!(text.contains("PowerShell on Windows"), "{text}");
         assert!(text.contains("C:\\Users\\Ada\\Neha\\"), "{text}");
+    }
+
+    #[test]
+    fn a_local_computer_on_an_old_daemon_names_its_id_folder_and_no_shared_directory() {
+        let mut local = fixture(false, true);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
+        // A second Bot on the same machine makes the shared directory available
+        // to a current daemon.
+        let mut second = local.state.bots[&local.bot].clone();
+        second.id = Id::new();
+        second.chat = Id::new();
+        local.state.bots.insert(second.id, second);
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let prompt_with = |version: Option<u32>| {
+            let links = DeclaredPathLinks {
+                styles: HashMap::new(),
+                versions: version
+                    .map(|version| HashMap::from([(local.computer, version)]))
+                    .unwrap_or_default(),
+            };
+            prompt_for_with_previews(
+                &state,
+                "Scout",
+                local.bot,
+                local.chat,
+                local.run,
+                local.owner,
+                "",
+                "",
+                &[],
+                Some(&links),
+            )
+        };
+
+        // An older daemon always opens the Bot's identifier folder and never
+        // receives the shared-folder flag.
+        let old = prompt_with(Some(neha::computer::WORKSPACE_MANAGEMENT_VERSION - 1));
+        assert!(
+            old.contains(&format!("/home/ada/Neha/{}", local.bot)),
+            "the old daemon's folder is the Bot's id: {old}"
+        );
+        assert!(!old.contains("English"), "{old}");
+        assert!(!old.contains("../shared/"), "{old}");
+
+        // A current daemon receives the locked folder and the shared guide.
+        let current = prompt_with(Some(neha::computer::WORKSPACE_MANAGEMENT_VERSION));
+        assert!(
+            current.contains("/home/ada/Neha/English"),
+            "the locked folder is named: {current}"
+        );
+        assert!(current.contains("../shared/"), "{current}");
+
+        // An unknown version (offline or not yet greeted) keeps today's prompt.
+        let unknown = prompt_with(None);
+        assert!(unknown.contains("/home/ada/Neha/English"), "{unknown}");
+        assert!(unknown.contains("../shared/"), "{unknown}");
     }
 
     #[test]
@@ -3717,6 +3851,7 @@ mod tests {
 
     struct DeclaredPathLinks {
         styles: HashMap<Id, PathStyle>,
+        versions: HashMap<Id, u32>,
     }
 
     impl BotLinksPort for DeclaredPathLinks {
@@ -3732,8 +3867,8 @@ mod tests {
         fn hosted_workers(&self) -> bool {
             false
         }
-        fn channel_version(&self, _computer: Id) -> Option<u32> {
-            None
+        fn channel_version(&self, computer: Id) -> Option<u32> {
+            self.versions.get(&computer).copied()
         }
         fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
             crate::ports::BotComputerAccess::default()
@@ -3788,6 +3923,7 @@ mod tests {
         let state = neha_record::state::SharedState::from_state(local.state.clone());
         let links = DeclaredPathLinks {
             styles: HashMap::from([(local.computer, PathStyle::Windows)]),
+            versions: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -3898,6 +4034,7 @@ mod tests {
                 (local.computer, PathStyle::Windows),
                 (granted_posix, PathStyle::Posix),
             ]),
+            versions: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -3955,6 +4092,7 @@ mod tests {
         let state = neha_record::state::SharedState::from_state(fixture.state.clone());
         let links = DeclaredPathLinks {
             styles: HashMap::from([(win_pc, PathStyle::Windows)]),
+            versions: HashMap::new(),
         };
         let (tools, _skills) = run_tools_and_skills(
             &state,

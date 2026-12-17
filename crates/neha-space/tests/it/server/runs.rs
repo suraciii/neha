@@ -4,37 +4,27 @@ use super::*;
 use neha::error::ErrorCode;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_non_owner_run_trace_hides_the_local_working_directory() {
+async fn a_non_owner_run_hides_the_local_workspace_and_the_owners_directory() {
     use neha::record::BotAccess;
-    use neha::surface::{BotSharing, BotUpdate, GroupCreate, MessageSend, RunTrace};
+    use neha::surface::{BotSharing, GroupCreate, MessageSend, RunTrace};
 
     let (dir, running, invite) = running().await;
-    let private = "/home/ada/private";
-    let (mut local, _recorded, gates) = local_bot_recording_gated(
+    let private = format!("{MACHINE_WORKSPACE}/private");
+    let (mut local, _recorded, _gates) = local_bot_recording_gated(
         &running,
         &invite,
         vec![
             tool("shell", json!({"command": "pwd"})),
             text("eve done"),
-            hold("owner done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("owner done"),
         ],
-    )
-    .await;
-    command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotUpdate(
-            serde_json::from_value::<BotUpdate>(json!({
-                "bot": local.bot,
-                "working_dir": private,
-            }))
-            .expect("a Bot update"),
-        ),
     )
     .await;
 
     // The machine's owner shares the Bot with Eve; in a shared Group Eve's
-    // Run acts on the owner's Local Computer and sees the Bot's working folder.
+    // Run acts on the owner's Local Computer, in the Bot's folder inside the
+    // owner's Workspace.
     let session = join(&running, "", "Eve", "correct horse battery").await;
     let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let eve_token = session["token"].as_str().unwrap().to_owned();
@@ -72,6 +62,7 @@ async fn a_non_owner_run_trace_hides_the_local_working_directory() {
         limit: None,
         include_internal: true,
     };
+    let workspace_path = format!("{MACHINE_WORKSPACE}/scout");
     let run_eve = run_of(
         &command(
             &mut eve_socket,
@@ -92,19 +83,9 @@ async fn a_non_owner_run_trace_hides_the_local_working_directory() {
         .await,
     );
     wait_status(&mut eve_socket, run_eve, "waiting").await;
-    let shown = command(
-        &mut eve_socket,
-        Id::new(),
-        CommandCall::RunTrace(trace(run_eve)),
-    )
-    .await;
-    assert!(
-        shown["cwd"].is_null(),
-        "a non-owner Hot trace never names the owner's Local directory: {shown}"
-    );
 
-    // Finish Eve's Run, then hold the owner's own Run while it reads the same
-    // directory: the owner keeps it in the Hot trace too.
+    // The owner approves Eve's Local action; the machine answers with the
+    // folder it ran in, which sits under the owner's Workspace.
     let approval = {
         let mut found = None;
         for _ in 0..500 {
@@ -120,19 +101,90 @@ async fn a_non_owner_run_trace_hides_the_local_working_directory() {
         }
         found.expect("the Group card reaches the machine owner")
     };
-    decide_approval(
-        &mut local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
+    assert!(
+        approval["cwd"].is_null(),
+        "the owner's card for another User's Run names no directory: {approval}"
+    );
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let HostFrame::Action {
+        id,
+        working_dir,
+        bot_folder,
+        workspace,
+        ..
+    } = next_host_frame(&mut local.device).await
+    else {
+        panic!("expected Eve's action frame");
+    };
+    assert_eq!(working_dir, None, "the Group send names no directory");
+    assert_eq!(
+        workspace.as_deref(),
+        Some(MACHINE_WORKSPACE),
+        "the Run pins the owner's Workspace"
+    );
+    assert!(bot_folder.is_some(), "the Run names its folder");
+    reply_action(
+        &mut local.device,
+        id,
+        ActionStatus::Succeeded,
+        &workspace_path,
     )
     .await;
     assert_eq!(
         wait_run(&mut eve_socket, run_eve).await["status"],
         "succeeded"
     );
-    let run_owner = run_of(&submit(&mut local.socket, local.chat, "owner", None).await);
-    wait_status(&mut local.socket, run_owner, "running").await;
+
+    // Eve never learns the owner's Local directory: neither the trace's cwd
+    // nor the tool result that echoed the folder names it.
+    let shown = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::RunTrace(trace(run_eve)),
+    )
+    .await;
+    assert!(
+        shown["cwd"].is_null(),
+        "a non-owner trace never names a Local directory: {shown}"
+    );
+    let shown_text = serde_json::to_string(&shown).unwrap();
+    assert!(
+        !shown_text.contains(MACHINE_WORKSPACE),
+        "a non-owner's tool result never names the owner's Workspace: {shown}"
+    );
+    let run_show = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::RunShow { run: run_eve },
+    )
+    .await;
+    assert!(
+        !serde_json::to_string(&run_show)
+            .unwrap()
+            .contains(MACHINE_WORKSPACE),
+        "a non-owner's own Run result never names the owner's Workspace: {run_show}"
+    );
+
+    // The owner's own Run names the directory they chose, and sees it.
+    let run_owner = run_of(&submit_in(&mut local.socket, local.chat, "owner pwd", &private).await);
+    let approval = approval_for_run(&mut local.socket, run_owner).await;
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let HostFrame::Action {
+        id,
+        working_dir,
+        workspace,
+        ..
+    } = next_host_frame(&mut local.device).await
+    else {
+        panic!("expected the owner's action frame");
+    };
+    assert_eq!(working_dir.as_deref(), Some(private.as_str()));
+    assert_eq!(workspace.as_deref(), Some(MACHINE_WORKSPACE));
+    reply_action(&mut local.device, id, ActionStatus::Succeeded, &private).await;
+    assert_eq!(
+        wait_run(&mut local.socket, run_owner).await["status"],
+        "succeeded"
+    );
     let shown = command(
         &mut local.socket,
         Id::new(),
@@ -144,10 +196,9 @@ async fn a_non_owner_run_trace_hides_the_local_working_directory() {
         json!(private),
         "the machine owner keeps the Hot directory: {shown}"
     );
-    gates[0].open();
-    assert_eq!(
-        wait_run(&mut local.socket, run_owner).await["status"],
-        "succeeded"
+    assert!(
+        serde_json::to_string(&shown).unwrap().contains(&private),
+        "the owner sees their own directory in the tool result: {shown}"
     );
 
     // A restart reads both Runs from the record: the non-owner still gets no
@@ -171,6 +222,12 @@ async fn a_non_owner_run_trace_hides_the_local_working_directory() {
     assert!(
         shown["cwd"].is_null(),
         "a non-owner cold trace never names the owner's Local directory: {shown}"
+    );
+    assert!(
+        !serde_json::to_string(&shown)
+            .unwrap()
+            .contains(MACHINE_WORKSPACE),
+        "a non-owner cold trace never names the owner's Workspace: {shown}"
     );
     let shown = command(
         &mut ada_socket,
@@ -586,7 +643,6 @@ async fn two_clients_on_one_chat_take_turns() {
         &mut first,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -809,7 +865,6 @@ async fn runs_of_different_bots_run_in_parallel() {
             &mut socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
-                working_dir: None,
                 description: None,
                 name: name.to_owned(),
                 computer: None,
@@ -1068,7 +1123,6 @@ async fn a_replayed_command_does_not_hold_the_queue() {
         &mut admin,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1215,7 +1269,6 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
         &mut admin,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1415,7 +1468,6 @@ async fn a_shutdown_rejects_a_late_command() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1741,7 +1793,7 @@ async fn a_computer_that_cannot_start_fails_the_run() {
     let (bot, chat, computer) = tool_bot(&mut socket, base).await;
     // The runtime creates `.tmp` in the Computer's Workspace root; a file
     // in its place makes the run fail instead of starting half-prepared.
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     let root = workspace.parent().unwrap();
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join(".tmp"), "not a directory").unwrap();
@@ -1867,7 +1919,7 @@ async fn a_failed_retry_keeps_every_attempt_usage() {
     assert_eq!(shown["status"], "failed");
     assert_eq!(shown["usage"]["uncached_input"], 48);
     assert_eq!(shown["usage"]["output"], 14);
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert!(!workspace.join("never.txt").exists());
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -1906,7 +1958,6 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2047,7 +2098,6 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2128,7 +2178,6 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2172,8 +2221,6 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             &mut bot_socket,
             Id::new(),
             CommandCall::BotUpdate(BotUpdate {
-                working_dir: None,
-                clear_working_dir: false,
                 description: None,
                 clear_description: false,
                 picture: None,
@@ -2245,7 +2292,6 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,

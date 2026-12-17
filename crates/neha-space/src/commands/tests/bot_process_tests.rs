@@ -88,7 +88,7 @@ mod standing_work {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                working_dir: None,
+                workspace_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -642,7 +642,6 @@ mod standing_work {
             state.write().unwrap().computers.insert(
                 computer,
                 neha_record::state::ComputerView {
-                    default_working_dir: None,
                     id: computer,
                     owner: user,
                     kind: "local".to_owned(),
@@ -1828,7 +1827,6 @@ mod process_events {
     /// One Computer as the live State holds it, for startup reconciliation.
     fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         neha_record::state::ComputerView {
-            default_working_dir: None,
             id,
             paired: None,
             owner: Id::new(),

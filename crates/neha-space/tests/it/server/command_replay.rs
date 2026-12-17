@@ -12,7 +12,6 @@ async fn the_next_message_sees_the_previous_one() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -69,7 +68,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
 
     let create = Id::new();
     let bot_command = CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,
@@ -124,7 +122,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
             serde_json::to_string(&ClientFrame::Command {
                 id: command_id,
                 command: CommandCall::BotCreate(BotCreate {
-                    working_dir: None,
                     description: None,
                     name: "Framed".to_owned(),
                     computer: None,
@@ -163,7 +160,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
         &mut socket,
         command_id,
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Other".to_owned(),
             computer: None,
@@ -184,7 +180,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Picture".to_owned(),
             computer: None,
@@ -201,8 +196,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         bot,
@@ -420,7 +413,6 @@ async fn recorded_commands_replay_only_to_their_owner() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -434,8 +426,6 @@ async fn recorded_commands_replay_only_to_their_owner() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         bot,

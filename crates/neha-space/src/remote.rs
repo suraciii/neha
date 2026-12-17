@@ -551,6 +551,17 @@ pub struct RemoteRuntime {
     working_dir: Option<String>,
     /// Whether `working_dir` came from the Bot's or Computer's configuration.
     working_dir_fallback: bool,
+    /// The Bot's locked single-component folder name inside the Workspace.
+    bot_folder: Option<String>,
+    /// Whether this Local Computer should also ensure the shared `shared/`
+    /// folder exists, because more than one Bot uses the machine.
+    ensure_shared: bool,
+    /// The Local Computer working directory this Run was pinned to.
+    ///
+    /// A Run fixes the root it started in, so changing the owner's working
+    /// directory applies to later Runs and leaves an in-flight Run on the root
+    /// it opened. A Hosted sandbox or an SSH host has no such setting.
+    workspace: Option<String>,
     /// The owner-granted write access the run carries.
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
@@ -595,6 +606,9 @@ impl RemoteRuntime {
             timeout,
             working_dir: None,
             working_dir_fallback: false,
+            bot_folder: None,
+            ensure_shared: false,
+            workspace: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -633,6 +647,9 @@ impl RemoteRuntime {
             timeout,
             working_dir: None,
             working_dir_fallback: false,
+            bot_folder: None,
+            ensure_shared: false,
+            workspace: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -819,6 +836,63 @@ impl RemoteRuntime {
     pub fn with_working_dir_fallback(mut self, fallback: bool) -> Self {
         self.working_dir_fallback = fallback;
         self
+    }
+
+    /// Names the Bot's locked single-component folder inside its Workspace.
+    ///
+    /// A Space sends it only to a Computer that speaks
+    /// [`neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION`]; an older
+    /// daemon keeps using the Bot's identifier.
+    #[must_use]
+    pub fn with_bot_folder(mut self, bot_folder: Option<String>) -> Self {
+        self.bot_folder = bot_folder;
+        self
+    }
+
+    /// Whether a Local Computer also ensures its shared `shared/` folder
+    /// exists, because more than one Bot uses the machine.
+    #[must_use]
+    pub fn with_ensure_shared(mut self, ensure_shared: bool) -> Self {
+        self.ensure_shared = ensure_shared;
+        self
+    }
+
+    /// Pins the Local Computer working directory this runtime's requests
+    /// belong to.
+    ///
+    /// Only a Run on a Local Computer pins one; a Hosted sandbox and an SSH
+    /// host resolve their own directory per request.
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: Option<String>) -> Self {
+        self.workspace = workspace.filter(|directory| !directory.trim().is_empty());
+        self
+    }
+
+    /// Returns the working directory this runtime pinned, when it has one.
+    #[must_use]
+    pub(crate) fn pinned_workspace(&self) -> Option<String> {
+        self.workspace.clone()
+    }
+
+    /// Returns the Bot folder to put on a frame for a Computer at `version`.
+    fn framed_bot_folder(&self, version: u32) -> Option<String> {
+        (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
+            .then(|| self.bot_folder.clone())
+            .flatten()
+    }
+
+    /// Returns whether a frame to a Computer at `version` asks it to ensure
+    /// its shared folder.
+    fn framed_ensure_shared(&self, version: u32) -> bool {
+        version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION && self.ensure_shared
+    }
+
+    /// Returns the pinned working directory to put on a frame for a Computer
+    /// at `version`.
+    fn framed_workspace(&self, version: u32) -> Option<String> {
+        (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
+            .then(|| self.workspace.clone())
+            .flatten()
     }
 
     /// Sets the owner-granted write access this run carries.
@@ -1037,6 +1111,9 @@ impl RemoteRuntime {
                         &env,
                         &secret_files,
                         screen_generation,
+                        self.framed_bot_folder(link.channel_version()),
+                        self.framed_ensure_shared(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;
@@ -1065,6 +1142,12 @@ impl RemoteRuntime {
                 Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => (
                     ActionResult::failed(
                         "the Computer answered an action with a screen size answer",
+                    ),
+                    None,
+                ),
+                Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => (
+                    ActionResult::failed(
+                        "the Computer answered an action with a working directory answer",
                     ),
                     None,
                 ),
@@ -1191,6 +1274,9 @@ impl RemoteRuntime {
             }
             let bot = self.bot.to_string();
             let run = run.to_string();
+            let bot_folder = self.framed_bot_folder(version);
+            let ensure_shared = self.framed_ensure_shared(version);
+            let workspace = self.framed_workspace(version);
             let (frame, timeout) = match call.clone() {
                 neha_computer::ProcessCall::Start {
                     command,
@@ -1226,6 +1312,8 @@ impl RemoteRuntime {
                         HostFrame::ProcessStart {
                             id,
                             bot,
+                            bot_folder,
+                            ensure_shared,
                             run,
                             command,
                             pty,
@@ -1248,6 +1336,8 @@ impl RemoteRuntime {
                             watch_max_secs,
                             max_ttl_secs,
                             unwatched_idle_ttl_secs,
+
+                            workspace,
                         },
                         timeout,
                     )
@@ -1350,6 +1440,9 @@ impl RemoteRuntime {
                     "the Computer answered a process call with a screen size answer",
                 )
             }
+            Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => ActionResult::failed(
+                "the Computer answered a process call with a working directory answer",
+            ),
             Ok(RequestAttempt::Answered(Answer::McpTools { .. } | Answer::McpResult { .. })) => {
                 ActionResult::failed(
                     "the Computer answered a process call with a Computer MCP answer",
@@ -1423,6 +1516,8 @@ impl ComputerRuntime for RemoteRuntime {
                         self.working_dir.as_deref(),
                         self.working_dir_fallback,
                         &self.access,
+                        self.framed_bot_folder(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;
@@ -1445,6 +1540,12 @@ impl ComputerRuntime for RemoteRuntime {
                 Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => {
                     Err(ByteError::Failed(
                         "the Computer answered a File take with a screen size answer".to_owned(),
+                    ))
+                }
+                Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File take with a working directory answer"
+                            .to_owned(),
                     ))
                 }
                 Ok(
@@ -1514,6 +1615,8 @@ impl ComputerRuntime for RemoteRuntime {
                         working_dir,
                         working_dir_fallback,
                         &self.access,
+                        self.framed_bot_folder(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;
@@ -1543,6 +1646,12 @@ impl ComputerRuntime for RemoteRuntime {
                 Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => {
                     Err(ByteError::Failed(
                         "the Computer answered a File delivery with a screen size answer"
+                            .to_owned(),
+                    ))
+                }
+                Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File delivery with a working directory answer"
                             .to_owned(),
                     ))
                 }

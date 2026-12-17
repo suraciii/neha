@@ -167,7 +167,7 @@ async fn a_bot_runs_on_a_local_computer() {
     script.say("The work ran in my own folder.");
     script.call("shell", serde_json::json!({"command": "cat /etc/hostname"}));
     script.say("I read the whole machine.");
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
 
     // Pairing without a code admitted this machine as a Local Computer.
     assert!(
@@ -199,8 +199,8 @@ async fn a_bot_runs_on_a_local_computer() {
         "{shown}"
     );
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", folder.display())),
+        "bot show names the Bot's folder in the Local Computer's Workspace:\n{shown}"
     );
 
     // A relative path names the Bot's own folder: that is its working
@@ -419,14 +419,15 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
         )),
         "{shown}"
     );
+    // A Local Computer names its Workspace and the Bot's locked folder.
+    let folder = computer.workspace.join("Scout");
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", folder.display())),
+        "bot show names the Bot's folder in the Computer's Workspace:\n{shown}"
     );
 
     // A relative write lands in the Bot's folder under the default Workspace
-    // root: `$HOME/.neha/computer-workspaces/<slug>/<bot-id>`.
-    let folder = computer.workspace.join(&computer.bot);
+    // root of a Local Space: `$HOME/.neha/local/Scout`.
     script.call(
         "shell",
         serde_json::json!({"command": "pwd; echo hi > a.txt"}),
@@ -464,23 +465,101 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
         folder.display()
     );
     assert_eq!(
-        computer.workspace.parent().unwrap(),
-        computer
-            .machine
-            .user_home
-            .join(".neha")
-            .join("computer-workspaces"),
-        "a new Space's default Workspace root is $HOME/.neha/computer-workspaces/<slug>"
+        computer.workspace,
+        std::fs::canonicalize(computer.machine.user_home.join(".neha/local")).unwrap(),
+        "a Local Space's default Workspace root is $HOME/.neha/local"
     );
 
     drop(computer);
     provider_task.abort();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
+    if !local_computer_ready() {
+        return;
+    }
+    let (base, script, provider_task) = scripted_provider().await;
+    let directory = tempfile::tempdir().unwrap();
+    let computer = local_computer(directory, &base, &script);
+
+    let moved = computer.path().join("moved-workspace");
+    let updated = run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "computer",
+            "update",
+            &computer.computer,
+            "--workspace",
+            moved.to_str().unwrap(),
+        ],
+    );
+    let canonical =
+        std::fs::canonicalize(&moved).expect("computer update creates the working directory");
+    assert!(
+        updated.contains(&format!("Workspace: {}", canonical.display())),
+        "{updated}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(computer.machine.saved_workspace(&computer.url)).unwrap(),
+        canonical,
+        "computer.json records the new working directory"
+    );
+
+    // The next Run works in the new directory, inside the Bot's locked folder.
+    script.call("shell", serde_json::json!({"command": "pwd"}));
+    script.say("I moved.");
+    let sent = run(
+        &computer.home,
+        &computer.credential,
+        &["chat", "send", "--chat", &computer.chat, "where now?"],
+    );
+    let run_id = first_word(&field(&sent, "run "));
+    let shown = run(
+        &computer.home,
+        &computer.credential,
+        &["run", "show", &run_id],
+    );
+    let folder = canonical.join("Scout");
+    assert!(
+        shown.contains(folder.to_str().unwrap()),
+        "the next Run works in the new working directory:\n{shown}"
+    );
+
+    // Restarting the daemon keeps the new directory instead of the one saved
+    // when the machine paired.
+    let computer_id = computer.computer.clone();
+    let LocalComputer {
+        daemon,
+        _server,
+        home,
+        credential,
+        machine,
+        directory,
+        ..
+    } = computer;
+    drop(daemon);
+    let mut restarted = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
+    restarted.expect_line(&format!("Workspace root: {}", canonical.display()));
+    let listed = wait_for_computer_online(&home, &credential, &computer_id);
+    assert!(
+        listed.contains(canonical.to_str().unwrap()),
+        "the restarted daemon reports the new working directory:\n{listed}"
+    );
+    drop(restarted);
+    drop(_server);
+    drop(directory);
+    provider_task.abort();
+}
+
 #[test]
 fn a_desktop_restart_refuses_a_replacement_pairing_for_another_space() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     std::fs::create_dir_all(&machine.computer_home).unwrap();
     std::fs::write(
         machine.config_path(),
@@ -531,7 +610,7 @@ async fn a_bot_on_a_local_computer_writes_outside_its_folder_natively() {
         serde_json::json!({"path": "inside.txt", "content": "inside"}),
     );
     script.say("Done trying.");
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
     let escaped = computer.workspace.join("escaped.txt");
 
     let sent = run(
@@ -768,7 +847,7 @@ async fn a_bot_moves_to_another_local_computer() {
     let bot = first_word(&field(&created, "Created Bot "));
     let chat = field(&created, "Chat:");
     approve_first_use(&home, &credential, &chat, &script);
-    let a_folder = a.workspace.join(&bot);
+    let a_folder = a.workspace.join("Scout");
     script.call(
         "shell",
         serde_json::json!({"command": "echo old > old.txt; pwd"}),
@@ -796,6 +875,10 @@ async fn a_bot_moves_to_another_local_computer() {
         shown.contains(&format!("Computer: {} (Local, online: true)", a.computer)),
         "{shown}"
     );
+    assert!(
+        shown.contains(&format!("Workspace: {}", a_folder.display())),
+        "bot show names the Bot's folder on A:\n{shown}"
+    );
 
     // The User moves the Bot from A to B.
     let moved = run(
@@ -815,9 +898,10 @@ async fn a_bot_moves_to_another_local_computer() {
         shown.contains(&format!("Computer: {} (Local, online: true)", b.computer)),
         "`bot show` reports the new Computer:\n{shown}"
     );
+    let b_folder = b.workspace.join("Scout");
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", b_folder.display())),
+        "`bot show` names the Bot's folder on B:\n{shown}"
     );
 
     // The first use counts per (Bot, acting User, Computer): Computer B asks
@@ -825,7 +909,6 @@ async fn a_bot_moves_to_another_local_computer() {
     approve_first_use(&home, &credential, &chat, &script);
 
     // The next Message runs in B's fresh folder: the working file stayed on A.
-    let b_folder = b.workspace.join(&bot);
     script.call("shell", serde_json::json!({"command": "pwd; cat old.txt"}));
     script.say("I am on B.");
     let sent = run(
@@ -1248,6 +1331,8 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 working_dir_fallback: false,
                 id: 7,
                 bot: BOT.to_owned(),
+                bot_folder: None,
+                ensure_shared: false,
                 action: WireAction::Screen {
                     command: ScreenCommand::AppWindows { query: None },
                 },
@@ -1257,6 +1342,8 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 traceparent: None,
                 screen_generation: None,
                 secret_files: Vec::new(),
+
+                workspace: None,
             })
             .await;
         // Hello's status plus one probe and one App action are all in flight.
@@ -1323,7 +1410,10 @@ fn write_pairings(machine: &MachineEnv, spaces: &[(&str, &str, &str, &Path)]) {
 #[test]
 fn computer_pairings_lists_every_space_and_unpair_forgets_one() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let first_workspace = machine.user_home.join(".neha/computer-workspaces/first");
     let second_workspace = machine.user_home.join(".neha/computer-workspaces/second");
     write_pairings(
@@ -1433,7 +1523,10 @@ fn computer_pairings_lists_every_space_and_unpair_forgets_one() {
 #[test]
 fn computer_run_refuses_a_workspace_for_every_paired_space() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     write_pairings(
         &machine,
         &[
@@ -1484,7 +1577,10 @@ fn computer_run_refuses_a_workspace_for_every_paired_space() {
 #[test]
 fn computer_pair_pairing_code_names_its_space_and_takes_no_ticket() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let credential = directory.path().join("session").join("credential.json");
 
     let output = computer_command(
@@ -1525,6 +1621,67 @@ fn computer_pair_pairing_code_names_its_space_and_takes_no_ticket() {
         ticket.is_file(),
         "a refused pairing leaves the ticket alone"
     );
+}
+
+#[test]
+fn computer_pair_refuses_a_workspace_in_the_space_data_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let (server, url) = space_with_admin(directory.path(), None);
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let machine = MachineEnv::under(&home, &directory.path().join("machine"));
+
+    // NEHA_HOME is the Space's home on this machine. A Workspace inside it is
+    // refused before the ticket is spent or anything is created.
+    let inside = home.join("workspace");
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "pair",
+            "--yes",
+            "--space",
+            &url,
+            "--workspace",
+            inside.to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a Workspace inside NEHA_HOME must be refused"
+    );
+    assert!(
+        stderr.contains("the Space's data directory"),
+        "stderr: {stderr}"
+    );
+    assert!(!inside.exists(), "a refused Workspace is not created");
+    assert!(
+        !machine.config_path().exists(),
+        "a refused pairing writes no table"
+    );
+
+    // The default Workspace under ~/.neha stays outside the Space's data
+    // directory and pairs normally.
+    let output = computer_command(
+        &machine,
+        &credential,
+        &["computer", "pair", "--yes", "--space", &url],
+    );
+    assert!(
+        output.status.success(),
+        "the default pairing failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        machine.saved_workspace(&url),
+        std::fs::canonicalize(machine.user_home.join(".neha/local")).unwrap(),
+        "a Local Space still defaults to ~/.neha/local"
+    );
+
+    drop(server);
 }
 
 #[test]
@@ -1644,7 +1801,10 @@ fn one_daemon_serves_two_paired_spaces() {
 #[test]
 fn computer_run_refuses_a_space_workspace_that_overlaps_another_pairing() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let first_workspace = directory.path().join("first-workspace");
     let second_workspace = directory.path().join("second-workspace");
     write_pairings(
@@ -1693,6 +1853,280 @@ fn computer_run_refuses_a_space_workspace_that_overlaps_another_pairing() {
         !String::from_utf8_lossy(&output.stdout).contains("is running for"),
         "the daemon must not start"
     );
+}
+
+#[test]
+fn computer_run_refuses_protected_and_space_data_workspaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let space_home = directory.path().join("space");
+    let machine = MachineEnv::under(&space_home, &directory.path().join("machine"));
+    let credential = directory.path().join("session").join("credential.json");
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let ordinary = machine.user_home.join(".neha/computer-workspaces/neha");
+
+    // A saved Workspace inside the Space's data directory is refused before
+    // the daemon starts.
+    let saved_inside = space_home.join("saved-workspace");
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &saved_inside,
+        )],
+    );
+    let output = computer_command(&machine, &credential, &["computer", "run"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a saved Workspace inside NEHA_HOME must be refused"
+    );
+    assert!(
+        stderr.contains("the Space's data directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // A valid saved root is accepted, but an explicit --workspace inside the
+    // Computer's configuration directory is refused before it is created.
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &ordinary,
+        )],
+    );
+    let config_dir = machine.computer_home.clone();
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            config_dir.to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a protected --workspace is refused"
+    );
+    assert!(
+        stderr.contains("the Computer's configuration directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // An explicit --workspace inside NEHA_HOME is refused and not created.
+    let explicit_inside = space_home.join("chosen-workspace");
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            explicit_inside.to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "an explicit Workspace inside NEHA_HOME must be refused"
+    );
+    assert!(
+        stderr.contains("the Space's data directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !explicit_inside.exists(),
+        "a refused explicit Workspace is not created"
+    );
+}
+
+#[test]
+fn computer_run_refuses_unc_and_root_workspaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let ordinary = machine.user_home.join(".neha/local");
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &ordinary,
+        )],
+    );
+
+    // An explicit UNC --workspace is refused before the daemon starts.
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            r"\\server\share",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a UNC Workspace is refused");
+    assert!(
+        stderr.contains("the workspace") && stderr.contains(r"\\server\share"),
+        "stderr names the Workspace: {stderr}"
+    );
+    assert!(stderr.contains("UNC or device path"), "stderr: {stderr}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // A saved pairing whose computer.json names the filesystem root is
+    // refused before it can be served.
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            Path::new("/"),
+        )],
+    );
+    let output = computer_command(&machine, &credential, &["computer", "run"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a root Workspace is refused");
+    assert!(
+        stderr.contains("the workspace /") && stderr.contains("root directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // A normal saved root and an explicit ordinary directory still serve.
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &ordinary,
+        )],
+    );
+    let chosen = directory.path().join("chosen-workspace");
+    let mut daemon = ComputerDaemon::spawn(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            chosen.to_str().unwrap(),
+        ],
+    );
+    daemon.expect_line(&format!(
+        "Computer {computer} is running for https://a.example.com."
+    ));
+    daemon.expect_line(&format!(
+        "Workspace root: {}",
+        std::fs::canonicalize(&chosen).unwrap().display()
+    ));
+    drop(daemon);
+}
+
+#[test]
+fn computer_pair_refuses_a_unc_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "pair",
+            "--yes",
+            "--space",
+            "https://neha.example.com",
+            "--workspace",
+            r"\\server\share",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a UNC Workspace is refused by pair"
+    );
+    assert!(
+        stderr.contains("the workspace") && stderr.contains(r"\\server\share"),
+        "stderr names the Workspace: {stderr}"
+    );
+    assert!(stderr.contains("UNC or device path"), "stderr: {stderr}");
+    assert!(
+        !machine.config_path().exists(),
+        "a refused pairing writes no table"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn computer_run_keeps_a_saved_workspace_spelling_with_a_trailing_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let spaced = machine.user_home.join("Neha ");
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &spaced,
+        )],
+    );
+
+    let mut daemon = ComputerDaemon::spawn(
+        &machine,
+        &credential,
+        &["computer", "run", "--space", "https://a.example.com"],
+    );
+    daemon.expect_line(&format!(
+        "Computer {computer} is running for https://a.example.com."
+    ));
+    daemon.expect_line(&format!("Workspace root: {}", spaced.display()));
+    drop(daemon);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1754,7 +2188,10 @@ async fn a_loopback_pairing_code_pairs_without_the_system_proxy() {
     });
 
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let credential = directory.path().join("session").join("credential.json");
     let url = format!("http://{space}");
     let mut command = Command::new(BIN);
@@ -1830,7 +2267,10 @@ fn a_desktop_origin_matching_the_only_pairing_starts_the_daemon() {
         return;
     }
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let url = "https://neha.example.com";
     let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
     write_pairings(
@@ -1856,7 +2296,10 @@ fn a_desktop_origin_matching_the_only_pairing_starts_the_daemon() {
 #[test]
 fn a_desktop_origin_with_a_new_port_is_refused() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     write_pairings(
         &machine,
         &[(
@@ -1896,7 +2339,10 @@ fn a_desktop_origin_with_a_new_port_is_refused() {
 #[test]
 fn a_desktop_origin_with_several_pairings_is_refused_without_space() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     write_pairings(
         &machine,
         &[
@@ -1938,7 +2384,10 @@ fn a_desktop_origin_with_space_selects_one_pairing_and_takes_a_workspace() {
         return;
     }
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
     write_pairings(
         &machine,
@@ -2016,7 +2465,10 @@ async fn a_space_refusal_does_not_reflect_the_pairing_secret() {
     });
 
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     let credential = directory.path().join("session/credential.json");
     let mut command = Command::new(BIN);
     machine.apply(&mut command);

@@ -1132,7 +1132,6 @@ async fn plan_send(
                 run,
                 cwd,
                 arguments.cwd_writable == Some(true),
-                false,
                 account,
             ));
         }

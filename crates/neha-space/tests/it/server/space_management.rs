@@ -186,8 +186,6 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
-                working_dir: None,
-                clear_working_dir: false,
                 description: None,
                 clear_description: false,
                 picture: None,
@@ -2830,8 +2828,6 @@ async fn save_ssh_entry(socket: &mut Socket, name: &str, server: &MockSshServer)
 /// A `BotUpdate` that only touches the description.
 fn bot_update_call(bot: Id, description: Option<&str>) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: description.map(str::to_owned),
         clear_description: false,
         picture: None,

@@ -10,6 +10,7 @@ use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use neha::folder::is_safe_bot_folder_name;
 use neha::id::Id;
 
 use crate::LocalRuntime;
@@ -17,31 +18,44 @@ use crate::action::ComputerRuntime as _;
 use crate::channel::AccessFrame;
 
 /// What makes one cached runtime different from another: a base runtime holds
-/// the Bot's folder and is kept across reconnects.
+/// one Bot's folder in one Workspace and is kept across reconnects.
 ///
 /// It holds no run directory: that is opened for each request, so a directory
 /// archived and rebuilt between two runs is never served through an older
-/// descriptor.
+/// descriptor. The Workspace and the Bot's folder name are part of the key, so
+/// changing either never reuses a runtime opened for the old directory.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RuntimeKey {
     /// The Bot whose folder the base opened.
     pub bot: String,
+    /// The Computer Workspace the Bot's folder lives in.
+    pub workspace: PathBuf,
+    /// The Bot's locked single-component folder name, or its identifier.
+    pub bot_folder: String,
 }
 
 /// The runtime bases kept for one channel, by Bot.
 pub type Runtimes = Arc<Mutex<HashMap<RuntimeKey, Arc<LocalRuntime>>>>;
 
 /// Opens the managed runtime a Hosted worker uses for one Bot.
-pub fn worker_base(workspace: &Path, bot: &str) -> Result<LocalRuntime, String> {
-    let folder = folder_for(workspace, bot)?;
+pub fn worker_base(
+    workspace: &Path,
+    bot: &str,
+    bot_folder: Option<&str>,
+) -> Result<LocalRuntime, String> {
+    let folder = folder_for(workspace, bot, bot_folder)?;
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
     LocalRuntime::worker(workspace).map_err(|error| error.to_string())
 }
 
 /// Opens a Hosted worker run in the Bot's directory.
-fn worker_runtime(workspace: &Path, bot: &str) -> Result<Arc<LocalRuntime>, String> {
-    let folder = folder_for(workspace, bot)?;
+fn worker_runtime(
+    workspace: &Path,
+    bot: &str,
+    bot_folder: Option<&str>,
+) -> Result<Arc<LocalRuntime>, String> {
+    let folder = folder_for(workspace, bot, bot_folder)?;
     std::fs::create_dir_all(&folder)
         .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
     let runtime = LocalRuntime::worker(workspace).map_err(|error| error.to_string())?;
@@ -59,13 +73,20 @@ pub fn bot_runtime(
     denied: &[PathBuf],
     runtimes: &Runtimes,
     bot: &str,
+    bot_folder: Option<&str>,
     access: &AccessFrame,
     working_dir: Option<&str>,
     working_dir_fallback: bool,
+    ensure_shared: bool,
     worker: bool,
 ) -> Result<Arc<LocalRuntime>, String> {
     if worker {
-        return worker_runtime(workspace, bot);
+        return worker_runtime(workspace, bot, bot_folder);
+    }
+    if ensure_shared {
+        let shared = workspace.join("shared");
+        std::fs::create_dir_all(&shared)
+            .map_err(|error| format!("cannot create {}: {error}", shared.display()))?;
     }
     machine(
         workspace,
@@ -73,6 +94,7 @@ pub fn bot_runtime(
         denied,
         runtimes,
         bot,
+        bot_folder,
         access,
         working_dir,
         working_dir_fallback,
@@ -162,11 +184,12 @@ fn machine(
     denied: &[PathBuf],
     runtimes: &Runtimes,
     bot: &str,
+    bot_folder: Option<&str>,
     access: &AccessFrame,
     working_dir: Option<&str>,
     working_dir_fallback: bool,
 ) -> Result<Arc<LocalRuntime>, String> {
-    let base = machine_base(workspace, hidden, denied, runtimes, bot)?;
+    let base = machine_base(workspace, hidden, denied, runtimes, bot, bot_folder)?;
     let runtime = base
         .with_request_access_fallback(
             access.full_access,
@@ -193,13 +216,17 @@ pub fn machine_base(
     denied: &[PathBuf],
     runtimes: &Runtimes,
     bot: &str,
+    bot_folder: Option<&str>,
 ) -> Result<Arc<LocalRuntime>, String> {
-    // The Bot must be one identifier component; reject anything else before
+    // The Bot's folder must be one safe component, or the Bot must be one
+    // identifier when the Space names no folder; reject anything else before
     // touching the filesystem.
-    folder_for(workspace, bot)?;
+    let folder_name = effective_bot_folder(bot, bot_folder)?;
 
     let key = RuntimeKey {
         bot: bot.to_owned(),
+        workspace: workspace.to_path_buf(),
+        bot_folder: folder_name.clone(),
     };
     let mut runtimes = runtimes
         .lock()
@@ -212,7 +239,7 @@ pub fn machine_base(
             // runtime outside its workspace.
             let root =
                 LocalRuntime::open_workspace(workspace).map_err(|error| error.to_string())?;
-            let runtime = LocalRuntime::machine_at(&root, bot, hidden.to_vec())
+            let runtime = LocalRuntime::machine_at(&root, &folder_name, hidden.to_vec())
                 .map_err(|error| error.to_string())?
                 .with_denied(denied.to_vec());
             Ok(Arc::clone(entry.insert(Arc::new(runtime))))
@@ -220,13 +247,34 @@ pub fn machine_base(
     }
 }
 
-/// Returns the folder a Bot works in, refusing a name that is not an identifier.
-pub fn folder_for(workspace: &Path, bot: &str) -> Result<PathBuf, String> {
+/// Returns the folder a Bot works in.
+///
+/// A Space that names the Bot's locked folder gets it after the same
+/// single-component check every Computer uses; a Space that names none gets
+/// the Bot's identifier, which must still be a valid identifier.
+pub fn folder_for(
+    workspace: &Path,
+    bot: &str,
+    bot_folder: Option<&str>,
+) -> Result<PathBuf, String> {
+    Ok(workspace.join(effective_bot_folder(bot, bot_folder)?))
+}
+
+/// Returns the single component a Bot's folder takes under its Workspace.
+fn effective_bot_folder(bot: &str, bot_folder: Option<&str>) -> Result<String, String> {
+    if let Some(folder) = bot_folder {
+        if !is_safe_bot_folder_name(folder) {
+            return Err(format!(
+                "the Space named a Bot folder {folder:?}, which is not a safe folder name"
+            ));
+        }
+        return Ok(folder.to_owned());
+    }
     let id: Id = bot
         .parse()
         .map_err(|_| format!("the Space named a Bot {bot:?}, which is not an identifier"))?;
 
-    Ok(workspace.join(id.to_string()))
+    Ok(id.to_string())
 }
 
 /// Reads a File with the same run directory its run had.
@@ -237,6 +285,7 @@ pub async fn read_for_run(
     denied: &[PathBuf],
     runtimes: &Runtimes,
     bot: &str,
+    bot_folder: Option<&str>,
     access: &AccessFrame,
     working_dir: Option<&str>,
     working_dir_fallback: bool,
@@ -249,9 +298,11 @@ pub async fn read_for_run(
         denied,
         runtimes,
         bot,
+        bot_folder,
         access,
         working_dir,
         working_dir_fallback,
+        false,
         worker,
     )?;
     runtime
@@ -275,6 +326,7 @@ pub fn open_delivery(
     denied: &[PathBuf],
     runtimes: &Runtimes,
     bot: &str,
+    bot_folder: Option<&str>,
     _full_access: bool,
     _write_roots: &[String],
     working_dir: Option<&str>,
@@ -282,13 +334,13 @@ pub fn open_delivery(
     worker: bool,
 ) -> Result<LocalRuntime, String> {
     if worker {
-        worker_base(workspace, bot).and_then(|base| {
-            let folder = folder_for(workspace, bot)?;
+        worker_base(workspace, bot, bot_folder).and_then(|base| {
+            let folder = folder_for(workspace, bot, bot_folder)?;
             base.with_working_dir(&folder.to_string_lossy())
                 .map_err(|error| error.to_string())
         })
     } else {
-        machine_base(workspace, hidden, denied, runtimes, bot).and_then(|base| {
+        machine_base(workspace, hidden, denied, runtimes, bot, bot_folder).and_then(|base| {
             base.with_request_access_fallback(
                 false,
                 &[],
@@ -320,6 +372,157 @@ pub async fn deliver_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_bot_folder_is_validated_and_else_the_identifier_names_the_folder() {
+        let workspace = Path::new("/home/ada/.neha/local");
+        let bot = Id::new();
+
+        assert_eq!(
+            folder_for(workspace, &bot.to_string(), Some("英语备课")).unwrap(),
+            workspace.join("英语备课")
+        );
+        assert_eq!(
+            folder_for(workspace, &bot.to_string(), None).unwrap(),
+            workspace.join(bot.to_string())
+        );
+        for folder in [
+            "",
+            ".",
+            "..",
+            "shared",
+            "SHARED",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "CON",
+            "trail ",
+            "trail.",
+            "has\u{7}control",
+            &"a".repeat(129),
+        ] {
+            assert!(
+                folder_for(workspace, &bot.to_string(), Some(folder)).is_err(),
+                "{folder:?} is not a safe Bot folder"
+            );
+        }
+        for bad_bot in ["", ".", "..", "a/b", "../escape", "not-an-identifier"] {
+            assert!(
+                folder_for(workspace, bad_bot, None).is_err(),
+                "{bad_bot:?} is not an identifier"
+            );
+        }
+    }
+
+    #[test]
+    fn the_runtime_cache_key_changes_with_the_workspace_and_the_bot_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let first_workspace = temp.path().join("one");
+        let second_workspace = temp.path().join("two");
+        std::fs::create_dir_all(&first_workspace).unwrap();
+        std::fs::create_dir_all(&second_workspace).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+
+        let first = machine_base(&first_workspace, &[], &[], &runtimes, &bot, None).unwrap();
+        let again = machine_base(&first_workspace, &[], &[], &runtimes, &bot, None).unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "the same key reuses its runtime"
+        );
+
+        let locked =
+            machine_base(&first_workspace, &[], &[], &runtimes, &bot, Some("Neha")).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &locked),
+            "a locked Bot folder has its own runtime"
+        );
+        let moved = machine_base(&second_workspace, &[], &[], &runtimes, &bot, None).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &moved),
+            "a changed Workspace has its own runtime"
+        );
+        let keys: Vec<RuntimeKey> = runtimes.lock().unwrap().keys().cloned().collect();
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().any(|key| {
+            key.bot == bot && key.workspace == first_workspace && key.bot_folder == bot
+        }));
+        assert!(keys.iter().any(|key| {
+            key.bot == bot && key.workspace == first_workspace && key.bot_folder == "Neha"
+        }));
+        assert!(keys.iter().any(|key| {
+            key.bot == bot && key.workspace == second_workspace && key.bot_folder == bot
+        }));
+    }
+
+    #[test]
+    fn only_a_multi_bot_local_run_ensures_the_shared_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let bot = Id::new().to_string();
+        let access = AccessFrame::default();
+
+        bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &access,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            !workspace.join("shared").exists(),
+            "a single-Bot Local run leaves the Workspace clean"
+        );
+
+        bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            None,
+            &access,
+            None,
+            false,
+            true,
+            false,
+        )
+        .unwrap();
+        assert!(
+            workspace.join("shared").is_dir(),
+            "a multi-Bot Local run creates the shared folder"
+        );
+
+        // A Hosted worker never derives shared/ from the flag: its container
+        // prepares the folder when it starts.
+        std::fs::remove_dir(workspace.join("shared")).unwrap();
+        bot_runtime(
+            &workspace,
+            &[],
+            &[],
+            &runtimes,
+            &bot,
+            Some("Neha"),
+            &access,
+            None,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(
+            !workspace.join("shared").exists(),
+            "the worker keeps its own shared folder"
+        );
+    }
 
     #[test]
     fn a_configured_missing_folder_falls_back_only_for_a_local_run() {

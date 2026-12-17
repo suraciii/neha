@@ -93,6 +93,7 @@ function harness(
   const hostConfig = vi.spyOn(api, "deploymentConfig").mockResolvedValue(deploymentConfig);
   const [state, setState] = createStore(emptySettingsState());
   const setComputers = vi.fn();
+  const onComputerUpdated = vi.fn();
   const command = vi.fn(
     async (name: string, args?: unknown, _timeoutMs?: number): Promise<unknown> => {
       const handled = answer?.(name, args);
@@ -119,6 +120,7 @@ function harness(
       account: () => viewer,
       setAccount: vi.fn(),
       setComputers,
+      onComputerUpdated,
       setProvidersModels: vi.fn(),
       refreshVault: vi.fn(async () => "ready" as const),
       peopleEvents: () => 0,
@@ -137,7 +139,16 @@ function harness(
     return () => end();
   });
   disposers.push(dispose);
-  return { settings, state, setState, command, setComputers, hostConfig, spaceBootstrap };
+  return {
+    settings,
+    state,
+    setState,
+    command,
+    setComputers,
+    onComputerUpdated,
+    hostConfig,
+    spaceBootstrap,
+  };
 }
 
 describe("Usage reads", () => {
@@ -684,43 +695,43 @@ describe("Local Computer execution policy", () => {
   });
 });
 
-describe("Local Computer default working folder", () => {
-  it("writes and clears the folder and rereads the Computers list", async () => {
+describe("Local Computer working directory", () => {
+  it("writes the workspace, applies the answered Computer, and rereads the list", async () => {
     const seen: Array<{ name: string; args: unknown }> = [];
-    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
-      if (name === "computer_list") return [];
-      if (name === "computer_update") {
-        seen.push({ name, args });
-        return { id: "c1" };
-      }
-      return undefined;
-    });
+    const updated = { id: "c1", kind: "local", workspace: "/projects/tickets" } as Computer;
+    const { settings, state, command, setComputers, onComputerUpdated } = harness(
+      account,
+      config,
+      (name, args) => {
+        if (name === "computer_list") return [];
+        if (name === "computer_update") {
+          seen.push({ name, args });
+          return updated;
+        }
+        return undefined;
+      },
+    );
 
     expect(
-      await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, " /projects/tickets "),
+      await settings.setComputerWorkspace({ id: "c1" } as Computer, " /projects/tickets "),
     ).toEqual({ ok: true });
-    expect(await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, null)).toEqual({
-      ok: true,
-    });
 
-    // A Local Computer update names only the folder change, never its sharing.
+    // A Local Computer update names only the working directory, never sharing.
     expect(seen).toEqual([
       {
         name: "computer_update",
-        args: { computer: "c1", default_working_dir: "/projects/tickets" },
-      },
-      {
-        name: "computer_update",
-        args: { computer: "c1", clear_default_working_dir: true },
+        args: { computer: "c1", workspace: "/projects/tickets" },
       },
     ]);
-    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(2);
-    expect(setComputers).toHaveBeenCalledTimes(2);
+    // The answer is the Computer as the Space now holds it.
+    expect(onComputerUpdated).toHaveBeenCalledWith(updated);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledTimes(1);
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeNull();
   });
 
-  it("reports a refused folder and leaves the write retryable", async () => {
+  it("reports a refused workspace and leaves the write retryable", async () => {
     const { settings, state } = harness(account, config, (name) => {
       if (name === "computer_list") return [];
       if (name === "computer_update") throw new Error("refused");
@@ -728,13 +739,13 @@ describe("Local Computer default working folder", () => {
     });
 
     expect(
-      await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, "/projects/tickets"),
+      await settings.setComputerWorkspace({ id: "c1" } as Computer, "/projects/tickets"),
     ).toEqual({ ok: false, error: expect.any(Error) });
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
   });
 
-  it("keeps an invalid folder inline without a pane banner", async () => {
+  it("keeps an invalid workspace inline without a pane banner", async () => {
     const refusal = new ProtocolError("invalid_argument", "a working directory must be absolute");
     const { settings, state } = harness(account, config, (name) => {
       if (name === "computer_list") return [];
@@ -743,7 +754,7 @@ describe("Local Computer default working folder", () => {
     });
 
     await expect(
-      settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, "/missing"),
+      settings.setComputerWorkspace({ id: "c1" } as Computer, "/missing"),
     ).resolves.toEqual({ ok: false, error: refusal });
 
     expect(state.managing).toBe(false);

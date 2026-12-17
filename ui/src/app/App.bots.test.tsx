@@ -321,6 +321,10 @@ describe("App bots", () => {
       computer: space.computer.id,
       picture: { engine: "gummy", material: "raspberry" },
     });
+    // A Bot no longer takes a folder of its own: its folder lives in the
+    // Computer's working directory.
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("working_dir");
+    expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeNull();
     // The Bot's details panel says which Computer the Bot works on; the Chat
     // header no longer repeats it.
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Nova"));
@@ -328,101 +332,6 @@ describe("App bots", () => {
     await openBotPanel(view);
     await openBotTab(view, "computer");
     expect(element(view, ".bot-panel .page__body").textContent).toContain("Local Computer");
-  });
-
-  it("offers a working folder for a Local target and sends it with the create", async () => {
-    // The Space's own default Computer can be Local; the folder field follows
-    // whatever Computer the form will start the Bot on.
-    space.hostedComputer.kind = "local";
-    const view = await openBotsList();
-    await openNewBot(view, "");
-    await computers();
-    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
-    type(view, "bot_working_dir", " /projects/tickets ");
-    type(view, "bot_name", "Nova");
-    await readyToCreate(view);
-    flush(() => fireEvent.click(pressed(view, "Create Bot")));
-
-    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
-    expect(frames("bot_create")[0]?.args).toMatchObject({
-      name: "Nova",
-      working_dir: "/projects/tickets",
-    });
-    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
-  });
-
-  it("sends no working folder for a Hosted or SSH target", async () => {
-    space.otherComputer.kind = "ssh";
-    space.otherComputer.online = true;
-    space.otherComputer.ssh = {
-      host: "build.example.com",
-      port: 2222,
-      username: "deploy",
-      host_key_fingerprint: "SHA256:abc",
-      auth_kind: "private_key",
-      read_only: false,
-    };
-    space.otherComputer.ssh_status = "ready";
-    const view = await openBotsList();
-    await openNewBot(view, "");
-    const select = await computers();
-    // The default Hosted Computer takes no working folder.
-    expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeNull();
-
-    // A Local target shows the field and keeps the typed folder.
-    flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
-    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
-    type(view, "bot_working_dir", "/projects/tickets");
-
-    // An SSH target hides the folder and never carries it into the create.
-    flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
-    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeNull());
-    type(view, "bot_name", "Nova");
-    await readyToCreate(view);
-    flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
-    expect(frames("bot_create")[0]?.args).toMatchObject({
-      name: "Nova",
-      computer: space.otherComputer.id,
-    });
-    expect(frames("bot_create")[0]?.args).not.toHaveProperty("working_dir");
-  });
-
-  it("clears the working folder when a Local target moves between Local Computers", async () => {
-    space.hostedComputer.kind = "local";
-    space.otherComputer.online = true;
-    const view = await openBotsList();
-    await openNewBot(view, "");
-    const select = await computers();
-    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
-    type(view, "bot_working_dir", "/from/default");
-
-    // Moving from the default Local Computer to a specific Local Computer
-    // keeps the field but clears the previous path.
-    flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
-    );
-    type(view, "bot_working_dir", "/from/laptop");
-
-    flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
-    );
-    type(view, "bot_working_dir", "/from/studio");
-
-    // Returning to the default Local Computer clears the specific one's path.
-    flush(() => fireEvent.change(select, { target: { value: "" } }));
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
-    );
-    type(view, "bot_name", "Nova");
-    await readyToCreate(view);
-    flush(() => fireEvent.click(pressed(view, "Create Bot")));
-    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
-    expect(frames("bot_create")[0]?.args).toMatchObject({ name: "Nova" });
-    expect(frames("bot_create")[0]?.args).not.toHaveProperty("working_dir");
-    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
 
   it("offers no Computer where the User owns no Local one", async () => {
@@ -635,7 +544,7 @@ describe("App bots", () => {
     // User, and the name-and-picture hint would point at the wrong field.
     space.refuse.bot_create = new ProtocolError(
       "invalid_argument",
-      "a working directory must be an absolute path",
+      "the Bot name cannot contain control characters",
     );
     const view = await openBotsList();
 
@@ -644,36 +553,10 @@ describe("App bots", () => {
 
     await waitFor(() =>
       expect(element(doc(), ".roster__form-error").textContent).toBe(
-        "a working directory must be an absolute path",
+        "the Bot name cannot contain control characters",
       ),
     );
     expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "Nova");
-  });
-
-  it("says why a refused working folder was not accepted and keeps the path", async () => {
-    space.hostedComputer.kind = "local";
-    space.refuse.bot_create = new ProtocolError(
-      "invalid_argument",
-      "a working directory must be an absolute path",
-    );
-    const view = await openBotsList();
-    await openNewBot(view, "");
-    await computers();
-    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
-    type(view, "bot_working_dir", "relative/folder");
-    type(view, "bot_name", "Nova");
-    await readyToCreate(view);
-    flush(() => fireEvent.click(pressed(view, "Create Bot")));
-
-    await waitFor(() =>
-      expect(element(doc(), ".roster__form-error").textContent).toBe(
-        "a working directory must be an absolute path",
-      ),
-    );
-    expect(element(doc(), ".roster__form-error").textContent).not.toContain("name and picture");
-    expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(
-      "relative/folder",
-    );
   });
 
   it("clears the form's own error when it is opened again", async () => {

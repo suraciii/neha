@@ -3406,11 +3406,13 @@ mod tests {
         let activities = Arc::new(Mutex::new(HashMap::new()));
         let desktop_starts = Arc::new(tokio::sync::Mutex::new(()));
         let draining = Arc::new(Mutex::new(Vec::new()));
+        let active_workspace = Arc::new(std::sync::RwLock::new(directory.path().to_path_buf()));
         let context = super::FrameContext {
             config: &config,
             hidden: &[],
             denied: &[],
             runtimes: &runtimes,
+            active_workspace: &active_workspace,
             current: &current,
             desktops: &desktops,
             local_apps: &local_apps,

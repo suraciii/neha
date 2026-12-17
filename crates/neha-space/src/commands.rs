@@ -1679,20 +1679,6 @@ pub(crate) fn checked_grant(
         .map_err(|error| ApiError::invalid_argument(format!("a grant {}", error.reason())))
 }
 
-/// Checks one working folder a Bot or Local Computer names.
-///
-/// The folder is absolute in the target Computer's path style, has no `..`
-/// climb or unsafe component, and folds to one lexical spelling. The raw path
-/// is trimmed once here, where the owner typed it.
-pub(crate) fn checked_working_dir(
-    path: &str,
-    style: neha::folder::PathStyle,
-) -> Result<String, ApiError> {
-    neha::folder::normalize_folder_for(path, style).map_err(|error| {
-        ApiError::invalid_argument(format!("a working directory {}", error.reason()))
-    })
-}
-
 /// Returns a Bot's grants in the one form a new grant is compared against.
 ///
 /// A record written before the fold may hold another spelling of a folder, so

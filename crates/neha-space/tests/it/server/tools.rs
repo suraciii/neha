@@ -21,7 +21,7 @@ async fn a_bot_writes_and_reads_a_file_with_tools() {
 
     assert_eq!(result["status"], "succeeded");
     assert!(result["text"].as_str().unwrap().contains("hello neha"));
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert_eq!(
         std::fs::read_to_string(workspace.join("hello.txt")).unwrap(),
         "hello neha"
@@ -104,7 +104,6 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Low".to_owned(),
             computer: None,
@@ -479,7 +478,7 @@ async fn a_bot_writes_a_file_over_openai_responses() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0]["tool"], "write_file");
     assert_eq!(actions[0]["status"], "succeeded");
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert_eq!(
         std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
         "hello"
@@ -559,7 +558,7 @@ async fn a_bot_writes_a_file_over_anthropic_messages() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0]["tool"], "write_file");
     assert_eq!(actions[0]["status"], "succeeded");
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert_eq!(
         std::fs::read_to_string(workspace.join("note.txt")).unwrap(),
         "hello"
@@ -873,7 +872,7 @@ async fn a_truncated_tool_call_does_not_run() {
     assert_eq!(shown["status"], "failed");
     assert_eq!(shown["usage"]["uncached_input"], 40);
     assert_eq!(shown["usage"]["output"], 12);
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert!(!workspace.join("truncated.txt").exists());
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -907,7 +906,7 @@ async fn unicode_write_arguments_are_recorded_in_full() {
     let result = send(&mut socket, chat, "write unicode text").await;
 
     assert_eq!(result["status"], "succeeded");
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert_eq!(
         std::fs::read(workspace.join("unicode.txt")).unwrap().len(),
         65_400
@@ -1047,7 +1046,6 @@ async fn a_windows_local_ticket_computer_sends_powershell_prompt_and_tools_to_th
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Windows Bot".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(computer)),

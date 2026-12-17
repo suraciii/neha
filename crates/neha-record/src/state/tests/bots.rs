@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn a_bot_working_folder_replays_sets_clears_and_drops_on_move() {
+fn a_bot_workspace_folder_is_locked_at_creation_and_survives_rename_and_move() {
     let owner = Id::new();
     let home = Id::new();
     let other = Id::new();
@@ -36,48 +36,54 @@ fn a_bot_working_folder_replays_sets_clears_and_drops_on_move() {
                 "name": "Scout",
                 "computer": home,
                 "chat": Id::new(),
+                "workspace_dir": "Scout",
                 "working_dir": "/home/ada/project",
             }),
             3,
         ))
         .unwrap();
-    assert_eq!(
-        state.bots[&bot].working_dir.as_deref(),
-        Some("/home/ada/project")
-    );
+    {
+        let view = &state.bots[&bot];
+        assert_eq!(view.workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(view.effective_workspace_dir(), "Scout");
+    }
 
-    state
-        .apply(&event(
-            EventKind::BotUpdated,
-            Author::User(owner),
-            serde_json::json!({"bot": bot, "working_dir": "/home/ada/other"}),
+    // A historical working-folder update neither sets nor clears the locked
+    // folder name: the retired keys replay and are ignored.
+    for (seq, data) in [
+        (
             4,
-        ))
-        .unwrap();
-    assert_eq!(
-        state.bots[&bot].working_dir.as_deref(),
-        Some("/home/ada/other")
-    );
-
-    state
-        .apply(&event(
-            EventKind::BotUpdated,
-            Author::User(owner),
-            serde_json::json!({"bot": bot, "clear_working_dir": true}),
+            serde_json::json!({"bot": bot, "working_dir": "/home/ada/other"}),
+        ),
+        (
             5,
-        ))
-        .unwrap();
-    assert_eq!(state.bots[&bot].working_dir, None);
+            serde_json::json!({"bot": bot, "clear_working_dir": true}),
+        ),
+    ] {
+        state
+            .apply(&event(
+                EventKind::BotUpdated,
+                Author::User(owner),
+                data,
+                seq,
+            ))
+            .unwrap();
+        assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    }
 
-    // A working folder names a path on one machine; a move drops it.
+    // A rename does not change the folder name the Bot locked.
     state
         .apply(&event(
-            EventKind::BotUpdated,
+            EventKind::BotRenamed,
             Author::User(owner),
-            serde_json::json!({"bot": bot, "working_dir": "/home/ada/project"}),
+            serde_json::json!({"bot": bot, "name": "Renamed"}),
             6,
         ))
         .unwrap();
+    assert_eq!(state.bots[&bot].name, "Renamed");
+    assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+
+    // A move to another Computer keeps the folder name as well.
     state
         .apply(&event(
             EventKind::BotMoved,
@@ -87,7 +93,51 @@ fn a_bot_working_folder_replays_sets_clears_and_drops_on_move() {
         ))
         .unwrap();
     assert_eq!(state.bots[&bot].computer, other);
-    assert_eq!(state.bots[&bot].working_dir, None);
+    assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+}
+
+#[test]
+fn a_bot_recorded_without_a_workspace_folder_uses_its_id() {
+    let owner = Id::new();
+    let home = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": home,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/Laptop",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": Id::new(),
+            }),
+            2,
+        ))
+        .unwrap();
+    let view = &state.bots[&bot];
+    assert_eq!(view.workspace_dir, None);
+    assert_eq!(view.effective_workspace_dir(), bot.to_string());
+    assert!(matches!(
+        view.effective_workspace_dir(),
+        std::borrow::Cow::Owned(_)
+    ));
 }
 
 #[test]

@@ -88,6 +88,8 @@ The Bot works with Files through the `neha` command in its shell, not through Fi
 - `neha file get <id>` writes a File of the Chat into the Bot's own directory under the File's name; it writes there even when the shell runs in another directory. With `--out`, the shell runs the CLI with its usual write rights.
 - `neha chat send --file <path>` sends a file of the Bot's directory to the Chat as a Bot Message, alone or with text.
 
+The Bot's prompt requires it to deliver finished work as a File or Page rather than sending you to a hidden folder under `~/.neha`. It writes directly into a directory you name only when you ask for that.
+
 A Message that carries a File includes a `[File id=<uuid> ...]` line; the Bot passes that id to `neha file get`. The Bot never prints or stores its token.
 
 Create a small file and send it with a request:

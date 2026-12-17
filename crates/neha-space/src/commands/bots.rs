@@ -261,12 +261,17 @@ async fn replay_owned_bot_create(
 /// The owner reads every field. Another User reads the Bot they may use, and
 /// learns which Chat is theirs; the owner's local file access stays the
 /// owner's.
+///
+/// A Local Computer whose daemon predates workspace management always opens
+/// the Bot's identifier folder, so its folder name is hidden and readers fall
+/// back to the identifier.
 fn viewed_bot(
     state: &State,
     bot: &BotView,
     viewer: Id,
     primary: Option<Id>,
     usage: BotUsage,
+    links: &crate::computer_link::ComputerLinks,
 ) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
     value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
@@ -279,15 +284,50 @@ fn viewed_bot(
         value["computer_access"] = json!({});
         value["granted_computers"] = json!([]);
         if let Some(object) = value.as_object_mut() {
-            // A working folder names a path on the owner's machine; a shared
-            // reader sees the same shape as a Bot with no folder configured.
-            object.remove("working_dir");
+            // The folder name belongs to the owner's Computer Workspace; a
+            // shared reader sees the same shape as a Bot recorded before names
+            // were locked.
+            object.remove("workspace_dir");
         }
     } else {
         value["granted_computers"] = json!(state.granted_computers(bot.id));
+        hide_unreadable_workspace_dir(state, bot.computer, links, &mut value);
     }
 
     Ok(value)
+}
+
+/// Whether a Bot's locked folder name matches the folder its Computer serves.
+///
+/// A Local Computer whose connected daemon speaks an older channel opens the
+/// Bot's identifier folder instead, so the locked name describes a directory
+/// that does not exist there. An offline or unknown Computer keeps the name.
+fn workspace_folder_visible(
+    state: &State,
+    computer: Id,
+    links: &crate::computer_link::ComputerLinks,
+) -> bool {
+    !state.computers.get(&computer).is_some_and(|view| {
+        view.kind == "local"
+            && links
+                .channel_version(computer)
+                .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION)
+    })
+}
+
+/// Removes `workspace_dir` from a Bot view when its Local daemon cannot serve
+/// that folder.
+fn hide_unreadable_workspace_dir(
+    state: &State,
+    computer: Id,
+    links: &crate::computer_link::ComputerLinks,
+    value: &mut Value,
+) {
+    if !workspace_folder_visible(state, computer, links)
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("workspace_dir");
+    }
 }
 
 /// Checks a Bot access a command asks for and returns it in its recorded form.
@@ -399,40 +439,6 @@ pub(crate) async fn bot_create(
 
     let bot = Id::new();
     let chat = Id::new();
-    // A working folder is a path on one Local machine. Reject a Hosted or SSH
-    // target before creating anything the command would then have to undo.
-    if arguments.working_dir.is_some() {
-        let non_local = match &arguments.computer {
-            Some(BotComputer::Hosted) => true,
-            Some(BotComputer::Local) => false,
-            Some(BotComputer::Id(computer)) => {
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .computers
-                    .get(computer)
-                    .is_some_and(|view| view.owner == account.id && view.kind != "local")
-            }
-            None => {
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .computers
-                    .values()
-                    .find(|view| view.owner == account.id && view.space)
-                    .is_none_or(|view| view.kind != "local")
-            }
-        };
-        if non_local {
-            return Err(ApiError::invalid_argument(
-                "a working directory is only for a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer uses its own default directory",
-            ));
-        }
-    }
     // A named Computer must be one the caller owns. Without a name the Bot
     // joins its owner's Space Computer, which is created when it is absent.
     let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
@@ -534,12 +540,24 @@ pub(crate) async fn bot_create(
         }
     };
     let computer_created = created_computer.is_some();
-    let working_dir = match arguments.working_dir.as_deref() {
-        Some(path) => Some(crate::commands::checked_working_dir(
-            path,
-            computer_view.path_style,
-        )?),
-        None => None,
+    // The Bot's folder name inside its Computer's Workspace is locked for the
+    // Bot's lifetime. It never collides with another Bot's folder or with a
+    // reserved device name, ignoring ASCII case.
+    let (workspace_dir, visible_workspace_dir) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let workspace_dir = neha::folder::derive_bot_workspace_dir(
+            &name,
+            bot,
+            state
+                .bots
+                .values()
+                .map(|view| view.effective_workspace_dir().into_owned()),
+        );
+        let visible = workspace_folder_visible(&state, computer, context.links);
+        (workspace_dir, visible)
     };
     let assigned_hosted = computer_view.kind == "hosted";
     let assigned_non_default_hosted = assigned_hosted && !computer_view.space;
@@ -548,10 +566,7 @@ pub(crate) async fn bot_create(
         drafts.push(draft);
     }
     let picture = bot_picture_for_create(arguments.picture);
-    let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions});
-    if let Some(working_dir) = &working_dir {
-        bot_created["working_dir"] = json!(working_dir);
-    }
+    let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions, "workspace_dir": workspace_dir});
     if let Some(description) = &description {
         bot_created["description"] = json!(description);
     }
@@ -583,11 +598,11 @@ pub(crate) async fn bot_create(
             "response_mode": "mentions",
             "usage": crate::state::BotUsage::default(),
     });
+    if visible_workspace_dir {
+        created["workspace_dir"] = json!(workspace_dir);
+    }
     if let Some(description) = &description {
         created["description"] = json!(description);
-    }
-    if let Some(working_dir) = &working_dir {
-        created["working_dir"] = json!(working_dir);
     }
     if let Some(name) = &created_model_name {
         created["model_name"] = json!(name);
@@ -1033,10 +1048,14 @@ pub(crate) async fn bot_move(
     let mut moved = bot_view;
     moved.usage = bot_usage_for_caller(context, account.id, moved.id).await?;
     moved.computer = computer;
-    // The move event clears the working folder: it named a path on the
-    // Computer the Bot leaves.
-    moved.working_dir = None;
-    let result = json!({
+    let visible_folder = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        workspace_folder_visible(&state, computer, context.links)
+    };
+    let mut result = json!({
         "bot": moved,
         "from": viewed_computer(
                 &from_view,
@@ -1055,6 +1074,9 @@ pub(crate) async fn bot_move(
                 context.compute_meter(),
             ),
     });
+    if !visible_folder && let Some(object) = result["bot"].as_object_mut() {
+        object.remove("workspace_dir");
+    }
     let draft = EventDraft::new(
         EventKind::BotMoved,
         Author::User(account.id),
@@ -1766,6 +1788,7 @@ pub(crate) async fn bot_sharing(
             account.id,
             state.primary_bot(account.id),
             usage,
+            context.links,
         )?;
         result["access"] = serde_json::to_value(&access).map_err(json_error)?;
         result["user"] = json!(account.id);
@@ -2080,7 +2103,6 @@ struct ChangeShape {
     renamed: bool,
     instructions: bool,
     description: bool,
-    working_dir: bool,
 }
 
 impl ChangeShape {
@@ -2095,7 +2117,6 @@ impl ChangeShape {
             && !self.renamed
             && !self.instructions
             && !self.description
-            && !self.working_dir
         {
             return Err(ApiError::invalid_argument("a Bot update needs a change"));
         }
@@ -2173,20 +2194,6 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
             "a Bot update sets or clears its description, not both",
         ));
     }
-    if update.working_dir.is_some() && update.clear_working_dir {
-        return Err(ApiError::invalid_argument(
-            "a Bot update sets or clears its working directory, not both",
-        ));
-    }
-    if update
-        .working_dir
-        .as_deref()
-        .is_some_and(|path| path.trim().is_empty())
-    {
-        return Err(ApiError::invalid_argument(
-            "a Bot's working directory cannot be empty; clear it instead",
-        ));
-    }
     let description = if update.clear_description {
         Some(None)
     } else if let Some(text) = &update.description {
@@ -2226,7 +2233,6 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         renamed: name.is_some(),
         instructions: instructions.is_some(),
         description: description.is_some(),
-        working_dir: update.working_dir.is_some() || update.clear_working_dir,
     };
 
     Ok(CheckedUpdate {
@@ -2365,31 +2371,6 @@ fn plan_update(
         None,
         context.links.declared_path_style(computer.id),
     );
-    let working_dir = if checked.shape.working_dir {
-        if target != home {
-            return Err(ApiError::invalid_argument(
-                "a Bot's working directory belongs to its Home Computer",
-            ));
-        }
-        if computer.kind != "local" {
-            return Err(ApiError::invalid_argument(
-                "a working directory is only for a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer uses its own default directory",
-            ));
-        }
-        if update.clear_working_dir {
-            Some(None)
-        } else {
-            let path = update
-                .working_dir
-                .as_deref()
-                .ok_or_else(|| ApiError::internal("the update names a working directory change"))?;
-            Some(Some(crate::commands::checked_working_dir(
-                path, path_style,
-            )?))
-        }
-    } else {
-        None
-    };
     let grant_changes = checked.shape.grant_changes;
     if update.full_access.is_some() || grant_changes > 0 {
         if computer.kind != "local" {
@@ -2648,18 +2629,6 @@ fn plan_update(
             }
         }
     }
-    if let Some(working_dir) = working_dir {
-        match working_dir {
-            Some(path) => {
-                bot.working_dir = Some(path.clone());
-                data["working_dir"] = json!(path);
-            }
-            None => {
-                bot.working_dir = None;
-                data["clear_working_dir"] = json!(true);
-            }
-        }
-    }
     let mut renamed = None;
     if let Some(name) = &checked.name {
         bot.name = name.clone();
@@ -2717,8 +2686,12 @@ fn plan_update(
     }
     bot.usage = usage;
     bot.granted_computers = state.granted_computers(bot.id);
+    let visible_folder = workspace_folder_visible(state, bot.computer, context.links);
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
+    if !visible_folder && let Some(object) = result.as_object_mut() {
+        object.remove("workspace_dir");
+    }
     let updated = data.as_object().is_some_and(|data| data.len() > 1);
     Ok(BotPlan {
         renamed,
@@ -2754,6 +2727,7 @@ pub(crate) async fn bot_list(
                     account.id,
                     primary,
                     usages.get(&bot.id).copied().unwrap_or_default(),
+                    context.links,
                 )
             })
             .collect::<Result<_, ApiError>>()?;
@@ -2805,6 +2779,7 @@ pub(crate) async fn bot_show(
                 account.id,
                 primary,
                 usage,
+                context.links,
             )?,
             "computer": computer,
             "chat": chat,
@@ -2984,7 +2959,6 @@ mod tests {
             Id::new(),
             fingerprint.to_owned(),
             BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(BotComputer::Hosted),
@@ -3000,8 +2974,6 @@ mod tests {
     /// A Bot update that names no change yet.
     fn empty_update(bot: Id) -> BotUpdate {
         BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot,
@@ -3518,7 +3490,6 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
@@ -3566,7 +3537,6 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Hosted),
@@ -3831,7 +3801,6 @@ mod tests {
                 model: None,
                 picture: None,
                 instructions: None,
-                working_dir: None,
             },
         )
         .await
@@ -3869,5 +3838,261 @@ mod tests {
             row.unassigned_since.is_some_and(|at| at > now),
             "removing the last Bot records when the Computer became unassigned"
         );
+    }
+
+    async fn create_named_bot(
+        space: &TestSpace,
+        account: &Account,
+        computer: Id,
+        name: &str,
+        fingerprint: &str,
+    ) -> Outcome {
+        bot_create(
+            &space.context(),
+            account,
+            Id::new(),
+            fingerprint.to_owned(),
+            BotCreate {
+                name: name.to_owned(),
+                computer: Some(BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+                description: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bot_create_locks_a_unique_workspace_folder_that_renaming_and_moving_keep() {
+        let (space, account, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        let first = create_named_bot(&space, &account, computer, "Scout", "folder-first").await;
+        let first_id: Id = serde_json::from_value(first.result["bot"]["id"].clone()).unwrap();
+        assert_eq!(first.result["bot"]["workspace_dir"], json!("Scout"));
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&first_id]
+                .workspace_dir
+                .as_deref(),
+            Some("Scout")
+        );
+
+        // A second Bot with the same name never shares the first one's folder.
+        let second = create_named_bot(&space, &account, computer, "Scout", "folder-second").await;
+        let second_id: Id = serde_json::from_value(second.result["bot"]["id"].clone()).unwrap();
+        let folder = second.result["bot"]["workspace_dir"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(folder, "Scout");
+        assert!(folder.starts_with("Scout-"), "{folder}");
+        assert!(neha::folder::is_safe_bot_folder_name(&folder), "{folder}");
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&second_id]
+                .workspace_dir
+                .as_deref(),
+            Some(folder.as_str())
+        );
+
+        // A rename keeps the locked folder.
+        let renamed = bot_update(
+            &context,
+            &account,
+            Id::new(),
+            "folder-rename".to_owned(),
+            BotUpdate {
+                name: Some("Renamed".to_owned()),
+                ..empty_update(first_id)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed.result["name"], json!("Renamed"));
+        assert_eq!(renamed.result["workspace_dir"], json!("Scout"));
+
+        // A move to another Computer keeps the locked folder.
+        let created_computer = crate::commands::computers::computer_create(
+            &context,
+            &account,
+            Id::new(),
+            "folder-target".to_owned(),
+            neha::surface::ComputerCreate {
+                name: "Target".to_owned(),
+                sharing: neha::record::ComputerSharing::Exclusive,
+            },
+        )
+        .await
+        .unwrap();
+        let target: Id = serde_json::from_value(created_computer.result["id"].clone()).unwrap();
+        let moved = bot_move(
+            &context,
+            &account,
+            Id::new(),
+            "folder-move".to_owned(),
+            first_id,
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved.result["bot"]["workspace_dir"], json!("Scout"));
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&first_id]
+                .workspace_dir
+                .as_deref(),
+            Some("Scout")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shared_reader_never_sees_the_bots_workspace_folder() {
+        let (space, account, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let created = create_named_bot(&space, &account, computer, "Scout", "folder-reader").await;
+        let bot_id: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+        let state = space.plane.state.read().unwrap();
+        let bot = state.bots[&bot_id].clone();
+        let links = crate::computer_link::ComputerLinks::new();
+        let owner_view =
+            viewed_bot(&state, &bot, account.id, None, BotUsage::default(), &links).unwrap();
+        assert_eq!(owner_view["workspace_dir"], json!("Scout"));
+        let other = Id::new();
+        let shared_view =
+            viewed_bot(&state, &bot, other, None, BotUsage::default(), &links).unwrap();
+        assert!(
+            shared_view.get("workspace_dir").is_none(),
+            "another reader never sees the folder: {shared_view}"
+        );
+    }
+    /// A Local daemon that predates workspace management always opens the
+    /// Bot's identifier folder, so Bot views hide the locked name until the
+    /// daemon speaks the newer channel.
+    #[tokio::test]
+    async fn an_old_local_daemon_hides_the_locked_folder_from_bot_views() {
+        let space = TestSpace::open().await;
+        let account = Account {
+            id: Id::new(),
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "old-daemon-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(account.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(account.id),
+                        json!({
+                            "computer": computer,
+                            "owner": account.id,
+                            "kind": "local",
+                            "workspace": "/home/ada/Neha",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let connect = |version: u32| {
+            let (frames, outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+            links.connect_with_version(
+                computer,
+                frames,
+                crate::computer_link::AccessCapabilities::SUPPORTED,
+                None,
+                None,
+                crate::computer_link::ScreenDeclaration::default(),
+                version,
+                None,
+            );
+            drop(outgoing);
+        };
+        connect(neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION - 1);
+        let mut context = space.context();
+        context.links = &links;
+        let created = bot_create(
+            &context,
+            &account,
+            Id::new(),
+            "old-daemon-bot".to_owned(),
+            BotCreate {
+                name: "Scout".to_owned(),
+                computer: Some(BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+                description: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bot_id: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+        assert!(
+            created.result["bot"].get("workspace_dir").is_none(),
+            "an old daemon's create answer hides the locked folder: {}",
+            created.result["bot"]
+        );
+        let event = created
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::BotCreated)
+            .expect("the create records BotCreated");
+        assert_eq!(event.data["workspace_dir"], json!("Scout"));
+        assert_eq!(
+            space.plane.state.read().unwrap().bots[&bot_id]
+                .workspace_dir
+                .as_deref(),
+            Some("Scout")
+        );
+
+        let shown = bot_show(&context, &account, bot_id).await.unwrap();
+        assert!(
+            shown.result["bot"].get("workspace_dir").is_none(),
+            "an old daemon's show answer hides the locked folder: {}",
+            shown.result["bot"]
+        );
+        let listed = bot_list(&context, &account).await.unwrap();
+        assert!(
+            listed.result[0].get("workspace_dir").is_none(),
+            "an old daemon's list hides the locked folder: {}",
+            listed.result[0]
+        );
+        let renamed = bot_update(
+            &context,
+            &account,
+            Id::new(),
+            "old-daemon-rename".to_owned(),
+            BotUpdate {
+                name: Some("Renamed".to_owned()),
+                ..empty_update(bot_id)
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            renamed.result.get("workspace_dir").is_none(),
+            "an old daemon's update answer hides the locked folder: {}",
+            renamed.result
+        );
+
+        // A current daemon serves the locked folder, so the answers name it.
+        connect(neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION);
+        let shown = bot_show(&context, &account, bot_id).await.unwrap();
+        assert_eq!(shown.result["bot"]["workspace_dir"], json!("Scout"));
     }
 }

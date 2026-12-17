@@ -212,9 +212,13 @@ fn the_local_pairing_paths_and_body_are_the_pinned_ones() {
         "http://127.0.0.1:7337/api/computer/pair"
     );
     assert_eq!(
-        pair_body("ticket-a", "Ada's Laptop"),
-        serde_json::json!({"ticket": "ticket-a", "name": "Ada's Laptop"}),
-        "the pairing body carries the ticket and the machine's name"
+        pair_body("ticket-a", "Ada's Laptop", "/home/ada/.neha/local"),
+        serde_json::json!({
+            "ticket": "ticket-a",
+            "name": "Ada's Laptop",
+            "workspace": "/home/ada/.neha/local",
+        }),
+        "the pairing body carries the ticket, the machine's name, and the Workspace"
     );
 }
 
@@ -427,7 +431,13 @@ async fn pairing_requests_do_not_follow_redirects() {
         ticket.is_err(),
         "a redirecting ticket request must not be accepted"
     );
-    let paired = pair_with_ticket(&space_url, "ticket-a", "test-machine").await;
+    let paired = pair_with_ticket(
+        &space_url,
+        "ticket-a",
+        "test-machine",
+        "/home/ada/.neha/local",
+    )
+    .await;
     assert!(
         paired.is_err(),
         "a redirecting pairing must not be accepted"
@@ -458,9 +468,14 @@ async fn a_local_pairing_client_child_pairs_around_the_proxy() {
         .expect("the direct ticket request must succeed");
     assert_eq!(ticket, "ticket-from-space");
     assert_eq!(
-        pair_with_ticket(&space, "ticket-from-space", "test-machine")
-            .await
-            .unwrap(),
+        pair_with_ticket(
+            &space,
+            "ticket-from-space",
+            "test-machine",
+            "/home/ada/.neha/local",
+        )
+        .await
+        .unwrap(),
         PairedComputer {
             computer: "computer-from-space".to_owned(),
             credential: "credential-from-space".to_owned(),

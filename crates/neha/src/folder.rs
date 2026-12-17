@@ -16,8 +16,13 @@
 //! drive-letter absolute paths; their comparison is case-insensitive and uses
 //! backslash component boundaries. POSIX keeps the rules above unchanged.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::id::Id;
 
 /// The path language a Computer speaks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -118,6 +123,12 @@ pub enum FolderError {
     /// The path is a whole drive instead of a folder below it.
     #[error("a grant cannot be a drive root")]
     DriveRoot,
+    /// The path is the filesystem root instead of a folder below it.
+    #[error("a folder path cannot be a root directory")]
+    Root,
+    /// The path contains a control character.
+    #[error("a folder path cannot contain control characters")]
+    Control,
 }
 
 impl FolderError {
@@ -136,8 +147,196 @@ impl FolderError {
             Self::Unsupported => "must use a drive-letter absolute path, not a UNC or device path",
             Self::InvalidComponent => "must not have a component ending in a space or dot",
             Self::DriveRoot => "cannot be a drive root",
+            Self::Root => "cannot be a root directory",
+            Self::Control => "cannot contain control characters",
         }
     }
+}
+
+/// The largest UTF-8 byte length a locked Bot folder name may have.
+pub const MAX_BOT_FOLDER_BYTES: usize = 128;
+
+/// The longest stem a derived Bot folder name keeps, in characters.
+const MAX_BOT_FOLDER_STEM_CHARS: usize = 48;
+
+/// The largest UTF-8 byte length a derived Bot folder name stem keeps.
+const MAX_BOT_FOLDER_STEM_BYTES: usize = 96;
+
+/// Normalizes and checks a Computer-level working directory.
+///
+/// A working directory follows every folder rule the Space already enforces
+/// for a grant, and it may name neither the filesystem root nor any control
+/// character: a Run starts below it, and a path with a control character is
+/// never one the Space can show or the Computer can open reliably.
+pub fn normalize_workspace_for(path: &str, style: PathStyle) -> Result<String, FolderError> {
+    let normalized = normalize_folder_for(path, style)?;
+    if normalized.chars().any(char::is_control) {
+        return Err(FolderError::Control);
+    }
+    if style == PathStyle::Posix && normalized == "/" {
+        return Err(FolderError::Root);
+    }
+    Ok(normalized)
+}
+
+/// Normalizes one Workspace path that was already recorded or chosen by a
+/// machine, keeping its component names exactly as written.
+///
+/// A recorded POSIX path may end in a space; that space names its own folder
+/// and is not formatting. Relative paths, roots, UNC/device forms, `..`,
+/// control characters, and unsafe Windows components are still refused.
+pub fn normalize_recorded_workspace_for(
+    path: &str,
+    style: PathStyle,
+) -> Result<String, FolderError> {
+    let normalized = normalize_recorded_for(path, style)?;
+    if normalized.chars().any(char::is_control) {
+        return Err(FolderError::Control);
+    }
+    if style == PathStyle::Posix && normalized == "/" {
+        return Err(FolderError::Root);
+    }
+    Ok(normalized)
+}
+
+/// Returns whether a name is a safe single folder component for a Bot.
+///
+/// A Bot folder is one path component on every platform the Computer may run,
+/// so the Space, the daemon, and the desktop use this one rule: a non-empty
+/// name of at most [`MAX_BOT_FOLDER_BYTES`] UTF-8 bytes with no separator or
+/// control character, no leading dot, no trailing dot or space, and neither
+/// `shared` nor a Windows reserved device name.
+#[must_use]
+pub fn is_safe_bot_folder_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_BOT_FOLDER_BYTES {
+        return false;
+    }
+    if name == "." || name == ".." || name.starts_with('.') {
+        return false;
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|character| matches!(character, '/' | '\\') || character.is_control())
+    {
+        return false;
+    }
+    !is_reserved_bot_folder_name(name)
+}
+
+/// Returns whether a name is `shared` or a Windows reserved device name.
+///
+/// The check ignores ASCII case and compares the segment before the first
+/// `.`, so `CON.txt` is reserved just as `con` is. Windows resolves such a
+/// name to a device instead of a folder.
+fn is_reserved_bot_folder_name(name: &str) -> bool {
+    let lowercase = name.to_ascii_lowercase();
+    if lowercase == "shared" {
+        return true;
+    }
+    let first = lowercase.split('.').next().unwrap_or_default();
+    matches!(
+        first,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+/// Derives the single folder name a Bot locks inside its Computer's workspace.
+///
+/// The name is readable when the Bot's name allows it: Unicode letters and
+/// digits with `_` and `-` survive, and runs of anything else fold to one `-`.
+/// The result is normalized to NFC, limited to 48 characters and 96 UTF-8
+/// bytes, and never a reserved name. A name that collides with another folder
+/// in `existing_dirs` (compared case-insensitively, so macOS and Windows
+/// cannot disagree) takes the last four hexadecimal digits of the Bot's id;
+/// a collision on that takes the last eight, and the Bot's id is the last
+/// resort. The Bot keeps this name for life, including after a rename.
+#[must_use]
+pub fn derive_bot_workspace_dir(
+    name: &str,
+    bot_id: Id,
+    existing_dirs: impl IntoIterator<Item = impl AsRef<str>>,
+) -> String {
+    let normalized: String = name.nfc().collect();
+    let mut cleaned = String::new();
+    for character in normalized.chars() {
+        if character.is_alphanumeric() || matches!(character, '_' | '-') {
+            cleaned.push(character);
+        } else if !cleaned.is_empty() && !cleaned.ends_with('-') {
+            cleaned.push('-');
+        }
+    }
+    let stem = truncate_bot_folder_stem(cleaned.trim_matches(|character: char| {
+        matches!(character, '-' | '.') || character.is_whitespace()
+    }));
+    let existing: HashSet<String> = existing_dirs
+        .into_iter()
+        .map(|directory| directory.as_ref().to_lowercase())
+        .collect();
+    let taken = |candidate: &str| existing.contains(&candidate.to_lowercase());
+    let bot_id_text = bot_id.to_string();
+    let tail = |characters: usize| {
+        let start = bot_id_text.len().saturating_sub(characters);
+        bot_id_text[start..].to_ascii_lowercase()
+    };
+    let mut stem = stem;
+    let mut must_suffix = false;
+    if stem.is_empty() {
+        stem = "bot".to_owned();
+        must_suffix = true;
+    }
+    if is_reserved_bot_folder_name(&stem) {
+        must_suffix = true;
+    }
+    if !must_suffix && !taken(&stem) {
+        return stem;
+    }
+    let candidate = format!("{stem}-{}", tail(4));
+    if !taken(&candidate) {
+        return candidate;
+    }
+    let candidate = format!("{stem}-{}", tail(8));
+    if !taken(&candidate) {
+        return candidate;
+    }
+    bot_id_text
+}
+
+/// Truncates one cleaned Bot folder stem to its character and byte limits.
+fn truncate_bot_folder_stem(stem: &str) -> String {
+    let mut truncated = String::new();
+    for (characters, character) in stem.chars().enumerate() {
+        if characters >= MAX_BOT_FOLDER_STEM_CHARS
+            || truncated.len() + character.len_utf8() > MAX_BOT_FOLDER_STEM_BYTES
+        {
+            break;
+        }
+        truncated.push(character);
+    }
+    truncated.trim_end_matches(['-', '.']).to_owned()
 }
 
 /// Returns whether components avoid climbs, NUL, and Windows trailing dots
@@ -405,10 +604,18 @@ fn normalize(path: &str, style: PathStyle, trim: bool) -> Result<String, FolderE
 #[cfg(test)]
 mod tests {
     use super::{
-        FolderError, PathStyle, has_safe_components, lexical, lexical_for, normalize_folder,
-        normalize_folder_for, normalize_recorded, normalize_recorded_for, parent_for,
-        path_is_within,
+        FolderError, MAX_BOT_FOLDER_BYTES, PathStyle, derive_bot_workspace_dir,
+        has_safe_components, is_safe_bot_folder_name, lexical, lexical_for, normalize_folder,
+        normalize_folder_for, normalize_recorded, normalize_recorded_for,
+        normalize_recorded_workspace_for, normalize_workspace_for, parent_for, path_is_within,
     };
+    use crate::id::Id;
+
+    fn golden_bot() -> Id {
+        "01890a5d-ac96-774b-bcce-b302099a8057"
+            .parse()
+            .expect("the golden id is a UUID version 7")
+    }
 
     #[test]
     fn a_posix_path_folds_to_one_lexical_spelling() {
@@ -548,6 +755,250 @@ mod tests {
         assert!(!path_is_within(r"C:\Worx\file", r"C:\Work", windows));
         assert!(has_safe_components(r"C:\foo\bar", windows));
         assert!(!has_safe_components(r"C:\foo.\bar", windows));
+    }
+
+    #[test]
+    fn a_workspace_directory_follows_folder_rules_and_refuses_roots_and_controls() {
+        assert_eq!(
+            normalize_workspace_for(" /data//shared/./notes ", PathStyle::Posix),
+            Ok("/data/shared/notes".to_owned())
+        );
+        assert_eq!(
+            normalize_workspace_for(r"C:\work\notes", PathStyle::Windows),
+            Ok(r"C:\work\notes".to_owned())
+        );
+        for (path, style, error) in [
+            ("/", PathStyle::Posix, FolderError::Root),
+            ("//", PathStyle::Posix, FolderError::Root),
+            ("relative/path", PathStyle::Posix, FolderError::Relative),
+            ("/data/../etc", PathStyle::Posix, FolderError::ParentDir),
+            ("/data/\u{7}notes", PathStyle::Posix, FolderError::Control),
+            ("/data/\nnotes", PathStyle::Posix, FolderError::Control),
+            (r"C:\", PathStyle::Windows, FolderError::DriveRoot),
+            (
+                r"C:\work\..\etc",
+                PathStyle::Windows,
+                FolderError::ParentDir,
+            ),
+            (
+                r"C:\work\notes\..",
+                PathStyle::Windows,
+                FolderError::ParentDir,
+            ),
+            (
+                "C:\\work\\\u{1}notes",
+                PathStyle::Windows,
+                FolderError::Control,
+            ),
+            (r"C:work", PathStyle::Windows, FolderError::Relative),
+            (r"relative", PathStyle::Windows, FolderError::Relative),
+            (
+                r"\\server\share",
+                PathStyle::Windows,
+                FolderError::Unsupported,
+            ),
+            (
+                r"C:\work\notes.",
+                PathStyle::Windows,
+                FolderError::InvalidComponent,
+            ),
+            (
+                r"C:\work\notes ",
+                PathStyle::Windows,
+                FolderError::InvalidComponent,
+            ),
+        ] {
+            assert_eq!(
+                normalize_workspace_for(path, style),
+                Err(error),
+                "{path:?} ({style:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recorded_workspace_keeps_its_component_names_exactly() {
+        assert_eq!(
+            normalize_recorded_workspace_for("/var/tmp/logs ", PathStyle::Posix),
+            Ok("/var/tmp/logs ".to_owned()),
+            "a recorded POSIX path may end in a space"
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for("/", PathStyle::Posix),
+            Err(FolderError::Root)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for("/var/tmp/\nlogs", PathStyle::Posix),
+            Err(FolderError::Control)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"\\server\share", PathStyle::Windows),
+            Err(FolderError::Unsupported)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"C:\", PathStyle::Windows),
+            Err(FolderError::DriveRoot)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"C:\Users\Ada\Neha", PathStyle::Windows),
+            Ok(r"C:\Users\Ada\Neha".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_safe_bot_folder_name_is_one_portable_component() {
+        for safe in [
+            "Neha",
+            "英语备课",
+            "code-reviewer",
+            "a_b",
+            "a b",
+            "con_x",
+            "console",
+            "shared-backup",
+            "a.b",
+        ] {
+            assert!(is_safe_bot_folder_name(safe), "{safe:?}");
+        }
+        let largest = "a".repeat(MAX_BOT_FOLDER_BYTES);
+        assert!(is_safe_bot_folder_name(&largest));
+        assert!(!is_safe_bot_folder_name(
+            &"a".repeat(MAX_BOT_FOLDER_BYTES + 1)
+        ));
+        for unsafe_name in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "trailing.",
+            "trailing ",
+            "slash/inside",
+            r"back\slash",
+            "nul\0byte",
+            "tab\tinside",
+            "newline\ninside",
+            "shared",
+            "SHARED",
+            "Shared",
+            "con",
+            "CON",
+            "prn",
+            "aux",
+            "nul",
+            "NUL",
+            "com1",
+            "COM9",
+            "lpt1",
+            "LPT9",
+            "CON.txt",
+            "con.any",
+        ] {
+            assert!(!is_safe_bot_folder_name(unsafe_name), "{unsafe_name:?}");
+        }
+    }
+
+    #[test]
+    fn a_bot_folder_name_is_readable_and_locks_by_id_on_collision() {
+        let bot = golden_bot();
+        let bot_text = bot.to_string();
+        let tail4 = bot_text[bot_text.len() - 4..].to_owned();
+        let tail8 = bot_text[bot_text.len() - 8..].to_owned();
+        let no_dirs: [&str; 0] = [];
+
+        assert_eq!(derive_bot_workspace_dir("Neha", bot, no_dirs), "Neha");
+        assert_eq!(
+            derive_bot_workspace_dir("英语备课", bot, no_dirs),
+            "英语备课"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("My Bot / 2026", bot, no_dirs),
+            "My-Bot-2026"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("  --Scout--  ", bot, no_dirs),
+            "Scout"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("a:b*c?\"<>|\\/", bot, no_dirs),
+            "a-b-c"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("Cafe\u{301}", bot, no_dirs),
+            "Café",
+            "the stem is normalized to NFC"
+        );
+
+        assert_eq!(
+            derive_bot_workspace_dir("Neha", bot, ["neha"]),
+            format!("Neha-{tail4}"),
+            "a case-insensitive collision takes the short id suffix"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("neha", bot, ["NEHA"]),
+            format!("neha-{tail4}")
+        );
+
+        for (name, expected) in [
+            ("shared", format!("shared-{tail4}")),
+            ("CON", format!("CON-{tail4}")),
+            ("NUL", format!("NUL-{tail4}")),
+            ("", format!("bot-{tail4}")),
+            ("   ", format!("bot-{tail4}")),
+            ("!!!", format!("bot-{tail4}")),
+        ] {
+            assert_eq!(
+                derive_bot_workspace_dir(name, bot, no_dirs),
+                expected,
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            derive_bot_workspace_dir("CON.txt", bot, no_dirs),
+            "CON-txt",
+            "cleaning folds the dot before the reserved-name check"
+        );
+
+        let short = format!("Neha-{tail4}");
+        let long = format!("Neha-{tail8}");
+        assert_eq!(
+            derive_bot_workspace_dir("Neha", bot, ["neha", short.as_str()]),
+            long
+        );
+        assert_eq!(
+            derive_bot_workspace_dir("Neha", bot, ["neha", short.as_str(), long.as_str()]),
+            bot_text
+        );
+        for derived in [
+            derive_bot_workspace_dir("Neha", bot, no_dirs),
+            derive_bot_workspace_dir("shared", bot, no_dirs),
+            derive_bot_workspace_dir("", bot, no_dirs),
+            derive_bot_workspace_dir("CON.txt", bot, no_dirs),
+        ] {
+            assert!(is_safe_bot_folder_name(&derived), "{derived:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_bot_folder_name_truncates_on_character_and_byte_boundaries() {
+        let bot = golden_bot();
+        let no_dirs: [&str; 0] = [];
+        assert_eq!(
+            derive_bot_workspace_dir(&"a".repeat(60), bot, no_dirs),
+            "a".repeat(48),
+            "48 characters is the stem limit"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir(&"英".repeat(60), bot, no_dirs),
+            "英".repeat(32),
+            "96 UTF-8 bytes is the stem limit"
+        );
+        assert_eq!(
+            derive_bot_workspace_dir(&format!("{} b", "a".repeat(47)), bot, no_dirs),
+            "a".repeat(47),
+            "a dash left by truncation is trimmed"
+        );
+        let truncated = derive_bot_workspace_dir(&"英".repeat(60), bot, no_dirs);
+        assert!(is_safe_bot_folder_name(&truncated), "{truncated:?}");
     }
 }
 

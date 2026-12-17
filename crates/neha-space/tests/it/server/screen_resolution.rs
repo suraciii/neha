@@ -31,8 +31,7 @@ fn resolution_update(
     CommandCall::ComputerUpdate(ComputerUpdate {
         computer,
         sharing: Some(sharing),
-        default_working_dir: None,
-        clear_default_working_dir: false,
+        workspace: None,
         screen_geometry: geometry,
     })
 }

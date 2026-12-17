@@ -621,7 +621,6 @@ export default function App() {
     renameBot,
     saveBotDescription,
     saveBotInstructions,
-    saveBotWorkingDir,
     saveBotPicture,
     updateBotAccess,
     resetWorkspace,
@@ -1712,22 +1711,8 @@ export default function App() {
                           providers={shellState.providers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
-                          onCreateBot={(
-                            name,
-                            computer,
-                            picture,
-                            instructions,
-                            description,
-                            workingDir,
-                          ) =>
-                            createBot(
-                              name,
-                              computer,
-                              picture,
-                              instructions,
-                              description,
-                              workingDir,
-                            )
+                          onCreateBot={(name, computer, picture, instructions, description) =>
+                            createBot(name, computer, picture, instructions, description)
                           }
                           onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onDetails={(bot) => void openBotDetails(bot)}
@@ -1921,7 +1906,6 @@ export default function App() {
                                 onGrantRemove={(path) => dropGrant(path)}
                                 onReadGrantAdd={(path) => grantReadFolder(path)}
                                 onReadGrantRemove={(path) => dropReadGrant(path)}
-                                onWorkingDir={(folder) => saveBotWorkingDir(folder)}
                                 onOpenApprovals={openApprovalsSettings}
                                 onFullAccess={(on) => setFullAccess(on)}
                                 onMove={(computer) => moveBotTo(computer)}

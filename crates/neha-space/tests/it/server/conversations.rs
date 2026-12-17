@@ -25,7 +25,6 @@ async fn a_chat_round_trip_writes_messages_and_a_run() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -78,7 +77,6 @@ async fn a_bot_without_a_provider_cannot_work() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -106,7 +104,6 @@ async fn the_same_command_id_is_not_run_twice() {
     let mut socket = admin_socket(&running, &invite).await;
     let command_id = Id::new();
     let create = CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,
@@ -149,7 +146,6 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -209,7 +205,6 @@ async fn chat_list_projects_a_working_chat_and_an_idle_one() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -411,7 +406,6 @@ async fn a_chat_send_returns_the_target_receipt() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -519,7 +513,6 @@ async fn a_message_send_replay_changes_nothing() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -590,7 +583,6 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
         &mut first_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -714,7 +706,6 @@ async fn a_failed_provider_leaves_a_failure_message_and_run() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -770,7 +761,6 @@ async fn a_missing_provider_key_fails_the_next_run() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -837,7 +827,6 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
         &mut legacy_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -994,7 +983,6 @@ async fn ten_thousand_message_chat_opens_with_bounded_frame_and_latency() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Bench".to_owned(),
             computer: None,

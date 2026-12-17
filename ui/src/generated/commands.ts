@@ -384,9 +384,10 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
- * The folder it works in on its Local Computer.
+ * The folder name it locks inside its Computer's Workspace; absent for a
+ * Bot recorded before names were locked, which keeps using its own id.
  */
-working_dir?: string | null,
+workspace_dir?: string | null,
 /**
  * Its Computer.
  */
@@ -506,10 +507,10 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
- * The folder it works in on its Local Computer; absent uses its own
- * folder on that machine.
+ * The folder name it locks inside its Computer's Workspace; absent for a
+ * Bot recorded before names were locked, which keeps using its own id.
  */
-working_dir?: string | null,
+workspace_dir?: string | null,
 /**
  * Its Computer.
  */
@@ -668,10 +669,10 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
- * The folder it works in on its Local Computer; absent uses its own
- * folder on that machine.
+ * The folder name it locks inside its Computer's Workspace; absent for a
+ * Bot recorded before names were locked, which keeps using its own id.
  */
-working_dir?: string | null,
+workspace_dir?: string | null,
 /**
  * Its Computer.
  */
@@ -826,10 +827,10 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
- * The folder it works in on its Local Computer; absent uses its own
- * folder on that machine.
+ * The folder name it locks inside its Computer's Workspace; absent for a
+ * Bot recorded before names were locked, which keeps using its own id.
  */
-working_dir?: string | null,
+workspace_dir?: string | null,
 /**
  * Its Computer.
  */

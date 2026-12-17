@@ -1897,6 +1897,48 @@ mod linux {
                 "{error}"
             );
             assert!(!nested.exists());
+
+            // The target account's standard configuration directory is
+            // protected even when the install runs as another account.
+            let user_config = home.join(".config/neha/workspace");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&user_config),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("the Neha configuration directory"),
+                "{error}"
+            );
+            assert!(!user_config.exists());
+        }
+
+        #[test]
+        fn validate_service_pairing_refuses_an_unsafe_saved_workspace() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            fs::create_dir_all(&home).unwrap();
+            for bad in [PathBuf::from("/"), PathBuf::from(r"\\server\share")] {
+                write_pairings(&config, &[("https://a.example.com", &bad)]);
+                let error = crate::computer::validate_service_pairing(
+                    &config,
+                    Some(&home),
+                    Some("https://a.example.com"),
+                    None,
+                )
+                .unwrap_err();
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains("unusable Workspace")
+                        && (error.contains("root directory")
+                            || error.contains("UNC or device path")),
+                    "{bad:?}: {error}"
+                );
+            }
         }
 
         #[test]

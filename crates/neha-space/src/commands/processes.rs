@@ -586,6 +586,9 @@ fn answer_result(
         crate::computer_link::Answer::ScreenGeometryApplied { .. } => Err(ApiError::internal(
             "the Computer answered a process request with a screen size answer",
         )),
+        crate::computer_link::Answer::WorkspaceUpdated { .. } => Err(ApiError::internal(
+            "the Computer answered a process request with a working directory answer",
+        )),
         crate::computer_link::Answer::McpTools { .. }
         | crate::computer_link::Answer::McpResult { .. } => Err(ApiError::internal(
             "the Computer answered a process request with a Computer MCP answer",

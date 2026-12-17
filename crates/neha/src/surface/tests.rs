@@ -88,7 +88,6 @@ fn a_subscription_defaults_to_history_and_can_request_the_tail() {
 #[test]
 fn bot_create_keeps_its_old_shape_without_a_computer() {
     let command = CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,
@@ -114,7 +113,6 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
         (BotComputer::Hosted, "hosted"),
     ] {
         let command = CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(choice),
@@ -130,7 +128,6 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
 
     let computer = Id::new();
     let command = CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: Some(BotComputer::Id(computer)),
@@ -151,7 +148,6 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
 #[test]
 fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     let command = CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,
@@ -328,8 +324,6 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
 fn bot_update_carries_a_model_and_thinking() {
     let (bot, model) = (Id::new(), Id::new());
     let update = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -363,8 +357,6 @@ fn bot_update_carries_a_model_and_thinking() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -396,8 +388,6 @@ fn bot_update_carries_a_model_and_thinking() {
 fn a_bot_update_can_reset_a_choice() {
     let bot = Id::new();
     let reset = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -445,8 +435,6 @@ fn a_bot_update_can_reset_a_choice() {
 fn a_bot_update_names_its_new_name_when_it_has_one() {
     let bot = Id::new();
     let named = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -484,8 +472,6 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1312,56 +1298,30 @@ fn a_preconfigured_oauth_client_event_needs_its_capability() {
 }
 
 #[test]
-fn working_folder_fields_are_additive_on_bot_and_computer_commands() {
+fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
     let old: CommandCall =
         serde_json::from_str(r#"{"name":"bot_create","args":{"name":"Scout"}}"#).unwrap();
-    let CommandCall::BotCreate(old) = old else {
+    let CommandCall::BotCreate(create) = old else {
         panic!("bot_create decodes to its parameters");
     };
-    assert_eq!(old.working_dir, None);
+    assert_eq!(create.name, "Scout");
 
-    let create = CommandCall::BotCreate(BotCreate {
-        name: "Scout".to_owned(),
-        computer: None,
-        thinking: None,
-        model: None,
-        picture: None,
-        instructions: None,
-        description: None,
-        working_dir: Some("/home/ada/project".to_owned()),
-    });
-    let text = serde_json::to_string(&create).unwrap();
-    assert!(
-        text.contains("\"working_dir\":\"/home/ada/project\""),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), create);
-
-    let update: CommandCall = serde_json::from_str(&format!(
-        r#"{{"name":"bot_update","args":{{"bot":"{}","working_dir":"/home/ada/project"}}}}"#,
+    // A client from before the working folder was retired still deserializes;
+    // the removed keys are ignored.
+    let legacy: CommandCall = serde_json::from_str(&format!(
+        r#"{{"name":"bot_update","args":{{"bot":"{}","working_dir":"/home/ada/project","clear_working_dir":true}}}}"#,
         Id::new()
     ))
     .unwrap();
-    let CommandCall::BotUpdate(update) = update else {
+    let CommandCall::BotUpdate(legacy) = legacy else {
         panic!("bot_update decodes to its parameters");
     };
-    assert_eq!(update.working_dir.as_deref(), Some("/home/ada/project"));
-    assert!(!update.clear_working_dir);
-
-    let cleared: CommandCall = serde_json::from_str(&format!(
-        r#"{{"name":"bot_update","args":{{"bot":"{}","clear_working_dir":true}}}}"#,
-        Id::new()
-    ))
-    .unwrap();
-    let CommandCall::BotUpdate(cleared) = cleared else {
-        panic!("bot_update decodes to its parameters");
-    };
-    assert_eq!(cleared.working_dir, None);
-    assert!(cleared.clear_working_dir);
+    let text = serde_json::to_string(&CommandCall::BotUpdate(legacy)).unwrap();
+    assert!(!text.contains("working_dir"), "{text}");
 
     let computer = Id::new();
     let update: CommandCall = serde_json::from_str(&format!(
-        r#"{{"name":"computer_update","args":{{"computer":"{computer}","default_working_dir":"/home/ada/project"}}}}"#
+        r#"{{"name":"computer_update","args":{{"computer":"{computer}","workspace":"/home/ada/project"}}}}"#
     ))
     .unwrap();
     let CommandCall::ComputerUpdate(update) = update else {
@@ -1372,12 +1332,12 @@ fn working_folder_fields_are_additive_on_bot_and_computer_commands() {
         update.sharing, None,
         "an omitted sharing leaves it unchanged"
     );
-    assert_eq!(
-        update.default_working_dir.as_deref(),
-        Some("/home/ada/project")
-    );
-    assert!(!update.clear_default_working_dir);
+    assert_eq!(update.workspace.as_deref(), Some("/home/ada/project"));
     let text = serde_json::to_string(&CommandCall::ComputerUpdate(update)).unwrap();
+    assert!(
+        text.contains("\"workspace\":\"/home/ada/project\""),
+        "{text}"
+    );
     assert!(!text.contains("\"sharing\""), "{text}");
 
     let sharing: CommandCall = serde_json::from_str(&format!(
@@ -1391,7 +1351,18 @@ fn working_folder_fields_are_additive_on_bot_and_computer_commands() {
         sharing.sharing,
         Some(crate::record::ComputerSharing::Shared)
     );
-    assert_eq!(sharing.default_working_dir, None);
+    assert_eq!(sharing.workspace, None);
+
+    // Historical requests that set or clear the default working folder still
+    // deserialize; the retired keys are ignored.
+    let legacy: CommandCall = serde_json::from_str(&format!(
+        r#"{{"name":"computer_update","args":{{"computer":"{computer}","default_working_dir":"/home/ada/project","clear_default_working_dir":true}}}}"#
+    ))
+    .unwrap();
+    let CommandCall::ComputerUpdate(legacy) = legacy else {
+        panic!("computer_update decodes to its parameters");
+    };
+    assert_eq!(legacy.workspace, None);
 }
 
 #[test]

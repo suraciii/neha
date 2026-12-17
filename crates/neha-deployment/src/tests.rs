@@ -1997,7 +1997,6 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &member_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Worker".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(local_id)),

@@ -297,8 +297,9 @@
     line-height: 1.45;
   }
 
-  /* A Local Computer's default working folder: the same quiet section shape
-     as the execution policy above it. */
+  /* A Local Computer's working directory: the same quiet section shape as the
+     execution policy above it. The path stays one readable line, and its edit
+     form reuses the shared folder field. */
   .computer-working-dir {
     display: grid;
     gap: var(--sp-2);
@@ -307,6 +308,34 @@
     border-top: 1px solid var(--line);
   }
 
+  .computer-working-dir__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .computer-working-dir__path {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .computer-working-dir__row .btn {
+    flex: none;
+  }
+
+  .computer-working-dir__edit {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-working-dir__offline,
   .computer-working-dir__hint {
     margin: 0;
     color: var(--ink-3);

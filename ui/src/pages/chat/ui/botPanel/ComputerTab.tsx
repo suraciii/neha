@@ -9,12 +9,10 @@ import {
 import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
-import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
 import Row from "@/shared/ui/DetailRow";
 import { Input, Select } from "@/shared/ui/Field";
-import FolderField from "@/shared/ui/FolderField";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -72,9 +70,6 @@ interface ComputerTabProps {
   onGrantRemove: (path: string) => void | Promise<void>;
   // BotPanelProps.onReadGrantRemove: revokes one read-only folder.
   onReadGrantRemove: (path: string) => void | Promise<void>;
-  // BotPanel.onWorkingDir: saves this Bot's folder, or clears it to use the
-  // Computer's default folder.
-  onWorkingDir: (folder: string | null) => Promise<WriteOutcome>;
   // BotPanel.onOpenApprovals: opens Settings → Approvals from the policy row.
   onOpenApprovals?: () => void;
 }
@@ -197,74 +192,6 @@ export default function ComputerTab(props: ComputerTabProps) {
     };
   const grantBusy = () => props.busy() || grantPending();
 
-  // The Bot's own working folder, typed or picked. The field follows the Bot
-  // the panel shows: another Bot starts from its own folder, and a refusal
-  // keeps what the User typed so the path can be corrected and tried again.
-  const [workingDraft, setWorkingDraft] = createSignal(
-    untrack(() => props.bot().working_dir ?? ""),
-  );
-  const [workingPending, setWorkingPending] = createSignal(false);
-  const [workingError, setWorkingError] = createSignal<string | null>(null);
-  let shownWorkingBot = untrack(() => props.bot().id);
-  let shownWorkingDir = untrack(() => props.bot().working_dir ?? "");
-  createEffect(
-    () => ({ id: props.bot().id, folder: props.bot().working_dir ?? "" }),
-    ({ id, folder }) => {
-      if (id !== shownWorkingBot) {
-        shownWorkingBot = id;
-        setWorkingDraft(folder);
-        setWorkingError(null);
-      } else if (folder !== shownWorkingDir) {
-        setWorkingDraft(folder);
-        setWorkingError(null);
-      }
-      shownWorkingDir = folder;
-    },
-  );
-  const workingSaved = () => props.bot().working_dir ?? "";
-  const workingBusy = () => props.busy() || workingPending();
-  const workingChanged = () => workingDraft().trim() !== workingSaved();
-
-  async function writeWorkingFolder(folder: string | null): Promise<WriteOutcome> {
-    try {
-      return await props.onWorkingDir(folder);
-    } catch (reason) {
-      return { ok: false, error: reason };
-    }
-  }
-
-  async function saveWorkingFolder() {
-    if (workingBusy() || !workingChanged()) return;
-    setWorkingPending(true);
-    setWorkingError(null);
-    const folder = workingDraft().trim();
-    const outcome = await writeWorkingFolder(folder === "" ? null : folder);
-    setWorkingPending(false);
-    if (!outcome.ok) {
-      setWorkingError(invalidArgumentReason(outcome.error) ?? t("bot.workingDir.error"));
-      return;
-    }
-    setWorkingDraft(folder);
-  }
-
-  async function clearWorkingFolder() {
-    if (workingBusy()) return;
-    if (workingSaved() === "") {
-      setWorkingDraft("");
-      setWorkingError(null);
-      return;
-    }
-    setWorkingPending(true);
-    setWorkingError(null);
-    const outcome = await writeWorkingFolder(null);
-    setWorkingPending(false);
-    if (!outcome.ok) {
-      setWorkingError(invalidArgumentReason(outcome.error) ?? t("bot.workingDir.error"));
-      return;
-    }
-    setWorkingDraft("");
-  }
-
   async function removeGrant(computer: string) {
     if (grantBusy()) return;
     setGrantError(null);
@@ -304,6 +231,26 @@ export default function ComputerTab(props: ComputerTabProps) {
   }
 
   const kindLabel = () => computerKindLabel(props.computer());
+  // The folder this Bot works in on its Computer. A Local Computer joins its
+  // Workspace root with the Bot's locked folder name, or the Bot's id for a
+  // Bot that predates the folder name; a Hosted Computer names its own
+  // Workspace and an SSH Computer its remote directory. Only the owner is told
+  // the path: the Space clears it for anyone else.
+  const workspacePath = () => {
+    const computer = props.computer();
+    if (computer === null) return "";
+    if (computer.kind !== "local") return computer.workspace;
+    if (computer.workspace === "") return "";
+    const separator = computer.path_style === "windows" ? "\\" : "/";
+    const base = computer.workspace.replace(/[\\/]+$/, "");
+    return `${base}${separator}${props.bot().workspace_dir ?? props.bot().id}`;
+  };
+  const workspaceLabel = () => {
+    const kind = props.computer()?.kind;
+    if (kind === "ssh") return t("bot.computer.remoteDir");
+    if (kind === "local") return t("bot.computer.folder");
+    return t("bot.computer.workspace");
+  };
   const sharingLabel = () => {
     const computer = props.computer();
     return computer === null ? t("common.loading") : computerSharing(computer.sharing);
@@ -367,16 +314,10 @@ export default function ComputerTab(props: ComputerTabProps) {
               {statusLabel()}
             </span>
           </Row>
-          <Show when={(props.computer()?.workspace ?? "") !== ""}>
-            <Row
-              label={t(
-                props.computer()?.kind === "ssh"
-                  ? "bot.computer.remoteDir"
-                  : "bot.computer.workspace",
-              )}
-            >
-              <span class="mono detail-row__path" title={props.computer()?.workspace}>
-                {props.computer()?.workspace}
+          <Show when={workspacePath() !== ""}>
+            <Row label={workspaceLabel()}>
+              <span class="mono detail-row__path" title={workspacePath()}>
+                {workspacePath()}
               </span>
             </Row>
           </Show>
@@ -630,47 +571,6 @@ export default function ComputerTab(props: ComputerTabProps) {
                   </p>
                 }
               >
-                <form
-                  class="field"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void saveWorkingFolder();
-                  }}
-                >
-                  <label class="field__label" for="bot-working-dir">
-                    {t("bot.workingDir.title")}
-                  </label>
-                  <FolderField
-                    id="bot-working-dir"
-                    name="bot_working_dir"
-                    ariaLabel={t("bot.workingDir.title")}
-                    computerId={props.computer()?.id}
-                    value={workingDraft()}
-                    disabled={workingBusy()}
-                    onInput={(value) => {
-                      setWorkingDraft(value);
-                      setWorkingError(null);
-                    }}
-                  />
-                  <div class="field-row">
-                    <Button type="submit" disabled={workingBusy() || !workingChanged()}>
-                      {t("folder.save")}
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      disabled={workingBusy() || (workingSaved() === "" && workingDraft() === "")}
-                      onClick={() => void clearWorkingFolder()}
-                    >
-                      {t("bot.workingDir.clear")}
-                    </Button>
-                  </div>
-                  <span class="field__hint">{t("bot.workingDir.hint")}</span>
-                  <Show when={workingError()}>
-                    <p class="field__error" role="alert">
-                      {workingError()}
-                    </p>
-                  </Show>
-                </form>
                 <div class="detail-list">
                   <Row
                     label={t("settings.computers.policy.title")}
@@ -685,7 +585,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                         type="button"
                         onClick={() => props.onOpenApprovals?.()}
                       >
-                        {t("bot.workingDir.approvals")}
+                        {t("bot.computer.approvals")}
                       </button>
                     </Show>
                   </Row>

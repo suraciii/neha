@@ -66,13 +66,14 @@ pub use channel::{
     MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
     PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION,
     PlatformOs, ProcessReadView, ProcessSignal, SCREEN_CHANGED_WHILE_READY, SECRET_SCREEN_VERSION,
-    SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
-    screen_input_is_stale,
+    SyncedProcessSession, WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason,
+    WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     LocalRuntime, ProcessCall, ProcessChunk, ProcessInfo, ProcessListReply, ProcessManager,
     ProcessOwner, ProcessReply, ProcessScreen, RuntimeError, SessionEnded, SessionEvent,
-    SessionOwner, SessionScope, WatchFired, WatchRequest, WatchUpdate,
+    SessionOwner, SessionScope, WatchFired, WatchRequest, WatchUpdate, workspace_is_reachable,
+    workspace_is_writable,
 };
 pub use output::{
     FileContent, HEAD_BYTES, MAX_READ_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,

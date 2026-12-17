@@ -123,6 +123,9 @@ export interface SettingsDeps {
   setAccount: (account: Account) => void;
   setComputers: (computers: Computer[]) => void;
   onComputerRevoked?: (computer: string) => void;
+  // Puts one Computer the Space answered in the shared list at once, before
+  // the list reread lands.
+  onComputerUpdated?: (computer: Computer) => void;
   // The shell's shared reader owns the Chat write and returns null when a newer
   // read replaced this one. Tests and standalone callers may omit it.
   readComputers?: () => Promise<Computer[] | null>;
@@ -1306,22 +1309,25 @@ export function createSettings(deps: SettingsDeps) {
     return typeof answer.message === "string" ? answer.message : "";
   }
 
-  // A Local Computer's default working folder applies to its Bots that have
-  // none of their own. An empty folder clears it, so each Bot uses its own.
-  // The refusal travels back so the folder field can name what the Space said.
-  async function setComputerDefaultWorkingDir(
+  // A Local Computer's working directory is the root every Bot's own folder
+  // sits in. New files follow the new path; files already written stay where
+  // they are. The refusal travels back so the row can name what the Space said.
+  async function setComputerWorkspace(
     computer: Computer,
-    folder: string | null,
+    workspace: string,
   ): Promise<WriteOutcome> {
-    const trimmed = folder?.trim() ?? "";
+    const next = workspace.trim();
     return await writeComputerChangeOutcome(
-      () =>
-        commands.command(
-          "computer_update",
-          trimmed === ""
-            ? { computer: computer.id, clear_default_working_dir: true }
-            : { computer: computer.id, default_working_dir: trimmed },
-        ),
+      async () => {
+        const updated = await commands.command("computer_update", {
+          computer: computer.id,
+          workspace: next,
+        });
+        // The command answers the Computer as the Space now holds it, with the
+        // canonical path its daemon confirmed. Put it in the shared list at
+        // once so the row and the success note name that path.
+        deps.onComputerUpdated?.(updated);
+      },
       refreshComputerLists,
       isInvalidArgument,
     );
@@ -1675,7 +1681,7 @@ export function createSettings(deps: SettingsDeps) {
     shareComputer,
     resetComputer,
     setComputerExecutionPolicy,
-    setComputerDefaultWorkingDir,
+    setComputerWorkspace,
     requestComputerPermission,
     setComputerScreenGeometry,
     addComputer,

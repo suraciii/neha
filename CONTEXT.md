@@ -9,7 +9,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, working folders, execution policy), Screen |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, execution policy), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (durable state and Event stream), File bytes |
@@ -240,12 +240,8 @@ A Bot's ask for a User to take control of a Screen. The User may take control or
 _Avoid_: takeover request, escalation, interrupt, help request
 
 **Workspace**:
-The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, a Local Computer keeps it on the machine, and an SSH Computer works in the remote account's own tree, where the Space creates no Workspace and no Bot directory. By default, each Bot on a Hosted or Local Computer works in its own directory inside its Computer's Workspace; on a Local Computer, a configured **Working folder** overrides that directory for a Run. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
-_Avoid_: home, volume, sandbox disk
-
-**Working folder**:
-A directory on a Local Computer where a Bot's Runs start instead of the Bot's own directory in the Workspace. A Bot may name one, and the Local Computer may name a default for its Bots; an explicit Run directory overrides the Bot's working folder, which overrides the Local Computer's default. A Hosted or SSH Computer has no working folder.
-_Avoid_: project folder, workdir, cwd (as the term)
+The durable file tree of one Computer and the only working directory a Computer has. A Local Computer's owner sets its root; a Hosted Computer keeps it in the deployment's storage; an SSH Computer works in the remote account's own tree, where the Space creates no Workspace, no Bot folder, and no shared folder. A Local or Hosted Workspace has the same shape: each Bot works in a folder named from its name when the Bot is created and locked against renaming and moving, with a four-character short ID on conflict, while Bots recorded before that naming keep `<bot-id>/`; a `shared/` folder beside them appears on demand: for a Hosted Computer that is shared, and for a Local Computer that holds more than one Bot. A Computer has one working directory: no Bot names its own, and the Computer has no separate default. Changing a Local Computer's root moves no files and applies to later Runs; a Run may name one directory for itself with `--cwd`. A deleted folder is recreated before a Run starts, while an unreachable disk or mount point fails the Run with a clear error and never falls back to another directory. All clients default a Local Space's root to `~/.neha/local` and an additional Space's root to `~/.neha/<space-slug>`, while a saved pairing keeps its recorded path. A Bot delivers finished work as a File or Page rather than pointing the User into its Workspace.
+_Avoid_: home, volume, sandbox disk, working folder, default working folder
 
 **Run**:
 One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action.

@@ -12,6 +12,7 @@ use crate::resident::{RuntimeKey, Runtimes, folder_for as resident_folder_for};
 use crate::{DeviceFrame, HostFrame, LocalRuntime};
 
 use super::Config;
+use super::WorkspaceStore;
 use super::channel;
 use super::screen;
 
@@ -40,8 +41,15 @@ pub fn empty_runtimes() -> TestRuntimes {
 
 /// Builds a runtime cache holding one opened runtime for one Bot.
 pub fn runtimes_with(bot: &str, runtime: LocalRuntime) -> TestRuntimes {
+    let workspace = runtime
+        .workspace()
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .to_path_buf();
     let key = RuntimeKey {
         bot: bot.to_owned(),
+        workspace,
+        bot_folder: bot.to_owned(),
     };
     TestRuntimes(Arc::new(Mutex::new(HashMap::from([(
         key,
@@ -180,6 +188,7 @@ async fn run_frame(
     worker: bool,
     frame: HostFrame,
 ) -> DeviceFrame {
+    let active_workspace = Arc::new(std::sync::RwLock::new(config.workspace.clone()));
     let desktops = Arc::new(crate::Desktops::new(
         config.workspace.clone(),
         crate::DesktopSettings::from_environment(),
@@ -193,6 +202,7 @@ async fn run_frame(
         hidden,
         denied,
         runtimes: &runtimes.0,
+        active_workspace: &active_workspace,
         current,
         desktops: &desktops,
         local_apps: &crate::screen_backend::LocalApps::default(),
@@ -235,13 +245,20 @@ pub async fn serve_channel(
         None,
         None,
         mcp,
+        Arc::new(std::sync::RwLock::new(config.workspace.clone())),
+        None,
     )
     .await
 }
 
 /// Returns a Bot's folder, refusing a name that is not an identifier.
 pub fn folder_for(workspace: &Path, bot: &str) -> Result<PathBuf, String> {
-    resident_folder_for(workspace, bot)
+    resident_folder_for(workspace, bot, None)
+}
+
+/// Builds a workspace store that persists the canonical directory it is given.
+pub fn accepting_workspace_store() -> WorkspaceStore {
+    Arc::new(|path| Ok(path.to_path_buf()))
 }
 
 /// Answers a Write that succeeded.

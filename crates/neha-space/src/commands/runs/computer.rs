@@ -11,6 +11,34 @@ use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use neha::id::Id;
 use neha_computer::{Action, ActionResult, ByteError, ComputerRuntime, LocalRuntime};
 
+/// Returns the Local Computer working directory a Run pins when it starts.
+///
+/// A Run fixes the root it started in, so changing the owner's working
+/// directory applies to later Runs and leaves an in-flight Run on the root it
+/// opened. Only a Local Computer pins one; a Hosted sandbox or an SSH host has
+/// no such setting.
+pub(crate) fn pinned_workspace(
+    links: &crate::computer_link::ComputerLinks,
+    computer: Id,
+    kind: &str,
+    recorded: &str,
+) -> Option<String> {
+    if kind != "local" {
+        return None;
+    }
+    links
+        .link(computer)
+        .and_then(|link| link.reported_workspace())
+        .or_else(|| {
+            let directory = recorded.trim();
+            (!directory.is_empty()).then(|| recorded.to_owned())
+        })
+}
+
+// A Run wraps one runtime in an `Arc`, so the enum's in-place size does not
+// grow the Run; boxing the remote variant would only add an indirection to
+// every match.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RunRuntime {
     /// A workspace inside the Space.
     Managed(LocalRuntime),
@@ -81,6 +109,15 @@ pub(crate) async fn ssh_runtime(
 }
 
 impl RunRuntime {
+    /// Returns the Local Computer working directory this runtime pinned, when
+    /// it has one.
+    pub(crate) fn pinned_workspace(&self) -> Option<String> {
+        match self {
+            Self::Remote(runtime) => runtime.pinned_workspace(),
+            Self::Managed(_) | Self::Ssh(_) => None,
+        }
+    }
+
     /// Returns why nothing more may run on this Run's Computer.
     ///
     /// An SSH Computer keeps the settings and credential its Run started with,
@@ -265,5 +302,48 @@ impl ComputerRuntime for RunRuntime {
                 Self::Ssh(runtime) => runtime.write_bytes(&path, bytes).await,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::computer_link::{AccessCapabilities, ComputerLinks, ScreenDeclaration};
+
+    #[test]
+    fn a_run_pins_a_local_computers_reported_or_recorded_workspace() {
+        let links = ComputerLinks::new();
+        let local = Id::new();
+        let hosted = Id::new();
+        let ssh = Id::new();
+        assert_eq!(
+            pinned_workspace(&links, local, "local", "/home/ada/Neha").as_deref(),
+            Some("/home/ada/Neha"),
+            "an offline Local Computer pins its recorded workspace"
+        );
+        assert_eq!(pinned_workspace(&links, local, "local", "  "), None);
+        assert_eq!(
+            pinned_workspace(&links, hosted, "hosted", "/tmp/hosted"),
+            None
+        );
+        assert_eq!(pinned_workspace(&links, ssh, "ssh", "/srv"), None);
+
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = links.connect_with_version(
+            local,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        link.set_reported_workspace(Some("/home/ada/Live".to_owned()));
+        assert_eq!(
+            pinned_workspace(&links, local, "local", "/home/ada/Neha").as_deref(),
+            Some("/home/ada/Live"),
+            "a connected daemon's report wins over the record"
+        );
     }
 }

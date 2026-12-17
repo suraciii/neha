@@ -1314,7 +1314,6 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2553,7 +2552,6 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2645,12 +2643,25 @@ use neha_space::test_support::server::MAX_PAIRING_FIELD_BYTES;
 const MACHINE_WORKSPACE: &str = "/home/ada/.neha/workspace";
 
 /// Returns one Bot's directory inside its Hosted Computer's Workspace.
-fn hosted_workspace(running: &Running, computer: Id, bot: Id) -> std::path::PathBuf {
+async fn bot_folder(socket: &mut Socket, bot: Id) -> String {
+    let shown = command(socket, Id::new(), CommandCall::BotShow { bot }).await;
+    shown["bot"]["workspace_dir"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| bot.to_string())
+}
+
+async fn hosted_workspace(
+    socket: &mut Socket,
+    running: &Running,
+    computer: Id,
+    bot: Id,
+) -> std::path::PathBuf {
     running
         .server_home()
         .join("workspaces")
         .join(computer.to_string())
-        .join(bot.to_string())
+        .join(bot_folder(socket, bot).await)
 }
 
 fn machine_token() -> String {
@@ -2791,7 +2802,6 @@ fn add_bot(name: &str, computer: Option<Id>) -> CommandCall {
 
 fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
     CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: name.to_owned(),
         computer,
@@ -3663,8 +3673,6 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -6260,7 +6268,6 @@ fn long_text(prefix: &str, chars: usize) -> String {
 
 fn bot_create() -> CommandCall {
     CommandCall::BotCreate(BotCreate {
-        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,

@@ -1575,10 +1575,17 @@ pub struct BotCreated {
     /// A one-line description of what it does; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The folder it works in on its Local Computer; absent uses its own
-    /// folder on that machine.
+    /// The folder name it locks inside its Computer's Workspace; absent for a
+    /// Bot recorded before names were locked, which keeps using its own id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_dir: Option<String>,
+    pub workspace_dir: Option<String>,
+    /// The retired per-Bot working folder, kept for historical records.
+    ///
+    /// Current writes never emit this field; old `neha.bot.created` records
+    /// that carried it still decode cleanly on replay and ignore it.
+    #[serde(default, skip_serializing, rename = "working_dir")]
+    #[ts(skip)]
+    _working_dir: RetiredField,
 }
 
 /// The data of `neha.bot.moved`.
@@ -1694,12 +1701,18 @@ pub struct BotUpdated {
     #[serde(default, skip_serializing, rename = "cli_bridges")]
     #[ts(skip)]
     legacy_cli_bridges: RetiredField,
-    /// Its new working folder; absent leaves it unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_dir: Option<String>,
-    /// Whether it goes back to its own folder on its Local Computer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear_working_dir: bool,
+    /// The retired per-Bot working folder, kept for historical records.
+    ///
+    /// Current writes never emit this field; old `neha.bot.updated` records
+    /// that carried it still decode cleanly on replay and ignore it.
+    #[serde(default, skip_serializing, rename = "working_dir")]
+    #[ts(skip)]
+    _working_dir: RetiredField,
+    /// The retired clear flag for the per-Bot working folder, kept for
+    /// historical records and ignored on replay.
+    #[serde(default, skip_serializing, rename = "clear_working_dir")]
+    #[ts(skip)]
+    _clear_working_dir: RetiredField,
 }
 
 impl BotCreated {
@@ -1707,12 +1720,14 @@ impl BotCreated {
     pub fn validate(&self) -> Result<(), EventDataError> {
         validate_instructions(self.instructions.as_deref(), false)?;
         validate_description(self.description.as_deref(), false)?;
-        validate_working_dir(
-            self.working_dir.as_deref(),
-            false,
-            "a Bot update sets or clears its working directory, not both",
-            "a Bot's working directory cannot be empty; clear it instead",
-        )
+        if let Some(workspace_dir) = &self.workspace_dir
+            && !crate::folder::is_safe_bot_folder_name(workspace_dir)
+        {
+            return Err(EventDataError::Data(
+                "a Bot's workspace folder name is not safe".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1721,33 +1736,8 @@ impl BotUpdated {
     pub fn validate(&self) -> Result<(), EventDataError> {
         validate_instructions(self.instructions.as_deref(), self.clear_instructions)?;
         validate_description(self.description.as_deref(), self.clear_description)?;
-        validate_working_dir(
-            self.working_dir.as_deref(),
-            self.clear_working_dir,
-            "a Bot update sets or clears its working directory, not both",
-            "a Bot's working directory cannot be empty; clear it instead",
-        )
+        Ok(())
     }
-}
-
-/// Checks one optional folder field and its clear flag.
-///
-/// The folder's path style belongs to its target Computer, so the Space checks
-/// that when the command runs; the record only refuses a blank folder and a
-/// value beside its clear flag.
-fn validate_working_dir(
-    working_dir: Option<&str>,
-    clear: bool,
-    conflict: &str,
-    blank: &str,
-) -> Result<(), EventDataError> {
-    if clear && working_dir.is_some() {
-        return Err(EventDataError::Data(conflict.to_owned()));
-    }
-    if working_dir.is_some_and(|path| path.trim().is_empty()) {
-        return Err(EventDataError::Data(blank.to_owned()));
-    }
-    Ok(())
 }
 
 /// Checks one optional instructions field.
@@ -2099,17 +2089,23 @@ pub struct ComputerUpdated {
     /// unchanged or names a Computer of another kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshComputerConfig>,
-    /// The SSH Computer's default remote directory after the change; absent
-    /// leaves it unchanged.
+    /// The working directory after the change; a Local Computer's
+    /// Computer-level workspace, or an SSH Computer's default remote
+    /// directory. Absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    /// A Local Computer's default working folder after the change; absent
-    /// leaves it unchanged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_working_dir: Option<String>,
-    /// Whether the Local Computer goes back to having no default working folder.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear_default_working_dir: bool,
+    /// The retired default working folder, kept for historical records.
+    ///
+    /// Current writes never emit this field; old `neha.computer.updated`
+    /// records that carried it still decode cleanly on replay and ignore it.
+    #[serde(default, skip_serializing, rename = "default_working_dir")]
+    #[ts(skip)]
+    _default_working_dir: RetiredField,
+    /// The retired clear flag for the default working folder, kept for
+    /// historical records and ignored on replay.
+    #[serde(default, skip_serializing, rename = "clear_default_working_dir")]
+    #[ts(skip)]
+    _clear_default_working_dir: RetiredField,
     /// The Hosted Computer's desktop resolution after the change; absent
     /// leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2117,14 +2113,13 @@ pub struct ComputerUpdated {
 }
 
 impl ComputerUpdated {
-    /// Checks the default working folder an update sets or clears.
+    /// Checks the working directory an update sets.
+    ///
+    /// The value stays unchecked here: an SSH Computer clears its default
+    /// remote directory with an empty string, and a Local Computer's directory
+    /// is validated by the Space and the machine that owns it.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_working_dir(
-            self.default_working_dir.as_deref(),
-            self.clear_default_working_dir,
-            "a Computer update sets or clears its default working directory, not both",
-            "a Computer's default working directory cannot be empty; clear it instead",
-        )
+        Ok(())
     }
 }
 

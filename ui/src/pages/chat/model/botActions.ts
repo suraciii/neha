@@ -13,12 +13,7 @@ import type {
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "@/shared/lib/approvals";
 import { orderBots } from "@/shared/lib/domain";
-import {
-  invalidArgumentReason,
-  isInvalidArgument,
-  messageFor,
-  type WriteOutcome,
-} from "@/shared/lib/errors";
+import { invalidArgumentReason, isInvalidArgument, messageFor } from "@/shared/lib/errors";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
@@ -46,10 +41,6 @@ export interface BotActionsDeps {
   searchOpen(): boolean;
   pageBotId(): string | null;
   updateBot(patch: Record<string, unknown>, options?: { surfaceError?: boolean }): Promise<boolean>;
-  updateBotOutcome(
-    patch: Record<string, unknown>,
-    options?: { surfaceError?: boolean },
-  ): Promise<WriteOutcome>;
   reloadPageBot(bot: string): Promise<void>;
   refreshGroups(): Promise<void>;
   setPageEvents(update: (count: number) => number): void;
@@ -73,7 +64,6 @@ export function createBotActions(deps: BotActionsDeps) {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
-    workingDir?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -87,25 +77,14 @@ export function createBotActions(deps: BotActionsDeps) {
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
         ...(description === undefined || description.trim() === "" ? {} : { description }),
-        ...(workingDir === undefined || workingDir.trim() === ""
-          ? {}
-          : { working_dir: workingDir.trim() }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
       // A refused value names what to fix: the Space's own sentence, or the
-      // working folder's hint when the refused value was that folder. The
-      // generic name-and-picture sentence would send the reader to the wrong
-      // field.
+      // generic invalid-value sentence when it gave none.
       const detail = invalidArgumentReason(reason);
       const invalid = detail !== null || isInvalidArgument(reason);
-      const said =
-        detail ??
-        (invalid
-          ? workingDir !== undefined && workingDir.trim() !== ""
-            ? t("bot.workingDir.error")
-            : t("error.invalid")
-          : messageFor(reason));
+      const said = detail ?? (invalid ? t("error.invalid") : messageFor(reason));
       deps.updateShell({ busy: false, error: said });
       return said;
     }
@@ -352,18 +331,6 @@ export function createBotActions(deps: BotActionsDeps) {
     return deps.updateBot(trimmed === "" ? { clear_description: true } : { description: trimmed });
   }
 
-  // A working folder is one path on the Bot's Local Computer; an empty value
-  // goes back to the Computer's default folder (or the Bot's own folder). The
-  // refusal travels back so the field can say why the path was not accepted;
-  // that field owns the sentence, not the pane's banner.
-  async function saveBotWorkingDir(folder: string | null): Promise<WriteOutcome> {
-    const trimmed = folder?.trim() ?? "";
-    return deps.updateBotOutcome(
-      trimmed === "" ? { clear_working_dir: true } : { working_dir: trimmed },
-      { surfaceError: false },
-    );
-  }
-
   async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {
     const patch: Record<string, unknown> = {};
     if (model !== (deps.chat.pageBot?.model ?? null)) {
@@ -386,7 +353,6 @@ export function createBotActions(deps: BotActionsDeps) {
     deleteBot,
     saveBotDescription,
     saveBotInstructions,
-    saveBotWorkingDir,
     saveBotModel,
   };
 }

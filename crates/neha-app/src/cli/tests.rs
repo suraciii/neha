@@ -2994,86 +2994,59 @@ fn a_description_is_set_or_cleared_but_never_both() {
 }
 
 #[test]
-fn working_folder_flags_parse_on_bot_and_computer_commands() {
-    let Top::Bot {
-        command: super::bot::BotCommand::Create { working_dir, .. },
-    } = parse(&[
-        "bot",
-        "create",
-        "Scout",
-        "--working-dir",
-        "/home/ada/project",
-    ])
-    else {
-        panic!("expected bot create");
-    };
-    assert_eq!(working_dir.as_deref(), Some("/home/ada/project"));
-
+fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     let bot = Id::new();
     let bot_text = bot.to_string();
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Set {
-                working_dir,
-                clear_working_dir,
-                ..
-            },
-    } = parse(&[
-        "bot",
-        "set",
-        &bot_text,
-        "--working-dir",
-        "/home/ada/project",
-    ])
-    else {
-        panic!("expected bot set");
-    };
-    assert_eq!(working_dir.as_deref(), Some("/home/ada/project"));
-    assert!(!clear_working_dir);
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Set {
-                working_dir,
-                clear_working_dir,
-                ..
-            },
-    } = parse(&["bot", "set", &bot_text, "--clear-working-dir"])
-    else {
-        panic!("expected bot set");
-    };
-    assert_eq!(working_dir, None);
-    assert!(clear_working_dir);
-    assert!(
-        Cli::try_parse_from([
-            "neha",
+    for arguments in [
+        vec![
+            "bot",
+            "create",
+            "Scout",
+            "--working-dir",
+            "/home/ada/project",
+        ],
+        vec![
             "bot",
             "set",
             &bot_text,
             "--working-dir",
             "/home/ada/project",
-            "--clear-working-dir",
-        ])
-        .is_err()
-    );
+        ],
+        vec!["bot", "set", &bot_text, "--clear-working-dir"],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(arguments.iter().copied())).is_err(),
+            "per-Bot working folders are gone: {arguments:?}"
+        );
+    }
 
     let computer = Id::new();
     let computer_text = computer.to_string();
+    for flag in ["--default-working-dir", "--clear-default-working-dir"] {
+        let mut arguments = vec!["neha", "computer", "update", &computer_text, flag];
+        if flag == "--default-working-dir" {
+            arguments.push("/home/ada/project");
+        }
+        assert!(
+            Cli::try_parse_from(arguments).is_err(),
+            "the default working folder is gone: {flag}"
+        );
+    }
+
     let Top::Computer {
         command:
             super::computer::ComputerCommand::Update {
                 computer: shown,
                 shared,
                 exclusive,
-                default_working_dir,
-                clear_default_working_dir,
+                workspace,
                 screen_geometry,
             },
     } = parse(&[
         "computer",
         "update",
         &computer_text,
-        "--default-working-dir",
+        "--workspace",
         "/home/ada/project",
     ])
     else {
@@ -3081,8 +3054,7 @@ fn working_folder_flags_parse_on_bot_and_computer_commands() {
     };
     assert_eq!(shown, computer);
     assert!(!shared && !exclusive);
-    assert_eq!(default_working_dir.as_deref(), Some("/home/ada/project"));
-    assert!(!clear_default_working_dir);
+    assert_eq!(workspace.as_deref(), Some("/home/ada/project"));
     assert!(screen_geometry.is_none());
 
     let Top::Computer {
@@ -3135,26 +3107,6 @@ fn working_folder_flags_parse_on_bot_and_computer_commands() {
     let Top::Computer {
         command:
             super::computer::ComputerCommand::Update {
-                shared,
-                exclusive,
-                clear_default_working_dir,
-                ..
-            },
-    } = parse(&[
-        "computer",
-        "update",
-        &computer_text,
-        "--clear-default-working-dir",
-    ])
-    else {
-        panic!("expected computer update");
-    };
-    assert!(!shared && !exclusive);
-    assert!(clear_default_working_dir);
-
-    let Top::Computer {
-        command:
-            super::computer::ComputerCommand::Update {
                 shared, exclusive, ..
             },
     } = parse(&["computer", "update", &computer_text, "--shared"])
@@ -3162,16 +3114,4 @@ fn working_folder_flags_parse_on_bot_and_computer_commands() {
         panic!("expected computer update");
     };
     assert!(shared && !exclusive);
-    assert!(
-        Cli::try_parse_from([
-            "neha",
-            "computer",
-            "update",
-            &computer_text,
-            "--default-working-dir",
-            "/home/ada/project",
-            "--clear-default-working-dir",
-        ])
-        .is_err()
-    );
 }

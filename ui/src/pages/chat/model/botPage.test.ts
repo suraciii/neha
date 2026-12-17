@@ -340,17 +340,14 @@ describe("Bot page reads and writes", () => {
   });
 
   it("keeps a field-owned refusal out of the pane banner", async () => {
-    const refused = new ProtocolError(
-      "invalid_argument",
-      "a working directory must be an absolute path",
-    );
+    const refused = new ProtocolError("invalid_argument", "a Bot needs a valid name");
     const commands = { write: vi.fn(async () => Promise.reject(refused)) };
     const { page, settings } = harness(commands);
     await page.selectPageBot(bot);
 
-    await expect(
-      page.updateBotOutcome({ working_dir: "/missing" }, { surfaceError: false }),
-    ).resolves.toEqual({ ok: false, error: refused });
+    await expect(page.updateBotOutcome({ name: "Nova" }, { surfaceError: false })).resolves.toEqual(
+      { ok: false, error: refused },
+    );
 
     expect(settings).toEqual({ managing: false, manageError: null });
   });

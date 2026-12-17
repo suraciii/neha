@@ -261,6 +261,13 @@ pub enum Answer {
         /// Why it could not apply the size; absent on success.
         error: Option<String>,
     },
+    /// The Computer answered a working-directory change request.
+    WorkspaceUpdated {
+        /// The canonical directory the Computer now serves; absent on failure.
+        workspace: Option<String>,
+        /// Why it could not change the directory; absent on success.
+        error: Option<String>,
+    },
     /// The Computer listed one MCP server's tools.
     McpTools {
         /// The tools listed; empty when the server reported an error.
@@ -323,6 +330,12 @@ pub struct ComputerLink {
     /// The Space registers them under that generation, so one that arrives
     /// after a replacement registers nothing under the new connection.
     connection: Option<String>,
+    /// The working directory the Computer reported in its latest greeting.
+    ///
+    /// A Local Computer owns its directory on the machine, so the record may
+    /// lag behind the machine's own pairing table. An online Computer's
+    /// greeting is the freshest fact the Space holds.
+    reported_workspace: Mutex<Option<String>>,
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
@@ -436,6 +449,7 @@ impl ComputerLink {
             version,
             path_style,
             connection,
+            reported_workspace: Mutex::new(None),
             screen: Mutex::new(screen),
             local_viewers: AtomicU32::new(0),
             frames,
@@ -451,6 +465,27 @@ impl ComputerLink {
     /// Records the Computer-local MCP servers one greeting reported.
     pub fn set_mcp_servers(&self, servers: Vec<McpServerInfo>) {
         *self.mcp_servers.lock().expect("computer mcp lock") = servers;
+    }
+
+    /// Records the working directory the Computer reported in its greeting.
+    ///
+    /// An empty path names no directory: a Computer that has not opened its
+    /// Workspace yet reports none, and the Space keeps showing the record.
+    pub fn set_reported_workspace(&self, workspace: Option<String>) {
+        let mut reported = self
+            .reported_workspace
+            .lock()
+            .expect("computer workspace lock");
+        *reported = workspace.filter(|directory| !directory.trim().is_empty());
+    }
+
+    /// The working directory this channel's Computer last reported.
+    #[must_use]
+    pub fn reported_workspace(&self) -> Option<String> {
+        self.reported_workspace
+            .lock()
+            .expect("computer workspace lock")
+            .clone()
     }
 
     /// The Computer-local MCP servers this channel reported.
@@ -697,6 +732,18 @@ impl ComputerLink {
             .await
     }
 
+    /// Asks this Computer to change its working directory and waits for the
+    /// machine's acknowledgement.
+    ///
+    /// The Computer answers only after validating, creating, and persisting
+    /// the directory on the machine, so the caller may record the setting once
+    /// the answer names the canonical path. A Chat's later Runs open the new
+    /// directory; a Run already in flight keeps the one it opened.
+    pub async fn set_workspace(&self, id: u64, workspace: String) -> Answer {
+        self.request(id, HostFrame::SetWorkspace { id, workspace })
+            .await
+    }
+
     /// Runs one action, naming the screen generation a screen-input action was
     /// decided from.
     ///
@@ -732,6 +779,9 @@ impl ComputerLink {
                 env,
                 secret_files,
                 screen_generation,
+                None,
+                false,
+                None,
             ),
         )
         .await
@@ -755,6 +805,9 @@ impl ComputerLink {
         env: &[(String, String)],
         secret_files: &[(String, String)],
         screen_generation: Option<u64>,
+        bot_folder: Option<String>,
+        ensure_shared: bool,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
@@ -768,6 +821,9 @@ impl ComputerLink {
                 env,
                 secret_files,
                 screen_generation,
+                bot_folder.as_deref(),
+                ensure_shared,
+                workspace.as_deref(),
             ),
             || None,
         )
@@ -786,11 +842,16 @@ impl ComputerLink {
         env: &[(String, String)],
         secret_files: &[(String, String)],
         screen_generation: Option<u64>,
+        bot_folder: Option<&str>,
+        ensure_shared: bool,
+        workspace: Option<&str>,
     ) -> HostFrame {
         HostFrame::Action {
             id,
             bot: bot.to_string(),
             action: action.into(),
+            bot_folder: bot_folder.map(ToOwned::to_owned),
+            ensure_shared,
             working_dir: working_dir.map(ToOwned::to_owned),
             working_dir_fallback,
             access: access.clone(),
@@ -798,6 +859,8 @@ impl ComputerLink {
             secret_files: secret_files.to_vec(),
             traceparent: crate::diagnostics::current_traceparent(),
             screen_generation,
+
+            workspace: workspace.map(ToOwned::to_owned),
         }
     }
 
@@ -816,7 +879,16 @@ impl ComputerLink {
         access: &neha_computer::channel::AccessFrame,
     ) -> Answer {
         match self
-            .read_attempt(id, bot, path, working_dir, working_dir_fallback, access)
+            .read_attempt(
+                id,
+                bot,
+                path,
+                working_dir,
+                working_dir_fallback,
+                access,
+                None,
+                None,
+            )
             .await
         {
             RequestAttempt::Answered(answer) => answer,
@@ -829,6 +901,7 @@ impl ComputerLink {
     ///
     /// A frame that never entered the queue ran nothing, so a caller holding
     /// a binder may bind a replacement channel and ask once more.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_attempt(
         &self,
         id: u64,
@@ -837,16 +910,21 @@ impl ComputerLink {
         working_dir: Option<&str>,
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
+        bot_folder: Option<String>,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
             HostFrame::Read {
                 id,
                 bot: bot.to_string(),
+                bot_folder,
                 path: path.to_owned(),
                 working_dir: working_dir.map(ToOwned::to_owned),
                 working_dir_fallback,
                 access: access.clone(),
+
+                workspace,
             },
             || None,
         )
@@ -877,6 +955,8 @@ impl ComputerLink {
                 working_dir,
                 working_dir_fallback,
                 access,
+                None,
+                None,
             )
             .await
         {
@@ -901,17 +981,22 @@ impl ComputerLink {
         working_dir: Option<&str>,
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
+        bot_folder: Option<String>,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
             HostFrame::Write {
                 id,
                 bot: bot.to_string(),
+                bot_folder,
                 path: path.to_owned(),
                 bytes: URL_SAFE_NO_PAD.encode(bytes),
                 working_dir: working_dir.map(ToOwned::to_owned),
                 working_dir_fallback,
                 access: access.clone(),
+
+                workspace,
             },
             || None,
         )
@@ -1193,6 +1278,11 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         DeviceFrame::ScreenGeometryApplied { id, error } => {
             Some((id, Answer::ScreenGeometryApplied { error }))
         }
+        DeviceFrame::WorkspaceUpdated {
+            id,
+            workspace,
+            error,
+        } => Some((id, Answer::WorkspaceUpdated { workspace, error })),
         DeviceFrame::McpTools {
             id, tools, error, ..
         } => Some((
@@ -2148,6 +2238,11 @@ mod tests {
                 secret_files: Vec::new(),
                 traceparent: None,
                 screen_generation: None,
+
+                bot_folder: None,
+                ensure_shared: false,
+
+                workspace: None,
             }
         );
 
@@ -2189,6 +2284,10 @@ mod tests {
                 working_dir: None,
                 working_dir_fallback: false,
                 access: access.clone(),
+
+                bot_folder: None,
+
+                workspace: None,
             }
         );
         link.deliver(2, Answer::Bytes(b"hello".to_vec()));
@@ -2212,6 +2311,10 @@ mod tests {
                 working_dir: None,
                 working_dir_fallback: false,
                 access,
+
+                bot_folder: None,
+
+                workspace: None,
             }
         );
         link.deliver(3, Answer::Bytes(Vec::new()));

@@ -17,7 +17,7 @@ The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`, pullin
 | Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space on a private network; it publishes no port |
 | Computer worker | One Hosted Computer's files, tools, and shell; connects out to the Space | No network listener |
 
-The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its Workspace, each in a directory of its own. The worker mounts only that Computer's Workspace root at `/workspace`.
+The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its Workspace, each in a folder of its own. The worker mounts only that Computer's Workspace root at `/workspace`.
 
 The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=caddy` in `compose.yml`), so sign-in limits count each client's forwarded address. Caddy shares only the internal network with the Space and has a fixed address there, outside the dynamic range; a proxy container recreated on its own does not leave the Space naming a stale address. Restart the Space if you replace the proxy outside this stack.
 
@@ -238,7 +238,7 @@ A worker that has stopped starts again when the next Computer tool needs it. An 
 
 The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 
-The worker's shell starts in the Bot's own directory under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
+The worker's shell starts in the Bot's own folder under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
 
 Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
 
@@ -499,7 +499,7 @@ Every durable part of a Linux deployment is PostgreSQL (`postgres_data` volume) 
 data/
   secrets/            the master key (when no KEK is configured)
   blobs/              local File bytes, when the Space uses local storage
-  workspaces/<computer-id>/<bot-id>/   each Bot's files
+  workspaces/<computer-id>/<bot-folder>/   each Bot's files
   spaces/<space-id>/workspaces/<computer-id>/   a multi-Space deployment's Bot files
 ```
 

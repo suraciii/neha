@@ -1695,7 +1695,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
     base.bots.insert(
         bot,
         BotView {
-            working_dir: None,
+            workspace_dir: None,
             description: None,
             id: bot,
             owner: user,

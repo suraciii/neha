@@ -267,7 +267,6 @@ async fn bot_of(socket: &mut Socket, name: &str) -> (Id, Id) {
     let created = command(
         socket,
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: name.to_owned(),
             computer: None,

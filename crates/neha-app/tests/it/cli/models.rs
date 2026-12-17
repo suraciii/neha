@@ -91,8 +91,7 @@ async fn model_default_listing_and_bot_resets_print_the_recorded_choice() {
                 update.model.is_none()
                     && update.thinking.is_none()
                     && update.instructions.is_none()
-                    && update.description.is_none()
-                    && update.working_dir.is_none(),
+                    && update.description.is_none(),
                 "a reset changes only the reset flags: {update:?}"
             );
             Ok(json!({

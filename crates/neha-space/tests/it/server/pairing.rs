@@ -753,6 +753,15 @@ async fn pairing_start_validates_its_fields_and_limits_each_source() {
             &machine_poll(),
         ),
         pair_body("laptop", "/tmp/ws\n/tmp", &machine_token(), &machine_poll()),
+        pair_body(
+            "laptop",
+            r"\\server\share",
+            &machine_token(),
+            &machine_poll(),
+        ),
+        pair_body("laptop", "/", &machine_token(), &machine_poll()),
+        pair_body("laptop", "/tmp/../etc", &machine_token(), &machine_poll()),
+        pair_body("laptop", r"C:\", &machine_token(), &machine_poll()),
         pair_body("laptop", MACHINE_WORKSPACE, &short_token, &machine_poll()),
         pair_body("laptop", MACHINE_WORKSPACE, &machine_token(), &long_token),
     ];
@@ -794,6 +803,59 @@ async fn pairing_start_validates_its_fields_and_limits_each_source() {
         assert_eq!(pending, json!({"state": "pending"}));
     }
 
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_code_with_an_old_unc_workspace_records_no_computer() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    // A pairing started before the workspace rules existed stored the UNC path
+    // the machine sent; approving it after the upgrade must refuse it before
+    // any Computer or credential is written.
+    let start = running
+        .test_fields()
+        .identity
+        .begin_pairing_from(
+            "test-source",
+            "laptop",
+            r"\\server\share",
+            &machine_token(),
+            &machine_poll(),
+        )
+        .await
+        .unwrap();
+    let refused = try_command(&mut socket, Id::new(), add_computer(&start.code)).await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("the workspace must use a drive-letter absolute path")
+        ),
+        "{refused:?}"
+    );
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|view| view["kind"] == "local")
+            .count(),
+        0,
+        "no Local Computer is recorded for a refused pairing: {listed}"
+    );
+    let pending = running
+        .test_fields()
+        .identity
+        .pairing_request(&start.code)
+        .await
+        .unwrap();
+    assert!(
+        pending.is_some(),
+        "the refused code stays unclaimed until it expires"
+    );
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 

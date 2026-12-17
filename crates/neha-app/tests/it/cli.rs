@@ -1442,9 +1442,9 @@ fn pair_computer(home: &Path, credential: &Path, url: &str, machine: &Path) -> P
 
 /// Like [`pair_computer`], with an explicit Workspace root when one is given.
 ///
-/// `None` leaves the root at the machine's default for that Space
-/// (`$HOME/.neha/computer-workspaces/<slug>`); `Some` proves `--workspace`
-/// overrides it.
+/// `None` leaves the root at the machine's default for that Space (a Local
+/// Space gets `$HOME/.neha/local`, a remote one `$HOME/.neha/<space-slug>`);
+/// `Some` proves `--workspace` overrides it.
 fn pair_computer_to(
     home: &Path,
     credential: &Path,
@@ -1851,7 +1851,7 @@ async fn a_bot_works_on_its_computer_with_tools() {
     let workspace = deployed_space_home(&home, &credential)
         .join("workspaces")
         .join(&computer)
-        .join(&bot);
+        .join("Scout");
     assert_eq!(
         std::fs::read_to_string(workspace.join("hello.txt")).unwrap(),
         "hello neha"
@@ -2765,8 +2765,9 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
     let workspace = deployed_space_home(&home, &credential)
         .join("workspaces")
         .join(&hosted);
+    let bot_dir = workspace.join("Other");
     assert!(
-        shown.contains(&format!("Workspace: {}", workspace.display())),
+        shown.contains(&format!("Workspace: {}", bot_dir.display())),
         "a Hosted Computer names its workspace:\n{shown}"
     );
     let listing = run(&home, &credential, &["computer", "list"]);
@@ -2805,7 +2806,6 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
         sent.contains("I ran the shell on my Hosted Computer."),
         "{sent}"
     );
-    let bot_dir = workspace.join(&bot);
     let hosted_file = bot_dir.join("hosted.txt");
     assert_eq!(std::fs::read_to_string(&hosted_file).unwrap(), "hosted");
 
@@ -2921,7 +2921,10 @@ fn a_bot_starts_on_this_machine_when_bubblewrap_is_missing() {
 #[test]
 fn an_older_pairing_is_refused_until_the_machine_pairs_again() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     // An older release saved the pairing beside the user's home; it is not
     // migrated, and the current configuration directory stays empty.
     std::fs::create_dir_all(machine.user_home.join(".neha")).unwrap();
@@ -3126,7 +3129,10 @@ async fn a_local_host_session_issues_the_desktop_pairing_ticket() {
     .unwrap();
     let output = computer_command(
         &machine,
-        &directory.path().join("unused-credential.json"),
+        &directory
+            .path()
+            .join("session")
+            .join("unused-credential.json"),
         &[
             "computer",
             "pair",

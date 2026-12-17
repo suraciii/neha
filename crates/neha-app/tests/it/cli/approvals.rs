@@ -17,7 +17,7 @@ async fn a_first_local_action_waits_for_approval() {
     script.say("The proof was approved.");
     let directory = tempfile::tempdir().unwrap();
     let computer = bare_local_computer(directory, &base);
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
 
     // A non-TTY send reports the waiting run and exits successfully.
     let sent = run(
@@ -122,7 +122,7 @@ async fn a_denied_action_continues_the_run() {
     script.say("I continued without it.");
     let directory = tempfile::tempdir().unwrap();
     let computer = bare_local_computer(directory, &base);
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
 
     let sent = run(
         &computer.home,

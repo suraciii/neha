@@ -25,8 +25,8 @@ use crate::ports::BotLinksPort;
 /// Non-Local Computers (Hosted and SSH) always use POSIX. A Local Computer
 /// prefers the path style its daemon handshake declared — which covers a
 /// Local Space's default `"This computer"` whose recorded `workspace` is empty
-/// — and falls back to recorded paths (`workspace`, `default_working_dir`, and
-/// the Run's `cwd`) when no handshake has been observed yet.
+/// — and falls back to recorded paths (`workspace` and the Run's `cwd`) when
+/// no handshake has been observed yet.
 #[must_use]
 pub fn computer_path_style(
     computer: &ComputerView,
@@ -39,13 +39,9 @@ pub fn computer_path_style(
     if let Some(style) = declared {
         return style;
     }
-    for path in [
-        Some(computer.workspace.as_str()),
-        computer.default_working_dir.as_deref(),
-        run_cwd,
-    ]
-    .into_iter()
-    .flatten()
+    for path in [Some(computer.workspace.as_str()), run_cwd]
+        .into_iter()
+        .flatten()
     {
         let trimmed = path.trim();
         if !trimmed.is_empty() {

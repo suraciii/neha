@@ -1677,7 +1677,10 @@ fn a_run_directory_that_is_not_a_folder_is_refused() {
         .with_machine_access(false, &[], Some(missing.to_str().unwrap()))
         .err()
         .expect("a missing run directory is refused");
-    assert!(matches!(error, RuntimeError::Io(_)), "{error}");
+    assert!(
+        matches!(&error, RuntimeError::Access(message) if message.contains("not a folder")),
+        "{error}"
+    );
 
     let file = directory.path().join("plain.txt");
     std::fs::write(&file, "not a folder").unwrap();

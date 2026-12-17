@@ -71,12 +71,16 @@ pub(super) async fn computer_pair_start(
             "the machine name is not usable: it must be at most 256 bytes and carry no control characters",
         ));
     }
-    let workspace = request.workspace.trim();
-    if !is_absolute_path(workspace) || !is_pairing_text(workspace) {
+    // Windows canonicalizes a directory with a verbatim `\\?\` prefix; the
+    // machine and the record use the drive-letter spelling of the same path.
+    let workspace = request.workspace.as_str();
+    let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
+    if !is_pairing_text(workspace) {
         return Err(ApiError::invalid_argument(
             "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",
         ));
     }
+    let workspace = crate::commands::computers::normalize_pairing_workspace(workspace)?;
     if !is_pairing_secret(&request.token) || !is_pairing_secret(&request.poll_secret) {
         return Err(ApiError::invalid_argument(
             "the token and poll_secret must be 32 bytes of URL-safe base64",
@@ -99,7 +103,7 @@ pub(super) async fn computer_pair_start(
         .begin_pairing_from(
             &source.to_string(),
             machine,
-            workspace,
+            &workspace,
             &request.token,
             &request.poll_secret,
         )
@@ -260,6 +264,14 @@ pub(super) async fn computer_ticket(
 #[derive(Deserialize)]
 pub(super) struct PairTicketRequest {
     ticket: String,
+    /// The working directory the machine uses for this Space.
+    ///
+    /// The CLI names the directory it resolved (the saved one, an explicit
+    /// `--workspace`, or the platform default), so the record holds the real
+    /// root instead of an empty placeholder. A request written before the
+    /// field existed omits it and the record keeps its placeholder.
+    #[serde(default)]
+    workspace: Option<String>,
     /// The machine's own name, when it sent one. Older CLIs send none and the
     /// Computer keeps the default name.
     #[serde(default)]
@@ -320,6 +332,22 @@ pub(super) async fn computer_pair(
                 "the ticket is not valid",
             )
         })?;
+    let workspace = match request.workspace.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            if !is_pairing_text(text) || !is_absolute_path(text) {
+                return Err(ApiError::invalid_argument(
+                    "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",
+                ));
+            }
+            let style = neha::folder::workspace_path_style(text);
+            Some(
+                neha::folder::normalize_workspace_for(text, style).map_err(|error| {
+                    ApiError::invalid_argument(format!("the workspace {}", error.reason()))
+                })?,
+            )
+        }
+        _ => None,
+    };
 
     // Pairing writes a Computer and its credential, so it crosses the same
     // write gate as the command surface: a pending legacy import or an
@@ -355,10 +383,10 @@ pub(super) async fn computer_pair(
             .computers
             .values()
             .find(|view| view.owner == owner && view.space && view.kind == "local")
-            .map(|view| view.id)
+            .map(|view| (view.id, view.workspace.clone(), view.sharing))
     };
-    let (computer, is_default) = match default_local {
-        Some(computer) => (computer, false),
+    let (computer, is_default) = match &default_local {
+        Some((computer, _, _)) => (*computer, false),
         None => {
             // The first local ticket on a Local Deployment's machine becomes
             // the User's default Local Computer, so a later ticket resumes it
@@ -405,7 +433,7 @@ pub(super) async fn computer_pair(
             "computer": computer,
             "owner": owner,
             "kind": "local",
-            "workspace": "",
+            "workspace": workspace.clone().unwrap_or_default(),
         });
         // The default record keeps its generic name and Space flag; any other
         // pairing records the machine name it sent when it has one.
@@ -440,6 +468,36 @@ pub(super) async fn computer_pair(
                         "cannot roll back a pairing token"
                     );
                 }
+                return Err(crate::commands::store_error(error));
+            }
+        }
+        // A default Local Computer recorded before the machine paired carries
+        // an empty or older root. The pairing request now knows the real one:
+        // record it so the machine and the Space agree before the daemon
+        // connects, and keep a re-pair that names the same root quiet.
+        if let Some((_, recorded_workspace, sharing)) = &default_local
+            && let Some(workspace) = &workspace
+            && workspace != recorded_workspace
+        {
+            let draft = EventDraft::new(
+                EventKind::ComputerUpdated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "sharing": sharing,
+                    "workspace": workspace,
+                }),
+            )
+            .at_version(2);
+            if let Err(error) = server
+                .store
+                .append(AppendRequest::new(
+                    Id::new(),
+                    format!("computer.pair.workspace:{computer}"),
+                    vec![draft],
+                ))
+                .await
+            {
                 return Err(crate::commands::store_error(error));
             }
         }

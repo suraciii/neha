@@ -13,7 +13,7 @@
 //! Computer channel.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +45,12 @@ pub use config::{
     standard_config_directory, usable_workspace,
 };
 pub use screen::{MachineControl, MachineControls};
+
+/// Persists a Local Computer's new working directory in the machine's pairing
+/// table and returns the canonical directory to serve.
+///
+/// The error is a value-free sentence shown to the owner.
+pub type WorkspaceStore = std::sync::Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Send + Sync>;
 
 /// The shared context for a request that could not reach its Space.
 pub const SPACE_UNREACHABLE: &str = "the Space could not be reached";
@@ -208,7 +214,7 @@ pub async fn worker() -> Result<()> {
     println!("Workspace root: {}", config.workspace.display());
     let (stop_tx, stopped) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None);
+    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None);
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => result,
@@ -259,6 +265,7 @@ pub async fn serve_space(
     denied: Vec<PathBuf>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
     machine: Option<MachineControls>,
+    workspace_store: Option<WorkspaceStore>,
 ) -> Result<()> {
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
@@ -268,6 +275,10 @@ pub async fn serve_space(
         normalized_worker_url(&config.space_url).context("the worker Space URL is not usable")?;
     }
     let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+    // The active Working Directory lives for the whole daemon, not one
+    // connection: a change acknowledged on one channel is reported in the next
+    // greeting and served to every later Run.
+    let active_workspace = Arc::new(std::sync::RwLock::new(config.workspace.clone()));
     let boot_id = boot_token();
     let processes: Arc<ProcessManager> = Arc::new(ProcessManager::with_scope(format!(
         "{}-{boot_id}",
@@ -300,6 +311,8 @@ pub async fn serve_space(
             &acknowledged,
             channel_stop.clone(),
             machine.clone(),
+            Arc::clone(&active_workspace),
+            workspace_store.clone(),
         ));
         let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -816,7 +829,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let daemon = tokio::spawn(async move {
-            super::serve_space(config, worker, Vec::new(), Vec::new(), stopped, None).await
+            super::serve_space(config, worker, Vec::new(), Vec::new(), stopped, None, None).await
         });
 
         tokio::time::timeout(Duration::from_secs(10), connected_rx)
@@ -866,7 +879,7 @@ mod tests {
 
         let error = tokio::time::timeout(
             Duration::from_secs(10),
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None),
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None),
         )
         .await
         .expect("persistent proxy refusals end the retry loop")
@@ -907,7 +920,7 @@ mod tests {
 
         let error = tokio::time::timeout(
             Duration::from_secs(5),
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None),
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None),
         )
         .await
         .expect("a credential refusal ends the retry loop")
@@ -950,7 +963,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let daemon = tokio::spawn(async move {
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
         });
 
         tokio::time::timeout(Duration::from_secs(10), connected_rx)
@@ -988,7 +1001,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let daemon = tokio::spawn(async move {
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
         });
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)

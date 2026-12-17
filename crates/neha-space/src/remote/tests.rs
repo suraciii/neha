@@ -3479,3 +3479,142 @@ async fn a_v17_computer_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
     );
     assert_eq!(read.await.unwrap().status, ActionStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn a_pinned_workspace_travels_on_v25_frames_and_stays_after_a_change() {
+    use neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION;
+
+    // A current daemon receives the Run's pinned directory on every request.
+    let (runtime, link, mut outgoing) = runtime_at_version(WORKSPACE_MANAGEMENT_VERSION);
+    let runtime = Arc::new(
+        runtime
+            .with_workspace(Some("/home/ada/Work".to_owned()))
+            .with_working_dir("/home/ada/Work/Scout")
+            .with_bot_folder(Some("Scout".to_owned())),
+    );
+    let actor = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "true".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action {
+        id,
+        workspace,
+        bot_folder,
+        ..
+    } = outgoing.recv().await.expect("the action frame")
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(workspace.as_deref(), Some("/home/ada/Work"));
+    assert_eq!(bot_folder.as_deref(), Some("Scout"));
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
+            picture: None,
+        },
+    );
+    actor.await.unwrap();
+
+    // A working-directory change after this Run started applies to later Runs;
+    // this Run's frames keep the directory it opened.
+    link.set_reported_workspace(Some("/home/ada/New".to_owned()));
+    let reader = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.read_bytes("report.pdf").await }
+    });
+    let HostFrame::Read { id, workspace, .. } = outgoing.recv().await.expect("the read frame")
+    else {
+        panic!("expected a read frame");
+    };
+    assert_eq!(
+        workspace.as_deref(),
+        Some("/home/ada/Work"),
+        "the Run keeps its pinned directory after the Computer changes its own"
+    );
+    link.deliver(id, Answer::Bytes(b"pdf".to_vec()));
+    assert_eq!(reader.await.unwrap(), Ok(b"pdf".to_vec()));
+
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.write_bytes("out.bin", b"x".to_vec()).await }
+    });
+    let HostFrame::Write { id, workspace, .. } = outgoing.recv().await.expect("the write frame")
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(workspace.as_deref(), Some("/home/ada/Work"));
+    link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+
+    let starter = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process(
+                    Id::new(),
+                    neha_computer::ProcessCall::Start {
+                        command: "true".to_owned(),
+                        cwd: None,
+                        pty: false,
+                        wait_ms: 0,
+                        background: false,
+                        label: None,
+                        notify_on_exit: false,
+                        watch_idle_secs: None,
+                        watch_max_secs: None,
+                    },
+                    neha_computer::local::ProcessCursors::default(),
+                    || None,
+                )
+                .await
+        }
+    });
+    let HostFrame::ProcessStart { id, workspace, .. } =
+        outgoing.recv().await.expect("the process start frame")
+    else {
+        panic!("expected a process start frame");
+    };
+    assert_eq!(workspace.as_deref(), Some("/home/ada/Work"));
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
+            picture: None,
+        },
+    );
+    assert_eq!(starter.await.unwrap().status, ActionStatus::Succeeded);
+
+    // A daemon older than workspace management receives no workspace field.
+    let (old, old_link, mut old_outgoing) = runtime_at_version(WORKSPACE_MANAGEMENT_VERSION - 1);
+    let old = Arc::new(old.with_workspace(Some("/home/ada/Work".to_owned())));
+    let actor = tokio::spawn({
+        let old = Arc::clone(&old);
+        async move {
+            old.execute(Action::Shell {
+                command: "true".to_owned(),
+            })
+            .await
+        }
+    });
+    let HostFrame::Action { id, workspace, .. } =
+        old_outgoing.recv().await.expect("the old action frame")
+    else {
+        panic!("expected an action frame");
+    };
+    assert_eq!(workspace, None, "a v24 daemon never receives the field");
+    old_link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
+            picture: None,
+        },
+    );
+    actor.await.unwrap();
+}

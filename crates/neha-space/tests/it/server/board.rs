@@ -4517,7 +4517,6 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
             &mut member_socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Member Bot".to_owned(),
                 computer: None,

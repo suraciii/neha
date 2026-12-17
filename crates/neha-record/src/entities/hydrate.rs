@@ -46,7 +46,6 @@ pub fn recorded_computer(
     space: bool,
     ssh: Option<SshComputerConfig>,
     execution_policy: Option<neha::record::LocalExecutionPolicy>,
-    default_working_dir: Option<String>,
     screen_geometry: Option<neha::record::ScreenGeometry>,
 ) -> Result<ComputerView, &'static str> {
     let ssh = match (kind.as_str(), ssh) {
@@ -68,7 +67,6 @@ pub fn recorded_computer(
         kind,
         online: true,
         workspace,
-        default_working_dir,
         name,
         sharing,
         space,
@@ -235,7 +233,6 @@ pub fn hydrate_hot_state_checked(
                     dto.space,
                     dto.ssh,
                     dto.execution_policy,
-                    dto.default_working_dir,
                     dto.screen_geometry,
                 )
                 .map_err(|reason| invalid("computers", &id.to_string(), reason.to_owned()))?;

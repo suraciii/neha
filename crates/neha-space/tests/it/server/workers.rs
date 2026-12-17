@@ -95,7 +95,6 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
     state.computers.insert(
         computer,
         neha_space::state::ComputerView {
-            default_working_dir: None,
             id: computer,
             owner: Id::new(),
             kind: "hosted".to_owned(),
@@ -325,13 +324,14 @@ async fn hosted_bots_share_the_computer_workspace() {
     let second = command(&mut socket, Id::new(), add_bot("Second", None)).await;
     let second_id: Id = serde_json::from_value(second["bot"]["id"].clone()).unwrap();
     let computer: Id = serde_json::from_value(second["computer"]["id"].clone()).unwrap();
+    let second_folder = bot_folder(&mut socket, second_id).await;
     let (base, provider_task) = scripted_provider(vec![
         tool(
             "shell",
             json!({"command": "pwd > pwd.txt; mkdir -p ../".to_owned()
-                + &second_id.to_string()
+                + &second_folder
                 + "; printf shared > ../"
-                + &second_id.to_string()
+                + &second_folder
                 + "/from-first.txt"}),
         ),
         text("Shared."),
@@ -339,17 +339,18 @@ async fn hosted_bots_share_the_computer_workspace() {
     .await;
     let (first, chat, first_computer) = tool_bot(&mut socket, base).await;
     assert_eq!(first_computer, computer);
+    let first_folder = bot_folder(&mut socket, first).await;
 
     let result = send(&mut socket, chat, "share a file").await;
     assert_eq!(result["status"], "succeeded", "{result}");
-    let first_dir = hosted_workspace(&running, computer, first);
+    let first_dir = hosted_workspace(&mut socket, &running, computer, first).await;
     assert_eq!(
         std::fs::read_to_string(first_dir.join("pwd.txt"))
             .unwrap()
             .trim(),
-        format!("/workspace/{first}")
+        format!("/workspace/{first_folder}")
     );
-    let second_dir = hosted_workspace(&running, computer, second_id);
+    let second_dir = hosted_workspace(&mut socket, &running, computer, second_id).await;
     assert_eq!(
         std::fs::read_to_string(second_dir.join("from-first.txt")).unwrap(),
         "shared"
@@ -369,7 +370,6 @@ async fn a_reset_follows_the_run_not_the_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -443,7 +443,7 @@ async fn a_hosted_computers_workspace_can_be_reset() {
         .server_home()
         .join("workspaces")
         .join(computer.to_string());
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(workspace.join("note.txt"), "keep me").unwrap();
     std::fs::create_dir(workspace.join("folder")).unwrap();
@@ -768,8 +768,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Shared),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: None,
         }),
     )
@@ -784,8 +783,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Exclusive),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: None,
         }),
     )
@@ -805,8 +803,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: space_computer,
             sharing: Some(ComputerSharing::Exclusive),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: None,
         }),
     )
@@ -838,8 +835,8 @@ async fn a_reset_clears_every_bot_on_a_shared_computer() {
     let second = command(&mut socket, Id::new(), add_bot("Second", Some(computer))).await;
     let first_id: Id = serde_json::from_value(first["bot"]["id"].clone()).unwrap();
     let second_id: Id = serde_json::from_value(second["bot"]["id"].clone()).unwrap();
-    let first_dir = hosted_workspace(&running, computer, first_id);
-    let second_dir = hosted_workspace(&running, computer, second_id);
+    let first_dir = hosted_workspace(&mut socket, &running, computer, first_id).await;
+    let second_dir = hosted_workspace(&mut socket, &running, computer, second_id).await;
     std::fs::create_dir_all(&first_dir).unwrap();
     std::fs::create_dir_all(&second_dir).unwrap();
     std::fs::write(first_dir.join("first.txt"), "first").unwrap();
