@@ -678,6 +678,15 @@ test("Space remote-access navigation is only for the Local Space's main frame", 
   main.context.__windowState.destroyed = true;
   assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), { ok: false });
   main.context.__windowState.destroyed = false;
+  vm.runInContext("mainWindow = null;", main.context);
+  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), { ok: false });
+  vm.runInContext(
+    `mainWindow = {
+      isDestroyed: () => __windowState.destroyed,
+      isVisible: () => __windowState.visible,
+    };`,
+    main.context,
+  );
   const navigatedFrame = {
     url: "https://elsewhere.example.com/",
     processId: local.senderFrame.processId,

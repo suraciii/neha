@@ -344,15 +344,24 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
 });
 
 test("Connect Phone is disabled while the relay cannot serve a QR", () => {
-  for (const relayStatus of ["auth_failed", "disconnected"]) {
-    const { options, instances } = fixture({
-      remoteAccess: { enabled: true, mode: "relay", port: 7337, hasLocalSpace: true, relayStatus },
-    });
+  for (const remoteAccess of [
+    { enabled: true, mode: "relay", port: 7337, hasLocalSpace: true, relayStatus: "auth_failed" },
+    { enabled: true, mode: "relay", port: 7337, hasLocalSpace: true, relayStatus: "disconnected" },
+    {
+      enabled: true,
+      mode: "relay",
+      port: 7337,
+      hasLocalSpace: true,
+      relayStatus: "connected",
+      relayProbeStatus: "failed",
+    },
+  ]) {
+    const { options, instances } = fixture({ remoteAccess });
     createTray(options);
     const remote = instances[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
     const phone = remote.submenu.find((item) => item.label === "Connect Phone…");
     assert.ok(phone);
-    assert.equal(phone.enabled, false, relayStatus);
+    assert.equal(phone.enabled, false, `${remoteAccess.relayStatus}/${remoteAccess.relayProbeStatus}`);
   }
 
   // A connected relay keeps the action, and a proxy's status is never gated

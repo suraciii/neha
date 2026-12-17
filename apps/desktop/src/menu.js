@@ -6,16 +6,18 @@ const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
 /**
  * Whether the relay's live state makes the Connect Phone dialog a dead end.
  *
- * A relay that never authenticated or currently sees no connection cannot
- * serve a QR a phone could reach, so the native menu and tray disable that
- * action until it connects again.
+ * A relay that never authenticated, currently sees no connection, or failed
+ * its public HTTPS reachability probe cannot serve a QR a phone could reach,
+ * so the native menu and tray disable that action until it recovers.
  *
- * @param {{ enabled?: boolean, mode?: string, relayStatus?: string | null } | null | undefined} remoteAccess
+ * @param {{ enabled?: boolean, mode?: string, relayStatus?: string | null, relayProbeStatus?: string | null } | null | undefined} remoteAccess
  */
 function relayBlocksPhonePairing(remoteAccess) {
   return (
     remoteAccess?.mode === "relay" &&
-    (remoteAccess.relayStatus === "auth_failed" || remoteAccess.relayStatus === "disconnected")
+    (remoteAccess.relayStatus === "auth_failed" ||
+      remoteAccess.relayStatus === "disconnected" ||
+      remoteAccess.relayProbeStatus === "failed")
   );
 }
 

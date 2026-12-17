@@ -45,8 +45,12 @@ use crate::tunnel::{MAX_WS_MESSAGE_BYTES, yamux_config};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a public request waits for the tunnel to open a stream.
 pub(super) const OPEN_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a forwarded request waits for response headers.
+/// How long a forwarded request waits for response headers after the last
+/// request-body progress.
 pub(super) const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The total time one forwarded request may spend uploading and waiting for
+/// response headers, so trickle uploads cannot hold tunnel slots indefinitely.
+pub(super) const MAX_REQUEST_HEADER_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How long one write to an upgraded connection may block.
 pub(super) const SLOW_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an upgraded tunnel may stay idle in both directions.
@@ -170,6 +174,12 @@ impl ServerState {
         self.config
             .response_header_timeout()
             .unwrap_or(RESPONSE_HEADER_TIMEOUT)
+    }
+
+    fn max_request_header_wait(&self) -> Duration {
+        self.config
+            .max_request_header_wait()
+            .unwrap_or(MAX_REQUEST_HEADER_WAIT)
     }
 
     fn track_tunnel(self: &Arc<Self>) -> ActiveTunnelGuard {

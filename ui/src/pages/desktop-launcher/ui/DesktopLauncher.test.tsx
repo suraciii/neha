@@ -486,7 +486,7 @@ describe("DesktopLauncher", () => {
       "Use a Neha Relay address and invite token you run yourself or receive from an administrator. No official relay is built in yet.",
     );
     expect(view.container.textContent).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
     );
     const token = remoteField(view, "remote_access_relay_token");
     expect(token.type).toBe("password");
@@ -542,7 +542,7 @@ describe("DesktopLauncher", () => {
     expect(text).not.toContain("cloudflared");
     expect(text).not.toContain("docs/remote-access.md");
     expect(text).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
     );
 
     // Closing the details returns to the relay form in the same step, with the
@@ -574,7 +574,7 @@ describe("DesktopLauncher", () => {
       "Use a Neha Relay address and invite token you run yourself or receive from an administrator. No official relay is built in yet.",
     );
     expect(view.container.textContent).toContain(
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
     );
     const text = view.container.textContent ?? "";
     expect(text).not.toContain("Cloudflare");
@@ -1317,7 +1317,7 @@ describe("DesktopLauncher", () => {
     expect(pairing.classList.contains("btn--primary")).toBe(true);
     expect(
       view.getByText(
-        "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+        "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
       ),
     ).toBeTruthy();
     flush(() => fireEvent.click(pairing));
@@ -1428,7 +1428,7 @@ describe("DesktopLauncher", () => {
       ).toBeTruthy(),
     );
     const trust =
-      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.";
+      "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.";
     expect(view.getByText(trust)).toBeTruthy();
     const summary = view.container.querySelector<HTMLElement>("details summary");
     if (!summary) throw new Error("no advanced proxy summary");
@@ -2221,5 +2221,69 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(toggle().checked).toBe(false));
     flush(() => fireEvent.click(toggle()));
     expect(remoteField(view, "remote_access_origin").value).toBe("https://draft.example");
+  });
+
+  it("lets the User re-check a failed relay probe and recover to the QR action", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "connected",
+      relayOrigin: "https://abc123.relay.example.com",
+      relayProbeStatus: "failed",
+      relayProbeReason: "tls",
+    });
+    shell.testRemoteAccess.mockImplementation(async () => {
+      shell.push({
+        ...shell.current,
+        relayProbeStatus: "probing",
+        relayProbeReason: null,
+      });
+      shell.push({
+        ...shell.current,
+        relayProbeStatus: "ok",
+        relayProbeReason: null,
+        relayLatencyMs: 39,
+      });
+      return { ok: true, latencyMs: 39 };
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Check again" })).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Show phone pairing QR" })).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Check again" })));
+    await waitFor(() => expect(shell.testRemoteAccess).toHaveBeenCalledWith());
+    await waitFor(() => expect(view.getByText("Connected to the relay in 39 ms")).toBeTruthy());
+    expect(view.getByRole("button", { name: "Show phone pairing QR" })).toBeTruthy();
+  });
+
+  it("keeps live test and pairing feedback across runtime pushes when the form is clean", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+      quitOnClose: false,
+    });
+    shell.testRemoteAccess.mockResolvedValue({ ok: true, latencyMs: 51 });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Test connection" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test connection" })));
+    await waitFor(() => expect(view.getByText("Connected in 51 ms")).toBeTruthy());
+
+    // A runtime-only preference push (Quit when window closes) must not wipe
+    // the clean form's live test result.
+    flush(() => shell.push({ ...shell.current, quitOnClose: true }));
+    await waitFor(() =>
+      expect(
+        view.getByText("Keep the Neha window open while a phone uses the Space."),
+      ).toBeTruthy(),
+    );
+    expect(view.getByText("Connected in 51 ms")).toBeTruthy();
   });
 });

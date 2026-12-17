@@ -145,51 +145,47 @@ impl RelayIdentity {
             let serial = TEMP_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
             temp_name.push(format!(".tmp-{serial}-{suffix:016x}"));
             let temp_path = path.with_file_name(temp_name);
-            let created = (|| -> Result<(), IdentityError> {
-                use std::io::Write as _;
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt as _;
-                    options.mode(0o600);
-                }
-                let mut file = options
-                    .open(&temp_path)
-                    .map_err(|error| io_error(error.to_string()))?;
-                file.write_all(encoded.as_bytes())
-                    .and_then(|()| file.write_all(b"\n"))
-                    .and_then(|()| file.sync_all())
-                    .map_err(|error| io_error(error.to_string()))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600))
-                        .map_err(|error| io_error(error.to_string()))?;
-                }
-                Ok(())
-            })();
-            secret.zeroize();
-            encoded.zeroize();
+            let created = write_private_key_file(&temp_path, &encoded, &io_error);
             if let Err(error) = created {
+                secret.zeroize();
+                encoded.zeroize();
                 let _ = std::fs::remove_file(&temp_path);
                 return Err(error);
             }
             // Publish only if the target still does not exist: `rename` would
             // silently replace a key another first start just published, while
             // `hard_link` fails with `AlreadyExists` in exactly that race.
-            match std::fs::hard_link(&temp_path, path) {
+            // On filesystems without hard-link support, fall back to exclusive
+            // creation directly on `path`.
+            let published = match std::fs::hard_link(&temp_path, path) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&temp_path);
+                    sync_parent_dir(path);
+                    Ok(())
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     let _ = std::fs::remove_file(&temp_path);
+                    Ok(())
+                }
+                Err(error) if is_hard_link_unsupported(&error) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    match write_private_key_file_or_exists(path, &encoded, &io_error) {
+                        Ok(true) => {
+                            sync_parent_dir(path);
+                            Ok(())
+                        }
+                        Ok(false) => Ok(()),
+                        Err(fallback_error) => Err(fallback_error),
+                    }
                 }
                 Err(error) => {
                     let _ = std::fs::remove_file(&temp_path);
-                    return Err(io_error(error.to_string()));
+                    Err(io_error(error.to_string()))
                 }
-            }
+            };
+            secret.zeroize();
+            encoded.zeroize();
+            published?;
         }
         let mut text =
             std::fs::read_to_string(path).map_err(|error| io_error(error.to_string()))?;
@@ -198,14 +194,11 @@ impl RelayIdentity {
         let mut decoded = decoded.map_err(|_| IdentityError::Format {
             path: path.to_path_buf(),
         })?;
-        let mut secret: [u8; 32] =
-            decoded
-                .as_slice()
-                .try_into()
-                .map_err(|_| IdentityError::Format {
-                    path: path.to_path_buf(),
-                })?;
+        let secret_result: Result<[u8; 32], _> = decoded.as_slice().try_into();
         decoded.zeroize();
+        let mut secret = secret_result.map_err(|_| IdentityError::Format {
+            path: path.to_path_buf(),
+        })?;
         let signing_key = SigningKey::from_bytes(&secret);
         secret.zeroize();
         let slug = derive_slug(&signing_key.verifying_key().to_bytes());
@@ -217,6 +210,100 @@ impl RelayIdentity {
     pub fn public_key(&self) -> String {
         crate::protocol::encode_b64(&self.signing_key.verifying_key().to_bytes())
     }
+}
+
+fn write_private_key_file(
+    path: &Path,
+    encoded: &str,
+    io_error: &impl Fn(String) -> IdentityError,
+) -> Result<(), IdentityError> {
+    let _ = write_private_key_file_inner(path, encoded, false, io_error)?;
+    Ok(())
+}
+
+fn write_private_key_file_or_exists(
+    path: &Path,
+    encoded: &str,
+    io_error: &impl Fn(String) -> IdentityError,
+) -> Result<bool, IdentityError> {
+    write_private_key_file_inner(path, encoded, true, io_error)
+}
+
+fn write_private_key_file_inner(
+    path: &Path,
+    encoded: &str,
+    allow_existing: bool,
+    io_error: &impl Fn(String) -> IdentityError,
+) -> Result<bool, IdentityError> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if allow_existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(false);
+        }
+        Err(error) => return Err(io_error(error.to_string())),
+    };
+    if let Err(error) = file
+        .write_all(encoded.as_bytes())
+        .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
+    {
+        let _ = std::fs::remove_file(path);
+        return Err(io_error(error.to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(path);
+            return Err(io_error(error.to_string()));
+        }
+    }
+    Ok(true)
+}
+
+fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::CrossesDevices
+    ) {
+        return true;
+    }
+    // Linux VFS returns `EPERM` (`ErrorKind::PermissionDenied`) from `link(2)`
+    // on filesystems without hard-link support such as FAT32, exFAT, and some
+    // FUSE mounts. `write_private_key_file` already proved write access to the
+    // parent directory, and the fallback opens `path` with `create_new(true)`.
+    #[cfg(unix)]
+    {
+        error.kind() == std::io::ErrorKind::PermissionDenied
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_INVALID_FUNCTION (1), ERROR_NOT_SAME_DEVICE (17), ERROR_NOT_SUPPORTED (50)
+        matches!(error.raw_os_error(), Some(1 | 17 | 50))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = std::fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// A handler for one accepted tunnel stream.
@@ -738,5 +825,45 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn hard_link_fallback_creates_exclusively_without_replacing_an_existing_key() {
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported"
+        )));
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::CrossesDevices,
+            "exdev"
+        )));
+        #[cfg(unix)]
+        assert!(is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "eperm"
+        )));
+        assert!(!is_hard_link_unsupported(&std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "enoent"
+        )));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("relay.key");
+        let io_error = |message: String| IdentityError::Io {
+            path: path.clone(),
+            message,
+        };
+        assert!(
+            write_private_key_file_or_exists(&path, "first-secret", &io_error)
+                .expect("first create succeeds")
+        );
+        assert!(
+            !write_private_key_file_or_exists(&path, "second-secret", &io_error)
+                .expect("existing file is not an error")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read key"),
+            "first-secret\n"
+        );
     }
 }

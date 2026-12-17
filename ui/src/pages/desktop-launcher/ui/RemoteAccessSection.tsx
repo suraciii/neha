@@ -176,6 +176,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   // settings, which is how the shell retries an unchanged enabled Space.
   const [pendingRetry, setPendingRetry] = createSignal<RemoteAccessConfig | null>(null);
   const [testing, setTesting] = createSignal(false);
+  const [rechecking, setRechecking] = createSignal(false);
   const [testMessage, setTestMessage] = createSignal<string | null>(null);
   const [testFailed, setTestFailed] = createSignal(false);
   const [securityHint, setSecurityHint] = createSignal(false);
@@ -336,6 +337,11 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       setRelayUrlError(null);
       setTokenError(null);
       setPairingError(null);
+    }
+    if (!savedChanged) {
+      setView(next);
+      props.onStatusChange?.(next);
+      return;
     }
     if (dirty()) {
       const savedEnabledChanged = current !== null && current.enabled !== next.enabled;
@@ -652,6 +658,19 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       setTestMessage(t("desktop.remoteAccess.test.unreachable"));
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function recheckRelay(): Promise<void> {
+    const probe = props.launcher.testRemoteAccess;
+    if (!probe || rechecking() || saving()) return;
+    setRechecking(true);
+    try {
+      await probe();
+    } catch {
+      // The shell reports probe status through remoteAccessChanged.
+    } finally {
+      setRechecking(false);
     }
   }
 
@@ -998,6 +1017,16 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                       </strong>
                       <span>{t(RELAY_PROBE_REASON_KEY[relayProbeReason()])}</span>
                     </span>
+                    <Show when={props.launcher.testRemoteAccess}>
+                      <button
+                        class="banner__retry"
+                        type="button"
+                        disabled={rechecking() || saving()}
+                        onClick={() => void recheckRelay()}
+                      >
+                        {rechecking() ? t("common.working") : t("desktop.remoteAccess.recheck")}
+                      </button>
+                    </Show>
                   </div>
                 </Show>
                 <Show when={relayProbeStatus() === "ok"}>

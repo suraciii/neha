@@ -172,10 +172,10 @@ impl Domain {
     }
 
     /// Returns whether an authority names the relay itself: the apex domain,
-    /// `localhost`, or an IP literal.
+    /// `localhost`, or a loopback IP literal.
     ///
-    /// Tunnel hosts (`<slug>.<domain>`) never match, so they cannot reach
-    /// `/healthz` or `/v1/*`. Local IP and `localhost` authorities stay
+    /// Tunnel hosts (`<slug>.<domain>`) and public IP literals never match, so
+    /// they cannot reach `/healthz` or `/v1/*`. Loopback authorities stay
     /// accepted so a test relay and local probes work without DNS.
     #[must_use]
     pub fn is_relay_authority(&self, authority: &str) -> bool {
@@ -185,7 +185,10 @@ impl Domain {
         let Some(host) = probe_host(authority) else {
             return false;
         };
-        host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok()
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<IpAddr>()
+                .is_ok_and(crate::protocol::is_loopback)
     }
 
     fn port_acceptable(&self, port: Option<u16>) -> bool {
@@ -215,10 +218,17 @@ impl Domain {
     }
 }
 
+fn parse_port(port: &str) -> Option<u16> {
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
 fn split_host_port(value: &str) -> Option<(&str, Option<u16>)> {
     match value.rsplit_once(':') {
         Some((host, port)) => {
-            let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
+            let port = parse_port(port)?;
             (!host.contains(':')).then_some((host, Some(port)))
         }
         None => Some((value, None)),
@@ -230,12 +240,15 @@ fn probe_host(authority: &str) -> Option<&str> {
     if let Some(rest) = authority.strip_prefix('[') {
         let end = rest.find(']')?;
         let after = &rest[end + 1..];
-        if !after.is_empty() && !after.starts_with(':') {
-            return None;
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            parse_port(port)?;
         }
-        return Some(&rest[..end]);
+        let host = &rest[..end];
+        return host.parse::<std::net::Ipv6Addr>().ok().map(|_| host);
     }
-    authority.split(':').next()
+    let (host, _) = split_host_port(authority)?;
+    Some(host)
 }
 
 /// The relay's resource caps.
@@ -282,6 +295,9 @@ pub struct Config {
     /// Test-only override of the response-header stall timeout.
     #[cfg(feature = "test-support")]
     response_header_timeout: Option<Duration>,
+    /// Test-only override of the total request upload/header wait ceiling.
+    #[cfg(feature = "test-support")]
+    max_request_header_wait: Option<Duration>,
 }
 
 impl fmt::Debug for Config {
@@ -318,6 +334,8 @@ impl Config {
             limits: Limits::default(),
             #[cfg(feature = "test-support")]
             response_header_timeout: None,
+            #[cfg(feature = "test-support")]
+            max_request_header_wait: None,
         })
     }
 
@@ -334,10 +352,29 @@ impl Config {
         }
     }
 
+    /// The total request header wait ceiling override, when a test set one.
+    #[must_use]
+    pub fn max_request_header_wait(&self) -> Option<Duration> {
+        #[cfg(feature = "test-support")]
+        {
+            self.max_request_header_wait
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            None
+        }
+    }
+
     /// Overrides the response-header stall timeout for integration tests.
     #[cfg(feature = "test-support")]
     pub fn set_response_header_timeout_for_test(&mut self, timeout: Duration) {
         self.response_header_timeout = Some(timeout);
+    }
+
+    /// Overrides the total request header wait ceiling for integration tests.
+    #[cfg(feature = "test-support")]
+    pub fn set_max_request_header_wait_for_test(&mut self, timeout: Duration) {
+        self.max_request_header_wait = Some(timeout);
     }
 }
 
@@ -492,6 +529,8 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
         limits,
         #[cfg(feature = "test-support")]
         response_header_timeout: None,
+        #[cfg(feature = "test-support")]
+        max_request_header_wait: None,
     };
     validate(&config)?;
     Ok(config)
@@ -893,6 +932,16 @@ mod tests {
         assert!(domain.is_relay_authority("localhost:8080"));
         assert!(domain.is_relay_authority("127.0.0.1:8080"));
         assert!(domain.is_relay_authority("[::1]:8080"));
+        assert!(domain.is_relay_authority("[::ffff:127.0.0.1]:8080"));
+        assert!(!domain.is_relay_authority("203.0.113.1"));
+        assert!(!domain.is_relay_authority("[2001:db8::1]"));
+        assert!(!domain.is_relay_authority("127.0.0.1:notaport"));
+        assert!(!domain.is_relay_authority("127.0.0.1:+8080"));
+        assert!(!domain.is_relay_authority("127.0.0.1:80@evil.com"));
+        assert!(!domain.is_relay_authority("[::1]:junk"));
+        assert!(!domain.is_relay_authority("[127.0.0.1]:8080"));
+        assert!(!domain.is_relay_authority("[localhost]:8080"));
+        assert!(!domain.is_relay_authority("localhost:0"));
         assert!(!domain.is_relay_authority("other.example.com"));
         assert!(!domain.is_relay_authority("abcdefghijklmnop.relay.example.com"));
         assert_eq!(domain.slug_from_authority("a.b.relay.example.com"), None);

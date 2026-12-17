@@ -354,6 +354,7 @@ const core = {
   "desktop.remoteAccess.proxyGuide":
     "Publish this Space through your own HTTPS reverse proxy or Tailscale Serve.",
   "desktop.remoteAccess.quitNote": "Keep the Neha window open while a phone uses the Space.",
+  "desktop.remoteAccess.recheck": "Check again",
   "desktop.remoteAccess.relayAuthFailed":
     "The relay refused the invite token. Check the token and save again.",
   "desktop.remoteAccess.relayChecking": "Checking your relay address…",
@@ -416,7 +417,7 @@ const core = {
   "desktop.remoteAccess.tokenClearedDisabled":
     "The saved invite token was cleared and Remote Access was turned off.",
   "desktop.remoteAccess.trustNote":
-    "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+    "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",

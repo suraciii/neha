@@ -46,14 +46,18 @@ pub enum StreamReadError {
 /// headroom.
 #[must_use]
 pub fn yamux_config(max_streams: usize) -> yamux::Config {
-    let max_streams = max_streams.clamp(1, MAX_STREAMS_CEILING);
-    let yamux_streams = max_streams
-        .saturating_add(STREAM_HEADROOM)
-        .min(MAX_STREAMS_CEILING);
+    let yamux_streams = yamux_stream_budget(max_streams);
     let mut config = yamux::Config::default();
     config.set_max_num_streams(yamux_streams);
     config.set_max_connection_receive_window(Some(yamux_streams * STREAM_WINDOW_BYTES));
     config
+}
+
+/// Returns the total Yamux stream slots for a tunnel stream cap.
+fn yamux_stream_budget(max_streams: usize) -> usize {
+    max_streams
+        .clamp(1, MAX_STREAMS_CEILING)
+        .saturating_add(STREAM_HEADROOM)
 }
 
 /// Adapts one Yamux stream to Tokio's I/O traits.
@@ -87,4 +91,19 @@ pub async fn write_stream_header<W: tokio::io::AsyncWrite + Unpin>(
     use tokio::io::AsyncWriteExt as _;
     writer.write_all(&encode_stream_header(peer)).await?;
     writer.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yamux_stream_budget_keeps_closing_headroom_at_the_ceiling() {
+        assert_eq!(yamux_stream_budget(0), 1 + STREAM_HEADROOM);
+        assert_eq!(yamux_stream_budget(64), 64 + STREAM_HEADROOM);
+        assert_eq!(
+            yamux_stream_budget(MAX_STREAMS_CEILING),
+            MAX_STREAMS_CEILING + STREAM_HEADROOM
+        );
+    }
 }

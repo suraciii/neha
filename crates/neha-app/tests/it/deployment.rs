@@ -58,6 +58,13 @@ impl Fixture {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentials() {
     let fixture = seeded_fixture().await;
+    // A stray temporary hard link beside a skipped device-owned key must not
+    // block backup from skipping `host/relay.key`.
+    fs::hard_link(
+        fixture.data.join("host/relay.key"),
+        fixture._root.path().join("relay.key.link"),
+    )
+    .expect("a hard link to the skipped relay key");
     set_mode(&fixture.data, 0o755);
     fs::create_dir(&fixture.snapshot).expect("an empty snapshot target");
     set_mode(&fixture.snapshot, 0o500);

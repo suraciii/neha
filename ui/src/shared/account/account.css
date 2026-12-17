@@ -219,6 +219,11 @@
     text-align: end;
   }
 
+  .settings-account__device > summary .icon,
+  .phone-connect__fallback > summary .icon {
+    transition: transform 140ms var(--ease-soft);
+  }
+
   .settings-account__device > summary .icon {
     margin-inline-start: 0;
   }
@@ -277,7 +282,6 @@
 
   .phone-connect__fallback[open] > summary .icon {
     transform: rotate(180deg);
-    transition: transform 140ms var(--ease-soft);
   }
 
   .phone-connect__fallback > summary:hover {
