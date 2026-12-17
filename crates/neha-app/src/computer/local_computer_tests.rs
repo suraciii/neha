@@ -1130,6 +1130,8 @@ async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -1171,6 +1173,8 @@ async fn a_worker_shell_gets_no_desktop_environment() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -1222,6 +1226,8 @@ async fn a_bot_screen_action_is_refused_while_a_user_holds_the_screen() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -1286,6 +1292,8 @@ async fn a_grace_holds_the_screen_paused_until_the_release() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -1345,6 +1353,8 @@ async fn a_screen_input_whose_screen_changed_hands_is_refused_before_the_desktop
             traceparent: None,
             screen_generation: Some(0),
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -1400,6 +1410,8 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         traceparent: None,
         screen_generation: None,
         secret_files: Vec::new(),
+
+        workspace: None,
     };
     let second = HostFrame::Action {
         working_dir_fallback: false,
@@ -1416,6 +1428,8 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         traceparent: None,
         screen_generation: None,
         secret_files: Vec::new(),
+
+        workspace: None,
     };
     for frame in [first, second] {
         socket
@@ -1553,6 +1567,8 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1732,6 +1748,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1752,6 +1770,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1772,6 +1792,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1861,6 +1883,8 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1880,6 +1904,8 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 };
                 if socket
                     .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -1942,6 +1968,8 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 },
             )
             .await;
@@ -1964,6 +1992,8 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     traceparent: None,
                     screen_generation: None,
                     secret_files: Vec::new(),
+
+                    workspace: None,
                 };
                 send_space_frame(&mut socket, frame).await;
             }
@@ -2013,6 +2043,8 @@ async fn a_file_read_uses_the_runs_directory() {
             working_dir: Some(directory.to_string_lossy().into_owned()),
             working_dir_fallback: false,
             access: AccessFrame::default(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2056,6 +2088,8 @@ async fn a_run_directory_sets_the_channels_relative_base() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2103,6 +2137,8 @@ async fn a_hidden_read_is_refused_even_under_full_access() {
                 write_roots: Vec::new(),
                 read_roots: Vec::new(),
             },
+
+            workspace: None,
         },
     )
     .await;
@@ -2142,6 +2178,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             working_dir: None,
             working_dir_fallback: false,
             access: AccessFrame::default(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2172,6 +2210,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             working_dir: None,
             working_dir_fallback: false,
             access: AccessFrame::default(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2227,6 +2267,8 @@ async fn a_run_directory_keeps_the_trailing_space_of_its_name() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2308,6 +2350,8 @@ async fn a_skill_script_runs_through_the_channel() {
             traceparent: None,
             screen_generation: None,
             secret_files: Vec::new(),
+
+            workspace: None,
         },
     )
     .await;
@@ -2486,6 +2530,8 @@ async fn a_pipe_process_streams_incrementally_by_cursor() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2538,6 +2584,8 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2676,6 +2724,8 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2716,6 +2766,8 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2782,6 +2834,8 @@ async fn a_ninth_process_session_is_refused() {
                         env: Vec::new(),
                         secret_files: Vec::new(),
                         wait_ms: 0,
+
+                        workspace: None,
                     },
                 )
                 .await;
@@ -2812,6 +2866,8 @@ async fn a_ninth_process_session_is_refused() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2878,6 +2934,8 @@ async fn process_stop_run_ends_every_session_of_a_run() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -2980,6 +3038,8 @@ async fn a_lost_channel_ends_a_process_tree() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -3038,6 +3098,8 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
                     env: Vec::new(),
                     secret_files: Vec::new(),
                     wait_ms: 0,
+
+                    workspace: None,
                 },
             )
             .await;
@@ -3119,6 +3181,8 @@ async fn two_daemon_connections_never_share_a_session_id() {
                         env: Vec::new(),
                         secret_files: Vec::new(),
                         wait_ms: 0,
+
+                        workspace: None,
                     },
                 )
                 .await;

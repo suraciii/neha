@@ -135,6 +135,22 @@ pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
 /// existed: the event's `instructions` and `clear_instructions` keys are
 /// removed for that reader alone. The recorded event keeps them either way.
 pub const BOT_INSTRUCTIONS_CAPABILITY: &str = "bot_instructions";
+/// The capability a caller names to read the folder a Bot locked inside its
+/// Computer's Workspace in Bot event payloads.
+///
+/// A caller that does not name it receives the create shape written before
+/// names were locked: the event's `workspace_dir` key is removed for that
+/// reader alone. The recorded event keeps it either way.
+pub const BOT_WORKSPACE_DIR_CAPABILITY: &str = "bot_workspace_dir";
+/// The capability a caller names to read a Local Computer's working directory
+/// in Computer update events.
+///
+/// A caller that does not name it receives the shape written before a Local
+/// Computer could change its root: `workspace` is removed from a version 2 or
+/// newer `ComputerUpdated` for that reader alone, while a version 1 SSH
+/// default directory keeps the shape older readers already knew. The recorded
+/// event keeps the field either way.
+pub const COMPUTER_WORKSPACE_CAPABILITY: &str = "computer_workspace";
 /// The capability a caller names to read whether a Run's working directory
 /// came from configuration in `RunContext` event payloads.
 ///

@@ -2921,7 +2921,10 @@ fn a_bot_starts_on_this_machine_when_bubblewrap_is_missing() {
 #[test]
 fn an_older_pairing_is_refused_until_the_machine_pairs_again() {
     let directory = tempfile::tempdir().unwrap();
-    let machine = MachineEnv::under(directory.path(), &directory.path().join("machine"));
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
     // An older release saved the pairing beside the user's home; it is not
     // migrated, and the current configuration directory stays empty.
     std::fs::create_dir_all(machine.user_home.join(".neha")).unwrap();
@@ -3126,7 +3129,10 @@ async fn a_local_host_session_issues_the_desktop_pairing_ticket() {
     .unwrap();
     let output = computer_command(
         &machine,
-        &directory.path().join("unused-credential.json"),
+        &directory
+            .path()
+            .join("session")
+            .join("unused-credential.json"),
         &[
             "computer",
             "pair",

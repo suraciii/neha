@@ -29,9 +29,10 @@ use neha::record::{
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
     BOT_PICTURE_GUMMY_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY,
-    ENTITY_DESCRIPTION_CAPABILITY, MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY,
-    PROCESS_EVENTS_CAPABILITY, RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY,
-    VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_WORKSPACE_DIR_CAPABILITY, COMPUTER_WORKSPACE_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -1994,6 +1995,21 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
     {
         data.remove("instructions");
         data.remove("clear_instructions");
+    }
+    // A Bot's locked folder is a new field on the create event; a reader that
+    // did not name the capability sees the shape written before names were
+    // locked. The recorded event keeps it either way.
+    if kind == EventKind::BotCreated && !capabilities.contains(BOT_WORKSPACE_DIR_CAPABILITY) {
+        data.remove("workspace_dir");
+    }
+    // A Local Computer's working directory travels in `workspace` on a version
+    // 2 update; a reader without the capability reads the old shape it knows.
+    // A version 1 SSH directory keeps its published shape.
+    if kind == EventKind::ComputerUpdated
+        && event.version > 1
+        && !capabilities.contains(COMPUTER_WORKSPACE_CAPABILITY)
+    {
+        data.remove("workspace");
     }
     // The Run's working-directory source arrived after the base RunContext
     // vocabulary. A reader without the capability reads the version 1 shape it

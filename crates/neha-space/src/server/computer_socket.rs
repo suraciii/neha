@@ -2235,6 +2235,8 @@ mod tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         };
 
         // A pre-19 daemon runs a shell natively, but its file tools keep the
@@ -2328,6 +2330,8 @@ mod tests {
             access: AccessFrame::default(),
 
             bot_folder: None,
+
+            workspace: None,
         };
         assert!(matches!(
             stamp_current_grants(&server, computer, 18, &mut delivery),
@@ -2459,6 +2463,8 @@ mod version_tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         }
     }
 
@@ -2632,6 +2638,8 @@ mod version_tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         };
         let message = serialize_host_frame(&mut frame).expect("the frame serializes");
         let axum::extract::ws::Message::Text(text) = message else {
@@ -2792,6 +2800,8 @@ mod version_tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         };
         let refused = guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION - 1);
         assert!(matches!(refused, Some((7, ref msg)) if msg.contains("cwd")));
@@ -2866,6 +2876,8 @@ mod version_tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         };
         assert!(
             guard_process_frame_for_version(&mut start, v17)
@@ -2967,6 +2979,8 @@ mod version_tests {
             access: neha_computer::channel::AccessFrame::default(),
 
             bot_folder: None,
+
+            workspace: None,
         }
     }
 
@@ -3071,6 +3085,8 @@ mod version_tests {
 
             bot_folder: None,
             ensure_shared: false,
+
+            workspace: None,
         };
         let old = neha_computer::channel::BROWSER_CDP_VERSION - 1;
         let navigate = action(WireAction::Screen {

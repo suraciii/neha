@@ -385,11 +385,11 @@ pub async fn pair(
         bail!("--pairing-code pairs with a code; leave out --ticket-file");
     }
 
-    // A Workspace the configuration directory would leak into is refused
-    // before anything reaches a Space.
+    // A Workspace in a protected directory is refused before anything reaches
+    // a Space.
     let config_directory = config_directory()?;
     if let Some(workspace) = workspace.as_deref() {
-        refuse_workspace(&config_directory, workspace)?;
+        refuse_workspace_among(&config_directory, &[], workspace)?;
     }
     let pairings = Pairings::load_optional()?.unwrap_or_default();
 
@@ -2056,10 +2056,18 @@ pub(super) fn denied_paths_from(
     paths
 }
 
+/// One directory a Workspace may neither sit inside nor contain, and the
+/// words a refusal uses for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProtectedRoot {
+    path: PathBuf,
+    label: &'static str,
+}
+
 /// Refuses a Workspace and the configuration directory that contains each
 /// other.
 ///
-/// The configuration directory is a hidden root, and a Bot's write root may
+/// The configuration directory is a protected root, and a Bot's write root may
 /// neither hold it nor sit inside it. Both paths are resolved, so a symlink
 /// between them cannot make the check miss; the parts that do not exist yet
 /// are compared lexically.
@@ -2099,22 +2107,38 @@ fn refuse_workspace_paths(
     workspace: &Path,
     style: neha::folder::PathStyle,
 ) -> Result<()> {
+    refuse_containment(
+        workspace,
+        directory,
+        "the Computer's configuration directory",
+        style,
+    )
+}
+
+/// Refuses a Workspace that is the same directory as, inside, or containing
+/// one directory Neha protects.
+fn refuse_containment(
+    workspace: &Path,
+    protected: &Path,
+    label: &str,
+    style: neha::folder::PathStyle,
+) -> Result<()> {
     let (inside, contains) = match style {
         neha::folder::PathStyle::Posix => (
-            workspace.starts_with(directory),
-            directory.starts_with(workspace),
+            workspace.starts_with(protected),
+            protected.starts_with(workspace),
         ),
         neha::folder::PathStyle::Windows => {
-            let directory = windows_comparison_text(directory);
+            let protected = windows_comparison_text(protected);
             let workspace = windows_comparison_text(workspace);
             (
                 neha::folder::path_is_within(
                     &workspace,
-                    &directory,
+                    &protected,
                     neha::folder::PathStyle::Windows,
                 ),
                 neha::folder::path_is_within(
-                    &directory,
+                    &protected,
                     &workspace,
                     neha::folder::PathStyle::Windows,
                 ),
@@ -2123,17 +2147,15 @@ fn refuse_workspace_paths(
     };
     if inside {
         bail!(
-            "the workspace {} is inside the Computer's configuration directory {}; \
-             choose a workspace outside it",
+            "the workspace {} is inside {label} {}; choose a workspace outside it",
             workspace.display(),
-            directory.display()
+            protected.display()
         );
     }
     if contains {
         bail!(
-            "the Computer's configuration directory {} is inside the workspace {}; \
-             choose a workspace that does not contain it",
-            directory.display(),
+            "{label} {} is inside the workspace {}; choose a workspace that does not contain it",
+            protected.display(),
             workspace.display()
         );
     }
@@ -2141,19 +2163,131 @@ fn refuse_workspace_paths(
     Ok(())
 }
 
-/// Refuses a Workspace that overlaps the configuration directory or any of
+/// Returns the directories this machine protects from being a Workspace or
+/// inside one.
+///
+/// The Computer configuration directory, the standard Neha configuration
+/// directory, the session credential's directory, and the Space's own data
+/// directory (`NEHA_HOME`) are resolved from the environment without creating
+/// anything. `hidden` and `denied` are the roots a daemon resolved at startup;
+/// they are added so the daemon guards with the exact set it hands its
+/// channels. Default Workspaces under `~/.neha` stay outside these roots
+/// unless the User points one of them there.
+fn protected_roots(
+    config_directory: &Path,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+) -> Vec<ProtectedRoot> {
+    let credential = credential_path().ok();
+    protected_roots_for(
+        config_directory,
+        standard_config_from_env(),
+        credential.as_deref(),
+        neha_home_root(),
+        hidden,
+        denied,
+    )
+}
+
+/// Returns the protected roots from known inputs, before they are resolved.
+///
+/// The distinct inputs let the tests name a Space data directory and a
+/// configuration directory without touching the process environment.
+fn protected_roots_for(
+    config_directory: &Path,
+    standard_config: Option<PathBuf>,
+    credential: Option<&Path>,
+    neha_home: Option<PathBuf>,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+) -> Vec<ProtectedRoot> {
+    let mut roots = Vec::new();
+    push_protected_root(
+        &mut roots,
+        config_directory.to_path_buf(),
+        "the Computer's configuration directory",
+    );
+    if let Some(directory) = standard_config {
+        push_protected_root(&mut roots, directory, "the Neha configuration directory");
+    }
+    if let Some(parent) = credential
+        .and_then(|credential| credential.parent().map(Path::to_path_buf))
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        push_protected_root(&mut roots, parent, "the Neha credential directory");
+    }
+    if let Some(home) = neha_home {
+        push_protected_root(&mut roots, home, "the Space's data directory");
+    }
+    for root in hidden {
+        push_protected_root(&mut roots, root.clone(), "a directory Neha protects");
+    }
+    for root in denied {
+        push_protected_root(&mut roots, root.clone(), "a path Neha protects");
+    }
+
+    roots
+}
+
+/// Adds one protected root unless its resolved path is already present.
+fn push_protected_root(roots: &mut Vec<ProtectedRoot>, path: PathBuf, label: &'static str) {
+    let resolved = resolved_path(&path);
+    if !roots.iter().any(|root| root.path == resolved) {
+        roots.push(ProtectedRoot {
+            path: resolved,
+            label,
+        });
+    }
+}
+
+/// Refuses one Workspace against `protected` and every other Space's
+/// Workspace.
+fn refuse_protected_workspace_against(
+    protected: &[ProtectedRoot],
+    workspace: &Path,
+    others: &[PathBuf],
+) -> Result<()> {
+    let workspace = resolved_path(workspace);
+    for root in protected {
+        refuse_containment(&workspace, &root.path, root.label, host_path_style())?;
+    }
+    for other in others {
+        refuse_workspace_pair(&workspace, other)?;
+    }
+
+    Ok(())
+}
+
+/// Refuses a Workspace that overlaps any protected directory or another
+/// Space's Workspace, resolving the protected directories from the
+/// environment.
+pub(super) fn refuse_protected_workspace(workspace: &Path, others: &[PathBuf]) -> Result<()> {
+    let config_directory = config_directory()?;
+    refuse_protected_workspace_in(&config_directory, workspace, others)
+}
+
+/// Refuses a Workspace against the protected directories for one
+/// configuration directory.
+pub(super) fn refuse_protected_workspace_in(
+    config_directory: &Path,
+    workspace: &Path,
+    others: &[PathBuf],
+) -> Result<()> {
+    // The Computer's configuration directory is reported first, with its own
+    // words, as it always has been.
+    refuse_workspace(config_directory, workspace)?;
+    let protected = protected_roots(config_directory, &[], &[]);
+    refuse_protected_workspace_against(&protected, workspace, others)
+}
+
+/// Refuses a Workspace that overlaps any protected directory or any of
 /// `others`.
 fn refuse_workspace_among(
     config_directory: &Path,
     others: &[PathBuf],
     workspace: &Path,
 ) -> Result<()> {
-    refuse_workspace(config_directory, workspace)?;
-    for other in others {
-        refuse_workspace_pair(workspace, other)?;
-    }
-
-    Ok(())
+    refuse_protected_workspace_in(config_directory, workspace, others)
 }
 
 /// Refuses two Spaces whose Workspaces are the same directory or nest one
@@ -2216,10 +2350,51 @@ fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Refuses Workspaces that overlap the configuration directory or each other.
+/// Refuses Workspaces that overlap a protected directory or each other.
 pub(super) fn refuse_workspaces(config_directory: &Path, workspaces: &[PathBuf]) -> Result<()> {
+    refuse_protected_workspaces(config_directory, &[], &[], workspaces)
+}
+
+/// Refuses Workspaces that overlap the daemon's hidden or denied roots, any
+/// other protected directory, or each other.
+pub(super) fn refuse_protected_workspaces(
+    config_directory: &Path,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    workspaces: &[PathBuf],
+) -> Result<()> {
+    let protected = protected_roots(config_directory, hidden, denied);
     for workspace in workspaces {
-        refuse_workspace(config_directory, workspace)?;
+        refuse_protected_workspace_against(&protected, workspace, &[])?;
+    }
+    for (index, workspace) in workspaces.iter().enumerate() {
+        for other in &workspaces[index + 1..] {
+            refuse_workspace_pair(workspace, other)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Refuses Workspaces a Linux service install would serve.
+///
+/// The service may run as another account, so the target account's standard
+/// configuration directory is protected besides this process's own protected
+/// roots.
+#[cfg(target_os = "linux")]
+pub(super) fn refuse_service_workspaces(
+    config_directory: &Path,
+    user_home: Option<&Path>,
+    workspaces: &[PathBuf],
+) -> Result<()> {
+    let mut protected = protected_roots(config_directory, &[], &[]);
+    if let Some(home) = user_home
+        && let Some(standard) = standard_config_directory(None, Some(home.to_path_buf()))
+    {
+        push_protected_root(&mut protected, standard, "the Neha configuration directory");
+    }
+    for workspace in workspaces {
+        refuse_protected_workspace_against(&protected, workspace, &[])?;
     }
     for (index, workspace) in workspaces.iter().enumerate() {
         for other in &workspaces[index + 1..] {
@@ -2267,8 +2442,9 @@ mod pairings_tests {
 
     use super::{
         Config, PairingUpdate, Pairings, apply_pairing_update_at, persist_workspace_at,
-        refuse_workspace_among, resolve_pairing_workspace_with_home, save_pairing_into,
-        space_key_for, space_workspace_among, space_workspace_from, workspace_slug,
+        protected_roots_for, refuse_protected_workspace_against, refuse_workspace_among,
+        resolve_pairing_workspace_with_home, save_pairing_into, space_key_for,
+        space_workspace_among, space_workspace_from, workspace_slug,
     };
 
     /// One saved pairing for a Space, with values a fixture can compare.
@@ -3068,6 +3244,115 @@ mod pairings_tests {
             error.contains("no Local Computer pairing matches"),
             "{error}"
         );
+
+        // A candidate inside the Computer's configuration directory is
+        // refused by the same guard.
+        let inside_config = config_directory.join("nested");
+        std::fs::create_dir_all(&inside_config).unwrap();
+        let error = persist_workspace_at(
+            &table,
+            &config_directory,
+            "https://acme.example.com",
+            &inside_config,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Computer's configuration directory"),
+            "{error}"
+        );
+        assert_eq!(
+            Pairings::load_from(&table)
+                .unwrap()
+                .spaces()
+                .iter()
+                .find(|space| space.space_key == "https://acme.example.com")
+                .unwrap()
+                .workspace,
+            canonical
+        );
+    }
+
+    #[test]
+    fn protected_directories_refuse_but_default_workspaces_pass() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let config = root.join("config");
+        let standard = root.join("xdg/neha");
+        let credential = root.join("credentials/credential.json");
+        let space_home = root.join("space-data/home");
+        let home = root.join("users/ada");
+        let protected = protected_roots_for(
+            &config,
+            Some(standard.clone()),
+            Some(&credential),
+            Some(space_home.clone()),
+            &[],
+            &[],
+        );
+
+        // Default Workspaces under ~/.neha and an explicit ordinary folder are
+        // outside every protected root.
+        for workspace in [
+            home.join(".neha/local"),
+            home.join(".neha/neha-example-com-3617011258ab1008"),
+            root.join("work"),
+        ] {
+            refuse_protected_workspace_against(&protected, &workspace, &[]).unwrap();
+        }
+
+        // A protected directory, anything inside it, and anything containing
+        // it are refused with the protected directory's own words.
+        let containing_space = root.join("space-data");
+        for (workspace, words) in [
+            (config.clone(), "Computer's configuration directory"),
+            (config.join("nested"), "Computer's configuration directory"),
+            (standard.clone(), "Neha configuration directory"),
+            (standard.join("nested"), "Neha configuration directory"),
+            (
+                credential.parent().unwrap().to_path_buf(),
+                "Neha credential directory",
+            ),
+            (
+                credential.parent().unwrap().join("nested"),
+                "Neha credential directory",
+            ),
+            (space_home.clone(), "Space's data directory"),
+            (space_home.join("nested"), "Space's data directory"),
+            (containing_space, "Space's data directory"),
+        ] {
+            let error = refuse_protected_workspace_against(&protected, &workspace, &[])
+                .expect_err("a protected workspace is refused");
+            assert!(
+                error.to_string().contains(words),
+                "{}: {error}",
+                workspace.display()
+            );
+        }
+
+        // A sibling Workspace that merely starts with the same name stays
+        // usable.
+        refuse_protected_workspace_against(&protected, &root.join("space-data-other"), &[])
+            .unwrap();
+
+        // Another Space's Workspace still refuses nesting beside protection.
+        let other = root.join("spaces/one");
+        for (workspace, words) in [
+            (other.join("nested"), "inside another Space's workspace"),
+            (root.join("spaces"), "contains another Space's workspace"),
+        ] {
+            let error = refuse_protected_workspace_against(
+                &protected,
+                &workspace,
+                std::slice::from_ref(&other),
+            )
+            .expect_err("a nested Space workspace is refused");
+            assert!(
+                error.to_string().contains(words),
+                "{}: {error}",
+                workspace.display()
+            );
+        }
     }
 
     fn desktop_record(url: &str, workspace: &Path, token: &str) -> PairingUpdate {

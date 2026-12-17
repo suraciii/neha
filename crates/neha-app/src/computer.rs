@@ -95,11 +95,17 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     if let Some(expected) = desktop_space_url()? {
         assert_desktop_origin(&configs, &pairings, &expected)?;
     }
+    // The directories every channel hides and denies are resolved once before
+    // any Workspace is accepted: the same set guards the working directories
+    // this daemon serves.
+    let hidden = hidden_roots()?;
+    let denied = denied_paths()?;
     // The refusal below is about the saved table, not about how many Spaces
     // this run serves.
     let explicit_workspace = workspace.is_some();
     apply_workspace(
         &mut configs,
+        &pairings,
         space.is_some(),
         pairings.spaces().len(),
         workspace,
@@ -115,9 +121,11 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         .collect::<Result<Vec<_>>>()?;
     // Validate the whole pairing table with the selected Spaces' current
     // roots: serving one Space must not leave its overridden Workspace
-    // overlapping another pairing's.
-    refuse_workspaces(
+    // overlapping another pairing's or a directory Neha protects.
+    pairing::refuse_protected_workspaces(
         &pairing_directory,
+        &hidden,
+        &denied,
         &pairing_table_workspaces(&pairings, &configs),
     )?;
 
@@ -130,11 +138,6 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     }
     println!("Press Ctrl-C to stop.");
 
-    // Every Space shares the one configuration root, so the hidden and denied
-    // paths are the same for each channel: the file tools refuse them, so a
-    // model cannot rewrite a channel credential or the Space's record.
-    let hidden = hidden_roots()?;
-    let denied = denied_paths()?;
     // The machine's one physical screen has one controller, whichever Space
     // asks. All channels share this gate, and its file lock also excludes a
     // second `run --space` process; Workspaces and credentials stay separate.
@@ -237,7 +240,19 @@ async fn serve_space_with_restarts(
                 .iter()
                 .find(|saved| saved.space_key == config.space_key)
         {
-            config.workspace = saved.workspace.clone();
+            let others: Vec<PathBuf> = pairings
+                .spaces()
+                .iter()
+                .filter(|other| other.space_key != config.space_key)
+                .map(|other| other.workspace.clone())
+                .collect();
+            // A table edited while the daemon runs cannot move a served Space
+            // into a protected directory; the validated root stays in use until
+            // the next start refuses the table.
+            if pairing::refuse_protected_workspace_in(directory, &saved.workspace, &others).is_ok()
+            {
+                config.workspace = saved.workspace.clone();
+            }
         }
         let hidden = hidden.clone();
         let denied = denied.clone();
@@ -545,13 +560,16 @@ pub(crate) fn validate_service_pairing(
     let pairings = Pairings::load_from(&pairing::config_path_in(config_directory))?;
     let mut configs = selected_pairings(&pairings, space)?;
     let workspace = resolve_workspace_override(
+        config_directory,
+        user_home,
         &mut configs,
         space.is_some(),
         pairings.spaces().len(),
         workspace,
     )?;
-    refuse_workspaces(
+    pairing::refuse_service_workspaces(
         config_directory,
+        user_home,
         &pairing_table_workspaces(&pairings, &configs),
     )?;
     Ok(workspace)
@@ -584,6 +602,7 @@ fn assert_desktop_origin(selected: &[Config], pairings: &Pairings, expected: &st
 /// Applies one `--workspace` override to the selected Space.
 fn apply_workspace(
     configs: &mut [Config],
+    pairings: &Pairings,
     explicit_space: bool,
     paired: usize,
     workspace: Option<PathBuf>,
@@ -592,10 +611,21 @@ fn apply_workspace(
         return Ok(());
     };
     refuse_workspace_override(explicit_space, paired, &workspace)?;
+    let target = configs.first().map(|config| config.space_key.as_str());
+    let others: Vec<PathBuf> = pairings
+        .spaces()
+        .iter()
+        .filter(|saved| Some(saved.space_key.as_str()) != target)
+        .map(|saved| saved.workspace.clone())
+        .collect();
+    pairing::refuse_protected_workspace(&workspace, &others)?;
     std::fs::create_dir_all(&workspace)
         .with_context(|| format!("cannot create {}", workspace.display()))?;
     let workspace = std::fs::canonicalize(&workspace)
         .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+    // A symlink between the requested path and creation can still land in a
+    // protected directory, so the resolved path is checked again.
+    pairing::refuse_protected_workspace(&workspace, &others)?;
     if let Some(config) = configs.first_mut() {
         config.workspace = workspace;
     }
@@ -609,6 +639,8 @@ fn apply_workspace(
 /// creates the directory only after every check passes.
 #[cfg(target_os = "linux")]
 fn resolve_workspace_override(
+    config_directory: &std::path::Path,
+    user_home: Option<&std::path::Path>,
     configs: &mut [Config],
     explicit_space: bool,
     paired: usize,
@@ -619,6 +651,11 @@ fn resolve_workspace_override(
     };
     refuse_workspace_override(explicit_space, paired, workspace)?;
     let workspace = pairing::resolved_path(workspace);
+    pairing::refuse_service_workspaces(
+        config_directory,
+        user_home,
+        std::slice::from_ref(&workspace),
+    )?;
     if let Some(config) = configs.first_mut() {
         config.workspace = workspace.clone();
     }

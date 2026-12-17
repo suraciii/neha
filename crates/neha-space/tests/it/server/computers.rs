@@ -3101,6 +3101,8 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
 
         bot_folder: None,
         ensure_shared: false,
+
+        workspace: None,
     };
     let filler_count = neha_space::computer_link::FRAME_QUEUE as u64 + 1;
     assert!(link.notify(filler(0)), "the queue takes the first frame");

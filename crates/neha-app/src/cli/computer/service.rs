@@ -1897,6 +1897,23 @@ mod linux {
                 "{error}"
             );
             assert!(!nested.exists());
+
+            // The target account's standard configuration directory is
+            // protected even when the install runs as another account.
+            let user_config = home.join(".config/neha/workspace");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&user_config),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("the Neha configuration directory"),
+                "{error}"
+            );
+            assert!(!user_config.exists());
         }
 
         #[test]

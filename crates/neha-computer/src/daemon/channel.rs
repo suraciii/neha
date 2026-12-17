@@ -1732,6 +1732,37 @@ fn active_workspace_path(active_workspace: &RwLock<PathBuf>) -> PathBuf {
         .clone()
 }
 
+/// Resolves the Workspace one request names, or the active one when absent.
+///
+/// A Run pins the working directory it started in on its frames. That
+/// directory is checked like a workspace change, but serving it never
+/// replaces the Computer's active directory or touches the saved pairing.
+pub(super) fn request_workspace(
+    requested: Option<&str>,
+    active_workspace: &Arc<RwLock<PathBuf>>,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    worker: bool,
+) -> Result<PathBuf, String> {
+    let active = active_workspace_path(active_workspace);
+    let Some(requested) = requested.filter(|workspace| !workspace.is_empty()) else {
+        return Ok(active);
+    };
+    let style = workspace_path_style(&active);
+    let normalized = normalize_workspace_for(requested, style)
+        .map_err(|error| format!("the working directory {}", error.reason()))?;
+    let candidate = PathBuf::from(normalized);
+    if candidate == active {
+        return Ok(active);
+    }
+    if worker {
+        return Err("a Hosted Computer's workspace cannot be changed".to_owned());
+    }
+    refuse_protected_workspace(&resolved_path(&candidate), hidden, denied, style)?;
+    crate::local::workspace_is_reachable(&candidate)?;
+    Ok(candidate)
+}
+
 /// Returns the path style a Computer's working directory speaks.
 ///
 /// A Local Computer uses the style its current Workspace is written in: a
@@ -1940,6 +1971,9 @@ fn set_workspace_answer(
         }
     };
     if let Err(message) = refuse_protected_workspace(&canonical, hidden, denied, style) {
+        return refuse(id, message);
+    }
+    if let Err(message) = crate::local::workspace_is_writable(&canonical) {
         return refuse(id, message);
     }
     // Windows canonicalization spells a drive path with a verbatim prefix.
@@ -2278,6 +2312,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             secret_files,
             traceparent,
             screen_generation,
+            workspace: requested_workspace,
         } => {
             let activity = ActionUse::start(&bot);
             // A screen action belongs to the daemon, which owns the desktops:
@@ -2301,7 +2336,16 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             );
-            let workspace = active_workspace_path(active_workspace);
+            let workspace = match request_workspace(
+                requested_workspace.as_deref(),
+                active_workspace,
+                hidden,
+                denied,
+                worker,
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return DeviceFrame::Failed { id, message },
+            };
             let runtime = match bot_runtime(
                 &workspace,
                 hidden,
@@ -2366,13 +2410,23 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             working_dir,
             working_dir_fallback,
             access,
+            workspace: requested_workspace,
         } => {
             let (working_dir, _) = crate::resident::working_directory_with_fallback(
                 working_dir.as_deref(),
                 working_dir_fallback,
                 worker,
             );
-            let workspace = active_workspace_path(active_workspace);
+            let workspace = match request_workspace(
+                requested_workspace.as_deref(),
+                active_workspace,
+                hidden,
+                denied,
+                worker,
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return DeviceFrame::Failed { id, message },
+            };
             match read_for_run(
                 &workspace,
                 hidden,
@@ -2404,6 +2458,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             working_dir,
             working_dir_fallback,
             access,
+            workspace: requested_workspace,
         } => {
             let requested_working_dir = working_dir;
             let (working_dir, precheck_note) = crate::resident::working_directory_with_fallback(
@@ -2411,7 +2466,16 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             );
-            let workspace = active_workspace_path(active_workspace);
+            let workspace = match request_workspace(
+                requested_workspace.as_deref(),
+                active_workspace,
+                hidden,
+                denied,
+                worker,
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return DeviceFrame::Failed { id, message },
+            };
             match open_delivery(
                 &workspace,
                 hidden,
@@ -2689,6 +2753,8 @@ mod tests {
                 secret_files: Vec::new(),
                 traceparent: None,
                 screen_generation: None,
+
+                workspace: None,
             },
         )
         .await;
@@ -2934,6 +3000,8 @@ mod tests {
                     working_dir: None,
                     working_dir_fallback: false,
                     access: AccessFrame::default(),
+
+                    workspace: None,
                 };
                 socket
                     .send(Message::Text(serde_json::to_string(&read).unwrap().into()))
@@ -2989,7 +3057,7 @@ mod background_channel_tests {
         ScreenError,
     };
 
-    use super::super::test_support::{config as test_config, decode_bytes};
+    use super::super::test_support::config as test_config;
 
     /// Serializes tests that assert the MCP task accounting.
     static MCP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -3023,6 +3091,8 @@ mod background_channel_tests {
             watch_max_secs: None,
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+
+            workspace: None,
         }
     }
 
@@ -4450,27 +4520,97 @@ for line in sys.stdin:
             b"old-marker"
         );
 
-        // The next read opens the new directory.
+        // A Run pinned to the old directory still runs there, and serving it
+        // does not change the Computer's active directory.
+        let old_canonical = std::fs::canonicalize(&old_workspace).unwrap();
         std::fs::create_dir_all(new_workspace.join(&bot)).unwrap();
         std::fs::write(new_workspace.join(&bot).join("marker.txt"), "new-marker").unwrap();
         send_host(
             &mut channel.client,
-            &HostFrame::Read {
+            &HostFrame::Action {
                 id: 52,
-                bot,
+                bot: bot.clone(),
                 bot_folder: None,
-                path: "marker.txt".to_owned(),
+                ensure_shared: false,
+                workspace: Some(old_canonical.to_string_lossy().into_owned()),
+                action: crate::channel::WireAction::ReadFile {
+                    path: "marker.txt".to_owned(),
+                },
                 working_dir: None,
                 working_dir_fallback: false,
                 access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                traceparent: None,
+                screen_generation: None,
             },
         )
         .await;
-        let DeviceFrame::Bytes { id, bytes } = next_device(&mut channel.client).await else {
-            panic!("the read after the change is answered");
-        };
-        assert_eq!(id, 52);
-        assert_eq!(decode_bytes(&bytes).unwrap(), b"new-marker");
+        match next_device(&mut channel.client).await {
+            DeviceFrame::Result {
+                id: 52,
+                status,
+                output,
+                ..
+            } => {
+                assert_eq!(status, crate::ActionStatus::Succeeded);
+                assert!(
+                    output.text.contains("old-marker"),
+                    "the pinned Run reads its old directory: {:?}",
+                    output.text
+                );
+            }
+            other => panic!("the pinned action is answered: {other:?}"),
+        }
+        assert_eq!(
+            *channel.active_workspace.read().unwrap(),
+            canonical,
+            "a pinned request does not change the active directory"
+        );
+        assert_eq!(
+            channel.store_calls.lock().unwrap().len(),
+            1,
+            "a pinned request does not touch the saved pairing"
+        );
+
+        // A request with no pinned Workspace follows the new active directory.
+        send_host(
+            &mut channel.client,
+            &HostFrame::Action {
+                id: 53,
+                bot,
+                bot_folder: None,
+                ensure_shared: false,
+                workspace: None,
+                action: crate::channel::WireAction::ReadFile {
+                    path: "marker.txt".to_owned(),
+                },
+                working_dir: None,
+                working_dir_fallback: false,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                traceparent: None,
+                screen_generation: None,
+            },
+        )
+        .await;
+        match next_device(&mut channel.client).await {
+            DeviceFrame::Result {
+                id: 53,
+                status,
+                output,
+                ..
+            } => {
+                assert_eq!(status, crate::ActionStatus::Succeeded);
+                assert!(
+                    output.text.contains("new-marker"),
+                    "the unpinned action reads the active directory: {:?}",
+                    output.text
+                );
+            }
+            other => panic!("the unpinned action is answered: {other:?}"),
+        }
 
         drop(channel.client);
         let _ = tokio::time::timeout(Duration::from_secs(10), channel.server)
@@ -4595,6 +4735,98 @@ for line in sys.stdin:
         );
         assert_eq!(channel.runtimes.lock().unwrap().len(), 1);
 
+        // A request that pins a protected directory is refused without
+        // creating it, changing the active directory, or touching the store.
+        let store_calls_before = channel.store_calls.lock().unwrap().len();
+        let leaked = hidden.join("nested");
+        send_host(
+            &mut channel.client,
+            &HostFrame::Read {
+                id: 92,
+                bot: bot.clone(),
+                bot_folder: None,
+                workspace: Some(leaked.to_string_lossy().into_owned()),
+                path: "marker.txt".to_owned(),
+                working_dir: None,
+                working_dir_fallback: false,
+                access: AccessFrame::default(),
+            },
+        )
+        .await;
+        match next_device(&mut channel.client).await {
+            DeviceFrame::Failed { id: 92, message } => assert!(
+                message.contains("inside the Computer's configuration directory"),
+                "{message}"
+            ),
+            other => panic!("a protected pinned workspace is refused: {other:?}"),
+        }
+        assert!(
+            !leaked.exists(),
+            "the refused pinned directory is not created"
+        );
+        assert_eq!(*channel.active_workspace.read().unwrap(), old_workspace);
+        assert_eq!(channel.runtimes.lock().unwrap().len(), 1);
+        assert_eq!(
+            channel.store_calls.lock().unwrap().len(),
+            store_calls_before,
+            "serving a pinned request never rewrites the saved pairing"
+        );
+
+        // A directory that exists but refuses writes is not a usable Workspace.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ =
+                        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+
+            let readonly = root.path().join("read-only");
+            std::fs::create_dir(&readonly).unwrap();
+            std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let restore = Restore(readonly.clone());
+            let probe = readonly.join(format!("probe-{}", neha::id::Id::new()));
+            let writable = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+                .is_ok();
+            if writable {
+                let _ = std::fs::remove_file(&probe);
+                // Running as root can write a 0555 directory; skip there.
+            } else {
+                let calls_before = channel.store_calls.lock().unwrap().len();
+                send_host(
+                    &mut channel.client,
+                    &HostFrame::SetWorkspace {
+                        id: 94,
+                        workspace: readonly.to_string_lossy().into_owned(),
+                    },
+                )
+                .await;
+                match next_device(&mut channel.client).await {
+                    DeviceFrame::WorkspaceUpdated {
+                        id: 94,
+                        workspace: None,
+                        error: Some(message),
+                    } => assert!(message.contains("is not writable"), "{message}"),
+                    other => panic!("a read-only directory is refused: {other:?}"),
+                }
+                assert_eq!(*channel.active_workspace.read().unwrap(), old_workspace);
+                assert_eq!(channel.runtimes.lock().unwrap().len(), 1);
+                assert_eq!(
+                    channel.store_calls.lock().unwrap().len(),
+                    calls_before,
+                    "a read-only directory is refused before the store"
+                );
+            }
+            drop(restore);
+        }
+
         // A worker cannot change its Workspace even when the path is usable.
         let worker_workspace = root.path().join("worker");
         let worker_runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
@@ -4633,6 +4865,30 @@ for line in sys.stdin:
         );
         assert!(worker.store_calls.lock().unwrap().is_empty());
         assert!(!target.exists(), "a refused change creates nothing");
+
+        // A worker ignores no pinned Workspace either: its /workspace is fixed.
+        send_host(
+            &mut worker.client,
+            &HostFrame::Read {
+                id: 93,
+                bot,
+                bot_folder: None,
+                workspace: Some(target.to_string_lossy().into_owned()),
+                path: "marker.txt".to_owned(),
+                working_dir: None,
+                working_dir_fallback: false,
+                access: AccessFrame::default(),
+            },
+        )
+        .await;
+        match next_device(&mut worker.client).await {
+            DeviceFrame::Failed { id: 93, message } => assert!(
+                message.contains("a Hosted Computer's workspace cannot be changed"),
+                "{message}"
+            ),
+            other => panic!("a worker refuses a pinned Workspace: {other:?}"),
+        }
+        assert!(!target.exists());
 
         drop(channel.client);
         let _ = tokio::time::timeout(Duration::from_secs(10), channel.server)
@@ -4703,6 +4959,8 @@ mod working_dir_tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+
+            workspace: None,
         }
     }
 
@@ -4721,6 +4979,8 @@ mod working_dir_tests {
             working_dir,
             working_dir_fallback: fallback,
             access: AccessFrame::default(),
+
+            workspace: None,
         }
     }
 
@@ -4741,6 +5001,8 @@ mod working_dir_tests {
             working_dir,
             working_dir_fallback: fallback,
             access: AccessFrame::default(),
+
+            workspace: None,
         }
     }
 

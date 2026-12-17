@@ -556,6 +556,12 @@ pub struct RemoteRuntime {
     /// Whether this Local Computer should also ensure the shared `shared/`
     /// folder exists, because more than one Bot uses the machine.
     ensure_shared: bool,
+    /// The Local Computer working directory this Run was pinned to.
+    ///
+    /// A Run fixes the root it started in, so changing the owner's working
+    /// directory applies to later Runs and leaves an in-flight Run on the root
+    /// it opened. A Hosted sandbox or an SSH host has no such setting.
+    workspace: Option<String>,
     /// The owner-granted write access the run carries.
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
@@ -602,6 +608,7 @@ impl RemoteRuntime {
             working_dir_fallback: false,
             bot_folder: None,
             ensure_shared: false,
+            workspace: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -642,6 +649,7 @@ impl RemoteRuntime {
             working_dir_fallback: false,
             bot_folder: None,
             ensure_shared: false,
+            workspace: None,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -849,6 +857,23 @@ impl RemoteRuntime {
         self
     }
 
+    /// Pins the Local Computer working directory this runtime's requests
+    /// belong to.
+    ///
+    /// Only a Run on a Local Computer pins one; a Hosted sandbox and an SSH
+    /// host resolve their own directory per request.
+    #[must_use]
+    pub fn with_workspace(mut self, workspace: Option<String>) -> Self {
+        self.workspace = workspace.filter(|directory| !directory.trim().is_empty());
+        self
+    }
+
+    /// Returns the working directory this runtime pinned, when it has one.
+    #[must_use]
+    pub(crate) fn pinned_workspace(&self) -> Option<String> {
+        self.workspace.clone()
+    }
+
     /// Returns the Bot folder to put on a frame for a Computer at `version`.
     fn framed_bot_folder(&self, version: u32) -> Option<String> {
         (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
@@ -860,6 +885,14 @@ impl RemoteRuntime {
     /// its shared folder.
     fn framed_ensure_shared(&self, version: u32) -> bool {
         version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION && self.ensure_shared
+    }
+
+    /// Returns the pinned working directory to put on a frame for a Computer
+    /// at `version`.
+    fn framed_workspace(&self, version: u32) -> Option<String> {
+        (version >= neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION)
+            .then(|| self.workspace.clone())
+            .flatten()
     }
 
     /// Sets the owner-granted write access this run carries.
@@ -1080,6 +1113,7 @@ impl RemoteRuntime {
                         screen_generation,
                         self.framed_bot_folder(link.channel_version()),
                         self.framed_ensure_shared(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;
@@ -1242,6 +1276,7 @@ impl RemoteRuntime {
             let run = run.to_string();
             let bot_folder = self.framed_bot_folder(version);
             let ensure_shared = self.framed_ensure_shared(version);
+            let workspace = self.framed_workspace(version);
             let (frame, timeout) = match call.clone() {
                 neha_computer::ProcessCall::Start {
                     command,
@@ -1301,6 +1336,8 @@ impl RemoteRuntime {
                             watch_max_secs,
                             max_ttl_secs,
                             unwatched_idle_ttl_secs,
+
+                            workspace,
                         },
                         timeout,
                     )
@@ -1480,6 +1517,7 @@ impl ComputerRuntime for RemoteRuntime {
                         self.working_dir_fallback,
                         &self.access,
                         self.framed_bot_folder(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;
@@ -1578,6 +1616,7 @@ impl ComputerRuntime for RemoteRuntime {
                         working_dir_fallback,
                         &self.access,
                         self.framed_bot_folder(link.channel_version()),
+                        self.framed_workspace(link.channel_version()),
                     ),
                 )
                 .await;

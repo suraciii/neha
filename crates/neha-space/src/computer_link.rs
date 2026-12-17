@@ -781,6 +781,7 @@ impl ComputerLink {
                 screen_generation,
                 None,
                 false,
+                None,
             ),
         )
         .await
@@ -806,6 +807,7 @@ impl ComputerLink {
         screen_generation: Option<u64>,
         bot_folder: Option<String>,
         ensure_shared: bool,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
@@ -821,6 +823,7 @@ impl ComputerLink {
                 screen_generation,
                 bot_folder.as_deref(),
                 ensure_shared,
+                workspace.as_deref(),
             ),
             || None,
         )
@@ -841,6 +844,7 @@ impl ComputerLink {
         screen_generation: Option<u64>,
         bot_folder: Option<&str>,
         ensure_shared: bool,
+        workspace: Option<&str>,
     ) -> HostFrame {
         HostFrame::Action {
             id,
@@ -855,6 +859,8 @@ impl ComputerLink {
             secret_files: secret_files.to_vec(),
             traceparent: crate::diagnostics::current_traceparent(),
             screen_generation,
+
+            workspace: workspace.map(ToOwned::to_owned),
         }
     }
 
@@ -881,6 +887,7 @@ impl ComputerLink {
                 working_dir_fallback,
                 access,
                 None,
+                None,
             )
             .await
         {
@@ -904,6 +911,7 @@ impl ComputerLink {
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         bot_folder: Option<String>,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
@@ -915,6 +923,8 @@ impl ComputerLink {
                 working_dir: working_dir.map(ToOwned::to_owned),
                 working_dir_fallback,
                 access: access.clone(),
+
+                workspace,
             },
             || None,
         )
@@ -946,6 +956,7 @@ impl ComputerLink {
                 working_dir_fallback,
                 access,
                 None,
+                None,
             )
             .await
         {
@@ -971,6 +982,7 @@ impl ComputerLink {
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         bot_folder: Option<String>,
+        workspace: Option<String>,
     ) -> RequestAttempt {
         self.request_authorized(
             id,
@@ -983,6 +995,8 @@ impl ComputerLink {
                 working_dir: working_dir.map(ToOwned::to_owned),
                 working_dir_fallback,
                 access: access.clone(),
+
+                workspace,
             },
             || None,
         )
@@ -2214,6 +2228,8 @@ mod tests {
 
                 bot_folder: None,
                 ensure_shared: false,
+
+                workspace: None,
             }
         );
 
@@ -2257,6 +2273,8 @@ mod tests {
                 access: access.clone(),
 
                 bot_folder: None,
+
+                workspace: None,
             }
         );
         link.deliver(2, Answer::Bytes(b"hello".to_vec()));
@@ -2282,6 +2300,8 @@ mod tests {
                 access,
 
                 bot_folder: None,
+
+                workspace: None,
             }
         );
         link.deliver(3, Answer::Bytes(Vec::new()));

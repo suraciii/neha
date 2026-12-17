@@ -26,7 +26,9 @@ use crate::local::{
 use crate::resident::{Runtimes, bot_runtime};
 use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
 
-use super::channel::{CancelTracker, OUTBOUND_QUEUE_BYTES, release_bytes, within_byte_budget};
+use super::channel::{
+    CancelTracker, OUTBOUND_QUEUE_BYTES, release_bytes, request_workspace, within_byte_budget,
+};
 
 /// Everything one spawned process task needs from its channel.
 pub(super) struct ProcessContext {
@@ -327,6 +329,7 @@ async fn serve(
             watch_max_secs,
             max_ttl_secs,
             unwatched_idle_ttl_secs,
+            workspace: requested_workspace,
         } => {
             // The reader reserved the slot before this task existed, so a
             // Run's end, a Cancel, or a channel stop that landed since sees
@@ -380,17 +383,22 @@ async fn serve(
                     Some(WatchRequest::from_secs(secs, watch_max_secs))
                 }
             };
+            let workspace = match request_workspace(
+                requested_workspace.as_deref(),
+                &context.active_workspace,
+                &context.hidden,
+                &context.denied,
+                context.worker,
+            ) {
+                Ok(workspace) => workspace,
+                Err(message) => return Served::answered(DeviceFrame::Failed { id, message }),
+            };
             let requested_working_dir = working_dir;
             let (working_dir, precheck_note) = crate::resident::working_directory_with_fallback(
                 requested_working_dir.as_deref(),
                 working_dir_fallback,
                 context.worker,
             );
-            let workspace = context
-                .active_workspace
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
             let runtime = match bot_runtime(
                 &workspace,
                 &context.hidden,
@@ -741,6 +749,8 @@ mod tests {
             watch_max_secs: None,
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+
+            workspace: None,
         }
     }
 
@@ -827,6 +837,8 @@ mod tests {
             watch_max_secs: None,
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+
+            workspace: None,
         };
         spawn(first_context, start);
         let (text, _) = received.recv().await.expect("the start answers");
@@ -1125,6 +1137,8 @@ mod tests {
                 watch_max_secs: None,
                 max_ttl_secs: None,
                 unwatched_idle_ttl_secs: None,
+
+                workspace: None,
             },
         );
         let pid = wait_for_pid(&pid_file).await;
@@ -1184,6 +1198,8 @@ mod tests {
                 watch_max_secs: None,
                 max_ttl_secs: None,
                 unwatched_idle_ttl_secs: None,
+
+                workspace: None,
             },
         );
         let (text, _) = received.recv().await.expect("start answers");
@@ -1307,6 +1323,8 @@ mod tests {
                 watch_max_secs: Some(60),
                 max_ttl_secs: None,
                 unwatched_idle_ttl_secs: None,
+
+                workspace: None,
             },
         );
         let (text, _) = tokio::time::timeout(Duration::from_secs(10), outgoing.recv())
@@ -1392,6 +1410,8 @@ mod fallback_tests {
                 watch_max_secs: None,
                 max_ttl_secs: None,
                 unwatched_idle_ttl_secs: None,
+
+                workspace: None,
             },
         );
         let (text, _) = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv())
@@ -1474,6 +1494,8 @@ mod fallback_tests {
                 watch_max_secs: None,
                 max_ttl_secs: None,
                 unwatched_idle_ttl_secs: None,
+
+                workspace: None,
             },
         );
         let (text, _) = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv())

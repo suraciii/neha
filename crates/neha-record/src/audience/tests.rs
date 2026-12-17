@@ -538,7 +538,9 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::BOT_PICTURE_CAPABILITY,
         neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
         neha::surface::BOT_RESPONSE_CAPABILITY,
+        neha::surface::BOT_WORKSPACE_DIR_CAPABILITY,
         neha::surface::COMPACTION_CAPABILITY,
+        neha::surface::COMPUTER_WORKSPACE_CAPABILITY,
         neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
@@ -2681,9 +2683,13 @@ fn a_gummy_bot_picture_degrades_to_dice_without_the_capability() {
 }
 
 #[test]
-fn locked_bot_folders_and_workspaces_need_no_reader_capability() {
+fn locked_bot_folders_and_local_workspaces_follow_the_readers_capability() {
     let owner = Id::new();
     let baseline = HashSet::new();
+    let workspace_capable = HashSet::from([
+        neha::surface::BOT_WORKSPACE_DIR_CAPABILITY.to_owned(),
+        neha::surface::COMPUTER_WORKSPACE_CAPABILITY.to_owned(),
+    ]);
     let run_capable = HashSet::from([neha::surface::RUN_WORKING_DIR_CAPABILITY.to_owned()]);
 
     let created = event(
@@ -2698,13 +2704,20 @@ fn locked_bot_folders_and_workspaces_need_no_reader_capability() {
             "workspace_dir": "Scout",
         }),
     );
+    assert!(
+        project_event(created.clone(), &baseline)
+            .data
+            .get("workspace_dir")
+            .is_none(),
+        "a reader without the capability reads the create shape written before names were locked"
+    );
     assert_eq!(
-        project_event(created, &baseline).data["workspace_dir"],
+        project_event(created, &workspace_capable).data["workspace_dir"],
         json!("Scout"),
-        "the locked Bot folder is part of the base shape"
+        "a capable reader reads the locked Bot folder"
     );
 
-    let computer = event(
+    let mut computer = event(
         EventKind::ComputerUpdated,
         Author::User(owner),
         json!({
@@ -2713,10 +2726,35 @@ fn locked_bot_folders_and_workspaces_need_no_reader_capability() {
             "workspace": "/home/ada/project",
         }),
     );
+    computer.version = 2;
+    assert!(
+        project_event(computer.clone(), &baseline)
+            .data
+            .get("workspace")
+            .is_none(),
+        "a reader without the capability reads the update shape before Local roots moved"
+    );
     assert_eq!(
-        project_event(computer, &baseline).data["workspace"],
+        project_event(computer, &workspace_capable).data["workspace"],
         json!("/home/ada/project"),
-        "the Computer workspace is part of the base shape"
+        "a capable reader reads the Local Computer working directory"
+    );
+
+    // A version 1 SSH default directory was already part of the published
+    // shape, so a reader without the capability still reads it.
+    let ssh = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        json!({
+            "computer": Id::new(),
+            "sharing": "shared",
+            "workspace": "/srv/build",
+        }),
+    );
+    assert_eq!(
+        project_event(ssh, &baseline).data["workspace"],
+        json!("/srv/build"),
+        "the SSH default directory keeps its published shape"
     );
 
     let mut context = event(

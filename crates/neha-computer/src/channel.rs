@@ -136,6 +136,15 @@ pub enum HostFrame {
         /// Bot's identifier for this run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
+        /// The Local Computer working directory this request belongs to.
+        ///
+        /// A Run pins the root it started in, so changing the owner's working
+        /// directory applies to later Runs and leaves an in-flight Run on the
+        /// root it opened. A Space sends it only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
+        /// active working directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
         /// Whether this Local Computer also ensures the shared `shared/`
         /// folder exists, because more than one Bot uses the machine.
         ///
@@ -199,6 +208,13 @@ pub enum HostFrame {
         /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
+        /// The Local Computer working directory this request belongs to.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
+        /// active working directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
         /// The path to read.
         path: String,
         /// The directory this run works in; absent means the Bot's folder.
@@ -226,6 +242,13 @@ pub enum HostFrame {
         /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
+        /// The Local Computer working directory this request belongs to.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
+        /// active working directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
         /// The path to write.
         path: String,
         /// The bytes, as URL-safe base64 without padding.
@@ -269,6 +292,13 @@ pub enum HostFrame {
         /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_folder: Option<String>,
+        /// The Local Computer working directory this request belongs to.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent names the Computer's
+        /// active working directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
         /// Whether this Local Computer also ensures the shared `shared/`
         /// folder exists, because more than one Bot uses the machine.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1291,10 +1321,12 @@ mod tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+            workspace: Some("/home/me/.neha/local".to_owned()),
         };
         let wire = serde_json::to_value(&action).unwrap();
         assert_eq!(wire["bot_folder"], "英语备课");
         assert_eq!(wire["ensure_shared"], true);
+        assert_eq!(wire["workspace"], "/home/me/.neha/local");
         assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), action);
 
         let read = HostFrame::Read {
@@ -1305,12 +1337,18 @@ mod tests {
             working_dir: None,
             working_dir_fallback: false,
             access: super::AccessFrame::default(),
+
+            workspace: None,
         };
         let wire = serde_json::to_value(&read).unwrap();
         assert_eq!(wire["bot_folder"], "Neha");
         assert!(
             wire.get("ensure_shared").is_none(),
             "a Read carries no ensure_shared: {wire}"
+        );
+        assert!(
+            wire.get("workspace").is_none(),
+            "an absent Workspace is omitted: {wire}"
         );
         assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), read);
 
@@ -1323,6 +1361,8 @@ mod tests {
             working_dir: None,
             working_dir_fallback: false,
             access: super::AccessFrame::default(),
+
+            workspace: None,
         };
         let wire = serde_json::to_value(&write).unwrap();
         assert_eq!(wire["bot_folder"], "Neha");
@@ -1351,10 +1391,12 @@ mod tests {
             watch_max_secs: None,
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+            workspace: Some("/home/me/.neha/local".to_owned()),
         };
         let wire = serde_json::to_value(&start).unwrap();
         assert_eq!(wire["bot_folder"], "Neha");
         assert_eq!(wire["ensure_shared"], true);
+        assert_eq!(wire["workspace"], "/home/me/.neha/local");
         assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), start);
 
         // A version 24 Space omits both optional fields; the daemon reads the
@@ -1369,6 +1411,7 @@ mod tests {
         let HostFrame::Action {
             bot_folder,
             ensure_shared,
+            workspace,
             ..
         } = old
         else {
@@ -1376,6 +1419,7 @@ mod tests {
         };
         assert!(bot_folder.is_none());
         assert!(!ensure_shared);
+        assert!(workspace.is_none());
     }
 
     #[test]
@@ -1573,6 +1617,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1602,6 +1648,8 @@ mod tests {
                     )],
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1627,6 +1675,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1652,6 +1702,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1676,6 +1728,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1702,6 +1756,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1740,6 +1796,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: Some(3),
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -1770,6 +1828,8 @@ mod tests {
                     working_dir: None,
                     working_dir_fallback: false,
                     access: super::AccessFrame::default(),
+
+                    workspace: None,
                 },
                 json!({
                     "type": "read",
@@ -1793,6 +1853,8 @@ mod tests {
                         write_roots: Vec::new(),
                         read_roots: Vec::new(),
                     },
+
+                    workspace: None,
                 },
                 json!({
                     "type": "read",
@@ -1812,6 +1874,8 @@ mod tests {
                     working_dir: None,
                     working_dir_fallback: false,
                     access: super::AccessFrame::default(),
+
+                    workspace: None,
                 },
                 json!({
                     "type": "write",
@@ -1837,6 +1901,8 @@ mod tests {
                         write_roots: vec!["/data/shared".to_owned()],
                         read_roots: Vec::new(),
                     },
+
+                    workspace: None,
                 },
                 json!({
                     "type": "write",
@@ -2057,6 +2123,8 @@ mod tests {
                     secret_files: Vec::new(),
                     traceparent: None,
                     screen_generation: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "action",
@@ -2095,6 +2163,8 @@ mod tests {
                     watch_max_secs: None,
                     max_ttl_secs: None,
                     unwatched_idle_ttl_secs: None,
+
+                    workspace: None,
                 },
                 json!({
                     "type": "process_start",
@@ -2135,6 +2205,8 @@ mod tests {
                     watch_max_secs: Some(600),
                     max_ttl_secs: Some(7200),
                     unwatched_idle_ttl_secs: Some(1800),
+
+                    workspace: None,
                 },
                 json!({
                     "type": "process_start",
@@ -2630,6 +2702,8 @@ mod tests {
             secret_files: Vec::new(),
             traceparent: Some(traceparent.to_owned()),
             screen_generation: None,
+
+            workspace: None,
         };
         let json = serde_json::to_value(&frame).unwrap();
         assert_eq!(json["traceparent"], traceparent);
@@ -2905,6 +2979,8 @@ mod working_dir_fallback_tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+
+            workspace: None,
         };
         let text = serde_json::to_string(&frame).unwrap();
         assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
@@ -2938,6 +3014,8 @@ mod working_dir_fallback_tests {
             working_dir: Some("/tmp/project".to_owned()),
             working_dir_fallback: true,
             access: AccessFrame::default(),
+
+            workspace: None,
         };
         let text = serde_json::to_string(&read).unwrap();
         assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
@@ -2971,6 +3049,8 @@ mod working_dir_fallback_tests {
             working_dir: Some("/tmp/project".to_owned()),
             working_dir_fallback: true,
             access: AccessFrame::default(),
+
+            workspace: None,
         };
         let text = serde_json::to_string(&write).unwrap();
         assert!(text.contains("\"working_dir\":\"/tmp/project\""), "{text}");
@@ -2986,6 +3066,8 @@ mod working_dir_fallback_tests {
             working_dir: None,
             working_dir_fallback: false,
             access: AccessFrame::default(),
+
+            workspace: None,
         };
         let text = serde_json::to_string(&plain).unwrap();
         assert!(!text.contains("working_dir_fallback"), "{text}");

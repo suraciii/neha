@@ -830,6 +830,8 @@ export class Commands {
             "bot_response",
             "bot_management",
             "bot_instructions",
+            "bot_workspace_dir",
+            "computer_workspace",
             "entity_description",
             "vault",
             "vault_update",

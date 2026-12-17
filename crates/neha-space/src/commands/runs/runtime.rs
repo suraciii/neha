@@ -403,6 +403,19 @@ pub(crate) fn background_start_refusal(
     None
 }
 
+/// Replaces each Workspace directory in a tool result with the redaction
+/// marker, so a non-owner acting on a Local Computer never reads its path.
+fn hide_workspace_paths(text: &str, prefixes: &[String]) -> String {
+    let mut hidden = text.to_owned();
+    for prefix in prefixes {
+        let prefix = prefix.trim_end_matches(['/', '\\']);
+        if !prefix.is_empty() && hidden.contains(prefix) {
+            hidden = hidden.replace(prefix, neha::redact::REDACTED);
+        }
+    }
+    hidden
+}
+
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
 ///
@@ -656,12 +669,27 @@ impl RedactingRuntime<'_> {
     /// applies when the action's own selection named an entry this Computer was
     /// delivered before and that entry cannot be read now: its earlier value is
     /// unknown.
+    #[cfg(test)]
     pub(crate) async fn finalize_result(
         &self,
         result: neha_computer::ActionResult,
         selection: &VaultSelection,
     ) -> neha_computer::ActionResult {
-        self.finalize_result_with_extra(result, selection, &[])
+        self.finalize_result_for(self.computer, result, selection)
+            .await
+    }
+
+    /// Finalizes one Computer action's result for `target`.
+    ///
+    /// A User acting for a Local Computer's owner sees the machine's
+    /// directories; another User acting through a shared Bot does not.
+    pub(crate) async fn finalize_result_for(
+        &self,
+        target: Id,
+        result: neha_computer::ActionResult,
+        selection: &VaultSelection,
+    ) -> neha_computer::ActionResult {
+        self.finalize_result_with_extra(target, result, selection, &[])
             .await
     }
 
@@ -669,6 +697,7 @@ impl RedactingRuntime<'_> {
     /// secret owner that was not copied into the ordinary selection values.
     async fn finalize_result_with_extra(
         &self,
+        target: Id,
         result: neha_computer::ActionResult,
         selection: &VaultSelection,
         extra: &[&str],
@@ -690,7 +719,62 @@ impl RedactingRuntime<'_> {
         } else {
             Scrubbed::new_with_extra(self.secret.as_deref(), &values, extra)
         };
+        let result = self.hide_local_workspace(target, result);
         redacted_result(result, &scrubber)
+    }
+
+    /// Returns the Local Computer Workspace directories a non-owner acting for
+    /// this Run must not see in a tool result.
+    fn hidden_workspace_prefixes(&self, target: Id) -> Vec<String> {
+        let computer = self
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.computers.get(&target).cloned());
+        let Some(computer) = computer else {
+            return Vec::new();
+        };
+        if computer.kind != "local" || computer.owner == self.acting {
+            return Vec::new();
+        }
+        let mut prefixes = Vec::new();
+        let pinned = if target == self.computer {
+            self.inner.pinned_workspace()
+        } else {
+            self.granted.lock().ok().and_then(|granted| {
+                granted
+                    .get(&target)
+                    .and_then(|(_, runtime)| runtime.pinned_workspace())
+            })
+        };
+        if let Some(pinned) = pinned {
+            prefixes.push(pinned);
+        }
+        if !computer.workspace.trim().is_empty() {
+            prefixes.push(computer.workspace);
+        }
+        prefixes
+    }
+
+    /// Replaces the owner's Local Workspace paths in a tool result with the
+    /// neutral redaction marker.
+    fn hide_local_workspace(
+        &self,
+        target: Id,
+        mut result: neha_computer::ActionResult,
+    ) -> neha_computer::ActionResult {
+        let prefixes = self.hidden_workspace_prefixes(target);
+        if prefixes.is_empty() {
+            return result;
+        }
+        result.output.text = hide_workspace_paths(&result.output.text, &prefixes);
+        if let Some(error) = &mut result.error {
+            *error = hide_workspace_paths(error, &prefixes);
+        }
+        if let Some(shell) = result.output.shell.as_mut() {
+            shell.stdout = hide_workspace_paths(&shell.stdout, &prefixes);
+        }
+        result
     }
 
     /// Serves one managed process call, with the Vault and the withheld tail.
@@ -1388,6 +1472,7 @@ impl RedactingRuntime<'_> {
         } else {
             result
         };
+        let result = self.hide_local_workspace(computer, result);
         redacted_result(result, &scrubber)
     }
 
@@ -3204,7 +3289,7 @@ impl RedactingRuntime<'_> {
             .into_iter()
             .collect();
         let result = self
-            .finalize_result_with_extra(result, &selection, &extra)
+            .finalize_result_with_extra(target, result, &selection, &extra)
             .await;
         if screenshot && result.status == neha_computer::ActionStatus::Succeeded {
             self.deduplicate_screenshot(target, &runtime, result)
@@ -3344,7 +3429,7 @@ impl RedactingRuntime<'_> {
                 None => {}
             }
         }
-        let (kind, owner) = {
+        let (kind, owner, recorded_workspace) = {
             let state = self
                 .state
                 .read()
@@ -3353,7 +3438,7 @@ impl RedactingRuntime<'_> {
                 .computers
                 .get(&computer)
                 .ok_or_else(|| "that Computer does not exist".to_owned())?;
-            (view.kind.clone(), view.owner)
+            (view.kind.clone(), view.owner, view.workspace.clone())
         };
         if plane
             .runtime
@@ -3439,6 +3524,12 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
         let hosted = kind == "hosted";
+        let pinned_workspace = super::computer::pinned_workspace(
+            plane.links.as_ref(),
+            computer,
+            &kind,
+            &recorded_workspace,
+        );
         let bot_folder = self.state.read().ok().and_then(|state| {
             state
                 .bots
@@ -3461,6 +3552,7 @@ impl RedactingRuntime<'_> {
             .with_access(neha_bot::run::run_access(&access, None))
             .with_bot_folder(bot_folder)
             .with_ensure_shared(ensure_shared)
+            .with_workspace(pinned_workspace)
             .with_env(self.system_env.clone())
             // A Hosted background start carries its lifetime limits so the
             // Worker enforces them even while the Space is unreachable.
@@ -3553,6 +3645,10 @@ impl RedactingRuntime<'_> {
             RunRuntime::Remote(remote) => remote.working_dir_config(),
             _ => (None, false),
         };
+        let pinned_workspace = match destination {
+            RunRuntime::Remote(remote) => remote.pinned_workspace(),
+            _ => None,
+        };
         let bot_folder = self.state.read().ok().and_then(|state| {
             state
                 .bots
@@ -3573,6 +3669,7 @@ impl RedactingRuntime<'_> {
             current_read_grants: None,
         })
         .with_bot_folder(bot_folder)
+        .with_workspace(pinned_workspace)
         .with_env(self.system_env.clone());
         if let Some(directory) = working_dir {
             runtime = runtime.with_working_dir(directory);
@@ -4414,7 +4511,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     }
                     let result = runtime.execute(script_action).await;
 
-                    Ok(self.finalize_result(result, &selection).await)
+                    Ok(self.finalize_result_for(target, result, &selection).await)
                 }
             }
         }
