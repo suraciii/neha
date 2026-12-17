@@ -229,6 +229,32 @@ test("the Local Computer menu has no Start, Stop, Reconnect, or Connect action f
   }
 });
 
+test("the Local Computer menu offers Open Local Space in Browser only with a saved Local Space", () => {
+  let opened = 0;
+  const menu = buildMenuTemplate(menuState({
+    remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true },
+    onOpenInBrowser: () => opened++,
+  }));
+  const local = menu.find((item) => item.label === "Local Computer");
+  const item = local.submenu.find(
+    (entry) => entry.label === "Open Local Space in Browser",
+  );
+  assert.ok(item);
+  assert.notEqual(item.enabled, false);
+  item.click();
+  assert.equal(opened, 1);
+  assertNoRemovedActions(menu);
+
+  const without = buildMenuTemplate(menuState({
+    remoteAccess: { enabled: false, port: 7337, hasLocalSpace: false },
+  }));
+  const localWithout = without.find((entry) => entry.label === "Local Computer");
+  assert.equal(
+    localWithout.submenu.some((entry) => entry.label === "Open Local Space in Browser"),
+    false,
+  );
+});
+
 test("macOS shows the updater controls in the app menu and a ready update menu", () => {
   const menu = buildMenuTemplate(menuState({
     updateItems: [
@@ -391,8 +417,12 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   assert.equal(menu[0].submenu[0].label, "关于 Neha");
   assert.equal(menu[0].submenu[1].label, "关闭窗口时退出");
   assert.deepEqual(
-    menu[2].submenu.map((item) => [item.label, item.enabled]),
-    [["在线（2 个 Space）", false]],
+    menu[2].submenu.map((item) => [item.label ?? item.type, item.enabled]),
+    [
+      ["在线（2 个 Space）", false],
+      ["separator", undefined],
+      ["在浏览器中打开", undefined],
+    ],
   );
   assert.deepEqual(
     menu[3].submenu.map((item) => item.label ?? item.type),

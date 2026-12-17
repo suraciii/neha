@@ -594,6 +594,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.group.signin": "登录与安全",
   "settings.account.kind.browser": "浏览器",
   "settings.account.kind.cli": "命令行",
+  "settings.account.kind.desktop": "桌面应用",
   "settings.account.loginMethods": "密码与登录方式",
   "settings.account.passkeys": "通行密钥",
   "settings.account.passkeys.add": "添加通行密钥",
@@ -642,6 +643,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.password.new": "新密码",
   "settings.account.password.setAction": "设置密码",
   "settings.account.password.setHint": "添加密码后，你也可以不通过邮箱验证码直接登录。",
+  "settings.account.password.setHintLocal":
+    "设置密码后，你可以从其他浏览器用这个用户名和密码登录。",
   "settings.account.password.setTitle": "设置密码",
   "settings.account.password.title": "修改密码",
   "settings.account.phone.approve": "同意",

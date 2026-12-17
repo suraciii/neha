@@ -23,6 +23,7 @@ use neha_net::proxy::ProxyConfig;
 pub mod address;
 pub mod connect;
 pub mod credits;
+pub mod desktop;
 pub mod directory;
 pub mod external;
 pub mod handoff;
@@ -332,6 +333,28 @@ impl ControlPlane {
             secure: scheme == "https",
             cookie_name: self.session_cookie_name(),
         })
+    }
+
+    /// Returns whether a request reached this process directly on loopback.
+    ///
+    /// The request must name this deployment's canonical Local origin (not its
+    /// external HTTPS origin), come from a loopback peer (including an
+    /// IPv4-mapped IPv6 address), and carry no header a proxy adds. A request
+    /// relayed through a same-host proxy fails even when its TCP peer is
+    /// loopback: such a proxy names the external origin or adds a forwarding
+    /// marker.
+    #[must_use]
+    pub fn is_direct_loopback(
+        &self,
+        peer: std::net::IpAddr,
+        headers: &axum::http::HeaderMap,
+    ) -> bool {
+        let local_origin = self
+            .request_origin(headers)
+            .is_some_and(|origin| origin.kind == HostOriginKind::Local);
+        local_origin
+            && neha::cluster::canonical_ip(peer).is_loopback()
+            && !neha_net::proxy::has_forwarding_marker(headers)
     }
 
     /// Returns whether Account email verification and reset are enabled.

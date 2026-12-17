@@ -20,6 +20,7 @@ function createTray({
   show,
   openRemoteAccessSettings,
   connectPhone,
+  openLocalSpaceInBrowser,
   turnOffRemoteAccess,
   onQuitOnClose,
   quit,
@@ -53,6 +54,12 @@ function createTray({
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
 
+    // Opening the Local Space in the system browser is a Local Space action;
+    // only a shell that knows the Local Space exists offers it.
+    const openInBrowserItems =
+      currentRemoteAccess?.hasLocalSpace === true
+        ? [{ label: copy.menuOpenInBrowser, click: openLocalSpaceInBrowser }]
+        : [];
     // Remote Access is a Local Space feature; fold it into a status-titled
     // submenu with only actionable items, and omit it when a remote-only shell
     // has neither a Local Space nor Remote Access enabled.
@@ -86,6 +93,7 @@ function createTray({
       // Running state is read-only: Neha keeps added Spaces online until the
       // user quits, so the tray never offers Start/Stop controls.
       { label: copy.localComputerStatus(displayStatus), enabled: false },
+      ...openInBrowserItems,
       ...remoteAccessItems,
       // Windows closes to its status item by default, so the quit preference
       // that controls that behavior sits on the status item's own menu too.

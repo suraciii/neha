@@ -32,6 +32,40 @@ impl SingleFixture {
         hosted: bool,
         mailer: Option<Mailer>,
     ) -> Self {
+        Self::start_detailed(deployment, hosted, mailer, false, None).await
+    }
+
+    /// Starts a Local fixture with the Desktop-managed auth routes enabled.
+    pub(super) async fn start_with_desktop(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+    ) -> Self {
+        Self::start_detailed(deployment, hosted, None, true, None).await
+    }
+
+    /// Starts a Local fixture with Desktop auth and a remote-access external origin.
+    pub(super) async fn start_with_desktop_and_external_origin(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+        external_origin: &str,
+    ) -> Self {
+        Self::start_detailed(
+            deployment,
+            hosted,
+            None,
+            true,
+            Some(external_origin.to_owned()),
+        )
+        .await
+    }
+
+    async fn start_detailed(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+        mailer: Option<Mailer>,
+        desktop_local_auth: bool,
+        external_origin: Option<String>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -68,7 +102,7 @@ impl SingleFixture {
                 storage: Storage::Local,
                 domain: domain.clone(),
                 origin: origin.clone(),
-                external_origin: None,
+                external_origin,
                 ui: Some(ui),
                 multi_space: false,
                 worker_config: None,
@@ -79,6 +113,9 @@ impl SingleFixture {
         )
         .await
         .expect("the SingleOrigin deployment starts");
+        running
+            .hosting
+            .set_desktop_local_auth_for_test(desktop_local_auth);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

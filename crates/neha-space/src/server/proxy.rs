@@ -6,6 +6,7 @@ use std::path::Path;
 
 use axum::http::HeaderMap;
 use axum::http::header::HOST;
+use neha_net::proxy::has_forwarding_marker;
 use sha2::{Digest, Sha256};
 
 pub use crate::authority::loopback_host;
@@ -175,20 +176,6 @@ pub(super) fn local_ticket_only(
     Err(ApiError::forbidden(
         "the local Computer ticket is available only on the Space's machine",
     ))
-}
-
-/// Returns whether a request carries a header a proxy adds.
-fn has_forwarding_marker(headers: &HeaderMap) -> bool {
-    [
-        "forwarded",
-        "via",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-        "x-real-ip",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha::surface::CommandCall;
 use neha_host::{AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView};
@@ -538,9 +539,9 @@ pub(super) async fn login(
         None => read_identifier(&config)?,
     };
     let password = read_password()?;
-    let credential = match host::login(&server, &identifier, &password).await? {
-        host::LoginOutcome::SignedIn(credential) => credential,
-        host::LoginOutcome::Authenticator { challenge } => {
+    let credential = match host::login(&server, &identifier, &password).await {
+        Ok(host::LoginOutcome::SignedIn(credential)) => credential,
+        Ok(host::LoginOutcome::Authenticator { challenge }) => {
             let code = match code {
                 Some(code) => code,
                 None => read_secret_input(
@@ -552,10 +553,41 @@ pub(super) async fn login(
             };
             host::login_totp(&server, &challenge, &code).await?
         }
+        Err(error) => {
+            return Err(match local_password_hint(&config, &error, &server) {
+                Some(hint) => error.context(hint),
+                None => error,
+            });
+        }
     };
     finish_sign_in(credential, &config, None, None).await?;
     print_credential_isolation_notice();
     Ok(())
+}
+
+/// Returns the hint for a refused password sign-in on a Local Deployment.
+///
+/// A passwordless Local Owner cannot sign in with a password, and the server
+/// answers every refused password sign-in the same way without revealing
+/// whether the Account exists or has a password. The hint therefore speaks
+/// conditionally and names the two ways a passwordless Owner can sign in.
+fn local_password_hint(
+    config: &DeploymentConfig,
+    error: &anyhow::Error,
+    server: &str,
+) -> Option<String> {
+    let local = config.deployment_mode == Some(DeploymentMode::Local)
+        || (config.deployment_mode.is_none() && !config.require_email);
+    let refused = error
+        .downcast_ref::<host::HostRefusal>()
+        .is_some_and(host::HostRefusal::is_unauthorized);
+    (local && refused).then(|| {
+        format!(
+            "this Local account may have no password; run `neha login --device-code --url \
+             {server}` or set a password in the desktop app under Devices & security → \
+             Password & sign-in"
+        )
+    })
 }
 
 /// Fetches the directory, preserves a still-valid selection, and saves once.
@@ -1819,11 +1851,85 @@ mod tests {
     use std::time::Duration;
 
     use clap::Parser as _;
+    use neha_host::DeploymentConfig;
 
     use super::{
         DEVICE_REPORT_INTERVAL, DeviceLiveness, EmailCommand, InvitationKind, invitation_link,
+        local_password_hint,
     };
     use crate::cli::{Cli, Top};
+
+    fn deployment_config(deployment_mode: Option<&str>, require_email: bool) -> DeploymentConfig {
+        serde_json::from_value(serde_json::json!({
+            "initialized": true,
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "require_email": require_email,
+            "email_delivery": false,
+            "email_otp_enabled": false,
+            "registration_mode": "invite_only",
+            "default_space_quota": 0,
+            "passkey_enabled": false,
+            "default_space_id": null,
+            "root_origin": "http://neha.localhost",
+            "domain": "neha.localhost",
+            "deployment_mode": deployment_mode,
+            "account": null,
+        }))
+        .expect("a DeploymentConfig")
+    }
+
+    #[test]
+    fn a_refused_local_password_sign_in_suggests_the_passwordless_ways_in() {
+        let refused = || {
+            anyhow::Error::new(crate::host::HostRefusal::for_test(
+                reqwest::StatusCode::UNAUTHORIZED,
+            ))
+        };
+        let hint = local_password_hint(
+            &deployment_config(Some("local"), false),
+            &refused(),
+            "http://neha.localhost:7777",
+        )
+        .expect("a Local hint");
+        assert!(
+            hint.contains("--device-code --url http://neha.localhost:7777"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Devices & security → Password & sign-in"),
+            "{hint}"
+        );
+        assert!(
+            local_password_hint(
+                &deployment_config(None, false),
+                &refused(),
+                "http://neha.localhost:7777",
+            )
+            .is_some(),
+            "a Local server that predates deployment_mode still gets the hint"
+        );
+        assert!(
+            local_password_hint(
+                &deployment_config(Some("standalone"), true),
+                &refused(),
+                "https://neha.example",
+            )
+            .is_none(),
+            "a Hosted refusal keeps its uniform answer"
+        );
+        assert!(
+            local_password_hint(
+                &deployment_config(Some("local"), false),
+                &anyhow::Error::new(crate::host::HostRefusal::for_test(
+                    reqwest::StatusCode::BAD_REQUEST,
+                )),
+                "http://neha.localhost:7777",
+            )
+            .is_none(),
+            "only an unauthorized refusal is a possible passwordless Account"
+        );
+    }
 
     #[test]
     fn email_change_parses_the_new_address_and_the_code() {

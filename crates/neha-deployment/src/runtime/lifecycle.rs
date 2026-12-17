@@ -22,6 +22,15 @@ use super::*;
 /// Space that no longer exists.
 const OPEN_STORAGE_UNAVAILABLE: &str = "the Space storage is unavailable";
 
+/// Removes one file, treating an absent file as success.
+async fn remove_file_if_present(path: &std::path::Path) -> Result<(), HostingError> {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// How long a fenced Pod may take to unload its Spaces before the cluster task
 /// treats the unload as wedged and reports a fatal internal failure.
 #[cfg(feature = "postgres")]
@@ -444,6 +453,12 @@ impl DeploymentRuntime {
         } else {
             None
         };
+        let desktop_ticket_path = ticket_path.as_ref().and_then(|_| {
+            neha_space::ticket::desktop_session_path(
+                &home,
+                &super::local_domain(&self.cp.config.root),
+            )
+        });
         let storage = self.cp.storage.for_space(space.id);
         let public_url = self.cp.space_origin(&space.address);
         let public_host = public_authority(&public_url)
@@ -587,6 +602,15 @@ impl DeploymentRuntime {
                     .await
                     .map_err(|error| HostingError::Server(error.to_string()))?;
             }
+            if ticket_path.is_some() {
+                self.sync_desktop_session_ticket(
+                    space.id,
+                    owner.id,
+                    desktop_ticket_path.as_deref(),
+                    &public_url,
+                )
+                .await?;
+            }
             self.refresh_invitations_on_open(space.id, server).await;
             // Take the cursor before recovery: a Run this recovery fails must be
             // seen by the push follower too.
@@ -654,6 +678,52 @@ impl DeploymentRuntime {
         }
 
         Ok(Arc::new(opening.finish()))
+    }
+
+    /// Keeps the Desktop session ticket beside the Local Computer ticket in
+    /// step with whether this Space may still restore a Desktop session.
+    ///
+    /// The file lives in the same per-Space configuration folder as
+    /// `local-computer.ticket`, which the configuration directory already
+    /// hides from Bots. Desktop derives the file from the `Local browser:`
+    /// origin, so it lives under the deployment's browser-host key. When the
+    /// Desktop flag is off, or the Space is no longer a passwordless
+    /// single-member Local Space, the file is removed and every issued ticket
+    /// is cleared so a bare `neha serve` cannot leave a usable file or
+    /// credential behind.
+    async fn sync_desktop_session_ticket(
+        &self,
+        space_id: Id,
+        owner: Id,
+        ticket_path: Option<&std::path::Path>,
+        public_url: &str,
+    ) -> Result<(), HostingError> {
+        if !self.desktop_local_auth() {
+            self.cp.clear_desktop_session_tickets().await?;
+            if let Some(path) = ticket_path {
+                remove_file_if_present(path).await?;
+            }
+            return Ok(());
+        }
+        match self
+            .cp
+            .refresh_desktop_session_ticket(space_id, owner)
+            .await?
+        {
+            Some(ticket) => {
+                if let Some(path) = ticket_path {
+                    neha_space::ticket::write(path, &ticket, public_url)
+                        .await
+                        .map_err(|error| HostingError::Server(error.to_string()))?;
+                }
+            }
+            None => {
+                if let Some(path) = ticket_path {
+                    remove_file_if_present(path).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns the running Space for one address and finishes any Member

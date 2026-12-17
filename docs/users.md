@@ -135,7 +135,7 @@ A Page a Bot saves in a Group starts with Group access: every member of that Gro
 
 ## Account & security
 
-An Account's sign-in settings—email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections—live together in **Account & security**. On a Hosted Deployment, open your Account menu in any Space and choose **Account & security** (`/console/account`); Space Settings links there instead of repeating the forms. On a personal Local Space, open Settings → **Devices & security**: phone connection, terminal sign-in, and Sessions lead, and **Password & sign-in** holds passkeys, Authenticator, and the password. A multi-member Local Space keeps Settings → Personal → **Account & security**. The sections below call this place **Account & security**.
+An Account's sign-in settings—email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections—live together in **Account & security**. On a Hosted Deployment, open your Account menu in any Space and choose **Account & security** (`/console/account`); Space Settings links there instead of repeating the forms. On a personal Local Space, open Settings → **Devices & security**: phone connection, terminal sign-in, and Sessions lead, and **Password & sign-in** holds passkeys, Authenticator, and the password. A multi-member Local Space keeps Settings → Personal → **Account & security**. The sections below call this place **Account & security**. A personal Local Space started in Neha Desktop has no password at first; the app signs itself in, and you set a password in **Password & sign-in** when you want another browser or the terminal to sign in with it.
 
 ## Signing in with a passkey
 
@@ -174,11 +174,11 @@ A client that goes thirty days without acting signs in again, and so does one th
 
 **Sign out this client** ends only this session. When several other sessions are open, **Sign out other sessions** keeps this one and ends all the others across your Spaces. **Sign out everywhere** also ends the current session. Both bulk actions ask for confirmation.
 
-To change your password, open the password section, enter the current password and type the new one twice. The Control Plane signs your other clients out and keeps this one signed in.
+To change your password, open the password section, enter the current password and type the new one twice. The Control Plane signs your other clients out and keeps this one signed in. A passwordless Local account skips the current-password field.
 
 From a terminal, `neha session list` shows the same list, `neha session revoke <session>` ends one, `neha logout` signs this client out, `neha logout --all` signs out everywhere, and `neha password` changes the password without echoing it.
 
-A terminal whose session ended says so and asks you to run `neha login`, instead of reporting the Space as unreachable.
+A terminal whose session ended says so and asks you to run `neha login`, instead of reporting the Space as unreachable. If a Local Account has no password, password sign-in is refused; run `neha login --device-code --url <origin>` and approve the code in a signed-in browser, or set a password in the desktop app under **Devices & security → Password & sign-in** first.
 
 If nobody can sign in to reset a lost password or Authenticator, recover the Account on the machine that holds the deployment data. Stop the deployment first, then run one of these commands:
 

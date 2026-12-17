@@ -13,7 +13,7 @@ A friend opens a link, registers a passkey, and joins immediately. Another User 
 
 ## Principles
 
-- **No silent account creation or sign-in**: First-run setup creates the Space Owner explicitly; no client or shell creates or signs into an Account silently.
+- **No silent account creation or sign-in**: First-run setup creates the Space Owner explicitly; no client or shell creates or signs into a Hosted Account silently. Explicitly starting a single-User personal Local Space MAY complete that Owner's passwordless local initialization through a one-use direct-loopback ceremony while loopback Sessions still require the HttpOnly cookie.
 - **Browser sessions stay opaque**: Browser Host Sessions live exclusively in `HttpOnly` cookies. Non-browser clients authenticate via Bearer tokens (including tokens issued by approved device codes), and revocation ends Space access immediately.
 - **Secrets stay hashed and out of URLs**: Tokens, pairing codes, and invitation secrets store only cryptographic hashes and never travel in query strings or logs.
 - **Explicit device and phone pairing**: Remote CLIs, phones, and remote Local Computers join only through short-lived User-approved codes; same-machine Local Computers pair via local loopback tickets.

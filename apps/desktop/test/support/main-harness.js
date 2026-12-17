@@ -204,6 +204,13 @@ function loadMain(t, options = {}) {
   const openDialogs = [];
   const errors = [];
   const notifications = [];
+  const openedExternal = [];
+  // The Local Space ticket directory follows the standard config directory;
+  // keep it inside the test home and return it so tests can write tickets.
+  const configHome = options.configHome ?? path.join(home, "config");
+  const sessionCookies = [];
+  const cookiesSet = [];
+  const webRequestHandlers = { onHeadersReceived: undefined };
   let menu = null;
   let dialogResponse = options.dialogResponse ?? 0;
   let openDialogResult = options.openDialogResult ?? { canceled: true, filePaths: [] };
@@ -290,11 +297,44 @@ function loadMain(t, options = {}) {
     protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
     session: {
       defaultSession: {
-        cookies: { get: async () => [], remove: async () => {} },
+        cookies: {
+          get: async () => sessionCookies.map((cookie) => ({ ...cookie })),
+          set: async (details) => {
+            cookiesSet.push(details);
+            const next = {
+              name: details.name,
+              value: details.value,
+              url: details.url,
+              path: details.path,
+              httpOnly: details.httpOnly,
+              secure: details.secure,
+              sameSite: details.sameSite,
+              expirationDate: details.expirationDate,
+            };
+            const index = sessionCookies.findIndex((cookie) => cookie.name === next.name);
+            if (index >= 0) sessionCookies[index] = next;
+            else sessionCookies.push(next);
+          },
+          remove: async (url, name) => {
+            const index = sessionCookies.findIndex((cookie) => cookie.name === name);
+            if (index >= 0) sessionCookies.splice(index, 1);
+          },
+        },
+        webRequest: {
+          onHeadersReceived: (handler) => {
+            webRequestHandlers.onHeadersReceived = handler;
+          },
+        },
       },
     },
-    shell: { openExternal: async () => {}, openPath: async () => {} },
+    shell: {
+      openExternal: async (url) => {
+        openedExternal.push(url);
+      },
+      openPath: async () => {},
+    },
   };
+  for (const cookie of options.cookies ?? []) sessionCookies.push({ ...cookie });
   const logLines = [];
   const logs = {
     configure: () => ({
@@ -335,6 +375,9 @@ function loadMain(t, options = {}) {
         NEHA_DESKTOP_HOME: home,
         NEHA_BIN: path.join(__dirname, "fake-neha.js"),
         NEHA_UI_DIR: FAKE_UI_DIR,
+        XDG_CONFIG_HOME: configHome,
+        LOCALAPPDATA: configHome,
+        APPDATA: configHome,
       },
       pid: process.pid,
       platform: process.platform,
@@ -372,6 +415,11 @@ function loadMain(t, options = {}) {
     errors,
     logLines,
     notifications,
+    openedExternal,
+    cookiesSet,
+    sessionCookies,
+    webRequest: webRequestHandlers,
+    configHome,
     home,
     menu: () => menu,
     setDialogResponse(value) {

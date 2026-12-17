@@ -5,17 +5,20 @@
 //! endpoints live in the sibling Control Plane routes.
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, OriginalUri, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, Path as AxumPath, State};
 use axum::http::Uri;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
+use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha_host_api::routes::EnterSpaceRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use std::net::IpAddr;
 use std::path::Component;
 
 use super::routes::*;
@@ -33,6 +36,16 @@ impl HostState for DeploymentRuntime {
 pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
     let router = Router::new()
         .route("/api/host/setup", post(setup))
+        .route("/api/host/setup/desktop", post(setup_desktop))
+        .route("/api/host/session/desktop", post(redeem_desktop_session))
+        .route(
+            "/api/host/session/browser-handoff",
+            post(create_browser_handoff),
+        )
+        .route(
+            "/api/host/session/browser-handoff/redeem",
+            post(redeem_browser_handoff),
+        )
         .route("/api/host/spaces", get(spaces).post(create_space))
         .route("/api/host/spaces/{id}", patch(rename_space))
         .route("/api/host/spaces/{id}/enter", post(enter))
@@ -126,6 +139,121 @@ async fn setup(
             &request.password,
         )
         .await?;
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
+    Ok(response)
+}
+
+/// Refuses a passwordless Desktop route that did not arrive directly on loopback.
+///
+/// Every Desktop-only route requires all of: the Desktop-managed Local flag,
+/// a Local single-Space policy without email, and a direct loopback request
+/// naming this deployment's own Local origin with no proxy forwarding marker.
+/// A Hosted Deployment, a bare `neha serve`, or a request relayed by a proxy
+/// gets `403` before any token, ticket, or code is read.
+fn require_desktop_local(
+    hosting: &DeploymentRuntime,
+    peer: IpAddr,
+    headers: &HeaderMap,
+) -> Result<(), HostApiError> {
+    if !hosting.desktop_local_auth()
+        || hosting.cp.proxy.deployment() != DeploymentMode::Local
+        || hosting.cp.policy.security.require_email
+        || !hosting.cp.single_origin()
+        || !hosting.cp.is_direct_loopback(peer, headers)
+    {
+        return Err(HostApiError::forbidden(
+            "the Desktop Local route is available only on this machine",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a non-Desktop, non-Local, proxied, or foreign request before any
+/// body parser or session extractor can answer for it.
+///
+/// Keeping this in an extractor that runs first means a flag-off or Hosted
+/// deployment answers `403` even when the request has malformed JSON or no
+/// Host Session, instead of leaking `400`/`401` from a later extractor.
+struct DesktopLocal;
+
+impl FromRequestParts<Arc<DeploymentRuntime>> for DesktopLocal {
+    type Rejection = HostApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<DeploymentRuntime>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map(|ConnectInfo(address)| address.ip())
+            .ok_or_else(|| {
+                HostApiError::forbidden("the Desktop Local route is available only on this machine")
+            })?;
+        require_origin(&parts.headers, &state.cp)?;
+        require_desktop_local(state, peer, &parts.headers)?;
+        Ok(Self)
+    }
+}
+
+/// Creates the passwordless Local Owner from the one-time setup token.
+async fn setup_desktop(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    _desktop: DesktopLocal,
+    headers: HeaderMap,
+    Json(request): Json<DesktopSetupRequest>,
+) -> Result<Response, HostApiError> {
+    let (account, token) = hosting
+        .cp
+        .setup_local_desktop_operator(
+            &request.token,
+            &request.username,
+            request.display_name.as_deref().unwrap_or_default(),
+        )
+        .await?;
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
+    Ok(response)
+}
+
+/// Redeems one one-use Desktop session ticket for a fresh Host Session.
+async fn redeem_desktop_session(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    _desktop: DesktopLocal,
+    headers: HeaderMap,
+    Json(request): Json<DesktopSessionRequest>,
+) -> Result<Response, HostApiError> {
+    let (account, token) = hosting
+        .cp
+        .redeem_desktop_session_ticket(&request.ticket)
+        .await?;
+    let mut response = Json(account_json(&account)).into_response();
+    set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
+    Ok(response)
+}
+
+/// Mints one short-lived one-use code that signs the system browser in.
+async fn create_browser_handoff(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    _desktop: DesktopLocal,
+    authed: HostAuthed,
+) -> Result<Json<Value>, HostApiError> {
+    let handoff = hosting.cp.create_browser_handoff(&authed.account).await?;
+    Ok(Json(json!({
+        "code": handoff.code,
+        "expires_in": handoff.expires_in,
+    })))
+}
+
+/// Redeems one browser handoff code into a browser Host Session.
+async fn redeem_browser_handoff(
+    State(hosting): State<Arc<DeploymentRuntime>>,
+    _desktop: DesktopLocal,
+    headers: HeaderMap,
+    Json(request): Json<BrowserHandoffRequest>,
+) -> Result<Response, HostApiError> {
+    let (account, token) = hosting.cp.redeem_browser_handoff(&request.code).await?;
     let mut response = Json(account_json(&account)).into_response();
     set_cookie(&mut response, hosting.cp.session_cookie(&headers, &token));
     Ok(response)
@@ -512,6 +640,54 @@ struct SetupRequest {
     #[serde(default)]
     display_name: Option<String>,
     password: String,
+}
+
+/// The Desktop main process's body for passwordless Local setup.
+#[derive(Deserialize)]
+struct DesktopSetupRequest {
+    token: String,
+    username: String,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+impl std::fmt::Debug for DesktopSetupRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopSetupRequest")
+            // The setup token is a way in and never belongs in a log line.
+            .field("token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The Desktop main process's body when restoring a session.
+#[derive(Deserialize)]
+struct DesktopSessionRequest {
+    ticket: String,
+}
+
+impl std::fmt::Debug for DesktopSessionRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopSessionRequest")
+            // The ticket is a one-time credential and never belongs in a log line.
+            .field("ticket", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The browser's body when redeeming a handoff code.
+#[derive(Deserialize)]
+struct BrowserHandoffRequest {
+    code: String,
+}
+
+impl std::fmt::Debug for BrowserHandoffRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserHandoffRequest")
+            // The code is a one-time credential and never belongs in a log line.
+            .field("code", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
