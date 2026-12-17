@@ -9,7 +9,9 @@ pub mod manifest;
 pub mod mutate;
 
 pub use manifest::HOT_STATE_MANIFEST_VERSION;
+pub use manifest::MIN_COMPATIBLE_MANIFEST_VERSION;
 pub use manifest::ProjectionTrust;
+pub use manifest::manifest_version_compatible;
 pub use manifest::validate_append_marker;
 pub use manifest::validate_legacy_append_marker;
 pub use manifest::{

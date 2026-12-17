@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 46;
+pub const SCHEMA_VERSION: i64 = 47;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -28,9 +28,19 @@ pub const WORKSPACE_ARCHIVES_SCHEMA_VERSION: i64 = 45;
 /// [`SCHEMA_VERSION`], so a later schema rollout keeps serving both pools.
 pub const COMPUTE_POOLS_SPACE_SCHEMA_VERSION: i64 = 46;
 
+/// Space schema version that introduced `events_at`, the PostgreSQL
+/// `SECURITY DEFINER` batch prune/purge functions, and `meta.floor_seq`
+/// pruning semantics.
+///
+/// Event retention pruning is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`], so an N-1 schema 46 reader can never encounter a
+/// pruned event stream (`floor_seq > 0`) during a rolling upgrade.
+pub const EVENT_RETENTION_SCHEMA_VERSION: i64 = 47;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

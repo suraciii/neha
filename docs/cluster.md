@@ -1219,26 +1219,28 @@ The Job enables forced row-level security and restores the configured runtime
 grants on every live Space table as well as any pre-contract retired Space
 tables. It preserves existing Spaces, rows, and all pre-contract retired Space
 tables (`space_snapshots` and the 7 Space-local identity tables) until contract.
-It installs the owner-owned `neha_purge_space_events` guard and keeps the
+It installs the owner-owned `neha_purge_space_events`, `neha_purge_space_events_batch`,
+and `neha_prune_space_events` `SECURITY DEFINER` guards and keeps the
 runtime role's direct `UPDATE` and `DELETE` on `events` so a live N-1 binary
 can still purge an expired Space by direct `DELETE`.
 
-After the expand Job, roll out the schema 46 Pods, wait for every N-1 Space Pod
+After the expand Job, roll out the schema 47 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
 tables (and any lingering `space_snapshots` table) and advance the physical and
-minimum reader versions to Space 46 / Host 16.
+minimum reader versions to Space 47 / Host 16.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
-| Schema 44 | 44 | 44 |
 | Schema 45 | 45 | 45 |
 | Schema 46 | 46 | 46 |
-| Fresh database | 46 | 46 |
+| Schema 47 | 47 | 47 |
+| Fresh database | 47 | 47 |
 
-A cluster already expanded on an N-2 baseline uses the 44/44 row. Run the
-schema 46 expand Job before you start schema 46 Pods. A Pod that starts without
-the owner URL refuses admission when required schema 37, 38, 40, 42, 44, 45, or
-46 objects are missing and names `migrate-schema --expand` as the repair.
+A cluster already expanded on an N-2 baseline uses the 45/45 row. Run the
+schema 47 expand Job before you start schema 47 Pods. A Pod that starts without
+the owner URL refuses admission when required schema 37, 38, 40, 42, 44, 45, 46
+objects or the three event-delete guard functions are missing and names
+`migrate-schema --expand` as the repair.
 
 The same expand Job prepares Host schema 16 without advancing an existing Host
 baseline. Host schema 12 added `host_passkeys`, `host_authenticators`, and
@@ -1264,27 +1266,30 @@ an older SQLite source lacks them.
 | Existing Host schema 15 baseline | 15 | 15 |
 | Existing Host schema 14 baseline with schema 15 and 16 objects | 14 | 14 |
 
-Expand accepts Space versions 44 through 46 and Host versions 14 through 16. An
+Expand accepts Space versions 45 through 47 and Host versions 14 through 16. An
 existing Host schema 14 baseline must already carry the Host schema 15 objects;
 a schema 14 baseline missing them is refused and must first pass through a Host
 15 release. Expand changes no physical version, global minimum reader version,
 or per-Space `meta.min_reader_version`.
 
-A schema 46 Pod accepts only Space versions 44 through 46 with schema 37,
+A schema 47 Pod accepts only Space versions 45 through 47 with schema 37,
 schema 38, schema 40, schema 42, schema 44, schema 45, and schema 46 objects
-present. Missing objects cause a refusal that names `migrate-schema --expand`.
-Older baselines are refused without an implicit rebaseline to 46.
+plus the event-delete guard functions present. Missing objects cause a refusal
+that names `migrate-schema --expand`.
+Older baselines are refused without an implicit rebaseline to 47.
 
-A schema 45 Pod can restart on 44/44 or 45/45 after expand. It refuses 46/46 as
+A schema 46 Pod can restart on 45/45 or 46/46 after expand. It refuses 47/47 as
 too new.
 
 Run the contract Job only after every N-1 Space and Host Pod has exited.
-`neha migrate-schema --contract` verifies all expanded objects are present and
+`neha migrate-schema --contract` verifies all expanded objects and event-delete
+guard functions are present and
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
-46/46, `host_schema` to 16/16, and every Space's `meta.min_reader_version` to
-46. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
-from then on the guard is the only event-deletion path. Both Jobs need
+47/47, `host_schema` to 16/16, and every Space's `meta.min_reader_version` to
+47. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
+from then on the guards are the only event-deletion paths, and
+`neha_prune_space_events` requires `neha_schema.min_reader_version >= 47`. Both Jobs need
 `NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
 contract Job refuses to run without it instead of reporting a finalized rollout
 whose runtime role can still mutate `events`.
@@ -1321,8 +1326,14 @@ and fresh initialization ensure the `btree_gin` and `pg_trgm` extensions (resolv
 each extension's installed schema via `pg_extension.extnamespace`, installing into
 `public` only when absent) and build composite `(space_id, ...)` GIN trigram
 indexes (`proj_messages_text_trgm`, `proj_files_name_trgm`, and
-`proj_file_scopes_name_trgm`) concurrently outside the migration transaction.
+`proj_file_scopes_name_trgm`) plus `events_at` (`events(space_id, at)`)
+concurrently outside the migration transaction.
 `LIKE ESCAPE '\'` search stays exact across both ASCII and CJK text.
+
+Hot Space startup checks `events` boundaries in O(1) without scanning `events`,
+replays lagging tails incrementally when `floor_seq <= projection_seq < last_seq`,
+and fails closed if `meta.floor_seq > 0` requires a `seq=0` rebuild. Run
+`neha db verify` offline to perform a full `events` window continuity check.
 
 ## Roll out a release
 

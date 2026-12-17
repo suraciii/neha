@@ -11,9 +11,17 @@ use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
-    RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
+    EVENT_RETENTION_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
+    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
 };
+
+/// Canonical PostgreSQL `to_regprocedure` signatures of the owner-owned
+/// `SECURITY DEFINER` functions that guard all `events` deletions.
+pub const EVENT_DELETE_GUARD_SIGNATURES: [&str; 3] = [
+    "neha_purge_space_events(uuid)",
+    "neha_purge_space_events_batch(uuid,integer)",
+    "neha_prune_space_events(uuid,bigint,integer)",
+];
 
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
@@ -313,6 +321,8 @@ const V46_RUNS_CHAT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_c
 
 const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_parent ON proj_runs(space_id, subagent_parent) WHERE subagent IS NOT NULL";
 
+const V47_EVENTS_AT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_at ON events(space_id, at)";
+
 #[cfg(test)]
 const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_text_trgm ON proj_messages USING gin (space_id, text_folded gin_trgm_ops)";
 
@@ -385,6 +395,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V46_APPROVALS_RUN_INDEX,
         V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX,
+        V47_EVENTS_AT_INDEX,
     ] {
         push(statement);
     }
@@ -753,10 +764,11 @@ fn trgm_index_ddl(
     )
 }
 
-const CONCURRENT_SPACE_INDEX_NAMES: [&str; 6] = [
+const CONCURRENT_SPACE_INDEX_NAMES: [&str; 7] = [
     "proj_approvals_run",
     "proj_runs_chat_thread_seq",
     "proj_runs_subagent_parent",
+    "events_at",
     "proj_messages_text_trgm",
     "proj_files_name_trgm",
     "proj_file_scopes_name_trgm",
@@ -864,6 +876,10 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
+    let events_at_sql = V47_EVENTS_AT_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
     ensure_concurrent_index(
         connection,
         &quoted_schema,
@@ -889,6 +905,15 @@ pub async fn ensure_concurrent_space_indexes(
         "proj_runs",
         &["space_id", "subagent_parent", "subagent"],
         &runs_subagent_parent_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "events_at",
+        "events",
+        &["space_id", "at"],
+        &events_at_sql,
     )
     .await?;
     for (index_name, table, col) in [
@@ -1790,7 +1815,9 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {current_schema} TO {role};\n\
          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {current_schema} TO {role};\n\
          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {current_schema} TO {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {role};\n"
     )))
     .execute(&mut *connection)
     .await
@@ -1913,7 +1940,9 @@ async fn revoke_runtime_event_mutation(
 ) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE UPDATE, DELETE ON {current_schema}.events FROM {role};\n\
-         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events_batch(UUID, INT) TO {role};\n\
+         GRANT EXECUTE ON FUNCTION {current_schema}.neha_prune_space_events(UUID, BIGINT, INT) TO {role};\n"
     )))
     .execute(&mut *connection)
     .await
@@ -1921,19 +1950,21 @@ async fn revoke_runtime_event_mutation(
     Ok(())
 }
 
-/// Creates the owner-owned function that is the only path deleting event rows.
+/// Creates the owner-owned functions that are the only paths deleting event rows.
 ///
 /// Once contract finalizes the guard ACL, the runtime role may append events
-/// but never update or delete them. An expired-Space purge and
-/// `migrate-db --resume` clear history through this `SECURITY DEFINER` function
-/// instead of a raw `DELETE FROM events`.
+/// but never update or delete them directly:
+/// - `neha_purge_space_events(UUID)` clears a draining Space or migration-resume
+///   target in one call (kept for N-1 rolling-upgrade compatibility).
+/// - `neha_purge_space_events_batch(UUID, INT)` clears at most `batch_limit`
+///   event rows per transaction for a draining Space or migration-resume target.
+/// - `neha_prune_space_events(UUID, BIGINT, INT)` deletes at most `batch_limit`
+///   bounded-retention event rows with `seq <= max_seq` once
+///   `neha_schema.min_reader_version >= EVENT_RETENTION_SCHEMA_VERSION` and
+///   both `meta.floor_seq` and `meta.projection_seq` are `>= max_seq`.
 ///
-/// The function re-checks the transaction's `neha.space_id` scope against the
-/// target and requires either a draining Space lease (purge) or an explicit
-/// transaction-local `neha.migration_resume = 'events'` scope (offline
-/// migration). The runtime process runs trusted code and could set the migration
-/// GUC itself, so this is defense in depth against a missing or reordered
-/// application check, not an authorization boundary against the runtime binary.
+/// Every function re-checks the transaction's `neha.space_id` scope against
+/// `target_space` and locks `search_path` to `{schema}, pg_catalog, pg_temp`.
 pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
@@ -1965,7 +1996,106 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            GET DIAGNOSTICS deleted = ROW_COUNT; \
            RETURN deleted; \
          END $neha$; \
-         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC;"
+         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events_batch(target_space UUID, batch_limit INT) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ \
+         DECLARE \
+           scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
+           draining BOOLEAN := false; \
+           deleted BIGINT := 0; \
+         BEGIN \
+           IF scoped IS NULL OR scoped IS DISTINCT FROM target_space THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events_batch: the transaction Space scope does not match the target'; \
+           END IF; \
+           IF batch_limit IS NULL OR batch_limit <= 0 THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events_batch: batch_limit must be positive'; \
+           END IF; \
+           SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
+             FROM space_leases lease WHERE lease.space_id = target_space; \
+           IF NOT draining \
+              AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
+             RAISE EXCEPTION \
+               'neha_purge_space_events_batch: the Space is not draining and no migration resume scope is set'; \
+           END IF; \
+           WITH doomed AS ( \
+             SELECT seq FROM events \
+             WHERE space_id = target_space \
+             ORDER BY seq ASC \
+             LIMIT batch_limit \
+           ) \
+           DELETE FROM events \
+           WHERE space_id = target_space AND seq IN (SELECT seq FROM doomed); \
+           GET DIAGNOSTICS deleted = ROW_COUNT; \
+           RETURN deleted; \
+         END $neha$; \
+         REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events_batch(UUID, INT) FROM PUBLIC; \
+         CREATE OR REPLACE FUNCTION {schema}.neha_prune_space_events(target_space UUID, max_seq BIGINT, batch_limit INT) \
+         RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
+         SET search_path = {schema}, pg_catalog, pg_temp \
+         AS $neha$ \
+         DECLARE \
+           scoped UUID := NULLIF(current_setting('neha.space_id', true), '')::UUID; \
+           min_reader BIGINT := NULL; \
+           current_last BIGINT := NULL; \
+           current_floor BIGINT := NULL; \
+           current_projection BIGINT := NULL; \
+           deleted BIGINT := 0; \
+         BEGIN \
+           IF scoped IS NULL OR scoped IS DISTINCT FROM target_space THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: the transaction Space scope does not match the target'; \
+           END IF; \
+           IF max_seq IS NULL OR max_seq <= 0 THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: max_seq must be positive'; \
+           END IF; \
+           IF batch_limit IS NULL OR batch_limit <= 0 THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: batch_limit must be positive'; \
+           END IF; \
+           SELECT s.min_reader_version INTO min_reader FROM neha_schema s LIMIT 1; \
+           IF min_reader IS NULL OR min_reader < {EVENT_RETENTION_SCHEMA_VERSION} THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: neha_schema.min_reader_version (%) is below required version %', \
+               min_reader, {EVENT_RETENTION_SCHEMA_VERSION}; \
+           END IF; \
+           SELECT c.last_seq INTO current_last \
+             FROM space_cursors c WHERE c.space_id = target_space; \
+           IF current_last IS NULL OR current_last < max_seq THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: space_cursors.last_seq (%) must be >= max_seq (%) before pruning', \
+               current_last, max_seq; \
+           END IF; \
+           SELECT NULLIF(m.value, '')::BIGINT INTO current_floor \
+             FROM meta m WHERE m.space_id = target_space AND m.key = 'floor_seq'; \
+           IF current_floor IS NULL OR current_floor < max_seq THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: meta.floor_seq (%) must be >= max_seq (%) before pruning', \
+               current_floor, max_seq; \
+           END IF; \
+           SELECT NULLIF(m.value, '')::BIGINT INTO current_projection \
+             FROM meta m WHERE m.space_id = target_space AND m.key = 'projection_seq'; \
+           IF current_projection IS NULL OR current_projection < max_seq THEN \
+             RAISE EXCEPTION \
+               'neha_prune_space_events: meta.projection_seq (%) must be >= max_seq (%) before pruning', \
+               current_projection, max_seq; \
+           END IF; \
+           WITH doomed AS ( \
+             SELECT seq FROM events \
+             WHERE space_id = target_space AND seq <= max_seq \
+             ORDER BY seq ASC \
+             LIMIT batch_limit \
+           ) \
+           DELETE FROM events \
+           WHERE space_id = target_space AND seq IN (SELECT seq FROM doomed); \
+           GET DIAGNOSTICS deleted = ROW_COUNT; \
+           RETURN deleted; \
+         END $neha$; \
+         REVOKE ALL ON FUNCTION {schema}.neha_prune_space_events(UUID, BIGINT, INT) FROM PUBLIC;"
     )))
     .execute(&mut *connection)
     .await.map_err(crate::schema::schema_database)?;
@@ -2929,6 +3059,7 @@ mod tests {
             V46_APPROVALS_RUN_INDEX,
             V46_RUNS_CHAT_THREAD_INDEX,
             V46_RUNS_SUBAGENT_PARENT_INDEX,
+            super::V47_EVENTS_AT_INDEX,
             V46_MESSAGES_TEXT_TRGM_INDEX,
             V46_FILES_NAME_TRGM_INDEX,
             V46_FILE_SCOPES_NAME_TRGM_INDEX,

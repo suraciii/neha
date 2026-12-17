@@ -162,6 +162,20 @@ impl CommitPlan {
         Self::build_inner(base, expected_seq, events, wakeup, now, true, None)
     }
 
+    /// Validates a replay batch over a cold-evicted Hot `State`, using one
+    /// preloaded snapshot batch to satisfy historical point-reads without
+    /// retaining cold history in RAM across batches.
+    pub fn build_replay_with_preload(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        preload: Option<PreloadBatch>,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload)
+    }
+
     /// Validates a contiguous batch over a State that may not carry every
     /// historical File, using the Files one projection snapshot preloaded.
     ///

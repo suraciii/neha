@@ -35,7 +35,7 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
-use crate::projection::{HOT_STATE_MANIFEST_VERSION, RunScope};
+use crate::projection::{RunScope, manifest_version_compatible};
 use crate::state::{
     CompactionView, FileView, HistoryCollection, MessageView, PageRecord, QuestionView, ReadSet,
     RunView, StandingWorkFireView, State, StateAccess, ThreadView,
@@ -181,6 +181,22 @@ impl PreloadRequest {
             || !self.chase_group_thread_messages.is_empty()
             || !self.standing_quiet_checks.is_empty()
             || !self.run_scopes.is_empty()
+    }
+
+    /// Derives every historical entity one batch of already-committed events
+    /// may read from the base State (used by resumable rebuild and catch-up).
+    pub fn for_events(base: &State, expected_seq: Seq, events: &[neha::record::Event]) -> Self {
+        let drafts: Vec<EventDraft> = events
+            .iter()
+            .map(|event| {
+                let mut draft = EventDraft::new(event.kind, event.author, event.data.clone());
+                if let Some(acting) = event.acting {
+                    draft = draft.acting(acting);
+                }
+                draft
+            })
+            .collect();
+        Self::for_batch(base, expected_seq, &drafts)
     }
 
     /// Derives every historical entity one batch may read from the base State
@@ -447,6 +463,10 @@ impl PreloadRequest {
                     request.run(base, &batch_runs, data.run);
                 }
                 EventData::VaultDeclined(data) => {
+                    request.run(base, &batch_runs, data.run);
+                    request.read_set.insert_vault_request(data.request);
+                }
+                EventData::VaultRequestGranted(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.read_set.insert_vault_request(data.request);
                 }
@@ -826,7 +846,7 @@ pub fn projection_snapshot(
     cursor: Option<&str>,
     manifest: Option<&str>,
 ) -> Result<Seq, PreloadError> {
-    if manifest != Some(HOT_STATE_MANIFEST_VERSION) {
+    if !manifest_version_compatible(manifest) {
         return Err(PreloadError::Untrusted);
     }
     let cursor = cursor.ok_or(PreloadError::MissingCursor)?;
@@ -848,6 +868,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::projection::HOT_STATE_MANIFEST_VERSION;
     use crate::state::{ChatStatus, ChatView, HistoryCollection};
 
     fn seq(value: i64) -> Seq {
@@ -1233,6 +1254,7 @@ mod tests {
             projection_snapshot(Some("3"), Some(HOT_STATE_MANIFEST_VERSION)).unwrap(),
             seq(3)
         );
+        assert_eq!(projection_snapshot(Some("3"), Some("33")).unwrap(), seq(3));
         assert!(matches!(
             projection_snapshot(Some("3"), Some("2")).unwrap_err(),
             PreloadError::Untrusted

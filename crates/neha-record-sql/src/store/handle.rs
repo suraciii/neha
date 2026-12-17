@@ -1036,6 +1036,13 @@ impl RecordBackend for Store {
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.backend.rebuild_projections()
     }
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        self.backend.catch_up_projections(state, from_seq)
+    }
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,

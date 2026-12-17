@@ -2267,14 +2267,32 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
         .await
         .unwrap();
     assert_eq!(snapshot_seq, rebuilt_seq);
-    assert_eq!(snapshot_state.files, rebuilt_state.files);
     assert!(incremental_state.files.is_empty());
-    assert!(rebuilt_state.files.get_keyed(&(file, chat)).is_some());
+    // Batched rebuild evicts cold history between pages to keep RSS bounded;
+    // multi-chat File visibility lives in the rebuilt `proj_file_scopes` table.
+    assert!(rebuilt_state.files.is_empty());
+    assert!(snapshot_state.files.get_keyed(&(file, chat)).is_some());
     assert!(
-        rebuilt_state
+        snapshot_state
             .files
             .get_keyed(&(file, second_chat))
             .is_some()
+    );
+    assert!(
+        record
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
+            .unwrap()
+            .contains_key(&file)
+    );
+    assert!(
+        record
+            .reader()
+            .files_in_scope(second_chat, vec![file])
+            .await
+            .unwrap()
+            .contains_key(&file)
     );
     Arc::try_unwrap(record)
         .ok()
@@ -2846,7 +2864,7 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
             }
             "manifest" => {
                 sqlx::query(
-                    "UPDATE meta SET value = '999' WHERE key = 'hot_state_manifest_version'",
+                    "UPDATE meta SET value = '31' WHERE key = 'hot_state_manifest_version'",
                 )
                 .execute(&pool)
                 .await
@@ -3007,7 +3025,7 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+    let expected_state = projected.shared_state().read().unwrap().clone();
     close_sqlite(record, projected).await;
     let pool = sqlite_pool(&directory).await;
     sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
@@ -3055,10 +3073,11 @@ async fn sqlite_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(
-        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
-        expected_state
-    );
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
     assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
     close_sqlite(record, projected).await;
     pool.close().await;
@@ -3396,7 +3415,7 @@ async fn sqlite_rebuild_rejects_extra_tail_before_appending_future_state() {
 }
 
 #[tokio::test]
-async fn sqlite_trusted_startup_rejects_a_missing_middle_event() {
+async fn sqlite_trusted_startup_uses_o1_bounds_and_offline_verify_catches_missing_middle_event() {
     let (directory, home, record, projected) = sqlite_fixture().await;
     let users = [Id::new(), Id::new(), Id::new()];
     projected
@@ -3415,14 +3434,25 @@ async fn sqlite_trusted_startup_rejects_a_missing_middle_event() {
         .await
         .unwrap();
 
+    // Hot startup verifies O(1) bounds (no full-table COUNT(*) scan on events)
+    // and trusts the intact projection at seq=3.
     let record = Arc::new(Store::open(&home).await.unwrap());
-    assert!(ProjectedStore::open(record.clone()).await.is_err());
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the failed open released its record")
-        .close()
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        projected.last_seq().await.unwrap(),
+        Seq::from_i64(3).unwrap()
+    );
+    close_sqlite(record, projected).await;
+
+    // Offline `neha db verify` performs the full continuity check and catches
+    // the missing interior event seq=2.
+    let err = crate::store::sqlite::verify_database(&home)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("events shape"),
+        "offline verify must reject missing middle event: {err}"
+    );
     pool.close().await;
 }
 
@@ -3447,7 +3477,7 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         ))
         .await
         .unwrap();
-    let expected_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
+    let expected_state = projected.shared_state().read().unwrap().clone();
     drop(projected);
     Arc::try_unwrap(record)
         .ok()
@@ -3535,10 +3565,11 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
     .unwrap();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert_eq!(
-        serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
-        expected_state
-    );
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
     let marker: String = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
@@ -4941,4 +4972,829 @@ async fn a_restart_keeps_a_one_off_grant_for_its_run() {
         state.usable_vault_entries(owner, bot, None).is_empty(),
         "the one-off grant never joins the persistent Vault"
     );
+}
+
+#[tokio::test]
+async fn sqlite_catch_up_replays_only_tail_even_after_floor_seq_pruning() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:catchup-base".to_owned(),
+            recovery_corpus(),
+        ))
+        .await
+        .unwrap();
+    let base_seq = projected.last_seq().await.unwrap();
+    assert_eq!(base_seq, Seq::from_i64(4).unwrap());
+    close_sqlite(record, projected).await;
+
+    // Append two tail events directly via the raw Store (leaving projection_seq = 4
+    // behind last_seq = 6) and prune events 1..=2 with floor_seq = 2 so a seq0
+    // rebuild is impossible; startup must hydrate seq=4 and catch up 5..=6.
+    let raw = Store::open(&home).await.unwrap();
+    let extra_a = Id::new();
+    let extra_b = Id::new();
+    raw.append(AppendRequest::new(
+        Id::new(),
+        "recovery:catchup-tail".to_owned(),
+        vec![joined(extra_a, "TailA"), joined(extra_b, "TailB")],
+    ))
+    .await
+    .unwrap();
+    raw.close().await.unwrap();
+
+    // Restore the lagging projection marker at seq=4 (raw Store::append clears
+    // projection markers when invoked without a CommitPlan) and prune events
+    // 1..=2 with floor_seq=2 so a seq0 rebuild is impossible.
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES \
+         ('projection_seq', '4'), \
+         ('hot_state_manifest_version', ?), \
+         ('max_authority_kind_version', ?), \
+         ('floor_seq', '2') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+    .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM events WHERE seq <= 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("4"));
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        projected.last_seq().await.unwrap(),
+        Seq::from_i64(6).unwrap()
+    );
+    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("6"));
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert!(state.users.contains_key(&extra_a));
+        assert!(state.users.contains_key(&extra_b));
+        assert_eq!(state.users.len(), 3);
+    }
+    close_sqlite(record, projected).await;
+
+    // Offline verify succeeds on the pruned window 3..=6 and rejects an interior hole.
+    let report = crate::store::sqlite::verify_database(&home).await.unwrap();
+    assert_eq!(report.last_seq, 6);
+    assert_eq!(report.floor_seq, 2);
+    assert_eq!(report.event_count, 4);
+    assert_eq!(report.min_seq, Some(3));
+    assert_eq!(report.max_seq, Some(6));
+    assert_eq!(report.status, "ok");
+
+    // Trailing unknown presentation event during CatchUp still advances projection_seq to last_seq.
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (7, 'future_presentation_card', 'presentation', 1, 0, '{}', NULL, NULL, '{}')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE meta SET value = '7' WHERE key = 'last_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        projected.last_seq().await.unwrap(),
+        Seq::from_i64(7).unwrap()
+    );
+    assert_eq!(marker(&pool, "projection_seq").await.as_deref(), Some("7"));
+    close_sqlite(record, projected).await;
+
+    sqlx::query("DELETE FROM events WHERE seq = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = crate::store::sqlite::verify_database(&home)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("events shape"), "{err}");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_pruned_floor_seq_refuses_seq0_rebuild_and_preserves_authoritative_tables() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pruned-refuse".to_owned(),
+            recovery_corpus(),
+        ))
+        .await
+        .unwrap();
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    let entities_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let messages_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(entities_before > 0 && messages_before > 0);
+
+    sqlx::query("INSERT INTO meta (key, value) VALUES ('floor_seq', '2')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let err = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("opening a pruned Space without projection_seq must fail closed"),
+        Err(error) => error,
+    };
+    assert!(
+        err.to_string().contains("floor_seq=2"),
+        "expected floor_seq diagnostic: {err}"
+    );
+    let rebuild_err = record.rebuild_projections().await.unwrap_err();
+    assert!(
+        rebuild_err.to_string().contains("floor_seq=2"),
+        "rebuild_projections must refuse when floor_seq > 0: {rebuild_err}"
+    );
+    let mut replay_state = neha_record::state::State::default();
+    let replay_err = record.replay(&mut replay_state).await.unwrap_err();
+    assert!(
+        replay_err.to_string().contains("floor_seq=2"),
+        "replay must refuse when floor_seq > 0: {replay_err}"
+    );
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("failed open released record")
+        .close()
+        .await
+        .unwrap();
+
+    // Authoritative entity and projection tables must remain completely intact.
+    let entities_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let messages_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(entities_after, entities_before);
+    assert_eq!(messages_after, messages_before);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_resumable_rebuild_checkpoints_and_resumes_across_batches_with_cold_eviction() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let (chat, file, mut drafts) = file_corpus();
+    let owner = Id::new();
+    drafts.push(joined(owner, "BatchOwner"));
+    // Exceed REBUILD_PAGE_SIZE (256) so rebuild runs across 2 batches and
+    // exercises preload + evict_cold_history() across batch boundaries.
+    for i in 0..270 {
+        let msg = Id::new();
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": msg,
+                "chat": chat,
+                "text": format!("message-{i}"),
+                "file": if i == 265 { Some(file) } else { None::<Id> },
+            }),
+        ));
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:multi-batch".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    let total_seq = projected.last_seq().await.unwrap();
+    assert!(total_seq.as_i64() > 256);
+    let expected_state = projected.shared_state().read().unwrap().clone();
+    close_sqlite(record, projected).await;
+
+    let pool = sqlite_pool(&directory).await;
+    let expected_dump = sqlite_dump(&pool).await;
+    sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Abort on the 2nd batch's rebuild_cursor checkpoint (> 256) after batch 1 commits.
+    sqlx::query(
+        "CREATE TRIGGER abort_second_batch BEFORE UPDATE ON meta \
+         WHEN NEW.key = 'rebuild_cursor' AND CAST(NEW.value AS INTEGER) > 256 \
+         BEGIN SELECT RAISE(ABORT, 'injected second-batch failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    assert!(ProjectedStore::open(record.clone()).await.is_err());
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("failed open released record")
+        .close()
+        .await
+        .unwrap();
+    assert_eq!(marker(&pool, "projection_seq").await, None);
+    assert_eq!(
+        marker(&pool, "rebuild_cursor").await.as_deref(),
+        Some("256")
+    );
+
+    // Drop the fault trigger; retry must resume from seq=256 and converge identically.
+    sqlx::query("DROP TRIGGER abort_second_batch")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    neha_record::entities::verify_hot_state_parity(
+        &projected.shared_state().read().unwrap(),
+        &expected_state,
+    )
+    .unwrap();
+    assert_eq!(
+        marker(&pool, "projection_seq").await.as_deref(),
+        Some(total_seq.as_i64().to_string().as_str())
+    );
+    assert_eq!(marker(&pool, "rebuild_cursor").await, None);
+    assert!(
+        projected
+            .reader()
+            .files_in_scope(chat, vec![file])
+            .await
+            .unwrap()
+            .contains_key(&file)
+    );
+    close_sqlite(record, projected).await;
+    assert_eq!(sqlite_dump(&pool).await, expected_dump);
+    pool.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+
+    // 1. Verify ACL on both new SECURITY DEFINER batch functions: PUBLIC denied, runtime allowed.
+    for sig in crate::postgres::schema::EVENT_DELETE_GUARD_SIGNATURES {
+        let grantees: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT CASE WHEN a.grantee = 0 \
+                                   THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
+             FROM pg_catalog.pg_proc p, \
+                  pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a \
+             WHERE p.oid = pg_catalog.to_regprocedure(pg_catalog.quote_ident(current_schema()) || '.' || $1) \
+               AND a.privilege_type = 'EXECUTE'",
+        )
+        .bind(sig)
+        .fetch_all(&*pool)
+        .await
+        .unwrap();
+        assert!(
+            !grantees.iter().any(|g| g == "PUBLIC"),
+            "PUBLIC must not execute {sig}: {grantees:?}"
+        );
+        assert!(
+            grantees.iter().any(|g| g == "neha_runtime"),
+            "neha_runtime must execute {sig}: {grantees:?}"
+        );
+    }
+
+    // 2. Seed a Space with a Page, verify PG rebuild & PG CatchUp preserve page_acls + hot-state parity.
+    let space = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let page = Id::new();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-catchup-base".to_owned(),
+            vec![
+                joined(owner, "PgOwner"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/pg-workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "computer": computer,
+                        "name": "helper",
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": chat,
+                        "title": "Pg Spec",
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let base_seq = projected.last_seq().await.unwrap();
+    assert_eq!(base_seq, Seq::from_i64(5).unwrap());
+    let expected_base_state = projected.shared_state().read().unwrap().clone();
+    assert!(expected_base_state.page_readable(page, owner));
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 2a. Force PG rebuild and prove page_acls and hot state parity survive rebuild + cold eviction.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    {
+        let shared = projected.shared_state();
+        let rebuilt = shared.read().unwrap();
+        assert!(
+            rebuilt.page_readable(page, owner),
+            "PG rebuild must preserve page_acls after evict_cold_history"
+        );
+        neha_record::entities::verify_hot_state_parity(&rebuilt, &expected_base_state).unwrap();
+    }
+    drop(projected);
+
+    // 2b. Append 2 raw events and restore lagging marker at seq=5 to exercise PG CatchUp.
+    let extra = Id::new();
+    record
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-catchup-tail".to_owned(),
+            vec![joined(extra, "PgTail"), joined(Id::new(), "PgTail2")],
+        ))
+        .await
+        .unwrap();
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // Restore lagging projection marker at seq=5 (raw append cleared it) so
+    // the next open enters CatchUp rather than Rebuild.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES \
+             ($1, 'projection_seq', '5'), \
+             ($1, 'hot_state_manifest_version', $2), \
+             ($1, 'max_authority_kind_version', $3) \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .bind(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
+        .bind(neha_record::projection::MAX_AUTHORITY_KIND_VERSION.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        projected.last_seq().await.unwrap(),
+        Seq::from_i64(7).unwrap()
+    );
+    {
+        let caught_up = projected.shared_state().read().unwrap().clone();
+        assert!(caught_up.users.contains_key(&extra));
+        assert!(
+            caught_up.page_readable(page, owner),
+            "PG CatchUp must preserve page_acls after evict_cold_history"
+        );
+        let (replayed, replayed_seq) =
+            crate::store::postgres::read_projection_with_cursor(&pool, space)
+                .await
+                .unwrap();
+        assert_eq!(replayed_seq, Seq::from_i64(7).unwrap());
+        neha_record::entities::verify_hot_state_parity(&caught_up, &replayed).unwrap();
+    }
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 3. Exercise neha_prune_space_events guards (scope, positive/NULL args, min_reader_version, last_seq, floor_seq, projection_seq).
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        // Wrong target space_id rejected.
+        let wrong_space = Id::new();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*wrong_space.as_uuid())
+                .bind(2_i64)
+                .bind(1_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    for (max_seq, batch_limit) in [
+        (None, Some(2_i32)),
+        (Some(0_i64), Some(2_i32)),
+        (Some(2_i64), None),
+        (Some(2_i64), Some(0_i32)),
+    ] {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(max_seq)
+                .bind(batch_limit)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err(),
+            "invalid args ({max_seq:?}, {batch_limit:?}) must be rejected"
+        );
+        tx.rollback().await.unwrap();
+    }
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        // Missing meta.floor_seq rejected before pruning.
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(2_i64)
+                .bind(1_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        // max_seq > space_cursors.last_seq rejected.
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '99') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(99_i64)
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        // projection_seq < max_seq rejected even when floor_seq >= max_seq.
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES \
+             ($1, 'floor_seq', '4'), ($1, 'projection_seq', '2') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(4_i64)
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    // Lowering min_reader_version below 47 makes neha_prune_space_events refuse even with floor_seq set.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
+        .execute(&admin)
+        .await
+        .unwrap();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_prune_space_events($1, $2, $3)")
+                .bind(*space.as_uuid())
+                .bind(3_i64)
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 47")
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    // Now set floor_seq = 3 and prune in two bounded batches (limit = 2 -> deletes 2, then 1, then 0).
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'floor_seq', '3') \
+             ON CONFLICT (space_id, key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        let batch1: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+            .bind(*space.as_uuid())
+            .bind(3_i64)
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        let batch2: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+            .bind(*space.as_uuid())
+            .bind(3_i64)
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        let batch3: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+            .bind(*space.as_uuid())
+            .bind(3_i64)
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        assert_eq!((batch1, batch2, batch3), (2, 1, 0));
+        tx.commit().await.unwrap();
+    }
+
+    // verify_space accepts pruned window 4..=7.
+    let report = crate::store::postgres::verify_space(&pool, space)
+        .await
+        .unwrap();
+    assert_eq!(report.last_seq, 7);
+    assert_eq!(report.floor_seq, 3);
+    assert_eq!(report.event_count, 4);
+    assert_eq!(report.min_seq, Some(4));
+    assert_eq!(report.max_seq, Some(7));
+    assert_eq!(report.status, "ok");
+
+    // Deleting projection_seq while floor_seq = 3 must fail closed on PG and keep rows intact.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta WHERE space_id = $1 AND key = 'projection_seq'")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let err = match ProjectedStore::open(record.clone()).await {
+        Ok(_) => panic!("pruned PG Space without projection_seq must fail closed"),
+        Err(error) => error,
+    };
+    assert!(err.to_string().contains("floor_seq=3"), "{err}");
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 3b. Exercise verify_database over host_spaces with a healthy Space, an unopened Space,
+    // and the corrupted Space: must not short-circuit and must classify unopened as uninitialized.
+    let healthy_space = Id::new();
+    let unopened_space = Id::new();
+    let record = Arc::new(
+        Store::open_postgres((*pool).clone(), healthy_space)
+            .await
+            .unwrap(),
+    );
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "recovery:pg-verify-healthy".to_owned(),
+            vec![joined(Id::new(), "Healthy")],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY)")
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("GRANT SELECT ON host_spaces TO neha_runtime")
+        .execute(&admin)
+        .await
+        .unwrap();
+    for id in [space, healthy_space, unopened_space] {
+        sqlx::query("INSERT INTO host_spaces (id) VALUES ($1)")
+            .bind(id.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let outcomes = crate::store::postgres::verify_database_on_pool(&pool, None)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 3);
+    let by_id: std::collections::HashMap<Id, _> = outcomes.into_iter().collect();
+    assert_eq!(by_id[&healthy_space].as_ref().unwrap().status, "ok");
+    assert_eq!(
+        by_id[&unopened_space].as_ref().unwrap().status,
+        "uninitialized"
+    );
+    assert!(by_id[&space].is_err());
+
+    // 4. Exercise neha_purge_space_events_batch: rejects wrong scope / non-positive / NULL / non-draining,
+    // deletes bounded batches when draining.
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE space_leases SET draining = false WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events_batch($1, $2)")
+                .bind(*space.as_uuid())
+                .bind(2_i32)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    for (target, limit) in [
+        (*Id::new().as_uuid(), Some(2_i32)),
+        (*space.as_uuid(), None),
+        (*space.as_uuid(), Some(0_i32)),
+    ] {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
+             ON CONFLICT (space_id) DO UPDATE SET draining = true",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, i64>("SELECT neha_purge_space_events_batch($1, $2)")
+                .bind(target)
+                .bind(limit)
+                .fetch_one(tx.conn_mut())
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+    }
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
+             ON CONFLICT (space_id) DO UPDATE SET draining = true",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        let d1: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
+            .bind(*space.as_uuid())
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        let d2: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
+            .bind(*space.as_uuid())
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        let d3: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
+            .bind(*space.as_uuid())
+            .bind(2_i32)
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        assert_eq!((d1, d2, d3), (2, 2, 0));
+        tx.commit().await.unwrap();
+    }
+
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }

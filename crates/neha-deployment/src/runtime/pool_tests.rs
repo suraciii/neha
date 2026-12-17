@@ -3617,11 +3617,17 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
         .unwrap();
     assert_eq!(first.compute_pool, "pool-a");
 
+    let compute_pools_space = neha_space::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
     for (space_v, space_min, host_v, host_min) in [
-        (space_version, space_version - 1, host_version, host_version),
         (
-            space_version - 1,
-            space_version - 1,
+            space_version,
+            compute_pools_space - 1,
+            host_version,
+            host_version,
+        ),
+        (
+            compute_pools_space - 1,
+            compute_pools_space - 1,
             host_version,
             host_version,
         ),

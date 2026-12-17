@@ -1844,8 +1844,8 @@ async fn upgrades_a_version_forty_four_database_with_the_workspace_archive_table
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v44 boundary advances the reader gate"
+        44,
+        "a v44 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     for table in V45_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");

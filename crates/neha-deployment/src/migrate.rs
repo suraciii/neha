@@ -2572,23 +2572,27 @@ mod tests {
         .execute(&mut source)
         .await
         .unwrap();
+        let prev_version = SCHEMA_VERSION - 1;
         for statement in [
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)",
-            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'01', 'acc', 'browser', '', 1, 1, NULL)",
-            "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)",
-            "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, client, source, created_at, expires_at, tries) VALUES ('d-1', x'02', x'03', x'04', 'cli', '', 1, 2, 0)",
-            "CREATE TABLE invitations (id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '')",
-            "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) VALUES ('inv-1', x'05', 'acc', 1, 2)",
-            "CREATE TABLE invitation_notices (command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL)",
-            "INSERT INTO invitation_notices (command_id, event_command, author, created_at) VALUES ('cmd-1', 'evt-1', 'acc', 1)",
-            "CREATE TABLE authenticators (account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created_at INTEGER NOT NULL)",
-            "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
-            "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
-            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-            "PRAGMA user_version = 45",
-            "UPDATE meta SET value = '45' WHERE key = 'min_reader_version'",
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)".to_owned(),
+            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'01', 'acc', 'browser', '', 1, 1, NULL)".to_owned(),
+            "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)".to_owned(),
+            "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, client, source, created_at, expires_at, tries) VALUES ('d-1', x'02', x'03', x'04', 'cli', '', 1, 2, 0)".to_owned(),
+            "CREATE TABLE invitations (id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '')".to_owned(),
+            "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) VALUES ('inv-1', x'05', 'acc', 1, 2)".to_owned(),
+            "CREATE TABLE invitation_notices (command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL)".to_owned(),
+            "INSERT INTO invitation_notices (command_id, event_command, author, created_at) VALUES ('cmd-1', 'evt-1', 'acc', 1)".to_owned(),
+            "CREATE TABLE authenticators (account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created_at INTEGER NOT NULL)".to_owned(),
+            "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)".to_owned(),
+            "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)".to_owned(),
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
+            format!("PRAGMA user_version = {prev_version}"),
+            format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
         ] {
-            sqlx::query(statement).execute(&mut source).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut source)
+                .await
+                .unwrap();
         }
         source.close().await.unwrap();
 
@@ -3557,8 +3561,10 @@ mod tests {
             .unwrap();
             source.close().await.unwrap();
         }
+        let expanded_space = SCHEMA_VERSION - 1;
         let target = TestTarget::initialized(&url).await;
-        sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(expanded_space)
             .execute(&target.admin)
             .await
             .unwrap();
@@ -3573,7 +3579,7 @@ mod tests {
                 .fetch_one(&target.admin)
                 .await
                 .unwrap();
-        assert_eq!(version, (45, 45));
+        assert_eq!(version, (expanded_space, expanded_space));
         let minimum: String = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
         )
@@ -3581,7 +3587,7 @@ mod tests {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert_eq!(minimum, "45");
+        assert_eq!(minimum, expanded_space.to_string());
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
             .fetch_one(&target.admin)
             .await
@@ -3639,7 +3645,8 @@ mod tests {
                 source.close().await.unwrap();
             }
             let target = TestTarget::initialized(&url).await;
-            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+            sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                .bind(expanded_space)
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -3664,7 +3671,7 @@ mod tests {
                     .fetch_one(&target.admin)
                     .await
                     .unwrap();
-            assert_eq!(version, (45, 45));
+            assert_eq!(version, (expanded_space, expanded_space));
             let next_due: i64 = sqlx::query_scalar(
                 "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
             )

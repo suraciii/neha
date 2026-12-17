@@ -1009,9 +1009,26 @@ pub async fn read_preload(
         .map_err(PreloadError::from)
 }
 
+/// Reads one batch's preloaded historical rows without requiring a finalized
+/// `projection_seq` trust marker.
+///
+/// Reserved for exclusive write-locked projection rebuild and incremental
+/// catch-up loops, which write their own batches and evict cold history between
+/// pages while `projection_seq` is absent or advancing.
+pub async fn read_preload_unchecked(
+    exec: &mut DbExec<'_>,
+    request: PreloadRequest,
+) -> Result<PreloadBatch, StoreError> {
+    let watermark = request.expected_seq;
+    if !request.needs_projection_read() {
+        return Ok(PreloadBatch::empty_for_request(watermark, request));
+    }
+    read_preload_rows(exec, request, watermark).await
+}
+
 async fn read_preload_inner(
     exec: &mut DbExec<'_>,
-    mut request: PreloadRequest,
+    request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadReadError> {
     let expected_seq = request.expected_seq;
     let mut marker_q = exec.sql();
@@ -1034,7 +1051,16 @@ async fn read_preload_inner(
     if watermark != expected_seq {
         return Ok(PreloadBatch::stale(watermark, request.read_set));
     }
+    read_preload_rows(exec, request, watermark)
+        .await
+        .map_err(PreloadReadError::from)
+}
 
+async fn read_preload_rows(
+    exec: &mut DbExec<'_>,
+    mut request: PreloadRequest,
+    watermark: Seq,
+) -> Result<PreloadBatch, StoreError> {
     let mut files: HashMap<(Id, Id), FileView> = HashMap::new();
     let pairs = requested_pairs(&request);
     for chunk in pairs.chunks(PRELOAD_PAIR_CHUNK) {
@@ -2956,7 +2982,7 @@ async fn read_standing_unfired_checks(exec: &mut DbExec<'_>) -> Result<Vec<Id>, 
         .collect()
 }
 
-async fn read_wakeup_hydration(
+pub(crate) async fn read_wakeup_hydration(
     exec: &mut DbExec<'_>,
     request: WakeupHydrationRequest,
 ) -> Result<WakeupHydration, StoreError> {
