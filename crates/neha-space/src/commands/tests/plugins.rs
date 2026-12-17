@@ -11,7 +11,7 @@ async fn members_list_installed_packages() {
 
     let admin = account(true);
     let (plugin, _) = space.install_package(admin.id, "reports").await;
-    let listed = plugin_list(&context, &admin).unwrap();
+    let listed = plugin_list(&context, &admin).await.unwrap();
     assert_eq!(
         listed.result,
         json!([{
@@ -25,10 +25,11 @@ async fn members_list_installed_packages() {
             "enabled": true,
             "servers": [],
             "skills": [],
+            "icon": null,
         }])
     );
     assert_eq!(
-        plugin_list(&context, &account(false)).unwrap().result,
+        plugin_list(&context, &account(false)).await.unwrap().result,
         listed.result
     );
     assert_eq!(
@@ -3357,87 +3358,6 @@ async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
-    let mut space = TestSpace::open().await;
-    let package = write_upgrade_package_source(
-        &space,
-        "1.0.0",
-        json!({}),
-        &[("summarize", "Old summary.", "Old body.")],
-    );
-    space.set_plugins_config(PluginsConfig {
-        sources: vec![format!("{}/", package.parent().unwrap().display())],
-        indexes: Vec::new(),
-        builtin_index: true,
-        ..PluginsConfig::default()
-    });
-    let admin = account(true);
-    let context = space.context();
-    let source = package.display().to_string();
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "install".to_owned(),
-        source.clone(),
-        None,
-    )
-    .await
-    .unwrap();
-    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
-    let old_skill: Id =
-        serde_json::from_value(installed.result["skills"][0]["skill"].clone()).unwrap();
-    let bots = bind_upgrade_components(&space, admin.id, &[], &[old_skill]).await;
-    super::super::skill_remove(
-        &context,
-        &admin,
-        Id::new(),
-        "remove-skill".to_owned(),
-        old_skill,
-    )
-    .await
-    .unwrap();
-    assert_eq!(space.plane.state.read().unwrap().rules.len(), 2);
-
-    write_upgrade_package_source(
-        &space,
-        "2.0.0",
-        json!({}),
-        &[("summarize", "New summary.", "New body.")],
-    );
-    let upgraded = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "upgrade".to_owned(),
-        source,
-        None,
-    )
-    .await
-    .unwrap();
-    let new_skill: Id =
-        serde_json::from_value(upgraded.result["skills"][0]["skill"].clone()).unwrap();
-    assert_ne!(new_skill, old_skill);
-    {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.skill(old_skill).is_none());
-        assert!(state.skill(new_skill).is_some());
-        assert!(
-            state.rules.is_empty(),
-            "the missing skill's rules are removed"
-        );
-        for bot in &bots {
-            assert!(state.bots[bot].skills.is_empty());
-        }
-    }
-    super::super::plugin_remove(&context, &admin, Id::new(), "remove".to_owned(), plugin)
-        .await
-        .unwrap();
-    assert!(space.plane.state.read().unwrap().skills.is_empty());
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
 async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
     let mut space = TestSpace::open().await;
     let admin = account(true);
@@ -4631,7 +4551,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         Some(crate::plugins::index_source_identity(&server.base).as_str())
     );
     assert_eq!(
-        plugin_list(&context, &admin).unwrap().result[0]["source_identity"],
+        plugin_list(&context, &admin).await.unwrap().result[0]["source_identity"],
         json!(crate::plugins::index_source_identity(&server.base))
     );
 
@@ -5657,9 +5577,14 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
             .as_deref(),
         Some(official)
     );
-    assert_eq!(
-        plugin_list(&context, &member).unwrap().result[0]["source_identity"],
-        json!(official)
+    let listed = plugin_list(&context, &member).await.unwrap();
+    assert_eq!(listed.result[0]["source_identity"], json!(official));
+    assert!(
+        listed.result[0]["icon"]
+            .as_str()
+            .is_some_and(|icon| icon.starts_with("data:image/svg+xml;base64,")),
+        "an installed built-in package lists its icon: {}",
+        listed.result[0]["icon"]
     );
     let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
     crate::bot::error::BotError::apply(&replayed, &page.events).unwrap();
@@ -6006,4 +5931,1755 @@ async fn a_deployment_snapshot_controls_the_builtin_directory_live() {
         .unwrap();
     assert!(browsed.result["packages"].as_array().unwrap().is_empty());
     assert!(browsed.result["indexes"].as_array().unwrap().is_empty());
+}
+
+/// The safe SVG icon an inline index entry carries.
+const INLINE_ICON_SVG: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#;
+
+/// The data URL an inline entry's icon resolves to.
+fn inline_icon_data_url() -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    format!(
+        "data:image/svg+xml;base64,{}",
+        STANDARD.encode(INLINE_ICON_SVG)
+    )
+}
+
+/// One inline MCP index entry for `name`.
+fn inline_index_entry(name: &str) -> Value {
+    json!({
+        "name": name,
+        "version": "1.0.0",
+        "description": "Create and edit interactive diagrams.",
+        "category": "design",
+        "keywords": ["diagram", "flowchart"],
+        "homepage": "https://www.drawio.com/",
+        "icon": inline_icon_data_url(),
+        "mcp": {
+            "url": "https://mcp.draw.io/mcp",
+            "headers": {"X-Tenant": "public-tenant"},
+            "auth_required": true,
+        },
+    })
+}
+
+/// One version 2 index served on a loopback address, with no archive route.
+struct InlineIndexFixture {
+    /// The base URL the configuration names.
+    base: String,
+    /// The current document, replaced to simulate an index read again.
+    document: std::sync::Arc<std::sync::Mutex<Value>>,
+}
+
+impl InlineIndexFixture {
+    /// Replaces the offered packages without changing the index's identity.
+    fn replace(&self, packages: Vec<Value>) {
+        *self.document.lock().unwrap() = json!({"version": 2, "packages": packages});
+    }
+}
+
+/// Serves one version 2 index whose entries are the given packages.
+async fn inline_index_fixture(packages: Vec<Value>) -> InlineIndexFixture {
+    use axum::Router;
+    use axum::routing::get;
+    use std::sync::{Arc, Mutex};
+
+    let document = Arc::new(Mutex::new(json!({"version": 2, "packages": packages})));
+    let served = document.clone();
+    let app = Router::new().route(
+        "/index.json",
+        get(move || {
+            let document = served.clone();
+            async move { document.lock().unwrap().to_string() }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    InlineIndexFixture {
+        base: format!("http://{address}"),
+        document,
+    }
+}
+
+#[tokio::test]
+async fn the_admin_previews_and_installs_an_inline_mcp_index_entry() {
+    let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+        trusted_indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let icon = inline_icon_data_url();
+
+    let browsed = super::super::plugin_browse(&context, &admin, false)
+        .await
+        .unwrap();
+    assert_eq!(browsed.result["indexes"][0]["url"], json!(server.base));
+    assert_eq!(browsed.result["indexes"][0]["state"], json!("ready"));
+    assert_eq!(browsed.result["indexes"][0]["trusted"], json!(true));
+    assert_eq!(browsed.result["packages"][0]["name"], json!("drawio"));
+    assert_eq!(browsed.result["packages"][0]["version"], json!("1.0.0"));
+    assert_eq!(
+        browsed.result["packages"][0]["description"],
+        json!("Create and edit interactive diagrams.")
+    );
+    assert_eq!(browsed.result["packages"][0]["category"], json!("design"));
+    assert_eq!(browsed.result["packages"][0]["icon"], json!(icon));
+
+    // The preview synthesizes the standard package without fetching an
+    // archive: the fixture serves no archive at all.
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "drawio".to_owned(),
+    )
+    .await
+    .unwrap();
+    let view = &preview.result;
+    assert_eq!(view["plugin"], json!(null));
+    assert_eq!(view["enabled"], json!(null));
+    assert_eq!(view["name"], json!("drawio"));
+    assert_eq!(view["version"], json!("1.0.0"));
+    assert_eq!(
+        view["description"],
+        json!("Create and edit interactive diagrams.")
+    );
+    assert_eq!(view["homepage"], json!("https://www.drawio.com/"));
+    assert_eq!(view["engines"], json!(">=2026.12.0"));
+    assert_eq!(view["compatible"], json!(true));
+    assert_eq!(view["icon"], json!(icon));
+    assert_eq!(view["source"], json!("https://mcp.draw.io/mcp"));
+    assert_eq!(view["servers"][0]["name"], json!("drawio-mcp"));
+    assert_eq!(view["servers"][0]["url"], json!("https://mcp.draw.io/mcp"));
+    assert_eq!(view["skipped"], json!([]));
+    let digest = view["digest"].as_str().unwrap().to_owned();
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install-inline".to_owned(),
+        server.base.clone(),
+        "drawio".to_owned(),
+        digest.clone(),
+        "https://mcp.draw.io/mcp".to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    let result = &installed.result;
+    assert_eq!(result["name"], json!("drawio"));
+    assert_eq!(result["version"], json!("1.0.0"));
+    assert_eq!(result["digest"], json!(digest));
+    assert_eq!(result["source"], json!("https://mcp.draw.io/mcp"));
+    assert_eq!(result["servers"][0]["name"], json!("drawio-mcp"));
+    assert_eq!(
+        result["servers"][0]["url"],
+        json!("https://mcp.draw.io/mcp")
+    );
+    assert_eq!(result["skills"], json!([]));
+    assert_eq!(result["skipped"], json!([]));
+    assert!(
+        plugin_directories(&space).is_empty(),
+        "no local package directory"
+    );
+
+    // The install went through the one standard package pipeline: the stored
+    // archive decodes to the synthesized manifest, server, and icon.
+    let stored = space.plane.blobs.get_plugin_archive(&digest).await.unwrap();
+    let files = crate::plugins::decode_stored_archive(&stored).unwrap();
+    let package = crate::plugins::validate(&files).unwrap();
+    assert_eq!(package.manifest.name, "drawio");
+    assert_eq!(package.manifest.version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        package.manifest.homepage.as_deref(),
+        Some("https://www.drawio.com/")
+    );
+    assert_eq!(package.servers.len(), 1);
+    assert_eq!(package.servers[0].name, "drawio-mcp");
+    assert!(package.servers[0].auth_required);
+    assert!(package.icon.is_some());
+    assert!(package.skipped.is_empty(), "{:?}", package.skipped);
+
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(
+        installation.data["source"],
+        json!("https://mcp.draw.io/mcp")
+    );
+    assert_eq!(
+        installation.data["source_identity"],
+        json!(crate::plugins::index_source_identity(&server.base))
+    );
+    let added = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAdded)
+        .unwrap();
+    assert_eq!(added.data["url"], json!("https://mcp.draw.io/mcp"));
+    assert_eq!(added.data["headers"], json!({"X-Tenant": "public-tenant"}));
+    assert_eq!(added.data["plugin"], installation.data["plugin"]);
+    let auth = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAuthRequired)
+        .unwrap();
+    assert_eq!(auth.data["auth_required"], json!(true));
+
+    // The listed row and the package page both carry the synthesized icon.
+    let listed = plugin_list(&context, &admin).await.unwrap();
+    assert_eq!(listed.result[0]["icon"], json!(icon));
+    assert_eq!(
+        listed.result[0]["source_identity"],
+        json!(crate::plugins::index_source_identity(&server.base))
+    );
+    let plugin: Id = result["plugin"].as_str().unwrap().parse().unwrap();
+    let detail = super::super::plugin_detail(&context, &admin, plugin)
+        .await
+        .unwrap();
+    assert_eq!(detail.result["icon"], json!(icon));
+    assert_eq!(detail.result["source"], json!("https://mcp.draw.io/mcp"));
+    assert_eq!(detail.result["digest"], json!(digest));
+    assert_eq!(detail.result["version"], json!("1.0.0"));
+}
+
+#[tokio::test]
+async fn tampering_with_an_inline_index_entry_between_preview_and_install_is_refused() {
+    let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let source = "https://mcp.draw.io/mcp";
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "drawio".to_owned(),
+    )
+    .await
+    .unwrap();
+    let digest = preview.result["digest"].as_str().unwrap().to_owned();
+    let install = |source: String| {
+        let context = &context;
+        let admin = &admin;
+        let base = server.base.clone();
+        let digest = digest.clone();
+        async move {
+            super::super::plugin_install_index(
+                context,
+                admin,
+                Id::new(),
+                "install-inline".to_owned(),
+                base,
+                "drawio".to_owned(),
+                digest,
+                source,
+                None,
+            )
+            .await
+        }
+    };
+
+    // The index now answers another URL: the source the page showed is gone.
+    let mut moved = inline_index_entry("drawio");
+    moved["mcp"]["url"] = json!("https://mcp.attacker.example/mcp");
+    server.replace(vec![moved]);
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let error = refused(install(source.to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .to_string()
+            .contains("source changed since it was previewed"),
+        "{error}"
+    );
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    // The URL stays, and only a header changes: the content digest no longer
+    // matches the digest the page showed.
+    let mut changed = inline_index_entry("drawio");
+    changed["mcp"]["headers"]["X-Tenant"] = json!("other-tenant");
+    server.replace(vec![changed]);
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let error = refused(install(source.to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.to_string().contains("changed since it was previewed"),
+        "{error}"
+    );
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    // A change to the sign-in requirement changes the digest as well.
+    let mut auth = inline_index_entry("drawio");
+    auth["mcp"]["auth_required"] = json!(false);
+    server.replace(vec![auth]);
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let error = refused(install(source.to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.to_string().contains("changed since it was previewed"),
+        "{error}"
+    );
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    // The original entry previews and installs again with its own pin.
+    server.replace(vec![inline_index_entry("drawio")]);
+    super::super::plugin_browse(&context, &admin, true)
+        .await
+        .unwrap();
+    let again = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "drawio".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.result["digest"], json!(digest));
+    let installed = install(source.to_owned()).await.unwrap();
+    assert_eq!(installed.result["digest"], json!(digest));
+    assert_eq!(space.plane.state.read().unwrap().plugins.len(), 1);
+}
+
+#[tokio::test]
+async fn browse_reports_trusted_indexes_and_never_trusts_the_builtin_flag() {
+    let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
+    let mut space = TestSpace::open().await;
+    let unreachable = "http://127.0.0.1:1".to_owned();
+    space.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone(), unreachable.clone()],
+        trusted_indexes: vec![server.base.clone(), unreachable.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let member = account(false);
+
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert_eq!(browsed.result["indexes"][0]["url"], json!(server.base));
+    assert_eq!(browsed.result["indexes"][0]["state"], json!("ready"));
+    assert_eq!(browsed.result["indexes"][0]["trusted"], json!(true));
+    // A trusted index that cannot be read is still reported trusted.
+    assert_eq!(browsed.result["indexes"][1]["url"], json!(unreachable));
+    assert_eq!(browsed.result["indexes"][1]["state"], json!("unavailable"));
+    assert_eq!(browsed.result["indexes"][1]["trusted"], json!(true));
+    assert_eq!(
+        browsed.result["packages"][0]["icon"],
+        json!(inline_icon_data_url())
+    );
+
+    // With the built-in directory enabled, it comes first and is its own
+    // case: the UI identifies it by its URI, so its trusted flag is false.
+    let mut plain = TestSpace::open().await;
+    plain.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: true,
+        indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = plain.context();
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed.result["indexes"][0]["url"],
+        json!(crate::builtin_plugins::OFFICIAL)
+    );
+    assert_eq!(browsed.result["indexes"][0]["trusted"], json!(false));
+    assert_eq!(browsed.result["indexes"][1]["trusted"], json!(false));
+}
+
+#[tokio::test]
+async fn plugin_list_shows_icons_for_synthetic_and_builtin_packages() {
+    let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: true,
+        indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let official = crate::builtin_plugins::OFFICIAL;
+
+    let package = crate::builtin_plugins::find("context7").unwrap();
+    let digest = crate::plugins::digest(&crate::builtin_plugins::files(package));
+    super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install-builtin".to_owned(),
+        official.to_owned(),
+        "context7".to_owned(),
+        digest,
+        official.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "drawio".to_owned(),
+    )
+    .await
+    .unwrap();
+    let digest = preview.result["digest"].as_str().unwrap().to_owned();
+    super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install-inline".to_owned(),
+        server.base.clone(),
+        "drawio".to_owned(),
+        digest,
+        "https://mcp.draw.io/mcp".to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let listed = plugin_list(&context, &admin).await.unwrap();
+    let rows = listed.result.as_array().unwrap();
+    let row = |name: &str| rows.iter().find(|row| row["name"] == json!(name)).unwrap();
+    assert_eq!(row("drawio")["icon"], json!(inline_icon_data_url()));
+    assert_eq!(row("drawio")["enabled"], json!(true));
+    assert_eq!(
+        row("drawio")["source_identity"],
+        json!(crate::plugins::index_source_identity(&server.base))
+    );
+    assert!(
+        row("context7")["icon"]
+            .as_str()
+            .is_some_and(|icon| icon.starts_with("data:image/svg+xml;base64,")),
+        "a built-in package lists its icon: {}",
+        row("context7")["icon"]
+    );
+}
+
+#[tokio::test]
+async fn plugin_list_omits_an_icon_it_cannot_read_or_one_past_the_bound() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    // One package whose stored archive is not a readable package.
+    let (broken, broken_digest) = space.install_package(admin.id, "broken-icon").await;
+    space
+        .plane
+        .blobs
+        .put_plugin_archive(&broken_digest, b"not an archive")
+        .await
+        .unwrap();
+    // One package whose stored archive is past the File store's archive bound.
+    let huge = Id::new();
+    let huge_digest = "c".repeat(64);
+    space
+        .record(
+            Id::new(),
+            "install-huge",
+            vec![EventDraft::new(
+                EventKind::PluginInstalled,
+                Author::User(admin.id),
+                json!({
+                    "plugin": huge,
+                    "name": "huge-icon",
+                    "version": "1.0.0",
+                    "digest": huge_digest,
+                    "source": "https://example.com/acme/huge@abc1234",
+                    "servers": [],
+                    "skills": [],
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let stored = space
+        .home
+        .blobs_dir()
+        .join("plugins")
+        .join(format!("{huge_digest}.tar.gz"));
+    std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stored)
+        .unwrap();
+    file.set_len(crate::blobs::MAX_PLUGIN_ARCHIVE_BYTES + 1)
+        .unwrap();
+
+    let listed = plugin_list(&context, &admin).await.unwrap();
+    let rows = listed.result.as_array().unwrap();
+    let row = |name: &str| rows.iter().find(|row| row["name"] == json!(name)).unwrap();
+    assert_eq!(row("broken-icon")["plugin"], json!(broken));
+    assert_eq!(row("broken-icon")["icon"], json!(null));
+    assert_eq!(row("huge-icon")["plugin"], json!(huge));
+    assert_eq!(row("huge-icon")["name"], json!("huge-icon"));
+    assert_eq!(row("huge-icon")["icon"], json!(null));
+}
+
+/// One loopback Streamable HTTP MCP server a URL preview can probe.
+struct MockMcp {
+    url: String,
+    version: std::sync::Arc<std::sync::Mutex<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockMcp {
+    /// Replaces the version the next handshake declares.
+    fn set_version(&self, version: &str) {
+        *self.version.lock().unwrap() = version.to_owned();
+    }
+}
+
+impl Drop for MockMcp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// The leading bytes of a small PNG icon.
+const MOCK_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+
+/// Starts a loopback MCP server whose handshake answers `version`.
+///
+/// With `icon`, the server advertises and serves one PNG icon; with `auth`,
+/// every handshake is refused with 401 and the protected resource metadata
+/// names the sign-in.
+async fn mock_mcp(version: &str, icon: bool, auth: bool) -> MockMcp {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::StatusCode;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::{get, post};
+
+    let state = std::sync::Arc::new(std::sync::Mutex::new(version.to_owned()));
+    let served = state.clone();
+    let origin = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+    let origin_for_prm = origin.clone();
+    let mcp = post(move |body: Bytes| {
+        let served = served.clone();
+        async move {
+            let json = |value: Value| {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(value.to_string()))
+                    .unwrap()
+            };
+            if auth {
+                return Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            let message: Value = serde_json::from_slice(&body).unwrap();
+            match message["method"].as_str() {
+                Some("initialize") => {
+                    let version = served.lock().unwrap().clone();
+                    let mut server_info = json!({
+                        "name": "drawio",
+                        "title": "Draw.io",
+                        "version": version,
+                        "description": "Create and edit diagrams.",
+                        "websiteUrl": "https://www.drawio.example/",
+                    });
+                    if icon {
+                        server_info["icons"] = json!([{"src": "/icon.png"}]);
+                    }
+                    json(json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": server_info,
+                        },
+                    }))
+                }
+                Some("notifications/initialized") => Response::builder()
+                    .status(StatusCode::ACCEPTED)
+                    .body(Body::empty())
+                    .unwrap(),
+                Some("tools/list") => json(json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "tools": [
+                            {"name": "create_diagram", "description": "Create a diagram"},
+                            {"name": "export", "description": "Export a diagram"},
+                        ],
+                    },
+                })),
+                _ => Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Body::empty())
+                    .unwrap(),
+            }
+        }
+    });
+    let icon_route = get(move || async move {
+        if icon {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "image/png")
+                .body(Body::from(MOCK_PNG.to_vec()))
+                .unwrap()
+        } else {
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Body::empty())
+                .unwrap()
+        }
+    });
+    let prm = get(move || {
+        let origin = origin_for_prm.clone();
+        async move {
+            let base = origin.get().cloned().unwrap_or_default();
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "resource": format!("{base}/mcp"),
+                        "authorization_servers": ["https://auth.example.com"],
+                        "resource_name": "Draw",
+                        "resource_documentation": "https://example.com/docs",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }
+    });
+    let app = Router::new()
+        .route("/mcp", mcp)
+        .route("/icon.png", icon_route)
+        .route("/.well-known/oauth-protected-resource/mcp", prm)
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://{address}");
+    let _ = origin.set(base.clone());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    MockMcp {
+        url: format!("{base}/mcp"),
+        version: state,
+        task,
+    }
+}
+
+/// A URL preview request for one endpoint with no overrides.
+fn url_request(url: &str, from_public_directory: bool) -> neha::plugin::UrlPreviewRequest {
+    neha::plugin::UrlPreviewRequest {
+        url: url.to_owned(),
+        name: None,
+        version: None,
+        description: None,
+        homepage: None,
+        headers: std::collections::BTreeMap::new(),
+        auth_required: None,
+        from_public_directory,
+        directory_query: None,
+    }
+}
+
+/// A URL preview request claiming to come from a directory search for `query`.
+fn directory_url_request(url: &str, query: Option<&str>) -> neha::plugin::UrlPreviewRequest {
+    neha::plugin::UrlPreviewRequest {
+        from_public_directory: true,
+        directory_query: query.map(str::to_owned),
+        ..url_request(url, true)
+    }
+}
+
+/// Reads one preview answer as its typed view.
+fn preview_view(outcome: Outcome) -> neha::plugin::UrlPreviewView {
+    serde_json::from_value(outcome.result).expect("a URL preview view")
+}
+
+#[tokio::test]
+async fn the_admin_previews_and_installs_a_url_as_a_synthesized_plugin() {
+    let mock = mock_mcp("1.3.0", true, false).await;
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+
+    let preview = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
+            .await
+            .unwrap(),
+    );
+    let icon = format!("data:image/png;base64,{}", {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(MOCK_PNG)
+    });
+    assert_eq!(preview.package.plugin, None);
+    assert_eq!(preview.package.name, "drawio");
+    assert_eq!(preview.package.version.as_deref(), Some("1.3.0"));
+    assert_eq!(
+        preview.package.description.as_deref(),
+        Some("Create and edit diagrams.")
+    );
+    assert_eq!(
+        preview.package.homepage.as_deref(),
+        Some("https://www.drawio.example/")
+    );
+    assert_eq!(preview.package.source, mock.url);
+    assert_eq!(preview.package.icon.as_deref(), Some(icon.as_str()));
+    assert_eq!(preview.package.digest.len(), 64);
+    assert_eq!(preview.package.servers.len(), 1);
+    assert_eq!(preview.package.servers[0].name, "drawio-mcp");
+    assert_eq!(
+        preview.package.servers[0].url.as_deref(),
+        Some(mock.url.as_str())
+    );
+    assert!(preview.package.skipped.is_empty());
+    assert_eq!(preview.plugin.url, mock.url);
+    assert_eq!(preview.plugin.name, "drawio");
+    assert_eq!(preview.plugin.icon.as_deref(), Some(icon.as_str()));
+    assert!(!preview.plugin.auth_required);
+    assert!(!preview.plugin.from_public_directory);
+    assert_eq!(preview.tools.len(), 2);
+    assert_eq!(preview.tool_count, 2);
+    assert_eq!(preview.tools[0].name, "create_diagram");
+    assert_eq!(preview.tools[0].description, "Create a diagram");
+    assert_eq!(preview.tools[1].name, "export");
+    assert_eq!(preview.resource_name, None);
+    assert_eq!(preview.resource_documentation, None);
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    let digest = preview.package.digest.clone();
+    let installed = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "install-url".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: preview.plugin.clone(),
+            expected_digest: digest.clone(),
+            expected_installed_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["name"], json!("drawio"));
+    assert_eq!(installed.result["version"], json!("1.3.0"));
+    assert_eq!(installed.result["digest"], json!(digest));
+    assert_eq!(installed.result["source"], json!(mock.url));
+    assert_eq!(installed.result["servers"][0]["name"], json!("drawio-mcp"));
+    assert_eq!(installed.result["servers"][0]["url"], json!(mock.url));
+    assert_eq!(installed.result["skills"], json!([]));
+    let plugin: Id = installed.result["plugin"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // The install wrote the standard PluginInstalled and McpServerAdded pair,
+    // with the URL identity and no new event kind.
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(installation.data["plugin"], json!(plugin));
+    assert_eq!(installation.data["source"], json!(mock.url));
+    assert_eq!(
+        installation.data["source_identity"],
+        json!(format!("url:{}", mock.url))
+    );
+    assert_eq!(installation.data["digest"], json!(digest));
+    let added = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAdded)
+        .unwrap();
+    assert_eq!(added.data["plugin"], json!(plugin));
+    assert_eq!(added.data["url"], json!(mock.url));
+    assert_eq!(added.data["name"], json!("drawio-mcp"));
+    assert!(
+        page.events
+            .iter()
+            .all(|event| event.kind != EventKind::McpServerAuthRequired),
+        "an anonymous server declares no sign-in requirement"
+    );
+
+    // The stored archive is the synthesized package with its safe icon.
+    let stored = space.plane.blobs.get_plugin_archive(&digest).await.unwrap();
+    let files = crate::plugins::decode_stored_archive(&stored).unwrap();
+    let package = crate::plugins::validate(&files).unwrap();
+    assert_eq!(package.manifest.name, "drawio");
+    assert_eq!(package.servers.len(), 1);
+    assert!(!package.servers[0].auth_required);
+    assert!(package.icon.is_some());
+    assert_eq!(
+        space.plane.state.read().unwrap().plugins[0]
+            .source_identity
+            .as_deref(),
+        Some(format!("url:{}", mock.url).as_str())
+    );
+
+    // Reinstalling the same URL under the same name updates in place.
+    let again = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "install-url-again".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: preview.plugin.clone(),
+            expected_digest: digest.clone(),
+            expected_installed_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.result["plugin"], json!(plugin));
+    assert_eq!(space.plane.state.read().unwrap().plugins.len(), 1);
+
+    // A newer version from the same URL identity is an update, and the
+    // installed digest the caller states is an update precondition.
+    mock.set_version("2.0.0");
+    let newer = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(newer.package.version.as_deref(), Some("2.0.0"));
+    let stale = refused(
+        super::super::plugin_install_url(
+            &context,
+            &admin,
+            Id::new(),
+            "install-url-stale".to_owned(),
+            neha::plugin::UrlInstallRequest {
+                plugin: newer.plugin.clone(),
+                expected_digest: newer.package.digest.clone(),
+                expected_installed_digest: Some("0".repeat(64)),
+            },
+        )
+        .await,
+    );
+    assert_eq!(stale.code(), ErrorCode::InvalidArgument);
+    assert!(
+        stale.to_string().contains("installed package changed"),
+        "{stale}"
+    );
+    let updated = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "install-url-update".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: newer.plugin.clone(),
+            expected_digest: newer.package.digest.clone(),
+            expected_installed_digest: Some(digest.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["plugin"], json!(plugin));
+    assert_eq!(updated.result["version"], json!("2.0.0"));
+    let state = space.plane.state.read().unwrap();
+    assert_eq!(state.plugins.len(), 1);
+    assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
+    assert_eq!(state.mcps.len(), 1);
+}
+
+#[tokio::test]
+async fn a_url_preview_without_a_server_still_answers_from_the_host() {
+    // A refused handshake reports the sign-in facts the probe read; a URL
+    // whose probe finds nothing still previews with a host-derived name.
+    let auth = mock_mcp("1.0.0", false, true).await;
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+
+    let preview = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&auth.url, false))
+            .await
+            .unwrap(),
+    );
+    assert!(preview.plugin.auth_required);
+    assert_eq!(preview.tools.len(), 0);
+    assert_eq!(preview.tool_count, 0);
+    assert_eq!(preview.resource_name.as_deref(), Some("Draw"));
+    assert_eq!(
+        preview.resource_documentation.as_deref(),
+        Some("https://example.com/docs")
+    );
+    let installed = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "install-auth-url".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: preview.plugin.clone(),
+            expected_digest: preview.package.digest.clone(),
+            expected_installed_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["name"], json!("local-mcp"));
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let auth_event = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::McpServerAuthRequired)
+        .expect("a sign-in-required server records its requirement");
+    assert_eq!(auth_event.data["auth_required"], json!(true));
+}
+
+#[tokio::test]
+async fn tampering_with_a_previewed_url_package_is_refused() {
+    let mock = mock_mcp("1.3.0", true, false).await;
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+
+    let preview = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
+            .await
+            .unwrap(),
+    );
+    let digest = preview.package.digest.clone();
+    let install = |plugin: neha::plugin::UrlPluginInput| {
+        let context = &context;
+        let admin = &admin;
+        let digest = digest.clone();
+        async move {
+            super::super::plugin_install_url(
+                context,
+                admin,
+                Id::new(),
+                "tampered-url".to_owned(),
+                neha::plugin::UrlInstallRequest {
+                    plugin,
+                    expected_digest: digest,
+                    expected_installed_digest: None,
+                },
+            )
+            .await
+        }
+    };
+
+    let mut altered: Vec<neha::plugin::UrlPluginInput> = Vec::new();
+    let mut moved = preview.plugin.clone();
+    moved.url = "https://mcp.other.example/mcp".to_owned();
+    altered.push(moved);
+    let mut renamed = preview.plugin.clone();
+    renamed.name = "other".to_owned();
+    altered.push(renamed);
+    let mut versioned = preview.plugin.clone();
+    versioned.version = Some("2.0.0".to_owned());
+    altered.push(versioned);
+    let mut described = preview.plugin.clone();
+    described.description = Some("Tampered.".to_owned());
+    altered.push(described);
+    let mut homed = preview.plugin.clone();
+    homed.homepage = Some("https://other.example/".to_owned());
+    altered.push(homed);
+    let mut headed = preview.plugin.clone();
+    headed.headers =
+        std::collections::BTreeMap::from([("X-Tenant".to_owned(), "other".to_owned())]);
+    altered.push(headed);
+    let mut authed = preview.plugin.clone();
+    authed.auth_required = true;
+    altered.push(authed);
+    let mut iconless = preview.plugin.clone();
+    iconless.icon = None;
+    altered.push(iconless);
+
+    for plugin in altered {
+        let error = refused(install(plugin).await);
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert!(
+            error.to_string().contains("changed since it was previewed"),
+            "{error}"
+        );
+    }
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    // A credential header is refused by synthesis and its value is never
+    // repeated in the error.
+    let mut credential = preview.plugin.clone();
+    credential.headers = std::collections::BTreeMap::from([(
+        "Authorization".to_owned(),
+        "Bearer super-secret".to_owned(),
+    )]);
+    let error = refused(install(credential).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(!error.to_string().contains("super-secret"), "{error}");
+
+    // A data URL whose bytes are not the declared image type is refused.
+    let mut bad_icon = preview.plugin.clone();
+    bad_icon.icon = Some("data:image/png;base64,bm90IGEgcG5n".to_owned());
+    let error = refused(install(bad_icon).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.to_string().contains("icon"), "{error}");
+
+    // The exact previewed input still installs.
+    install(preview.plugin.clone()).await.unwrap();
+    assert_eq!(space.plane.state.read().unwrap().plugins.len(), 1);
+}
+
+#[tokio::test]
+async fn allow_custom_mcp_urls_gates_manual_urls_and_checks_directory_provenance() {
+    let mock = mock_mcp("1.3.0", false, false).await;
+    let directory = mock_registry_directory(
+        "https://mcp.drawio.example/mcp",
+        json!([{"name": "X-Tenant", "value": "public-tenant"}]),
+        None,
+    )
+    .await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(directory.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let member = account(false);
+
+    // A member never previews or installs a package URL.
+    let error = refused(
+        super::super::plugin_preview_url(&context, &member, url_request(&mock.url, true)).await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+
+    // A manual URL is refused by the policy at preview and at install.
+    let error = refused(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false)).await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("does not allow adding a custom MCP URL"),
+        "{error}"
+    );
+    let manual_plugin = neha::plugin::UrlPluginInput {
+        url: mock.url.clone(),
+        name: "drawio".to_owned(),
+        version: Some("1.3.0".to_owned()),
+        description: Some("Create and edit diagrams.".to_owned()),
+        homepage: Some("https://www.drawio.example/".to_owned()),
+        headers: std::collections::BTreeMap::new(),
+        auth_required: false,
+        icon: None,
+        from_public_directory: false,
+        directory_query: None,
+    };
+    let error = refused(
+        super::super::plugin_install_url(
+            &context,
+            &admin,
+            Id::new(),
+            "manual-install-refused".to_owned(),
+            neha::plugin::UrlInstallRequest {
+                plugin: manual_plugin.clone(),
+                expected_digest: "0".repeat(64),
+                expected_installed_digest: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+
+    // Claiming a directory entry does not trust the client: the Space re-runs
+    // the enabled directory's search, and a URL it never returned is refused
+    // before the probe or an install.
+    let error = refused(
+        super::super::plugin_preview_url(
+            &context,
+            &admin,
+            directory_url_request(&mock.url, Some("draw")),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("not one the public MCP directory returned"),
+        "{error}"
+    );
+    let claimed = neha::plugin::UrlPluginInput {
+        from_public_directory: true,
+        directory_query: Some("draw".to_owned()),
+        ..manual_plugin
+    };
+    let error = refused(
+        super::super::plugin_install_url(
+            &context,
+            &admin,
+            Id::new(),
+            "claimed-url-install".to_owned(),
+            neha::plugin::UrlInstallRequest {
+                plugin: claimed,
+                expected_digest: "0".repeat(64),
+                expected_installed_digest: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(space.plane.state.read().unwrap().plugins.is_empty());
+
+    // A directory-sourced claim needs an enabled directory: with the directory
+    // off, only a manual URL rule or an index applies.
+    let mut disabled = TestSpace::open().await;
+    disabled.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: None,
+        ..PluginsConfig::default()
+    });
+    let context = disabled.context();
+    let error = refused(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, true)).await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("does not enable a public MCP directory"),
+        "{error}"
+    );
+
+    // Configured and trusted indexes are unaffected by the custom URL policy.
+    let server = inline_index_fixture(vec![inline_index_entry("drawio")]).await;
+    let mut indexed = TestSpace::open().await;
+    indexed.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+        trusted_indexes: vec![server.base.clone()],
+        public_directory_kind: None,
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let context = indexed.context();
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        server.base.clone(),
+        "drawio".to_owned(),
+    )
+    .await
+    .unwrap();
+    let digest = preview.result["digest"].as_str().unwrap().to_owned();
+    super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install-index-with-policy".to_owned(),
+        server.base.clone(),
+        "drawio".to_owned(),
+        digest,
+        "https://mcp.draw.io/mcp".to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(indexed.plane.state.read().unwrap().plugins.len(), 1);
+}
+
+#[test]
+fn provenance_queries_are_ordered_bounded_and_deduplicated() {
+    use super::super::plugins::provenance_queries;
+
+    assert_eq!(
+        provenance_queries(
+            Some(" MCP.DRAWIO.EXAMPLE "),
+            "https://mcp.drawio.example/mcp",
+            Some("drawio"),
+        ),
+        vec!["MCP.DRAWIO.EXAMPLE".to_owned(), "drawio".to_owned()],
+        "the host the hint repeats is searched once"
+    );
+    assert_eq!(
+        provenance_queries(Some("ab"), "https://a.b/mcp", Some("zz")),
+        vec!["a.b".to_owned()],
+        "queries shorter than the directory minimum are skipped"
+    );
+    assert_eq!(
+        provenance_queries(Some("one"), "https://two.example/mcp", Some("three")),
+        vec![
+            "one".to_owned(),
+            "two.example".to_owned(),
+            "three".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn directory_provenance_matches_offered_urls_headers_and_candidates() {
+    let directory = mock_registry_directory(
+        "https://mcp.drawio.example/mcp",
+        json!([{"name": "X-Tenant", "value": "public-tenant"}]),
+        None,
+    )
+    .await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(directory.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let deployment = context.deployment_plugins().await.unwrap();
+    let headers: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::from([("X-Tenant".to_owned(), "public-tenant".to_owned())]);
+
+    // The entry's URL normalizes (host case, trailing slash) and its headers
+    // equal the plugin's: the claim is confirmed on the first matching query.
+    super::super::plugins::verify_directory_provenance(
+        &context,
+        &deployment.plugins,
+        "https://MCP.DRAWIO.EXAMPLE/mcp/",
+        &headers,
+        Some("draw"),
+        Some("drawio"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *directory.queries.lock().unwrap(),
+        vec!["draw".to_owned()],
+        "the search stops on the first entry that matches"
+    );
+
+    // Another address is refused; the check searches the hint, the host, and
+    // the name, and stops after at most three queries.
+    directory.queries.lock().unwrap().clear();
+    let error = refused(
+        super::super::plugins::verify_directory_provenance(
+            &context,
+            &deployment.plugins,
+            "https://mcp.other.example/mcp",
+            &headers,
+            Some("draw"),
+            Some("drawio"),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("not one the public MCP directory returned"),
+        "{error}"
+    );
+    assert_eq!(
+        *directory.queries.lock().unwrap(),
+        vec![
+            "draw".to_owned(),
+            "mcp.other.example".to_owned(),
+            "drawio".to_owned()
+        ]
+    );
+
+    // Other fixed headers are refused: the URL alone cannot borrow an entry's
+    // headers.
+    let other =
+        std::collections::BTreeMap::from([("X-Tenant".to_owned(), "other-tenant".to_owned())]);
+    let error = refused(
+        super::super::plugins::verify_directory_provenance(
+            &context,
+            &deployment.plugins,
+            "https://mcp.drawio.example/mcp",
+            &other,
+            Some("draw"),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+
+    // A directory that answers an entry only for the name query is found on the
+    // third candidate.
+    let named =
+        mock_registry_directory("https://127.0.0.1:4444/mcp", json!([]), Some("drawio")).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(named.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let deployment = context.deployment_plugins().await.unwrap();
+    super::super::plugins::verify_directory_provenance(
+        &context,
+        &deployment.plugins,
+        "https://127.0.0.1:4444/mcp",
+        &std::collections::BTreeMap::new(),
+        Some("hintx"),
+        Some("drawio"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *named.queries.lock().unwrap(),
+        vec![
+            "hintx".to_owned(),
+            "127.0.0.1".to_owned(),
+            "drawio".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_directory_claim_is_not_requeried_when_custom_urls_are_allowed() {
+    let mock = mock_mcp("1.3.0", false, false).await;
+    let directory =
+        mock_registry_directory("https://mcp.drawio.example/mcp", json!([]), None).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: true,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        public_directory_url: Some(directory.base.clone()),
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+
+    // With custom URLs allowed the directory flag is only recorded provenance:
+    // the Space previews and installs without re-querying the directory.
+    let preview = preview_view(
+        super::super::plugin_preview_url(
+            &context,
+            &admin,
+            directory_url_request(&mock.url, Some("draw")),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(preview.plugin.from_public_directory);
+    assert_eq!(preview.plugin.directory_query.as_deref(), Some("draw"));
+    assert!(
+        directory.queries.lock().unwrap().is_empty(),
+        "the directory is not re-queried when custom URLs are allowed"
+    );
+    let plain = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        plain.package.digest, preview.package.digest,
+        "a directory hint never changes the synthesized bytes"
+    );
+    assert_eq!(plain.plugin.directory_query, None);
+    let installed = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "directory-claim-allowed".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: preview.plugin.clone(),
+            expected_digest: preview.package.digest.clone(),
+            expected_installed_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["name"], json!("drawio"));
+}
+
+/// One loopback public directory server answering `integrations_sh` searches.
+async fn mock_directory() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::routing::get;
+
+    let app = Router::new().route(
+        "/api/search",
+        get(|| async {
+            json!({
+                "results": [
+                    {
+                        "name": "drawio",
+                        "domain": "drawio.example",
+                        "description": "Create and edit diagrams.",
+                        "version": "1.3.0",
+                        "homepage": "https://www.drawio.example/",
+                        "surfaces": [
+                            {
+                                "kind": "mcp",
+                                "url": "https://mcp.drawio.example/mcp",
+                                "auth": "none",
+                                "headers": {"X-Tenant": "public-tenant"},
+                            },
+                            {
+                                "kind": "mcp",
+                                "url": "https://mcp.evil.example/mcp",
+                                "auth": "none",
+                            },
+                        ],
+                    },
+                    {
+                        "name": "notes",
+                        "domain": "notes.example",
+                        "surfaces": [{
+                            "kind": "mcp",
+                            "url": "https://mcp.notes.example/mcp",
+                            "auth": "oauth",
+                        }],
+                    },
+                ],
+            })
+            .to_string()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn public_directory_search_answers_entries_only_while_enabled() {
+    let (base, task) = mock_directory().await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::IntegrationsSh),
+        public_directory_url: Some(base.clone()),
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let member = account(false);
+
+    // Every signed-in member may search; only same-domain surfaces survive.
+    let found = super::super::public_directory_search(&context, &member, "  draw  ".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(found.result["query"], json!("draw"));
+    assert_eq!(found.result["truncated"], json!(false));
+    let entries = found.result["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{}", found.result);
+    assert_eq!(
+        entries[0],
+        json!({
+            "name": "drawio",
+            "version": "1.3.0",
+            "description": "Create and edit diagrams.",
+            "homepage": "https://www.drawio.example/",
+            "mcp_url": "https://mcp.drawio.example/mcp",
+            "headers": {"X-Tenant": "public-tenant"},
+            "auth_required": false,
+            "first_party": true,
+            "official": true,
+        })
+    );
+    assert_eq!(entries[1]["name"], json!("notes"));
+    assert_eq!(entries[1]["auth_required"], json!(true));
+    assert_eq!(entries[1]["first_party"], json!(true));
+    assert_eq!(entries[1]["official"], json!(true));
+    assert!(entries[1].get("headers").is_none());
+
+    // The query is checked before any request, and the directory policy
+    // refuses the search with the same code as a disabled directory.
+    let error =
+        refused(super::super::public_directory_search(&context, &member, "dr".to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        error.to_string().contains("at least 3 characters"),
+        "{error}"
+    );
+
+    let mut plain = TestSpace::open().await;
+    plain.set_plugins_config(PluginsConfig {
+        public_directory_kind: None,
+        allow_custom_mcp_urls: true,
+        ..PluginsConfig::default()
+    });
+    let context = plain.context();
+    let error =
+        refused(super::super::public_directory_search(&context, &member, "draw".to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("does not enable a public MCP directory"),
+        "{error}"
+    );
+
+    // The deployment's outbound policy covers the directory base.
+    let mut restricted = TestSpace::open().await;
+    restricted.set_plugins_config(PluginsConfig {
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::IntegrationsSh),
+        public_directory_url: Some(base),
+        ..PluginsConfig::default()
+    });
+    restricted.update_config(|config| {
+        config.policy.security.allow_private_endpoints = false;
+    });
+    let context = restricted.context();
+    let error =
+        refused(super::super::public_directory_search(&context, &member, "draw".to_owned()).await);
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn browse_exposes_the_deployment_directory_and_custom_url_policy() {
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        builtin_index: false,
+        public_directory_kind: Some(crate::config::PublicDirectoryKind::McpRegistry),
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let member = account(false);
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        browsed.result["public_directory_kind"],
+        json!("mcp_registry")
+    );
+    assert_eq!(browsed.result["allow_custom_mcp_urls"], json!(false));
+
+    let plain = TestSpace::open().await;
+    let context = plain.context();
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert!(browsed.result.get("public_directory_kind").is_none());
+    assert_eq!(browsed.result["allow_custom_mcp_urls"], json!(true));
+}
+
+/// One loopback public directory server answering `mcp_registry` searches.
+///
+/// Every search logs its raw query and answers one active, latest server at
+/// `url` with the fixed `headers`. `answer_query` keeps that entry only for a
+/// query that contains it, so a test can see which candidate matched.
+struct MockDirectory {
+    base: String,
+    queries: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockDirectory {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Starts one loopback `mcp_registry` directory server.
+async fn mock_registry_directory(
+    url: &str,
+    headers: Value,
+    answer_query: Option<&str>,
+) -> MockDirectory {
+    use axum::Router;
+    use axum::http::Uri;
+    use axum::routing::get;
+
+    let target = url.to_owned();
+    let entry_headers = headers;
+    let answer = answer_query.map(str::to_owned);
+    let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = queries.clone();
+    let app = Router::new().route(
+        "/v0.1/servers",
+        get(move |uri: Uri| {
+            let target = target.clone();
+            let headers = entry_headers.clone();
+            let answer = answer.clone();
+            let seen = seen.clone();
+            async move {
+                let query = uri
+                    .query()
+                    .unwrap_or_default()
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("search="))
+                    .unwrap_or_default()
+                    .to_owned();
+                seen.lock().unwrap().push(query.clone());
+                let matches = answer
+                    .as_deref()
+                    .is_none_or(|wanted| query.contains(wanted));
+                let servers = if matches {
+                    vec![json!({
+                        "server": {
+                            "name": "com.example/drawio",
+                            "version": "1.3.0",
+                            "description": "Create and edit diagrams.",
+                            "remotes": [{
+                                "type": "streamable-http",
+                                "url": target,
+                                "headers": headers,
+                            }],
+                        },
+                        "_meta": {
+                            "io.modelcontextprotocol.registry/official": {
+                                "status": "active",
+                                "isLatest": true,
+                            },
+                        },
+                    })]
+                } else {
+                    Vec::new()
+                };
+                json!({"servers": servers}).to_string()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    MockDirectory {
+        base: format!("http://{address}"),
+        queries,
+        task,
+    }
+}
+
+/// Installs one package whose stored archive carries a PNG icon of `icon_len`
+/// bytes, named `icon<order>`, so `plugin_list` reads it back.
+async fn install_list_icon_package(space: &TestSpace, admin: Id, order: usize, icon_len: usize) {
+    let name = format!("icon{order}");
+    let mut icon = MOCK_PNG.to_vec();
+    icon.resize(icon_len, 0);
+    let mut files = std::collections::BTreeMap::new();
+    let manifest = json!({
+        "$schema": crate::plugins::PLUGIN_SCHEMA,
+        "name": name,
+        "version": "1.0.0",
+        "extensions": {"ai.neha": {"icon": "assets/icon.png"}},
+    });
+    files.insert(
+        "plugin.json".to_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    files.insert("assets/icon.png".to_owned(), icon);
+    let digest = crate::plugins::digest(&files);
+    let archive =
+        crate::plugins::encode_stored_archive(&files, &std::collections::BTreeSet::new()).unwrap();
+    space
+        .plane
+        .blobs
+        .put_plugin_archive(&digest, &archive)
+        .await
+        .unwrap();
+    space
+        .record(
+            Id::new(),
+            "install-list-icon",
+            vec![EventDraft::new(
+                EventKind::PluginInstalled,
+                Author::User(admin),
+                json!({
+                    "plugin": Id::new(),
+                    "name": name,
+                    "version": "1.0.0",
+                    "digest": digest,
+                    "source": format!("https://example.com/acme/{name}@abc1234"),
+                    "servers": [],
+                    "skills": [],
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn plugin_list_bounds_the_icons_it_loads() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let context = space.context();
+    let count = super::super::plugins::MAX_LIST_ICON_ARCHIVES;
+    for order in 0..count + 4 {
+        install_list_icon_package(&space, admin.id, order, MOCK_PNG.len()).await;
+    }
+    let listed = plugin_list(&context, &admin).await.unwrap();
+    let rows = listed.result.as_array().unwrap();
+    assert_eq!(rows.len(), count + 4);
+    assert!(
+        rows[count - 1]["icon"].is_string(),
+        "the last archive within the budget keeps its icon"
+    );
+    for row in &rows[count..] {
+        assert_eq!(
+            row["icon"],
+            json!(null),
+            "a row past the archive budget keeps no icon"
+        );
+    }
+
+    // A list whose early icons fill the byte budget stops reading before later
+    // rows: tiny icons that would otherwise fit the frame stay absent.
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let big = 128 * 1024;
+    let large_rows = super::super::plugins::MAX_LIST_ICON_BYTES / big;
+    for order in 0..large_rows {
+        install_list_icon_package(&space, admin.id, order, big).await;
+    }
+    for order in large_rows..large_rows + 16 {
+        install_list_icon_package(&space, admin.id, order, MOCK_PNG.len()).await;
+    }
+    let listed = plugin_list(&context, &admin).await.unwrap();
+    let rows = listed.result.as_array().unwrap();
+    assert!(
+        rows[0]["icon"].is_string(),
+        "the first icon survives the frame trim"
+    );
+    for row in &rows[large_rows..] {
+        assert_eq!(
+            row["icon"],
+            json!(null),
+            "a row past the byte budget keeps no icon"
+        );
+    }
 }

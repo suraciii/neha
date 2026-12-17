@@ -132,21 +132,26 @@ describe("installed package details", () => {
     });
   });
 
-  it("defaults a single-member Space to a personal token without a scope choice", async () => {
+  it("defaults a single-member Space Admin to Space access", async () => {
     space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
     const view = renderApp();
     await openDetails(view);
-    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
+    const scopeButtons = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"));
+    expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
-    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
-    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
-      server: "s2",
+    await waitFor(() => expect(space.asked).toContain("mcp_add"));
+    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
+      name: "Reports",
+      url: "https://mcp.example.com/reports",
+      scope: "space",
       credential: "solo-token",
     });
+    expect(space.asked).not.toContain("mcp_connect");
   });
 
   it("keeps an Admin's user-scope server on the personal credential path", async () => {

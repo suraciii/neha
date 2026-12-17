@@ -95,6 +95,34 @@ describe("AddedView", () => {
     expect(row.querySelector(".plugin-row__icon")).toBeNull();
   });
 
+  it("shows the stored icon of a package from any source", () => {
+    const installed = space.packages[0];
+    if (!installed) throw new Error("the fake Space has no installed package");
+    const icon = "data:image/png;base64,iVBORw0KGgo=";
+    const external = {
+      ...installed,
+      plugin: "g-ext",
+      name: "gmail",
+      source: "https://example.com/gmail.zip",
+      source_identity: "index:https://index.example.com",
+      icon,
+    };
+    const { view } = renderView({ packages: [external], browse: null });
+    const row = element(view, '[data-package="g-ext"]');
+    expect(row.querySelector<HTMLImageElement>(".plugin-row__icon")?.getAttribute("src")).toBe(
+      icon,
+    );
+    expect(row.querySelector(".plugin-row__glyph")).toBeNull();
+  });
+
+  it("keeps a package-owned server out of the direct rows", () => {
+    const owned = space.servers.find((server) => server.plugin != null);
+    if (!owned) throw new Error("the fake Space has no package server");
+    const { view } = renderView({ servers: [owned], isAdmin: true, accountId: owned.by });
+    expect(view.container.querySelector(`[data-server="${owned.server}"]`)).toBeNull();
+    expect(view.container.querySelector('[data-group="direct"]')).toBeNull();
+  });
+
   it("shows package state and Bot count and lets a Member open management", () => {
     const { view, onPackageOpen } = renderView();
     const row = element(view, '[data-package="g1"]');
@@ -239,12 +267,19 @@ describe("AddedView", () => {
     };
     const browse = {
       indexes: [
-        { url: "builtin://official", state: "ready" as const, error: null, fetched_at: null },
+        {
+          url: "builtin://official",
+          state: "ready" as const,
+          error: null,
+          fetched_at: null,
+          trusted: false,
+        },
         {
           url: "https://index.example.com",
           state: "ready" as const,
           error: null,
           fetched_at: null,
+          trusted: false,
         },
       ],
       packages: [

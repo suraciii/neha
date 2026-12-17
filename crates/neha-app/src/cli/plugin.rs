@@ -1,13 +1,20 @@
 //! The `neha plugin` command family.
 
-use anyhow::Result;
+use std::collections::BTreeMap;
+use std::io::{BufRead, IsTerminal as _, Write};
+
+use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
+use neha::plugin::{
+    IndexEntryView, PackageBrowseView, PackageIndexView, UrlInstallRequest, UrlPluginInput,
+    UrlPreviewRequest, UrlPreviewView,
+};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
     InstalledPackage, PluginEnabledResult, PluginInstallResult, PluginRemoveResult,
 };
-use neha_space::plugins::{PackageServerView, PackageView};
+use neha_space::plugins::{PackageServerView, PackageView, newer_version};
 
 use super::{CleanupStyle, escape_text, print_cleanup};
 use crate::client::{self, Credential};
@@ -48,6 +55,75 @@ pub(super) enum PluginCommand {
     },
     /// List the installed packages and what they brought.
     List,
+    /// List the configured package indexes and the packages they offer.
+    ///
+    /// The built-in official directory comes first when the Operator enabled
+    /// it, followed by the configured indexes in their configured order. A
+    /// cached index is reused unless `--refresh` asks each index to be read
+    /// again.
+    ///
+    /// An index that does not answer is listed as unavailable with its reason,
+    /// and the packages the other indexes offer are still shown. Every
+    /// signed-in member may browse.
+    Browse {
+        /// Read each configured index again instead of using a cached copy.
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Install a package an index offers, showing what it brings first.
+    ///
+    /// The command reads the package's preview, prints it as `plugin show`
+    /// does, and installs it only when the preview succeeds. The digest and
+    /// source the preview stated are passed to the install, so an index entry,
+    /// or an archive, that changes between the two reads is refused rather
+    /// than installed.
+    ///
+    /// A newer package already installed from the same index under the same
+    /// name is updated in place: its installed digest is passed as a
+    /// precondition, so a concurrent change is refused rather than overwritten.
+    ///
+    /// The index must be the built-in official directory or one the Operator
+    /// configured; only the Admin may install a package.
+    InstallIndex {
+        /// The configured index base URL, or `builtin://official`.
+        index: String,
+        /// The package name in the index.
+        name: String,
+    },
+    /// Read one inline MCP server URL and print what installing it would bring.
+    ///
+    /// The Space probes the server for its name, description, homepage, icon,
+    /// and public tools, then synthesizes the exact package an install would
+    /// add. Nothing is recorded. Only the Admin may preview, and the
+    /// Deployment's custom MCP URL policy refuses a manual URL when the
+    /// Operator disables it.
+    PreviewUrl {
+        /// The Streamable HTTP MCP endpoint to read.
+        url: String,
+        /// The plugin name to use instead of the discovered one.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Install one inline MCP server URL, showing what it brings first.
+    ///
+    /// The command reads the URL's preview, prints it as `plugin show` does,
+    /// and installs only the exact inputs and digest the preview stated, so a
+    /// changed URL or metadata is refused rather than installed. The package
+    /// takes the standard plugin pipeline and enters the Add flow.
+    ///
+    /// A terminal is asked to confirm; `--yes` is the explicit answer for a
+    /// script. Only the Admin may install, and the Deployment's custom MCP URL
+    /// policy refuses a manual URL when the Operator disables it.
+    InstallUrl {
+        /// The Streamable HTTP MCP endpoint to install.
+        url: String,
+        /// The plugin name to use instead of the discovered one.
+        #[arg(long)]
+        name: Option<String>,
+        /// Install without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Remove a package and everything it brought.
     Remove {
         /// The package identifier.
@@ -129,6 +205,89 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             for row in plugin_rows(&list) {
                 println!("{row}");
             }
+        }
+        PluginCommand::Browse { refresh } => {
+            let view: PackageBrowseView =
+                client::command_typed(&credential, CommandCall::PluginBrowse { refresh }).await?;
+            for line in browse_lines(&view) {
+                println!("{line}");
+            }
+        }
+        PluginCommand::InstallIndex { index, name } => {
+            // Mirror `plugin install`: preview first, print what the package
+            // brings, then install the exact digest and source the preview
+            // stated. A newer same-index installed package is an update, so its
+            // installed digest goes along as the update precondition.
+            let preview: PackageView = client::command_typed(
+                &credential,
+                CommandCall::PluginPreviewIndex {
+                    index: index.clone(),
+                    name: name.clone(),
+                },
+            )
+            .await?;
+            let installed: Vec<InstalledPackage> =
+                client::command_typed(&credential, CommandCall::PluginList).await?;
+            println!("Will install:");
+            print!("{}", package_report(&preview));
+            let call = install_index_call(index, name, &preview, &installed);
+            let result: PluginInstallResult = client::command_typed(&credential, call).await?;
+            println!();
+            // The install plans again against the state it writes to, so a
+            // concurrent change can make it bring a different set; say so.
+            if let Some(delta) = install_delta(&preview, &result) {
+                print!("{delta}");
+            }
+            println!(
+                "Installed package {} ({}{}).",
+                result.plugin,
+                result.name,
+                result
+                    .version
+                    .as_deref()
+                    .map_or_else(String::new, |version| format!(" {version}"))
+            );
+            print_cleanup(result.cleanup.as_deref(), CleanupStyle::Detail);
+        }
+        PluginCommand::PreviewUrl { url, name } => {
+            let preview: UrlPreviewView =
+                client::command_typed(&credential, url_preview_call(url, name)).await?;
+            print!("{}", url_preview_report(&preview));
+        }
+        PluginCommand::InstallUrl { url, name, yes } => {
+            // Mirror `plugin install-index`: read the preview, print what the
+            // package brings, ask the operator to confirm, then install the
+            // exact inputs and digest the preview stated.
+            let preview: UrlPreviewView =
+                client::command_typed(&credential, url_preview_call(url, name)).await?;
+            println!("Will install:");
+            print!("{}", url_preview_report(&preview));
+            let stdin = std::io::stdin();
+            confirm_url_install(
+                &preview.plugin,
+                yes,
+                stdin.is_terminal(),
+                &mut stdin.lock(),
+                &mut std::io::stdout(),
+            )?;
+            let installed: Vec<InstalledPackage> =
+                client::command_typed(&credential, CommandCall::PluginList).await?;
+            let call = url_install_call(&preview, &installed);
+            let result: PluginInstallResult = client::command_typed(&credential, call).await?;
+            println!();
+            if let Some(delta) = install_delta(&preview.package, &result) {
+                print!("{delta}");
+            }
+            println!(
+                "Installed package {} ({}{}).",
+                result.plugin,
+                result.name,
+                result
+                    .version
+                    .as_deref()
+                    .map_or_else(String::new, |version| format!(" {version}"))
+            );
+            print_cleanup(result.cleanup.as_deref(), CleanupStyle::Detail);
         }
         PluginCommand::Remove { plugin } => {
             let result: PluginRemoveResult =
@@ -363,18 +522,293 @@ fn plugin_rows(list: &[InstalledPackage]) -> Vec<String> {
         .collect()
 }
 
+/// One line per index and one indented line per package that index offers.
+///
+/// Every field an index or package supplies is escaped: a name, description,
+/// or error may hold a newline or a terminal escape, and each row stays one
+/// line the reader's terminal cannot rewrite.
+fn browse_lines(view: &PackageBrowseView) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (position, index) in view.indexes.iter().enumerate() {
+        lines.push(format!(
+            "{}  {}",
+            escape_text(&index.url),
+            index_state_label(index)
+        ));
+        for entry in view.packages.iter().filter(|entry| entry.index == position) {
+            lines.push(format!("  {}", browse_package_row(entry)));
+        }
+    }
+    // A package whose index the answer does not list cannot be placed under
+    // one; show it rather than dropping it.
+    for entry in view
+        .packages
+        .iter()
+        .filter(|entry| entry.index >= view.indexes.len())
+    {
+        lines.push(format!("  {}", browse_package_row(entry)));
+    }
+    if view.truncated {
+        lines.push("The list is truncated; some packages are not shown.".to_owned());
+    }
+
+    lines
+}
+
+/// The readiness one index row states, with the reason it is unavailable.
+fn index_state_label(index: &PackageIndexView) -> String {
+    match (index.state.as_str(), index.error.as_deref()) {
+        ("ready", _) => "ready".to_owned(),
+        (state, Some(error)) => format!("{} ({})", escape_text(state), escape_text(error)),
+        (state, None) => escape_text(state),
+    }
+}
+
+/// The way one offered package states its name, version, status, and purpose.
+fn browse_package_row(entry: &IndexEntryView) -> String {
+    let mut row = format!(
+        "{}  {}",
+        escape_text(&entry.name),
+        entry
+            .version
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), escape_text)
+    );
+    if entry.installed {
+        row.push_str("  installed");
+        if let Some(version) = entry.installed_version.as_deref() {
+            row.push(' ');
+            row.push_str(&escape_text(version));
+        }
+    }
+    if entry.update_available {
+        row.push_str("  update available");
+    }
+    if let Some(description) = entry.description.as_deref() {
+        row.push_str("  ");
+        row.push_str(&escape_text(description));
+    }
+
+    row
+}
+
+/// The pinned install call one index install makes after its preview.
+///
+/// The preview's digest and source are the preconditions the install checks.
+/// A newer package installed from the same index under the same name is an
+/// update, so its installed digest travels as the update precondition; a
+/// same-name package from another source is a replacement, whose old digest
+/// would be refused as a stale update.
+fn install_index_call(
+    index: String,
+    name: String,
+    preview: &PackageView,
+    installed: &[InstalledPackage],
+) -> CommandCall {
+    CommandCall::PluginInstallIndex {
+        expected_digest: preview.digest.clone(),
+        expected_source: preview.source.clone(),
+        expected_installed_digest: installed_update_digest(
+            installed,
+            &index,
+            &preview.name,
+            preview.version.as_deref(),
+        ),
+        index,
+        name,
+    }
+}
+
+/// The installed digest an index install updates from, when the Space holds a
+/// package from the same index under the same name and the offered version is
+/// newer.
+fn installed_update_digest(
+    installed: &[InstalledPackage],
+    index: &str,
+    name: &str,
+    offered_version: Option<&str>,
+) -> Option<String> {
+    let identity = if index == neha_space::builtin_plugins::OFFICIAL {
+        neha_space::builtin_plugins::OFFICIAL.to_owned()
+    } else {
+        neha_space::plugins::index_source_identity(index)
+    };
+    installed
+        .iter()
+        .find(|package| {
+            package.name == name
+                && package.source_identity.as_deref() == Some(identity.as_str())
+                && newer_version(offered_version, package.version.as_deref())
+        })
+        .map(|package| package.digest.clone())
+}
+
+/// The preview call `plugin preview-url` and `plugin install-url` send.
+fn url_preview_call(url: String, name: Option<String>) -> CommandCall {
+    CommandCall::PluginPreviewUrl(UrlPreviewRequest {
+        url,
+        name,
+        version: None,
+        description: None,
+        homepage: None,
+        headers: BTreeMap::new(),
+        auth_required: None,
+        from_public_directory: false,
+        directory_query: None,
+    })
+}
+
+/// The pinned install call one URL install makes after its preview.
+///
+/// The preview's resolved inputs and digest are the preconditions the install
+/// checks. A newer package installed from the same URL identity under the same
+/// name is an update, so its installed digest travels as the update
+/// precondition; a same-name package from another source is a replacement,
+/// whose old digest would be refused as a stale update.
+fn url_install_call(preview: &UrlPreviewView, installed: &[InstalledPackage]) -> CommandCall {
+    let identity = neha_space::plugins::url_source_identity(&preview.plugin.url);
+    let expected_installed_digest = installed
+        .iter()
+        .find(|package| {
+            package.name == preview.plugin.name
+                && identity
+                    .as_deref()
+                    .is_some_and(|identity| package.source_identity.as_deref() == Some(identity))
+                && newer_version(
+                    preview.plugin.version.as_deref(),
+                    package.version.as_deref(),
+                )
+        })
+        .map(|package| package.digest.clone());
+
+    CommandCall::PluginInstallUrl(UrlInstallRequest {
+        plugin: preview.plugin.clone(),
+        expected_digest: preview.package.digest.clone(),
+        expected_installed_digest,
+    })
+}
+
+/// States what one URL preview found, as `plugin preview-url` reports it.
+///
+/// The package report is the same one every preview prints; the URL flow adds
+/// the sign-in facts and the public tool summaries the probe read. The icon's
+/// bytes and a header's value are never printed: the report names that an icon
+/// is present and which safe headers the package configures.
+fn url_preview_report(view: &UrlPreviewView) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = package_report(&view.package);
+    if view.plugin.icon.is_some() {
+        writeln!(out, "  icon: provided").unwrap();
+    }
+    writeln!(
+        out,
+        "  sign-in required: {}",
+        if view.plugin.auth_required {
+            "yes"
+        } else {
+            "no"
+        }
+    )
+    .unwrap();
+    if let Some(name) = view.resource_name.as_deref() {
+        writeln!(out, "  sign-in service: {}", escape_text(name)).unwrap();
+    }
+    if let Some(documentation) = view.resource_documentation.as_deref() {
+        writeln!(out, "  sign-in docs: {}", escape_text(documentation)).unwrap();
+    }
+    if !view.plugin.headers.is_empty() {
+        let mut names: Vec<&str> = view.plugin.headers.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        writeln!(out, "  headers: {}", escape_text(&names.join(", "))).unwrap();
+    }
+    if view.tool_count == 0 {
+        writeln!(out, "  tools: -").unwrap();
+    } else {
+        writeln!(out, "  tools: {}", view.tool_count).unwrap();
+        for tool in &view.tools {
+            if tool.description.is_empty() {
+                writeln!(out, "    tool: {}", escape_text(&tool.name)).unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "    tool: {} ({})",
+                    escape_text(&tool.name),
+                    escape_text(&tool.description)
+                )
+                .unwrap();
+            }
+        }
+        if view.tool_count > view.tools.len() {
+            writeln!(
+                out,
+                "    and {} more tools",
+                view.tool_count - view.tools.len()
+            )
+            .unwrap();
+        }
+    }
+
+    out
+}
+
+/// Prints what one URL install is about to record and asks for confirmation.
+///
+/// `--yes` is the explicit answer for a script. A terminal must type `yes`;
+/// closing the input or answering anything else leaves the Space unchanged.
+fn confirm_url_install(
+    plugin: &UrlPluginInput,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        bail!(
+            "installing a URL package is not confirmed: stdin is not a terminal; pass --yes to install without a prompt"
+        );
+    }
+    write!(
+        output,
+        "Install MCP server {} at {}? Type yes to confirm: ",
+        escape_text(&plugin.name),
+        escape_text(&plugin.url)
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 || answer.trim() != "yes" {
+        bail!("installing the URL package is not confirmed: answer yes to install it");
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory as _;
+    use std::collections::BTreeMap;
+
+    use clap::{CommandFactory as _, Parser as _};
     use neha::id::Id;
+    use neha::plugin::{DirectorySearchView, UrlPluginInput, UrlPreviewView};
+    use neha::plugin::{IndexEntryView, PackageBrowseView, PackageIndexView};
+    use neha::surface::CommandCall;
     use neha_space::commands::responses::{
         InstalledPackage, InstalledPackageServer, InstalledPackageSkill, PluginInstallResult,
         PluginInstallServer, PluginInstallSkill,
     };
     use neha_space::plugins::{PackageServerView, PackageSkillView, PackageView};
+    use serde_json::json;
 
     use super::super::Cli;
-    use super::{install_delta, package_report, plugin_rows};
+    use super::{
+        PluginCommand, browse_lines, confirm_url_install, install_delta, install_index_call,
+        installed_update_digest, package_report, plugin_rows, url_install_call, url_preview_call,
+        url_preview_report,
+    };
+    use crate::cli::Top;
 
     /// A package with every field a report reads, in the default state.
     fn package(name: &str) -> PackageView {
@@ -413,6 +847,27 @@ mod tests {
             skipped: Vec::new(),
             cleanup: None,
             user: Id::new(),
+        }
+    }
+
+    /// One installed package row with the fields the CLI reads.
+    fn installed_package(
+        name: &str,
+        source_identity: Option<&str>,
+        digest: &str,
+    ) -> InstalledPackage {
+        InstalledPackage {
+            plugin: Id::new(),
+            name: name.to_owned(),
+            version: Some("1.2.0".to_owned()),
+            commit: None,
+            digest: digest.to_owned(),
+            source: "https://example.com/reports".to_owned(),
+            source_identity: source_identity.map(ToOwned::to_owned),
+            enabled: true,
+            servers: Vec::new(),
+            skills: Vec::new(),
+            icon: None,
         }
     }
 
@@ -474,6 +929,361 @@ mod tests {
                 "`plugin show --help` does not state {stated:?}:\n{help}"
             );
         }
+    }
+
+    #[test]
+    fn plugin_browse_and_install_index_parse_their_arguments() {
+        let parsed = Cli::try_parse_from(["neha", "plugin", "browse", "--refresh"]).unwrap();
+        let Top::Plugin {
+            command: PluginCommand::Browse { refresh },
+        } = parsed.command
+        else {
+            panic!("expected plugin browse");
+        };
+        assert!(refresh);
+        let plain = Cli::try_parse_from(["neha", "plugin", "browse"]).unwrap();
+        let Top::Plugin {
+            command: PluginCommand::Browse { refresh },
+        } = plain.command
+        else {
+            panic!("expected plugin browse");
+        };
+        assert!(!refresh);
+
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "install-index",
+            "https://index.example.com",
+            "reports",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command: PluginCommand::InstallIndex { index, name },
+        } = parsed.command
+        else {
+            panic!("expected plugin install-index");
+        };
+        assert_eq!(index, "https://index.example.com");
+        assert_eq!(name, "reports");
+
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "preview-url",
+            "https://mcp.example.com/mcp",
+            "--name",
+            "reports",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command: PluginCommand::PreviewUrl { url, name },
+        } = parsed.command
+        else {
+            panic!("expected plugin preview-url");
+        };
+        assert_eq!(url, "https://mcp.example.com/mcp");
+        assert_eq!(name.as_deref(), Some("reports"));
+
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "install-url",
+            "https://mcp.example.com/mcp",
+            "--yes",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command: PluginCommand::InstallUrl { url, name, yes },
+        } = parsed.command
+        else {
+            panic!("expected plugin install-url");
+        };
+        assert_eq!(url, "https://mcp.example.com/mcp");
+        assert_eq!(name, None);
+        assert!(yes);
+
+        let parsed =
+            Cli::try_parse_from(["neha", "plugin", "preview-url", "https://mcp.example.com"])
+                .unwrap();
+        let Top::Plugin {
+            command: PluginCommand::PreviewUrl { name, .. },
+        } = parsed.command
+        else {
+            panic!("expected plugin preview-url");
+        };
+        assert_eq!(name, None);
+
+        let mut cli = Cli::command();
+        let plugin = cli.find_subcommand_mut("plugin").expect("a plugin command");
+        for (command, stated) in [
+            (
+                "browse",
+                &[
+                    "configured package indexes",
+                    "packages they offer",
+                    "--refresh",
+                    "unavailable",
+                ][..],
+            ),
+            (
+                "install-index",
+                &[
+                    "preview",
+                    "digest",
+                    "source",
+                    "built-in official directory",
+                    "only the Admin",
+                ][..],
+            ),
+            (
+                "preview-url",
+                &[
+                    "MCP server URL",
+                    "--name",
+                    "custom MCP URL policy",
+                    "Only the Admin",
+                ][..],
+            ),
+            (
+                "install-url",
+                &[
+                    "MCP server URL",
+                    "--name",
+                    "--yes",
+                    "custom MCP URL policy",
+                    "Only the Admin",
+                ][..],
+            ),
+        ] {
+            let sub = plugin
+                .find_subcommand_mut(command)
+                .expect("a plugin subcommand");
+            let help = sub
+                .render_long_help()
+                .to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for phrase in stated {
+                assert!(
+                    help.contains(phrase),
+                    "`plugin {command} --help` does not state {phrase:?}:\n{help}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cli_reads_each_plugin_command_answer_as_its_declared_type() {
+        use neha_space::commands::responses::CommandResultMap;
+
+        for (command, ty) in [
+            ("plugin_browse", std::any::type_name::<PackageBrowseView>()),
+            ("plugin_preview_index", std::any::type_name::<PackageView>()),
+            (
+                "plugin_install_index",
+                std::any::type_name::<PluginInstallResult>(),
+            ),
+            (
+                "plugin_preview_url",
+                std::any::type_name::<UrlPreviewView>(),
+            ),
+            (
+                "plugin_install_url",
+                std::any::type_name::<PluginInstallResult>(),
+            ),
+            (
+                "public_directory_search",
+                std::any::type_name::<DirectorySearchView>(),
+            ),
+        ] {
+            assert_eq!(
+                CommandResultMap::result_type(command),
+                Some(ty),
+                "the CLI's answer type for {command} must match the Space's declared type"
+            );
+        }
+    }
+
+    #[test]
+    fn browse_lines_list_indexes_with_their_packages_and_state() {
+        let view = PackageBrowseView {
+            indexes: vec![
+                PackageIndexView {
+                    url: "builtin://official".to_owned(),
+                    state: "ready".to_owned(),
+                    error: None,
+                    fetched_at: None,
+                    trusted: false,
+                },
+                PackageIndexView {
+                    url: "https://index.example.com".to_owned(),
+                    state: "ready".to_owned(),
+                    error: None,
+                    fetched_at: None,
+                    trusted: true,
+                },
+                PackageIndexView {
+                    url: "https://down.example.com".to_owned(),
+                    state: "unavailable".to_owned(),
+                    error: Some("the index did not answer\nwith a line break".to_owned()),
+                    fetched_at: None,
+                    trusted: false,
+                },
+            ],
+            packages: vec![
+                IndexEntryView {
+                    index: 0,
+                    name: "context7".to_owned(),
+                    version: Some("0.1.0".to_owned()),
+                    description: Some("Context7 docs.".to_owned()),
+                    category: Some("development".to_owned()),
+                    keywords: Vec::new(),
+                    installed: false,
+                    icon: None,
+                    installed_version: None,
+                    update_available: false,
+                },
+                IndexEntryView {
+                    index: 1,
+                    name: "reports".to_owned(),
+                    version: Some("1.3.0".to_owned()),
+                    description: Some("Weekly reports.".to_owned()),
+                    category: None,
+                    keywords: Vec::new(),
+                    installed: true,
+                    icon: None,
+                    installed_version: Some("1.2.0".to_owned()),
+                    update_available: true,
+                },
+            ],
+            truncated: true,
+            public_directory_kind: None,
+            allow_custom_mcp_urls: true,
+        };
+        let lines = browse_lines(&view);
+        assert_eq!(
+            lines,
+            vec![
+                "builtin://official  ready".to_owned(),
+                "  context7  0.1.0  Context7 docs.".to_owned(),
+                "https://index.example.com  ready".to_owned(),
+                "  reports  1.3.0  installed 1.2.0  update available  Weekly reports.".to_owned(),
+                "https://down.example.com  unavailable (the index did not answer\\nwith a line break)"
+                    .to_owned(),
+                "The list is truncated; some packages are not shown.".to_owned(),
+            ]
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains('\n')),
+            "each row stays one line: {lines:?}"
+        );
+    }
+
+    #[test]
+    fn an_index_install_pins_the_preview_and_passes_the_installed_digest_for_updates() {
+        let digest = "b".repeat(64);
+        let installed_digest = "a".repeat(64);
+        let mut preview = package("reports");
+        preview.version = Some("1.3.0".to_owned());
+        preview.digest = digest.clone();
+        preview.source = "https://index.example.com/reports".to_owned();
+        let index = "https://index.example.com";
+
+        let fresh = install_index_call(
+            index.to_owned(),
+            "reports".to_owned(),
+            &preview,
+            &[installed_package(
+                "reports",
+                Some("index:https://other.example"),
+                &installed_digest,
+            )],
+        );
+        assert_eq!(
+            serde_json::to_value(&fresh).unwrap(),
+            json!({
+                "name": "plugin_install_index",
+                "args": {
+                    "index": index,
+                    "name": "reports",
+                    "expected_digest": digest,
+                    "expected_source": "https://index.example.com/reports",
+                }
+            }),
+            "a same-name package from another source is a replacement, not an update"
+        );
+
+        let update = install_index_call(
+            index.to_owned(),
+            "reports".to_owned(),
+            &preview,
+            &[installed_package(
+                "reports",
+                Some("index:https://index.example.com"),
+                &installed_digest,
+            )],
+        );
+        let CommandCall::PluginInstallIndex {
+            expected_digest,
+            expected_source,
+            expected_installed_digest,
+            ..
+        } = &update
+        else {
+            panic!("an index install is sent as PluginInstallIndex");
+        };
+        assert_eq!(expected_digest, &digest);
+        assert_eq!(expected_source, "https://index.example.com/reports");
+        assert_eq!(
+            expected_installed_digest.as_deref(),
+            Some(installed_digest.as_str())
+        );
+
+        let builtin = installed_package("context7", Some("builtin://official"), &installed_digest);
+        let mut builtin_preview = package("context7");
+        builtin_preview.version = Some("1.3.0".to_owned());
+        builtin_preview.digest = digest.clone();
+        builtin_preview.source = neha_space::builtin_plugins::OFFICIAL.to_owned();
+        let call = install_index_call(
+            neha_space::builtin_plugins::OFFICIAL.to_owned(),
+            "context7".to_owned(),
+            &builtin_preview,
+            std::slice::from_ref(&builtin),
+        );
+        let CommandCall::PluginInstallIndex {
+            expected_installed_digest,
+            ..
+        } = &call
+        else {
+            panic!("an index install is sent as PluginInstallIndex");
+        };
+        assert_eq!(
+            expected_installed_digest.as_deref(),
+            Some(installed_digest.as_str()),
+            "a built-in package updates from its built-in identity"
+        );
+        assert_eq!(
+            installed_update_digest(
+                std::slice::from_ref(&builtin),
+                "https://index.example.com",
+                "context7",
+                Some("1.3.0"),
+            ),
+            None,
+            "another index does not name the built-in installed package"
+        );
+        assert_eq!(
+            installed_update_digest(
+                &[builtin],
+                neha_space::builtin_plugins::OFFICIAL,
+                "context7",
+                Some("1.2.0"),
+            ),
+            None,
+            "the same version is a reinstall, not an update"
+        );
     }
 
     #[test]
@@ -699,6 +1509,7 @@ mod tests {
                 skill,
                 name: "weekly-report".to_owned(),
             }],
+            icon: None,
         }];
         assert_eq!(
             plugin_rows(&list),
@@ -718,6 +1529,7 @@ mod tests {
             enabled: false,
             servers: Vec::new(),
             skills: Vec::new(),
+            icon: None,
         }];
         assert_eq!(
             plugin_rows(&bare),
@@ -725,5 +1537,213 @@ mod tests {
                 "{plugin}  bare  -  -  digest: -  disabled  servers: -  skills: -"
             )]
         );
+    }
+
+    /// One URL preview with every field the report and install read.
+    fn url_preview(name: &str, url: &str) -> UrlPreviewView {
+        let digest = "b".repeat(64);
+        let mut page = package(name);
+        page.version = Some("1.3.0".to_owned());
+        page.description = Some("Create diagrams.".to_owned());
+        page.digest = digest.clone();
+        page.source = url.to_owned();
+        UrlPreviewView {
+            package: page,
+            plugin: UrlPluginInput {
+                url: url.to_owned(),
+                name: name.to_owned(),
+                version: Some("1.3.0".to_owned()),
+                description: Some("Create diagrams.".to_owned()),
+                homepage: Some("https://example.com/".to_owned()),
+                headers: BTreeMap::from([(
+                    "X-Tenant".to_owned(),
+                    "secret-tenant-value".to_owned(),
+                )]),
+                auth_required: true,
+                icon: Some("data:image/png;base64,c2VjcmV0LWljb24=".to_owned()),
+                from_public_directory: false,
+                directory_query: None,
+            },
+            tools: vec![
+                neha::plugin::UrlToolView {
+                    name: "create_diagram".to_owned(),
+                    description: "Create a diagram".to_owned(),
+                },
+                neha::plugin::UrlToolView {
+                    name: "export".to_owned(),
+                    description: String::new(),
+                },
+            ],
+            tool_count: 25,
+            resource_name: Some("Draw".to_owned()),
+            resource_documentation: Some("https://example.com/docs".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_url_preview_report_states_the_probe_and_never_the_icon_bytes_or_header_values() {
+        let view = url_preview("drawio", "https://mcp.example.com/mcp");
+        let report = url_preview_report(&view);
+
+        for stated in [
+            "Package drawio 1.3.0",
+            "  source: https://mcp.example.com/mcp",
+            "  digest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "  icon: provided",
+            "  sign-in required: yes",
+            "  sign-in service: Draw",
+            "  sign-in docs: https://example.com/docs",
+            "  headers: X-Tenant",
+            "  tools: 25",
+            "    tool: create_diagram (Create a diagram)",
+            "    tool: export",
+            "    and 23 more tools",
+        ] {
+            assert!(
+                report.contains(stated),
+                "the URL preview report lacks {stated:?}:\n{report}"
+            );
+        }
+        assert!(
+            !report.contains("secret-tenant-value"),
+            "a header value never enters the report:\n{report}"
+        );
+        assert!(
+            !report.contains("c2VjcmV0LWljb24"),
+            "the icon bytes never enter the report:\n{report}"
+        );
+        assert_eq!(report.lines().count(), report.matches('\n').count());
+    }
+
+    #[test]
+    fn a_url_preview_call_asks_for_discovery_with_only_the_url_and_name() {
+        let call = url_preview_call(
+            "https://mcp.example.com/mcp".to_owned(),
+            Some("drawio".to_owned()),
+        );
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({
+                "name": "plugin_preview_url",
+                "args": {
+                    "url": "https://mcp.example.com/mcp",
+                    "name": "drawio",
+                    "from_public_directory": false,
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn a_url_install_pins_the_preview_and_passes_the_installed_digest_for_updates() {
+        fn install_args(
+            call: &CommandCall,
+        ) -> (&str, Option<&str>, Option<&str>, &str, Option<&str>) {
+            let CommandCall::PluginInstallUrl(request) = call else {
+                panic!("a URL install is sent as PluginInstallUrl");
+            };
+            (
+                &request.plugin.name,
+                request.plugin.icon.as_deref(),
+                request
+                    .plugin
+                    .headers
+                    .iter()
+                    .find_map(|(key, value)| (key == "X-Tenant").then_some(value.as_str())),
+                &request.expected_digest,
+                request.expected_installed_digest.as_deref(),
+            )
+        }
+
+        let view = url_preview("drawio", "https://mcp.example.com/mcp");
+        let identity = "url:https://mcp.example.com/mcp";
+        let installed_digest = "a".repeat(64);
+
+        let fresh = url_install_call(
+            &view,
+            &[installed_package(
+                "drawio",
+                Some("index:https://other.example"),
+                &installed_digest,
+            )],
+        );
+        let (name, icon, tenant, expected, installed) = install_args(&fresh);
+        assert_eq!(name, "drawio");
+        assert_eq!(icon, view.plugin.icon.as_deref());
+        assert_eq!(tenant, Some("secret-tenant-value"));
+        assert_eq!(expected, view.package.digest);
+        assert_eq!(installed, None);
+
+        let update = url_install_call(
+            &view,
+            &[installed_package(
+                "drawio",
+                Some(identity),
+                &installed_digest,
+            )],
+        );
+        let (_, _, _, _, installed) = install_args(&update);
+        assert_eq!(
+            installed,
+            Some(installed_digest.as_str()),
+            "a newer package from the same URL identity updates in place"
+        );
+
+        // A same-name package from another source is a replacement, not an
+        // update; an already-newer install from the same URL is a reinstall.
+        let other_source = installed_package(
+            "drawio",
+            Some("url:https://other.example/mcp"),
+            &installed_digest,
+        );
+        let replacement = url_install_call(&view, &[other_source]);
+        let (_, _, _, _, installed) = install_args(&replacement);
+        assert_eq!(installed, None);
+        let mut newer = installed_package("drawio", Some(identity), &installed_digest);
+        newer.version = Some("2.0.0".to_owned());
+        let reinstall = url_install_call(&view, &[newer]);
+        let (_, _, _, _, installed) = install_args(&reinstall);
+        assert_eq!(installed, None);
+    }
+
+    #[test]
+    fn a_url_install_requires_yes_or_a_terminal_confirmation() {
+        let view = url_preview("drawio", "https://mcp.example.com/mcp");
+        let mut output = Vec::new();
+        let mut input = std::io::Cursor::new(Vec::new());
+        confirm_url_install(&view.plugin, true, false, &mut input, &mut output).unwrap();
+
+        let error = confirm_url_install(
+            &view.plugin,
+            false,
+            false,
+            &mut std::io::Cursor::new(Vec::new()),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("--yes"), "{error}");
+
+        let mut output = Vec::new();
+        confirm_url_install(
+            &view.plugin,
+            false,
+            true,
+            &mut std::io::Cursor::new(b"yes\n".to_vec()),
+            &mut output,
+        )
+        .unwrap();
+        let prompt = String::from_utf8(output).unwrap();
+        assert!(prompt.contains("drawio"), "{prompt}");
+        assert!(prompt.contains("https://mcp.example.com/mcp"), "{prompt}");
+
+        let error = confirm_url_install(
+            &view.plugin,
+            false,
+            true,
+            &mut std::io::Cursor::new(b"no\n".to_vec()),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("answer yes"), "{error}");
     }
 }

@@ -53,7 +53,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     fallbackElement: () => redirectCode,
   });
   const canChooseScope = () =>
-    props.isAdmin && props.members > 1 && props.servers.some((server) => server.scope === "space");
+    props.isAdmin && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
     server.scope === "space" && canChooseScope() ? props.scope : "user";
   const personal = (server: McpServer) =>

@@ -1288,6 +1288,29 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_installed_digest: Option<String>,
     },
+    /// Reads one inline MCP server URL without installing it.
+    ///
+    /// The URL's server is probed for a name, description, homepage, icon, and
+    /// public tools, then synthesized into the package an install would add.
+    /// The answer names the content digest and the exact inputs the install
+    /// must send back. Only the Admin may preview.
+    PluginPreviewUrl(crate::plugin::UrlPreviewRequest),
+    /// Installs one inline MCP server whose preview was already read.
+    ///
+    /// The inputs and digest the preview answered are the precondition: a
+    /// changed URL, name, version, description, homepage, header, sign-in
+    /// flag, or icon produces another digest and is refused rather than
+    /// installed. Only the Admin may install.
+    PluginInstallUrl(crate::plugin::UrlInstallRequest),
+    /// Searches the Deployment's enabled public MCP directory on demand.
+    ///
+    /// The search runs only when the caller asks; nothing is fetched while a
+    /// page opens. Every signed-in member may search, and only the Admin may
+    /// install a result.
+    PublicDirectorySearch {
+        /// The words to search for; at least three characters are needed.
+        query: String,
+    },
     /// Lists the installed packages.
     PluginList,
     /// Removes an installed package and what it brought.

@@ -1,7 +1,12 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { IndexEntryView, InstalledPackage, PackageBrowseView } from "@/shared/api";
+import type {
+  DirectoryEntryView,
+  IndexEntryView,
+  InstalledPackage,
+  PackageBrowseView,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import PluginBrowseView, { type PluginBrowseViewProps } from "./PluginBrowseView";
@@ -43,16 +48,40 @@ function installedPackage(
 function browse(packages: IndexEntryView[]): PackageBrowseView {
   return {
     indexes: [
-      { url: "builtin://official", state: "ready", error: null, fetched_at: null },
+      {
+        url: "builtin://official",
+        state: "ready",
+        error: null,
+        fetched_at: null,
+        trusted: false,
+      },
       {
         url: "https://index.example.com",
         state: "ready",
         error: null,
         fetched_at: null,
+        trusted: false,
       },
     ],
     packages,
     truncated: false,
+    public_directory_kind: null,
+    allow_custom_mcp_urls: true,
+  };
+}
+
+function directoryEntry(overrides: Partial<DirectoryEntryView> = {}): DirectoryEntryView {
+  return {
+    name: "drawio",
+    version: "1.0.0",
+    description: "Create and edit diagrams.",
+    homepage: "https://www.drawio.example/",
+    mcp_url: "https://mcp.drawio.example/mcp",
+    headers: {},
+    auth_required: false,
+    first_party: true,
+    official: true,
+    ...overrides,
   };
 }
 
@@ -64,6 +93,8 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
   const onManualAdd = vi.fn();
   const onInstall = vi.fn(async () => {});
   const onUpdate = vi.fn(async () => {});
+  const onDirectorySearch = vi.fn(async () => {});
+  const onDirectoryOpen = vi.fn(async () => {});
   const props: PluginBrowseViewProps = {
     data: browse([entry({ name: "notion" }), entry({ name: "reports" })]),
     loading: false,
@@ -78,6 +109,11 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
     onDetails: vi.fn(async () => {}),
     onInstall,
     onUpdate,
+    directory: null,
+    directoryBusy: false,
+    directoryError: null,
+    onDirectorySearch,
+    onDirectoryOpen,
     filter: filter(),
     onFilter: (next) => setFilter(next),
     ...rest,
@@ -86,7 +122,7 @@ function renderView(overrides: Partial<PluginBrowseViewProps> = {}) {
     <PluginBrowseView {...props} filter={filter()} onFilter={(next) => setFilter(next)} />
   ));
   flush();
-  return { view, filter, onManualAdd, onInstall, onUpdate };
+  return { view, filter, onManualAdd, onInstall, onUpdate, onDirectorySearch, onDirectoryOpen };
 }
 
 function categorizedPackages(): IndexEntryView[] {
@@ -241,5 +277,87 @@ describe("PluginBrowseView", () => {
     if (row === null) throw new Error("no gmail row");
     expect(row.querySelector(".browse__name")?.textContent).toBe("gmail");
     expect(row.querySelector(".browse__description")?.textContent).toBe("A private mail bridge.");
+  });
+
+  it("offers the public directory search only when the Deployment enables one", () => {
+    const { view: plain } = renderView();
+    expect(plain.container.querySelector("[data-directory-search-toggle]")).toBeNull();
+    expect(plain.container.querySelector('input[name="directory_search"]')).toBeNull();
+
+    const { view, onDirectorySearch } = renderView({
+      data: { ...browse([entry({ name: "notion" })]), public_directory_kind: "integrations_sh" },
+    });
+    const toggle = button(view.container, "Search public MCP directory");
+    expect(toggle.hasAttribute("data-directory-search-toggle")).toBe(true);
+    // Opening the search reveals the field; nothing has been sent yet.
+    expect(view.container.querySelector('input[name="directory_search"]')).toBeNull();
+    flush(() => fireEvent.click(toggle));
+    const input = view.container.querySelector<HTMLInputElement>('input[name="directory_search"]');
+    if (!input) throw new Error("no directory search input");
+    const submit = () => view.container.querySelector<HTMLButtonElement>("[data-directory-submit]");
+    expect(submit()?.disabled).toBe(true);
+    expect(onDirectorySearch).not.toHaveBeenCalled();
+
+    // Typing stays local; fewer than three characters never ask the Space.
+    flush(() => fireEvent.input(input, { target: { value: "dr" } }));
+    expect(submit()?.disabled).toBe(true);
+    expect(view.container.querySelector("[data-directory-hint]")?.textContent).toContain(
+      "Enter at least 3 characters",
+    );
+    flush(() =>
+      fireEvent.submit(view.container.querySelector('form[data-form="directory-search"]')!),
+    );
+    expect(onDirectorySearch).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.input(input, { target: { value: "  draw  " } }));
+    expect(submit()?.disabled).toBe(false);
+    flush(() => fireEvent.click(submit()!));
+    expect(onDirectorySearch).toHaveBeenCalledWith("draw");
+  });
+
+  it("labels directory results by verification and opens a preview for an Admin", () => {
+    const verified = directoryEntry();
+    const community = directoryEntry({
+      name: "community-tool",
+      mcp_url: "https://mcp.community.example/mcp",
+      first_party: false,
+      official: false,
+      auth_required: true,
+    });
+    const { view, onDirectoryOpen } = renderView({
+      data: { ...browse([entry({ name: "notion" })]), public_directory_kind: "mcp_registry" },
+      directory: { query: "draw", entries: [verified, community], truncated: false },
+    });
+
+    const rows = view.container.querySelectorAll<HTMLElement>("[data-directory-entry]");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.getAttribute("data-directory-verification")).toBe("first-party");
+    expect(rows[0]?.textContent).toContain("Official domain verified");
+    expect(rows[1]?.getAttribute("data-directory-verification")).toBe("community");
+    expect(rows[1]?.textContent).toContain("Community registry");
+    expect(rows[1]?.textContent).toContain("Sign-in required");
+
+    const open = view.container.querySelector<HTMLButtonElement>(
+      `[data-directory-open="${verified.mcp_url}"]`,
+    );
+    if (!open) throw new Error("no directory entry button");
+    flush(() => fireEvent.click(open));
+    expect(onDirectoryOpen).toHaveBeenCalledWith(verified);
+  });
+
+  it("keeps directory results read-only for a Member", () => {
+    const verified = directoryEntry();
+    const { view, onDirectoryOpen } = renderView({
+      data: { ...browse([entry({ name: "notion" })]), public_directory_kind: "integrations_sh" },
+      directory: { query: "draw", entries: [verified], truncated: false },
+      isAdmin: false,
+    });
+
+    expect(view.container.querySelector("[data-directory-open]")).toBeNull();
+    expect(view.container.querySelector("[data-directory-entry]")?.textContent).toContain(
+      "Official domain verified",
+    );
+    expect(view.container.textContent).toContain("An Admin adds directory packages to this Space.");
+    expect(onDirectoryOpen).not.toHaveBeenCalled();
   });
 });

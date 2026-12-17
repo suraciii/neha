@@ -34,6 +34,51 @@ const PROTOCOL_VERSION_HEADER: &str = "MCP-Protocol-Version";
 /// How long one request may wait for its answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The most icons an `initialize` answer may name.
+const MAX_SERVER_INFO_ICONS: usize = 16;
+
+/// The `serverInfo` an MCP server states in its `initialize` answer.
+///
+/// The handshake names who speaks: its programmatic name, optional display
+/// text, version, website, and icons. Every field is the server's own claim
+/// and stays as it stated it; a caller that shows or fetches one checks it
+/// first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// The server's programmatic name.
+    pub name: String,
+    /// The human-readable title the server gives itself, when it gives one.
+    pub title: Option<String>,
+    /// The server's version, when it states one.
+    pub version: Option<String>,
+    /// What the server says it is, when it says.
+    pub description: Option<String>,
+    /// The server's website, when it names one.
+    pub website_url: Option<String>,
+    /// The icons the server names for itself.
+    pub icons: Vec<ServerIcon>,
+}
+
+/// One icon a server names in its `serverInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerIcon {
+    /// The icon's source, as the server named it.
+    pub src: String,
+    /// The media type the server declares, when it declares one.
+    pub mime_type: Option<String>,
+}
+
+/// What one `initialize` handshake says about the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenDetails {
+    /// The server's self-description.
+    pub server_info: ServerInfo,
+    /// The protocol revision the handshake settled on.
+    pub protocol_version: String,
+    /// Whether the server declared the tools capability.
+    pub tools_supported: bool,
+}
+
 /// One MCP server the Space may call.
 ///
 /// A client is one use: [`McpClient::open`] performs the handshake, and
@@ -55,6 +100,8 @@ pub struct McpClient {
     tools_supported: bool,
     /// Whether the handshake completed.
     opened: bool,
+    /// The server's self-description, once the handshake read it.
+    server_info: Option<ServerInfo>,
     /// How long one request may wait for its answer.
     timeout: Duration,
     /// Fixed headers a package configures for this server.
@@ -120,6 +167,7 @@ impl McpClient {
             negotiated: false,
             tools_supported: false,
             opened: false,
+            server_info: None,
             timeout: REQUEST_TIMEOUT,
             headers: reqwest::header::HeaderMap::new(),
             scrubber,
@@ -213,8 +261,26 @@ impl McpClient {
     /// [`McpError::NotConnected`] when it refuses the credential, and
     /// [`McpError::Protocol`] when its answer does not finish the handshake.
     pub async fn open(&mut self) -> Result<(), McpError> {
+        self.open_details().await.map(|_| ())
+    }
+
+    /// Performs the `initialize` handshake and returns what it said about the
+    /// server and protocol.
+    ///
+    /// Like [`McpClient::open`], call it once before
+    /// [`McpClient::tools`] or [`McpClient::call`]; an already open client
+    /// answers with the handshake it already read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures [`McpClient::open`] reports.
+    pub async fn open_details(&mut self) -> Result<OpenDetails, McpError> {
         if self.opened {
-            return Ok(());
+            return Ok(OpenDetails {
+                server_info: self.server_info.clone().unwrap_or_default(),
+                protocol_version: PROTOCOL_VERSION.to_owned(),
+                tools_supported: self.tools_supported,
+            });
         }
         // The extension tells a server this host renders an app's HTML; a
         // server that offers none still answers the handshake.
@@ -228,6 +294,8 @@ impl McpClient {
         if negotiated != PROTOCOL_VERSION {
             return Err(protocol_error(super::VERSION_MISMATCH));
         }
+        let protocol_version = negotiated.to_owned();
+        let server_info = server_info_from(&answer.result);
         self.session_id = answer.session_id;
         self.negotiated = true;
         self.tools_supported = answer
@@ -237,7 +305,18 @@ impl McpClient {
             .is_some_and(|capabilities| capabilities.get("tools").is_some());
         self.notify("notifications/initialized").await?;
         self.opened = true;
-        Ok(())
+        self.server_info = Some(server_info.clone());
+        Ok(OpenDetails {
+            server_info,
+            protocol_version,
+            tools_supported: self.tools_supported,
+        })
+    }
+
+    /// The `serverInfo` the handshake read, once the client is open.
+    #[must_use]
+    pub fn server_info(&self) -> Option<&ServerInfo> {
+        self.server_info.as_ref()
     }
 
     /// Whether the server declared the tools capability.
@@ -501,6 +580,61 @@ fn build_http_scrubber(
         headers.values().filter_map(|value| value.to_str().ok()),
     );
     builder.build()
+}
+
+/// Reads the `serverInfo` of one `initialize` answer.
+///
+/// The handshake is the server's own claim about itself; a field it does not
+/// state, or states as something other than text, is left empty. A server
+/// that names no `serverInfo` is still a legal server.
+fn server_info_from(result: &Value) -> ServerInfo {
+    let Some(info) = result.get("serverInfo").and_then(Value::as_object) else {
+        return ServerInfo::default();
+    };
+    let text = |field: &str| {
+        info.get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let icons = info
+        .get("icons")
+        .and_then(Value::as_array)
+        .map(|icons| {
+            icons
+                .iter()
+                .filter_map(|icon| {
+                    let object = icon.as_object()?;
+                    let src = object.get("src")?.as_str()?.trim();
+                    if src.is_empty() {
+                        return None;
+                    }
+                    let mime_type = object
+                        .get("mimeType")
+                        .or_else(|| object.get("mime_type"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned);
+                    Some(ServerIcon {
+                        src: src.to_owned(),
+                        mime_type,
+                    })
+                })
+                .take(MAX_SERVER_INFO_ICONS)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    ServerInfo {
+        name: text("name").unwrap_or_default(),
+        title: text("title"),
+        version: text("version"),
+        description: text("description"),
+        website_url: text("websiteUrl").or_else(|| text("website_url")),
+        icons,
+    }
 }
 
 /// The answer to one JSON-RPC request.

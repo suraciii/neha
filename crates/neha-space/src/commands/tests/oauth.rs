@@ -1131,6 +1131,104 @@ async fn a_sign_in_start_replayed_by_another_process_conflicts() {
     );
 }
 
+#[tokio::test]
+async fn a_deployment_that_forbids_custom_mcp_urls_refuses_a_new_server_sign_in() {
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let (url, log, server_task) = fake_mcp_server().await;
+    let admin = account(true);
+    let context = space.context();
+
+    let error = refused(
+        super::super::mcp_sign_in_start(
+            &context,
+            &admin,
+            Id::new(),
+            "forbidden-new-url-signin".to_owned(),
+            McpSignInStart {
+                server: None,
+                name: Some("docs".to_owned()),
+                url: Some(url),
+                scope: None,
+                redirect_uri: None,
+            },
+        )
+        .await,
+    );
+
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert!(error.to_string().contains("custom MCP URL"), "{error}");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a refused sign-in start discovers nothing"
+    );
+    assert!(space.plane.signins.lock().await.is_empty());
+    assert!(space.plane.state.read().unwrap().mcps.is_empty());
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_forbidden_new_server_sign_in_keeps_existing_servers_and_allowed_urls() {
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let admin = account(true);
+
+    // Existing server: its sign-in stays available when custom URLs are off.
+    let mut closed = TestSpace::open().await;
+    closed.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let server = closed.connect_server(admin.id, "docs", &url).await;
+    let context = closed.context();
+    // An invalid redirect is refused only after the branch resolved its
+    // target, so reaching that error shows the existing server was admitted.
+    let error = refused(
+        super::super::mcp_sign_in_start(
+            &context,
+            &admin,
+            Id::new(),
+            "existing-server-signin".to_owned(),
+            McpSignInStart {
+                server: Some(server),
+                name: None,
+                url: None,
+                scope: None,
+                redirect_uri: Some("http://example.com/callback".to_owned()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(error.to_string().contains("redirect"), "{error}");
+
+    // A new URL is admitted when the Deployment allows custom URLs: it reaches
+    // the same redirect check instead of the policy refusal.
+    let open = TestSpace::open().await;
+    let context = open.context();
+    let error = refused(
+        super::super::mcp_sign_in_start(
+            &context,
+            &admin,
+            Id::new(),
+            "allowed-new-url-signin".to_owned(),
+            McpSignInStart {
+                server: None,
+                name: Some("docs".to_owned()),
+                url: Some(url),
+                scope: None,
+                redirect_uri: Some("http://example.com/callback".to_owned()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(error.to_string().contains("redirect"), "{error}");
+    server_task.abort();
+}
+
 /// One Deployment Operator client for a server address.
 fn deployment_client(url: &str) -> crate::config::OAuthClientConfig {
     crate::config::OAuthClientConfig {

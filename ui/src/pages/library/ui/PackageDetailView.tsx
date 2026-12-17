@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
-import type { Bot, McpServer, PackageView } from "@/shared/api";
+import type { Bot, McpServer, PackageView, UrlToolView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -42,6 +42,12 @@ export interface PackageDetailViewProps {
   onInstall?: () => Promise<void>;
   installBusy?: boolean;
   installNote?: string;
+  /** Public tools a URL probe read, when this page previews a URL. */
+  urlTools?: { tools: UrlToolView[]; total: number };
+  /** Whether the previewed URL's server needs a sign-in. */
+  signInRequired?: boolean;
+  /** The sign-in service's published name, when the probe found one. */
+  resourceName?: string | null;
   serverTools: Record<string, ServerToolsRead>;
   skillDetails: Record<string, SkillDetailRead>;
   capabilityRevision: number;
@@ -295,6 +301,87 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           )}
         </Show>
       </div>
+
+      {/* A URL preview states what the live server said: whether its tools need
+          a sign-in and the public tools the probe could list. The package facts
+          above stay the same shape every preview uses. */}
+      <Show when={props.urlTools !== undefined || props.signInRequired !== undefined}>
+        <section
+          class="library__group"
+          data-group="url-preview"
+          aria-label={t("plugins.urlPreview.title")}
+        >
+          <div class="library-section__head">
+            <h2>{t("plugins.urlPreview.title")}</h2>
+          </div>
+          <div class="facts">
+            <Show when={props.signInRequired !== undefined}>
+              <div class="fact">
+                <span class="fact__label">{t("plugins.urlPreview.signIn")}</span>
+                <span class="fact__value">
+                  {props.signInRequired
+                    ? t("plugins.urlPreview.signInRequired")
+                    : t("plugins.urlPreview.noSignIn")}
+                </span>
+              </div>
+            </Show>
+            <Show when={props.resourceName}>
+              {(name) => (
+                <div class="fact">
+                  <span class="fact__label">{t("plugins.urlPreview.resource")}</span>
+                  <span class="fact__value">{name()}</span>
+                </div>
+              )}
+            </Show>
+          </div>
+          <Show when={props.urlTools}>
+            {(tools) => (
+              <div class="library__row" data-url-preview-tools>
+                <div class="library__server">
+                  <div class="package-detail__server-head">
+                    <h3>{t("plugins.urlPreview.tools")}</h3>
+                    <Show when={tools().total > 0}>
+                      <span class="muted">
+                        {t(
+                          tools().total === 1
+                            ? "plugins.tools.count.one"
+                            : "plugins.tools.count.many",
+                          { count: tools().total },
+                        )}
+                      </span>
+                    </Show>
+                  </div>
+                  <Show
+                    when={tools().tools.length > 0}
+                    fallback={<p class="muted">{t("plugins.urlPreview.noTools")}</p>}
+                  >
+                    <For each={tools().tools}>
+                      {(tool) => (
+                        <div class="package-detail__tool">
+                          <h4 class="mono">{tool.name}</h4>
+                          <Show when={tool.description}>
+                            {(description) => (
+                              <p class="muted package-detail__tool-text">{description()}</p>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                    <Show when={tools().total > tools().tools.length}>
+                      <p class="muted">
+                        {t("plugins.urlPreview.toolsTruncated", {
+                          shown: tools().tools.length,
+                          count: tools().total,
+                        })}
+                      </p>
+                    </Show>
+                  </Show>
+                </div>
+              </div>
+            )}
+          </Show>
+        </section>
+      </Show>
 
       <Show when={view().preview}>
         {(image) => (

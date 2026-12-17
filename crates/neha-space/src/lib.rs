@@ -80,9 +80,11 @@ pub mod mcp {
 pub mod migration;
 pub mod model;
 pub use model::catalog;
+pub use neha_mcp::discovery;
 pub use neha_mcp::oauth;
 pub(crate) use neha_mcp::package_index;
 pub use neha_mcp::plugins;
+pub use neha_mcp::public_directory;
 pub(crate) use neha_net::net;
 pub mod remote;
 pub mod screens;

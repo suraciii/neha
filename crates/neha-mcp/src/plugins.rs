@@ -72,6 +72,7 @@
 
 mod archive;
 mod source;
+mod synthesize;
 mod validate;
 
 pub use archive::{
@@ -86,10 +87,15 @@ pub use source::{
     authorize_source, digest, extract_archive, fetch_archive, parse_source,
     read_authorized_directory, read_installed_package, repository_archive_url,
 };
+pub use synthesize::{
+    DEFAULT_SYNTHESIZED_VERSION, InlineMcpPluginSpec, SYNTHESIZED_ENGINES, normalize_plugin_name,
+    synthesize_mcp_plugin,
+};
+pub(crate) use validate::check_http_server;
 pub use validate::{
     AssetMediaType, CLIENT_EXTENSION, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, MCP_SCHEMA,
     Manifest, PLUGIN_SCHEMA, Package, PackageAsset, PackageScript, PackageServer, PackageSkill,
-    PackageTransport, neha_version, validate,
+    PackageTransport, asset_media_type_of, neha_version, safe_homepage, safe_icon, validate,
 };
 
 /// Returns the typed identity of one external package index.
@@ -110,8 +116,20 @@ pub fn directory_source_identity(path: &str) -> String {
     format!("directory:{path}")
 }
 
+/// Returns the typed identity of one inline MCP URL, independent of the
+/// metadata its server publishes.
+///
+/// The URL is normalized the way an OAuth client URL is, so two spellings of
+/// one endpoint name the same installed package for updates. `None` means the
+/// text is not an address.
+#[must_use]
+pub fn url_source_identity(url: &str) -> Option<String> {
+    neha::config::normalize_oauth_client_url(url).map(|normalized| format!("url:{normalized}"))
+}
+
 use thiserror::Error;
 
+pub use crate::package_index::newer_version;
 pub use neha::plugin::{PackageServerView, PackageSkillView, PackageView};
 
 /// Why a package cannot be read.
@@ -150,4 +168,7 @@ pub enum PluginError {
     /// The manifest breaks the closed `plugin.json` schema.
     #[error("the plugin manifest is invalid: {0}")]
     Manifest(String),
+    /// An inline MCP server cannot be synthesized into a package.
+    #[error("the inline MCP plugin cannot be synthesized: {0}")]
+    Spec(String),
 }

@@ -1599,3 +1599,26 @@ async fn a_strict_client_refuses_an_ip_literal_before_connecting() {
         "the strict client must refuse the literal before any connection: {error}"
     );
 }
+
+#[test]
+fn the_protected_resource_address_and_identifier_follow_rfc_9728() {
+    let with_path = reqwest::Url::parse("https://mcp.example.com/mcp").unwrap();
+    assert_eq!(
+        super::protected_resource_metadata_url(&with_path)
+            .unwrap()
+            .as_str(),
+        "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+    );
+    let root = reqwest::Url::parse("https://mcp.example.com/").unwrap();
+    assert_eq!(
+        super::protected_resource_metadata_url(&root)
+            .unwrap()
+            .as_str(),
+        "https://mcp.example.com/.well-known/oauth-protected-resource"
+    );
+    let parsed = reqwest::Url::parse("https://MCP.Example.com:443/mcp").unwrap();
+    assert_eq!(
+        super::canonical_identifier("https://MCP.Example.com:443/mcp", &parsed),
+        "https://mcp.example.com/mcp"
+    );
+}

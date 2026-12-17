@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use neha::id::Id;
+use neha::plugin::{
+    DirectoryEntryView, DirectorySearchView, UrlInstallRequest, UrlPluginInput, UrlPreviewRequest,
+    UrlPreviewView, UrlToolView,
+};
 use neha::record::{
     Author, EventDraft, EventKind, MAX_PLUGIN_SOURCE_BYTES, McpScope, McpTransport, SkillFile,
     SkillLibrary, SkillScript,
@@ -26,17 +30,18 @@ use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
 use crate::package_index::InstalledPackage;
 use crate::plugins::{
-    Package, PackageAsset, PackageServerView, PackageSkillView, PackageView, Source,
-    decode_stored_archive, directory_source_identity, encode_stored_archive, extract_archive,
-    fetch_archive, index_source_identity, neha_version, package_executable_paths, parse_source,
-    planned_package_root, read_authorized_directory, read_installed_package,
-    repository_source_identity, validate,
+    InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
+    Source, decode_stored_archive, directory_source_identity, encode_stored_archive,
+    extract_archive, fetch_archive, index_source_identity, neha_version, normalize_plugin_name,
+    package_executable_paths, parse_source, planned_package_root, read_authorized_directory,
+    read_installed_package, repository_source_identity, synthesize_mcp_plugin, url_source_identity,
+    validate,
 };
 use crate::state::State;
 
 use super::mcp::recorded_working_directory;
 use super::{
-    CommandContext, Outcome, append, append_with_secrets, json_error, read, recorded_outcome,
+    CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
     replay_owned, store_error,
 };
 
@@ -252,6 +257,20 @@ const MAX_VIEW_DESCRIPTION_BYTES: usize = 4_000;
 const MAX_VIEW_AUTHOR_BYTES: usize = 200;
 /// The most bytes a package page shows of one skill's description.
 const MAX_VIEW_SKILL_DESCRIPTION_BYTES: usize = 512;
+/// The most installed packages one list reads archives for icons from.
+pub(super) const MAX_LIST_ICON_ARCHIVES: usize = 32;
+/// The most icon bytes one list loads across its packages.
+pub(super) const MAX_LIST_ICON_BYTES: usize = 2 * 1024 * 1024;
+/// The most tool summaries a URL preview states.
+const MAX_PREVIEW_TOOLS: usize = 20;
+/// The most characters one previewed tool name may carry.
+const MAX_PREVIEW_TOOL_NAME_CHARS: usize = 128;
+/// The most characters one previewed tool description may carry.
+const MAX_PREVIEW_TOOL_DESCRIPTION_CHARS: usize = 200;
+/// The most characters one previewed description or resource name may carry.
+const MAX_PREVIEW_TEXT_CHARS: usize = 500;
+/// The most bytes a plugin version may carry, matching the record's bound.
+const MAX_PLUGIN_VERSION_BYTES: usize = 128;
 
 /// Returns at most `max_bytes` of the text, cut at a character boundary.
 fn clip_bytes(text: &str, max_bytes: usize) -> String {
@@ -588,7 +607,17 @@ pub(super) async fn read_index_package(
     else {
         return Err(ApiError::not_found("the index offers no such package"));
     };
-    let archive = crate::package_index::resolve_archive(index, &entry.archive)
+    // A version 2 entry may name one inline MCP server instead of an archive.
+    // It becomes the same standard package an archive would, synthesized from
+    // the entry's own fields; the preview and the install read it through this
+    // one function, so both name the same digest and source.
+    let (archive, sha256) = match &entry.payload {
+        crate::package_index::IndexPayload::Mcp(server) => {
+            return read_inline_index_package(index, name, entry, server, pin);
+        }
+        crate::package_index::IndexPayload::Archive { archive, sha256 } => (archive, sha256),
+    };
+    let archive = crate::package_index::resolve_archive(index, archive)
         .map_err(ApiError::invalid_argument)?;
     // The page the Admin confirmed named the source the bytes came from. A
     // refreshed index that moved the same content to another address is refused
@@ -602,7 +631,7 @@ pub(super) async fn read_index_package(
     }
     let bytes = crate::package_index::fetch_index_archive(
         &archive,
-        &entry.sha256,
+        sha256,
         context.config.policy.security.clone(),
     )
     .await
@@ -642,6 +671,104 @@ pub(super) async fn read_index_package(
         source: archive.to_string(),
         // The identity is the exact configured index string, not the archive
         // address that changes between versions.
+        source_identity: index_source_identity(index),
+        commit: None,
+        files,
+        package,
+        digest,
+        version,
+        skipped,
+    })
+}
+
+/// Reads one inline MCP index entry as the package it synthesizes.
+///
+/// The entry names a server instead of an archive. Synthesis answers the
+/// standard Agent Plugins file map the rest of the install path already takes,
+/// so the entry becomes an ordinary installed Plugin with zero new record
+/// events: its one server is `mcp`, and the preview and install both compute
+/// the same content digest from the entry's own fields.
+///
+/// The page the Admin confirmed named the server's URL and content digest. A
+/// refreshed index that moved the URL, or changed the headers or any other
+/// field, is refused rather than installed under bytes the page did not show.
+fn read_inline_index_package(
+    index: &str,
+    name: &str,
+    entry: &crate::package_index::IndexPackage,
+    server: &crate::package_index::InlineMcpServer,
+    pin: Option<PackagePin<'_>>,
+) -> Result<ReadPackage, ApiError> {
+    // The page the Admin confirmed named the URL the server runs at. A
+    // refreshed index that moved the entry to another URL is refused rather
+    // than recorded under an address the page did not show.
+    if let Some(pin) = pin
+        && pin.source != server.url
+    {
+        return Err(ApiError::invalid_argument(
+            "the package's source changed since it was previewed; review it again before installing",
+        ));
+    }
+    // The entry's name is the install key and the package's manifest name. It
+    // must already be written the way synthesis normalizes a name, so the
+    // found entry and the installed package name the same package.
+    let normalized = normalize_plugin_name(name).map_err(|reason| {
+        ApiError::invalid_argument(format!(
+            "the index entry `{name}` is not a usable plugin name: {reason}"
+        ))
+    })?;
+    if normalized != name {
+        return Err(ApiError::invalid_argument(format!(
+            "the index entry `{name}` is not a usable plugin name: it must be written as \
+             `{normalized}`"
+        )));
+    }
+    let spec = InlineMcpPluginSpec {
+        name: name.to_owned(),
+        version: entry.version.clone(),
+        description: entry.description.clone(),
+        homepage: entry.homepage.clone(),
+        url: server.url.clone(),
+        headers: server.headers.clone(),
+        auth_required: server.auth_required,
+        icon: entry
+            .icon
+            .as_ref()
+            .map(crate::package_index::IndexIcon::asset),
+    };
+    let files = synthesize_mcp_plugin(&spec)
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let package = validate(&files).map_err(plugin_error)?;
+    if package.manifest.name != name {
+        return Err(ApiError::invalid_argument(format!(
+            "the index lists a package named `{name}`, and its inline MCP entry names `{}`",
+            package.manifest.name
+        )));
+    }
+    let digest = crate::plugins::digest(&files);
+    // The preview the Admin confirmed named a content digest. A changed entry,
+    // a changed icon, or a refreshed index that answers another field is
+    // refused before it can become what the record pins.
+    if let Some(pin) = pin
+        && pin.digest != digest
+    {
+        return Err(ApiError::invalid_argument(
+            "the package changed since it was previewed; review it again before installing",
+        ));
+    }
+    let mut skipped = Vec::new();
+    skipped.extend(package.skipped.clone());
+    // A version the record cannot hold is reported and dropped, exactly as a
+    // package read from a source or an archive index entry is. The synthesized
+    // manifest always declares a version, defaulting to "1.0.0".
+    let version = record_version(package.manifest.version.as_deref(), &mut skipped);
+
+    Ok(ReadPackage {
+        // The record names the server's endpoint: it is what the synthesized
+        // package reaches, and what a preview names as its source.
+        source: server.url.clone(),
+        // The identity is the exact configured index string, not the server
+        // URL that can change between entries.
         source_identity: index_source_identity(index),
         commit: None,
         files,
@@ -1044,6 +1171,14 @@ pub(super) async fn plugin_preview_index(
 /// The plan is the one an install would apply: it is made against the state the
 /// preview reads, and the install plans again against the state it writes to.
 fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outcome, ApiError> {
+    view_outcome(planned_view(context, read)?)
+}
+
+/// States what one read package's install would bring now, as a package page.
+///
+/// The plan is made against the state the preview reads; the install plans
+/// again against the state it writes to.
+fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<PackageView, ApiError> {
     require_supported_stdio(
         &read.package,
         context.config.policy.security.allow_stdio_mcp,
@@ -1076,7 +1211,7 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
         bound_skipped(plan.skipped),
     );
 
-    view_outcome(view)
+    Ok(view)
 }
 
 /// Answers an index preview without consulting the Space's libraries.
@@ -1095,6 +1230,541 @@ fn preview_declared(read: ReadPackage, allow_stdio: bool) -> Result<Outcome, Api
     );
 
     view_outcome(view)
+}
+
+/// Returns at most `max_chars` characters, cut at a character boundary.
+fn clip_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// Clips and flattens one preview-supplied piece of display text.
+///
+/// Control characters are dropped, runs of whitespace become one space, and
+/// the text is clipped to `max_chars`; empty text is `None`. The server's own
+/// discovery applies the same rule, so a directory hint and a probe answer read
+/// the same way.
+fn clean_preview_text(text: &str, max_chars: usize) -> Option<String> {
+    let stripped: String = text
+        .chars()
+        .filter(|character| !character.is_control() || character.is_whitespace())
+        .collect();
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(max_chars).collect();
+    let clipped = clipped.trim();
+    (!clipped.is_empty()).then(|| clipped.to_owned())
+}
+
+/// Enforces the Deployment's policy on a URL preview or install.
+///
+/// When the Operator disables custom MCP URLs, a manual URL is refused and
+/// only an address the public directory actually offers may pass: the caller's
+/// `from_public_directory` claim is checked against a fresh directory search
+/// by [`verify_directory_provenance`], and only while the directory itself is
+/// enabled.
+fn check_url_policy(
+    plugins: &crate::config::PluginsConfig,
+    from_public_directory: bool,
+) -> Result<(), ApiError> {
+    if plugins.allow_custom_mcp_urls {
+        return Ok(());
+    }
+    if !from_public_directory {
+        return Err(ApiError::forbidden(
+            "this Deployment does not allow adding a custom MCP URL",
+        ));
+    }
+    if plugins.public_directory_kind.is_none() {
+        return Err(ApiError::forbidden(
+            "this Deployment does not enable a public MCP directory",
+        ));
+    }
+
+    Ok(())
+}
+
+/// The most directory searches one provenance check sends.
+const MAX_PROVENANCE_SEARCHES: usize = 3;
+/// The most characters one provenance query carries.
+const MAX_PROVENANCE_QUERY_CHARS: usize = 200;
+
+/// Returns the queries a directory provenance check searches.
+///
+/// The hint a caller carried, the endpoint's host, and the plugin name, each
+/// trimmed, at least the directory's minimum length, deduplicated without case,
+/// and at most three. They are only search words: the entry the directory
+/// answers is what has to match the URL and headers.
+pub(super) fn provenance_queries(hint: Option<&str>, url: &str, name: Option<&str>) -> Vec<String> {
+    let host = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|address| address.host_str().map(str::to_owned));
+    let mut queries: Vec<String> = Vec::new();
+    for candidate in [hint, host.as_deref(), name].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.chars().count() < crate::public_directory::MIN_QUERY_CHARS {
+            continue;
+        }
+        let query = clip_chars(trimmed, MAX_PROVENANCE_QUERY_CHARS);
+        if queries
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(query.as_str()))
+        {
+            continue;
+        }
+        queries.push(query);
+        if queries.len() == MAX_PROVENANCE_SEARCHES {
+            break;
+        }
+    }
+
+    queries
+}
+
+/// Confirms that the configured public directory offers this exact URL and
+/// its fixed headers, re-running the directory's search for the candidate
+/// queries.
+///
+/// The directory is searched only while it is enabled. A URL the directory
+/// does not return, other headers, or a directory that cannot be read are all
+/// refused: the Space does not trust a client's provenance claim.
+pub(super) async fn verify_directory_provenance(
+    context: &CommandContext<'_>,
+    plugins: &crate::config::PluginsConfig,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    hint: Option<&str>,
+    name: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(kind) = plugins.public_directory_kind else {
+        return Err(ApiError::forbidden(
+            "this Deployment does not enable a public MCP directory",
+        ));
+    };
+    let base = plugins.public_directory_url.as_deref().unwrap_or_default();
+    for query in provenance_queries(hint, url, name) {
+        let entries =
+            crate::public_directory::search(kind, base, &query, &context.config.policy.security)
+                .await
+                .map_err(|error| ApiError::forbidden(error.to_string()))?;
+        if crate::public_directory::offers(&entries, url, headers) {
+            return Ok(());
+        }
+    }
+
+    Err(ApiError::forbidden(
+        "the URL is not one the public MCP directory returned; review it in Discover before adding it",
+    ))
+}
+
+/// Maps one discovery refusal to the answer its caller sees.
+fn discovery_error(error: crate::discovery::DiscoveryError) -> ApiError {
+    use crate::discovery::DiscoveryError;
+
+    match error {
+        DiscoveryError::InvalidUrl => ApiError::invalid_argument(error.to_string()),
+        DiscoveryError::PolicyRefused => ApiError::forbidden(error.to_string()),
+        DiscoveryError::ClientUnavailable => ApiError::internal(error.to_string()),
+    }
+}
+
+/// Maps one public directory search refusal to the answer its caller sees.
+fn directory_search_error(error: crate::public_directory::DirectorySearchError) -> ApiError {
+    use crate::public_directory::DirectorySearchError;
+
+    match error {
+        DirectorySearchError::PolicyRefused => ApiError::forbidden(error.to_string()),
+        _ => ApiError::invalid_argument(error.to_string()),
+    }
+}
+
+/// Resolves the inputs a URL preview synthesizes from.
+///
+/// The requested fields win when present, so a public directory entry's
+/// published facts and an Admin's override both shape the package; a field
+/// left out comes from what the server said about itself. The answer is the
+/// exact input the install takes back, and the preview exposes it unchanged.
+fn resolve_url_plugin(
+    request: &UrlPreviewRequest,
+    details: &crate::discovery::RemoteMcpDetails,
+) -> Result<UrlPluginInput, ApiError> {
+    let url = request.url.trim().to_owned();
+    let name = match request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(raw) => normalize_plugin_name(raw).map_err(|reason| {
+            ApiError::invalid_argument(format!(
+                "the plugin name `{}` is not usable: {reason}",
+                clip_bytes(raw, 64)
+            ))
+        })?,
+        None => details.name.clone(),
+    };
+    let version = match request
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(text) => {
+            if text.len() > MAX_PLUGIN_VERSION_BYTES || text.chars().any(char::is_control) {
+                return Err(ApiError::invalid_argument(format!(
+                    "the plugin version is at most {MAX_PLUGIN_VERSION_BYTES} printable bytes"
+                )));
+            }
+            Some(text.to_owned())
+        }
+        None => details.version.clone(),
+    };
+    let description = request
+        .description
+        .as_deref()
+        .and_then(|text| clean_preview_text(text, MAX_PREVIEW_TEXT_CHARS))
+        .or_else(|| details.description.clone());
+    let homepage = match request
+        .homepage
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        Some(text) => {
+            if !crate::plugins::safe_homepage(text) {
+                return Err(ApiError::invalid_argument(
+                    "the plugin homepage is an http or https address with a host and no credentials",
+                ));
+            }
+            Some(text.to_owned())
+        }
+        None => details.website_url.clone(),
+    };
+    let icon = details.icon.as_ref().map(|icon| {
+        crate::package_index::IndexIcon {
+            media_type: icon.media_type,
+            bytes: icon.bytes.clone(),
+        }
+        .data_url()
+    });
+
+    Ok(UrlPluginInput {
+        url,
+        name,
+        version,
+        description,
+        homepage,
+        headers: request.headers.clone(),
+        auth_required: request.auth_required.unwrap_or(details.auth_required),
+        icon,
+        from_public_directory: request.from_public_directory,
+        directory_query: request
+            .directory_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+            .map(|query| clip_chars(query, MAX_PROVENANCE_QUERY_CHARS)),
+    })
+}
+
+/// Reads one inline MCP URL input as the package synthesis produces.
+///
+/// The preview and the install both call this one function on the exact same
+/// input fields, so a preview and its confirmed install answer the same digest
+/// and the same package bytes. The icon a preview answered is read back through
+/// the index icon rule; everything else is checked by synthesis and package
+/// validation.
+fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
+    let url = input.url.trim().to_owned();
+    let normalized = normalize_plugin_name(&input.name).map_err(|reason| {
+        ApiError::invalid_argument(format!(
+            "the plugin name `{}` is not usable: {reason}",
+            clip_bytes(&input.name, 64)
+        ))
+    })?;
+    if normalized != input.name {
+        return Err(ApiError::invalid_argument(format!(
+            "the plugin name must be written as `{normalized}`"
+        )));
+    }
+    let icon = match input.icon.as_deref() {
+        Some(data_url) => Some(
+            crate::package_index::icon_data_url(data_url)
+                .ok_or_else(|| {
+                    ApiError::invalid_argument(
+                        "the plugin icon is not a base64 data:image URL of a safe image",
+                    )
+                })?
+                .asset(),
+        ),
+        None => None,
+    };
+    let spec = InlineMcpPluginSpec {
+        name: input.name.clone(),
+        version: input.version.clone(),
+        description: input.description.clone(),
+        homepage: input.homepage.clone(),
+        url: url.clone(),
+        headers: input.headers.clone(),
+        auth_required: input.auth_required,
+        icon,
+    };
+    let files = synthesize_mcp_plugin(&spec)
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let package = validate(&files).map_err(plugin_error)?;
+    if package.manifest.name != input.name {
+        return Err(ApiError::invalid_argument(format!(
+            "the plugin is named `{}` and its manifest names `{}`",
+            clip_bytes(&input.name, 64),
+            clip_bytes(&package.manifest.name, 64)
+        )));
+    }
+    let source_identity = url_source_identity(&url).ok_or_else(|| {
+        ApiError::invalid_argument(
+            "an MCP server URL must be an https:// address, or http:// on a loopback address",
+        )
+    })?;
+    let digest = crate::plugins::digest(&files);
+    let mut skipped = Vec::new();
+    skipped.extend(package.skipped.clone());
+    let version = record_version(package.manifest.version.as_deref(), &mut skipped);
+
+    Ok(ReadPackage {
+        // The record names the endpoint: it is what the synthesized package
+        // reaches, and what a preview names as its source.
+        source: url,
+        source_identity,
+        commit: None,
+        files,
+        package,
+        digest,
+        version,
+        skipped,
+    })
+}
+
+/// Returns one URL preview as a command answer within one command frame.
+///
+/// The icon is the largest part of the answer and the least essential part of
+/// its display; a preview whose package page would outgrow the frame drops the
+/// duplicate icon copy a page renders, then the tool list. The install input
+/// keeps its icon, because the digest names those bytes.
+fn url_preview_outcome(mut view: UrlPreviewView) -> Result<Outcome, ApiError> {
+    for drop in 0..4 {
+        let result = serde_json::to_value(&view)
+            .map_err(|_| ApiError::internal("the URL preview is not serializable"))?;
+        let size = serde_json::to_string(&result)
+            .map_err(|_| ApiError::internal("the URL preview is not serializable"))?
+            .len();
+        if size <= MAX_PACKAGE_VIEW_BYTES {
+            return Ok(Outcome {
+                committed: None,
+                result,
+                queued: Vec::new(),
+                events: Vec::new(),
+            });
+        }
+        match drop {
+            0 => view.package.icon = None,
+            1 => view.package.preview = None,
+            2 => view.tools.clear(),
+            _ => break,
+        }
+    }
+
+    Err(ApiError::invalid_argument(
+        "the URL preview is too large to show; its contents are smaller than a page",
+    ))
+}
+
+/// Reads one inline MCP server URL and states what installing it would bring.
+///
+/// The probe is best effort and runs outside every lock, so a slow server
+/// holds nothing while it answers; the synthesis and the plan then take the
+/// same path an install does. Nothing is recorded and no package is written.
+pub(super) async fn plugin_preview_url(
+    context: &CommandContext<'_>,
+    account: &Account,
+    request: UrlPreviewRequest,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin previews a package"));
+    }
+    let deployment = context.deployment_plugins().await?;
+    check_url_policy(&deployment.plugins, request.from_public_directory)?;
+    if !deployment.plugins.allow_custom_mcp_urls {
+        verify_directory_provenance(
+            context,
+            &deployment.plugins,
+            &request.url,
+            &request.headers,
+            request.directory_query.as_deref(),
+            request.name.as_deref(),
+        )
+        .await?;
+    }
+    let url = request.url.trim().to_owned();
+    let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
+        .await
+        .map_err(discovery_error)?;
+    // The probe can outlive the role that admitted it. Ask again before
+    // forwarding anything it found.
+    require_still_administers(context, account, "only the Admin previews a package")?;
+    let plugin = resolve_url_plugin(&request, &details)?;
+    let read = read_url_plugin(&plugin)?;
+    let package = planned_view(context, read)?;
+    let tool_count = details.tools.len();
+    let tools = details
+        .tools
+        .iter()
+        .take(MAX_PREVIEW_TOOLS)
+        .map(|tool| UrlToolView {
+            name: clip_chars(&tool.name, MAX_PREVIEW_TOOL_NAME_CHARS),
+            description: clip_chars(&tool.description, MAX_PREVIEW_TOOL_DESCRIPTION_CHARS),
+        })
+        .collect();
+    let view = UrlPreviewView {
+        package,
+        plugin,
+        tools,
+        tool_count,
+        resource_name: details
+            .resource_name
+            .as_deref()
+            .and_then(|text| clean_preview_text(text, MAX_PREVIEW_TEXT_CHARS)),
+        resource_documentation: details.resource_documentation.clone(),
+    };
+
+    url_preview_outcome(view)
+}
+
+/// Installs one inline MCP server whose preview was already read.
+///
+/// The preview's digest is a precondition: the inputs the caller confirms must
+/// synthesize the bytes the preview showed, so a changed URL, name, version,
+/// description, homepage, header, sign-in flag, or icon is refused rather than
+/// installed. The install then takes the one pipeline every package takes, so
+/// the Space records `PluginInstalled` and the package's server in the same
+/// append, with no new event and no schema change.
+pub(super) async fn plugin_install_url(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    request: UrlInstallRequest,
+) -> Result<Outcome, ApiError> {
+    if !account.is_admin {
+        return Err(ApiError::forbidden("only the Admin installs a package"));
+    }
+    if let Some(outcome) = replay_install(context, account, command_id, &fingerprint).await? {
+        require_still_administers(context, account, "only the Admin installs a package")?;
+        return Ok(outcome);
+    }
+    let deployment = context.deployment_plugins().await?;
+    check_url_policy(&deployment.plugins, request.plugin.from_public_directory)?;
+    if !deployment.plugins.allow_custom_mcp_urls {
+        verify_directory_provenance(
+            context,
+            &deployment.plugins,
+            &request.plugin.url,
+            &request.plugin.headers,
+            request.plugin.directory_query.as_deref(),
+            Some(&request.plugin.name),
+        )
+        .await?;
+    }
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let read = read_url_plugin(&request.plugin)?;
+    if read.digest != request.expected_digest {
+        return Err(ApiError::invalid_argument(
+            "the package changed since it was previewed; review it again before installing",
+        ));
+    }
+
+    install_read(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        read,
+        None,
+        request.expected_installed_digest,
+    )
+    .await
+}
+
+/// Searches the Deployment's enabled public MCP directory on demand.
+///
+/// Nothing is fetched while a page opens: the Deployment's directory is only
+/// named in the browse view, and this command is what a reader explicitly
+/// triggers. A Deployment without an enabled directory refuses before any
+/// request. Every signed-in member may search, as every member may browse.
+pub(super) async fn public_directory_search(
+    context: &CommandContext<'_>,
+    _account: &Account,
+    query: String,
+) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let Some(kind) = deployment.plugins.public_directory_kind else {
+        return Err(ApiError::forbidden(
+            "this Deployment does not enable a public MCP directory",
+        ));
+    };
+    let query = query.trim();
+    if query.chars().count() < crate::public_directory::MIN_QUERY_CHARS {
+        return Err(ApiError::invalid_argument(format!(
+            "a public directory search needs a query of at least {} characters",
+            crate::public_directory::MIN_QUERY_CHARS
+        )));
+    }
+    let base = deployment
+        .plugins
+        .public_directory_url
+        .as_deref()
+        .unwrap_or_default();
+    let entries =
+        crate::public_directory::search(kind, base, query, &context.config.policy.security)
+            .await
+            .map_err(directory_search_error)?;
+    let mut view = DirectorySearchView {
+        query: query.to_owned(),
+        entries: entries
+            .into_iter()
+            .map(|entry| DirectoryEntryView {
+                name: entry.name,
+                version: entry.version,
+                description: entry.description,
+                homepage: entry.homepage,
+                mcp_url: entry.mcp_url,
+                headers: entry.headers,
+                auth_required: entry.auth_required,
+                first_party: entry.first_party,
+                official: entry.official,
+            })
+            .collect(),
+        truncated: false,
+    };
+    let mut result = serde_json::to_value(&view).map_err(json_error)?;
+    loop {
+        let size = serde_json::to_string(&result)
+            .map_err(|_| ApiError::internal("the directory search view is not serializable"))?
+            .len();
+        if size <= MAX_PACKAGE_VIEW_BYTES || view.entries.is_empty() {
+            break;
+        }
+        view.truncated = true;
+        view.entries.pop();
+        result = serde_json::to_value(&view).map_err(json_error)?;
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
 }
 
 /// The files one skill keeps in the File store before its event names them.
@@ -2025,6 +2695,7 @@ pub(super) async fn plugin_browse(
     };
     let mut view = crate::package_index::browse(
         &plugins.indexes,
+        &plugins.trusted_indexes,
         context.plugin_indexes,
         &installed,
         plugins.builtin_index,
@@ -2033,6 +2704,13 @@ pub(super) async fn plugin_browse(
         context.config.policy.security.clone(),
     )
     .await;
+    // The page learns the Deployment's directory and custom-URL policy from the
+    // same snapshot the indexes came from, so the search control and the manual
+    // URL form show only what this Space may actually do.
+    view.public_directory_kind = plugins
+        .public_directory_kind
+        .map(|kind| kind.as_str().to_owned());
+    view.allow_custom_mcp_urls = plugins.allow_custom_mcp_urls;
     // A browse answer rides one command frame like a package page. Drop a
     // quarter of the entries per pass rather than one at a time, and say that
     // the page is partial instead of hiding what it left out.
@@ -2059,11 +2737,24 @@ pub(super) async fn plugin_browse(
 }
 
 /// Lists the packages the Space installed and what each brought.
-pub(super) fn plugin_list(
+///
+/// Each row carries the package's icon as a data URL when its stored archive
+/// declares a readable one, so the client shows an installed package the same
+/// way it shows one in the directory. The icon is display data: an archive that
+/// cannot be read or validated, or an icon past the package asset bound, leaves
+/// that row without an icon instead of failing the list.
+pub(super) async fn plugin_list(
     context: &CommandContext<'_>,
     _account: &Account,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    // Read the projection first and not across an await: the File store is
+    // read outside the state lock, so a slow store does not hold the Space's
+    // libraries.
+    let mut rows: Vec<(String, Value)> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let mut packages = Vec::with_capacity(state.plugins.len());
         for plugin in &state.plugins {
             // A name comes from the view the id names: an id the projection
@@ -2092,21 +2783,83 @@ pub(super) fn plugin_list(
                     })
                 })
                 .collect();
-            packages.push(json!({
-                "plugin": plugin.plugin,
-                "name": plugin.name,
-                "version": plugin.version,
-                "digest": plugin.digest,
-                "commit": plugin.commit,
-                "source": plugin.source,
-                "source_identity": plugin.source_identity,
-                "enabled": plugin.enabled,
-                "servers": servers,
-                "skills": skills,
-            }));
+            packages.push((
+                plugin.digest.clone(),
+                json!({
+                    "plugin": plugin.plugin,
+                    "name": plugin.name,
+                    "version": plugin.version,
+                    "digest": plugin.digest,
+                    "commit": plugin.commit,
+                    "source": plugin.source,
+                    "source_identity": plugin.source_identity,
+                    "enabled": plugin.enabled,
+                    "servers": servers,
+                    "skills": skills,
+                    "icon": null,
+                }),
+            ));
         }
-        Ok(Value::Array(packages))
+        packages
+    };
+    // An icon is display data, and the list can name many packages: read at most
+    // a fixed number of archives and retain at most a fixed number of icon
+    // bytes. The frame trim below still drops icons from the end when the
+    // answer would outgrow the frame.
+    let mut icon_bytes = 0_usize;
+    for (digest, row) in rows.iter_mut().take(MAX_LIST_ICON_ARCHIVES) {
+        if icon_bytes >= MAX_LIST_ICON_BYTES {
+            break;
+        }
+        let Some((icon, bytes)) = installed_plugin_icon(context.blobs, digest).await else {
+            continue;
+        };
+        if icon_bytes.saturating_add(bytes) > MAX_LIST_ICON_BYTES {
+            break;
+        }
+        icon_bytes += bytes;
+        row["icon"] = json!(icon);
+    }
+    // The answer rides one command frame like a package page. Drop icons from
+    // the end until it fits: the facts of every package stay, and an icon is
+    // the least essential part of a row.
+    let mut packages: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+    loop {
+        let size = serde_json::to_string(&packages)
+            .map_err(|_| ApiError::internal("the package list is not serializable"))?
+            .len();
+        if size <= MAX_PACKAGE_VIEW_BYTES {
+            break;
+        }
+        let Some(position) = packages
+            .iter()
+            .rposition(|row| row.get("icon").is_some_and(|icon| !icon.is_null()))
+        else {
+            break;
+        };
+        packages[position]["icon"] = Value::Null;
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result: Value::Array(packages),
+        queued: Vec::new(),
+        events: Vec::new(),
     })
+}
+
+/// Returns one installed package's icon as the data URL a row carries and the
+/// icon's byte length, the budget one list counts.
+///
+/// The archive is read back from the File store and checked against the digest
+/// the record pins, through the same reader a package page uses. An archive
+/// that is missing, corrupt, or holds an unreadable icon answers `None`.
+async fn installed_plugin_icon(blobs: &Blobs, digest: &str) -> Option<(String, usize)> {
+    let files = read_installed_archive(blobs, digest).await.ok()?;
+    let package = validate(&files).ok()?;
+    let icon = package_asset_data_url(package.icon.as_ref(), &files)?;
+    let bytes = files.get(&package.icon.as_ref()?.path)?.len();
+    Some((icon, bytes))
 }
 
 /// Removes one package and everything it brought.

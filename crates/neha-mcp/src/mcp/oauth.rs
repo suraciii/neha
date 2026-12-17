@@ -1351,7 +1351,7 @@ impl Target {
 
 /// The canonical text of one URL: lowercase scheme and host, no default port,
 /// and no trailing slash the caller did not write.
-fn canonical_identifier(text: &str, url: &reqwest::Url) -> String {
+pub(crate) fn canonical_identifier(text: &str, url: &reqwest::Url) -> String {
     let mut canonical = format!("{}://{}", url.scheme(), url.host_str().unwrap_or_default());
     if let Some(port) = url.port() {
         canonical.push(':');
@@ -1375,7 +1375,9 @@ fn wrote_path(text: &str) -> bool {
 }
 
 /// The RFC 9728 metadata URL for one resource.
-fn protected_resource_metadata_url(resource: &reqwest::Url) -> Result<reqwest::Url, OAuthError> {
+pub(crate) fn protected_resource_metadata_url(
+    resource: &reqwest::Url,
+) -> Result<reqwest::Url, OAuthError> {
     let mut base = resource.clone();
     base.set_query(None);
     base.set_fragment(None);

@@ -10,6 +10,8 @@ export interface ManualAddProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  /** Whether the Deployment allows a Space Admin to add a custom MCP URL. */
+  allowCustomMcpUrls: boolean;
   bots: Bot[];
   busy: boolean;
   onAddIntegration: (input: {
@@ -27,6 +29,7 @@ export interface ManualAddProps {
     scripts: { name: string; content: string }[];
   }) => Promise<boolean>;
   onPreviewSource: (source: string) => Promise<boolean>;
+  onPreviewUrl: (input: { url: string; name?: string }) => Promise<boolean>;
   kind: ManualKind;
   onKind: (kind: ManualKind) => void;
   source: string;
@@ -43,18 +46,23 @@ interface ScriptDraft {
 
 function CustomMcp(props: {
   isAdmin: boolean;
-  members: number;
   busy: boolean;
+  allowCustomMcpUrls: boolean;
   onAdd: ManualAddProps["onAddIntegration"];
   onSignIn: ManualAddProps["onSignIn"];
+  onPreviewUrl: ManualAddProps["onPreviewUrl"];
 }) {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
   const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
-  const chosenScope = (): "space" | "user" =>
-    props.isAdmin && props.members > 1 ? (scope() ?? "space") : "user";
+  // An Admin adds a Space package by default, in a one-member Space too; a
+  // Member's own server stays personal. The server enforces the same scope
+  // rules, so this only states the choice the Space would make.
+  const chosenScope = (): "space" | "user" => (props.isAdmin ? (scope() ?? "space") : "user");
+  const spacePackage = () => props.isAdmin && chosenScope() === "space";
   const ready = () => name().trim() !== "" && url().trim() !== "";
+  const urlReady = () => url().trim() !== "";
 
   createEffect(
     () => chosenScope(),
@@ -86,34 +94,25 @@ function CustomMcp(props: {
       .catch(() => undefined);
   }
 
+  function previewUrl(event: SubmitEvent) {
+    event.preventDefault();
+    if (props.busy || !urlReady()) return;
+    const trimmed = name().trim();
+    void props
+      .onPreviewUrl({ url: url().trim(), ...(trimmed === "" ? {} : { name: trimmed }) })
+      .catch(() => undefined);
+  }
+
   return (
-    <form data-form="mcp-add" onSubmit={submit}>
-      <div class="field-row">
-        <label class="field">
-          <span class="field__label">{t("integrations.name")}</span>
-          <input
-            class="input"
-            name="server_name"
-            maxlength={64}
-            required
-            value={name()}
-            onInput={(event) => setName(event.currentTarget.value)}
-          />
-        </label>
-        <label class="field">
-          <span class="field__label">{t("integrations.address")}</span>
-          <input
-            class="input mono"
-            name="server_url"
-            inputmode="url"
-            placeholder="https://mcp.example.com"
-            required
-            value={url()}
-            onInput={(event) => setUrl(event.currentTarget.value)}
-          />
-        </label>
-      </div>
-      <Show when={props.isAdmin && props.members > 1}>
+    <Show
+      when={props.allowCustomMcpUrls}
+      fallback={
+        <p class="panel__note" data-mcp-url-disabled="">
+          {t("plugins.manual.url.disabled")}
+        </p>
+      }
+    >
+      <Show when={props.isAdmin}>
         <div class="field">
           <span class="field__label">{t("plugins.connection.scope")}</span>
           <SegmentedControl<"space" | "user">
@@ -127,32 +126,98 @@ function CustomMcp(props: {
           />
         </div>
       </Show>
-      <label class="field">
-        <span class="field__label">{t("integrations.token")}</span>
-        <input
-          class="input"
-          name="server_token"
-          type="password"
-          autocomplete="off"
-          value={token()}
-          onInput={(event) => setToken(event.currentTarget.value)}
-        />
-      </label>
-      <div class="plugin-manual__actions">
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={props.busy || !ready()}
-          onClick={signIn}
-        >
-          {t("integrations.signInWithServer")}
-        </button>
-        <button class="btn btn--primary" type="submit" disabled={props.busy || !ready()}>
-          <Icon name="plus" size="sm" />
-          {t("integrations.add")}
-        </button>
-      </div>
-    </form>
+      <Show
+        when={spacePackage()}
+        fallback={
+          <form data-form="mcp-add" onSubmit={submit}>
+            <div class="field-row">
+              <label class="field">
+                <span class="field__label">{t("integrations.name")}</span>
+                <input
+                  class="input"
+                  name="server_name"
+                  maxlength={64}
+                  required
+                  value={name()}
+                  onInput={(event) => setName(event.currentTarget.value)}
+                />
+              </label>
+              <label class="field">
+                <span class="field__label">{t("integrations.address")}</span>
+                <input
+                  class="input mono"
+                  name="server_url"
+                  inputmode="url"
+                  placeholder="https://mcp.example.com"
+                  required
+                  value={url()}
+                  onInput={(event) => setUrl(event.currentTarget.value)}
+                />
+              </label>
+            </div>
+            <label class="field">
+              <span class="field__label">{t("integrations.token")}</span>
+              <input
+                class="input"
+                name="server_token"
+                type="password"
+                autocomplete="off"
+                value={token()}
+                onInput={(event) => setToken(event.currentTarget.value)}
+              />
+            </label>
+            <div class="plugin-manual__actions">
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy || !ready()}
+                onClick={signIn}
+              >
+                {t("integrations.signInWithServer")}
+              </button>
+              <button class="btn btn--primary" type="submit" disabled={props.busy || !ready()}>
+                <Icon name="plus" size="sm" />
+                {t("integrations.add")}
+              </button>
+            </div>
+          </form>
+        }
+      >
+        <form data-form="mcp-url-preview" onSubmit={previewUrl}>
+          <div class="field-row">
+            <label class="field">
+              <span class="field__label">{t("integrations.address")}</span>
+              <input
+                class="input mono"
+                name="server_url"
+                inputmode="url"
+                placeholder="https://mcp.example.com/mcp"
+                required
+                value={url()}
+                onInput={(event) => setUrl(event.currentTarget.value)}
+              />
+              <span class="field__hint">{t("plugins.manual.url.hint")}</span>
+            </label>
+            <label class="field">
+              <span class="field__label">{t("plugins.manual.url.nameOptional")}</span>
+              <input
+                class="input"
+                name="server_name"
+                maxlength={64}
+                value={name()}
+                onInput={(event) => setName(event.currentTarget.value)}
+              />
+            </label>
+          </div>
+          <div class="plugin-manual__actions">
+            <button class="btn btn--primary" type="submit" disabled={props.busy || !urlReady()}>
+              <Icon name="search" size="sm" />
+              {t("plugins.manual.url.preview")}
+            </button>
+          </div>
+        </form>
+      </Show>
+    </Show>
   );
 }
 
@@ -386,10 +451,11 @@ export default function ManualAdd(props: ManualAddProps) {
       <Show when={kind() === "mcp"}>
         <CustomMcp
           isAdmin={props.isAdmin}
-          members={props.members}
           busy={props.busy}
+          allowCustomMcpUrls={props.allowCustomMcpUrls}
           onAdd={props.onAddIntegration}
           onSignIn={props.onSignIn}
+          onPreviewUrl={props.onPreviewUrl}
         />
       </Show>
       <Show when={kind() === "skill"}>

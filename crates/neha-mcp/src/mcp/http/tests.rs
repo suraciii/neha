@@ -1234,3 +1234,99 @@ fn a_server_request_does_not_answer_the_client() {
     let answer = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}});
     assert!(super::matching_message(answer, 1).is_some());
 }
+
+#[tokio::test]
+async fn open_details_reads_the_server_info_the_handshake_names() {
+    let (url, task) = server(
+        log(),
+        Arc::new(|message: &Value, _: &HeaderMap| {
+            match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => json_response(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": PROTOCOL_VERSION,
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {
+                                "name": "drawio",
+                                "title": "Draw.io",
+                                "version": "1.2.3",
+                                "description": "Diagrams",
+                                "websiteUrl": "https://draw.io/",
+                                "icons": [
+                                    {"src": "https://draw.io/icon.png", "mimeType": "image/png"},
+                                    {"src": "https://draw.io/icon.svg"},
+                                ],
+                            },
+                        },
+                    })
+                    .to_string(),
+                ),
+                Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                _ => rpc_result(&message["id"], json!({})),
+            }
+        }),
+    )
+    .await;
+    let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+    assert!(client.server_info().is_none());
+
+    let details = client.open_details().await.unwrap();
+
+    assert_eq!(details.protocol_version, PROTOCOL_VERSION);
+    assert!(details.tools_supported);
+    assert_eq!(details.server_info.name, "drawio");
+    assert_eq!(details.server_info.title.as_deref(), Some("Draw.io"));
+    assert_eq!(details.server_info.version.as_deref(), Some("1.2.3"));
+    assert_eq!(details.server_info.description.as_deref(), Some("Diagrams"));
+    assert_eq!(
+        details.server_info.website_url.as_deref(),
+        Some("https://draw.io/")
+    );
+    assert_eq!(details.server_info.icons.len(), 2);
+    assert_eq!(details.server_info.icons[0].src, "https://draw.io/icon.png");
+    assert_eq!(
+        details.server_info.icons[0].mime_type.as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(details.server_info.icons[1].mime_type, None);
+    assert_eq!(client.server_info(), Some(&details.server_info));
+    // A second open answers with the handshake the client already read.
+    assert_eq!(client.open_details().await.unwrap(), details);
+
+    let mut plain = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+    plain.open().await.unwrap();
+    assert_eq!(
+        plain.server_info().map(|info| info.name.as_str()),
+        Some("drawio"),
+        "open keeps its answer while recording the server info"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn open_details_tolerates_a_server_without_server_info() {
+    let (url, task) = server(
+        log(),
+        Arc::new(|message: &Value, _: &HeaderMap| {
+            match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => rpc_result(
+                    &message["id"],
+                    json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {}}),
+                ),
+                Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                _ => rpc_result(&message["id"], json!({})),
+            }
+        }),
+    )
+    .await;
+    let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+
+    let details = client.open_details().await.unwrap();
+
+    assert_eq!(details.server_info, super::ServerInfo::default());
+    assert!(!details.tools_supported);
+    assert_eq!(client.server_info(), Some(&super::ServerInfo::default()));
+    task.abort();
+}

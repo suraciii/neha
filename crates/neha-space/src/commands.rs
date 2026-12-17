@@ -289,8 +289,9 @@ use plugins::{
     read_index_package, view_outcome,
 };
 use plugins::{
-    plugin_browse, plugin_detail, plugin_install, plugin_install_index, plugin_list,
-    plugin_preview, plugin_preview_index, plugin_remove, plugin_set_enabled,
+    plugin_browse, plugin_detail, plugin_install, plugin_install_index, plugin_install_url,
+    plugin_list, plugin_preview, plugin_preview_index, plugin_preview_url, plugin_remove,
+    plugin_set_enabled, public_directory_search,
 };
 use provider_metadata::{
     catalog_show, model_reset, model_set, model_set_enabled, model_thinking_set, provider_add,
@@ -1439,7 +1440,16 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::PluginList => plugin_list(context, account),
+        CommandCall::PluginPreviewUrl(request) => {
+            plugin_preview_url(context, account, request).await
+        }
+        CommandCall::PluginInstallUrl(request) => {
+            plugin_install_url(context, account, command_id, fingerprint, request).await
+        }
+        CommandCall::PublicDirectorySearch { query } => {
+            public_directory_search(context, account, query).await
+        }
+        CommandCall::PluginList => plugin_list(context, account).await,
         CommandCall::PluginRemove { plugin } => {
             plugin_remove(context, account, command_id, fingerprint, plugin).await
         }

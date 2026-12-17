@@ -21,7 +21,7 @@ function entry(overrides: Partial<IndexEntryView> = {}): IndexEntryView {
 }
 
 function index(url: string): PackageIndexView {
-  return { url, state: "ready", error: null, fetched_at: null };
+  return { url, state: "ready", error: null, fetched_at: null, trusted: false };
 }
 
 const data: PackageBrowseView = {

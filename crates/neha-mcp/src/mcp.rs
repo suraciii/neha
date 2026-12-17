@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 mod http;
 pub(super) mod oauth;
 pub(super) mod stdio;
-pub use http::McpClient;
+pub use http::{McpClient, OpenDetails, ServerIcon, ServerInfo};
 
 /// The MCP protocol revision this client speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

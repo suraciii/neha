@@ -6521,3 +6521,536 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
 
     task.abort();
 }
+
+/// Creates one Bot that can hold approval rules for removal tests.
+async fn bot_for_rules(space: &TestSpace, owner: Id) -> Id {
+    let computer = Id::new();
+    let bot = Id::new();
+    space
+        .record(
+            Id::new(),
+            "rule-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    bot
+}
+
+/// Records one allow rule for a tool of one MCP server and returns it.
+async fn record_server_rule(space: &TestSpace, owner: Id, bot: Id, server: Id, tool: &str) -> Id {
+    let rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner),
+                    json!({
+                        "rule": rule,
+                        "bot": bot,
+                        "user": owner,
+                        "effect": "allow",
+                        "tool": tool,
+                        "server": server,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    rule
+}
+
+#[tokio::test]
+async fn removing_a_direct_mcp_server_removes_the_rules_that_name_it() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = space
+        .connect_server(admin.id, "docs", "https://example.com/mcp")
+        .await;
+    let bot = bot_for_rules(&space, admin.id).await;
+    let search_rule = record_server_rule(&space, admin.id, bot, server, "search").await;
+    let write_rule = record_server_rule(&space, admin.id, bot, server, "write_file").await;
+    let other_server = Id::new();
+    let other_rule = record_server_rule(&space, admin.id, bot, other_server, "search").await;
+    let context = space.context();
+
+    let removed = super::super::mcp_remove(
+        &context,
+        &admin,
+        Id::new(),
+        "remove-rules".to_owned(),
+        server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        removed.result,
+        json!({"server": server, "name": "docs", "user": admin.id})
+    );
+    assert_eq!(
+        removed.events.len(),
+        3,
+        "both rules and the server leave in one append"
+    );
+    assert_eq!(
+        removed.events.last().map(|event| event.kind),
+        Some(EventKind::McpServerRemoved)
+    );
+    assert_eq!(
+        removed.committed,
+        removed.events.last().map(|event| event.seq)
+    );
+    for rule in [search_rule, write_rule] {
+        let event = removed
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RuleRemoved && event.data["rule"] == json!(rule))
+            .expect("the rule naming the removed server is removed");
+        assert_eq!(event.acting, Some(admin.id));
+        assert_eq!(event.data["bot"], json!(bot));
+        assert_eq!(event.data["user"], json!(admin.id));
+    }
+    assert!(
+        removed
+            .events
+            .iter()
+            .all(|event| event.data["rule"] != json!(other_rule)),
+        "a rule for another server stays"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.mcp(server).is_none());
+        assert_eq!(state.rules.len(), 1);
+        assert_eq!(state.rules[0].rule, other_rule);
+    }
+    let mut replayed = State::default();
+    space.plane.store.replay(&mut replayed).await.unwrap();
+    assert_eq!(
+        replayed
+            .rules
+            .iter()
+            .map(|rule| rule.rule)
+            .collect::<Vec<_>>(),
+        vec![other_rule]
+    );
+}
+
+#[tokio::test]
+async fn removing_a_package_owned_mcp_server_is_forbidden() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (_plugin, _digest, server) = space.install_package_with_server(admin.id, "reports").await;
+    let bot = bot_for_rules(&space, admin.id).await;
+    let rule = record_server_rule(&space, admin.id, bot, server, "search").await;
+    let context = space.context();
+    let cursor = space.plane.store.last_seq().await.unwrap();
+
+    let error = refused(
+        super::super::mcp_remove(
+            &context,
+            &admin,
+            Id::new(),
+            "remove-packaged".to_owned(),
+            server,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+    let message = error.to_string();
+    assert!(
+        message.contains("package") && message.contains("plugin_remove"),
+        "the refusal names the package route: {message}"
+    );
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused removal appends nothing"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.mcp(server).is_some());
+        assert!(state.rules.iter().any(|known| known.rule == rule));
+    }
+}
+
+#[tokio::test]
+async fn a_deployment_that_forbids_custom_mcp_urls_refuses_both_scopes() {
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let admin = account(true);
+    let member = account(false);
+    let context = space.context();
+    let cursor = space.plane.store.last_seq().await.unwrap();
+
+    for (account, scope, name) in [
+        (&admin, neha::record::McpScope::Space, "docs-space"),
+        (&member, neha::record::McpScope::User, "docs-user"),
+    ] {
+        let error = refused(
+            super::super::mcp_add(
+                &context,
+                account,
+                Id::new(),
+                format!("forbidden-{name}"),
+                neha::surface::McpAdd {
+                    name: name.to_owned(),
+                    url: "https://example.com/mcp".to_owned(),
+                    scope,
+                    credential: None,
+                    probe_only: false,
+                },
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden);
+        let message = error.to_string();
+        assert!(message.contains("custom MCP URL"), "{message}");
+    }
+
+    // A probe is part of the URL add entry, so the policy closes it too.
+    let probe = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "forbidden-probe".to_owned(),
+            neha::surface::McpAdd {
+                name: "docs-probe".to_owned(),
+                url: "https://example.com/mcp".to_owned(),
+                scope: neha::record::McpScope::Space,
+                credential: None,
+                probe_only: true,
+            },
+        )
+        .await,
+    );
+    assert_eq!(probe.code(), ErrorCode::Forbidden);
+
+    // An empty address is the package stdio attach path, not a custom URL:
+    // the policy does not decide it (this Space refuses it for its own reason,
+    // never as a custom-URL refusal).
+    let attach = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "stdio-not-custom".to_owned(),
+            neha::surface::McpAdd {
+                name: "local".to_owned(),
+                url: String::new(),
+                scope: neha::record::McpScope::Space,
+                credential: Some("space-token".to_owned()),
+                probe_only: false,
+            },
+        )
+        .await,
+    );
+    assert_ne!(attach.code(), ErrorCode::Forbidden);
+
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    assert!(space.plane.state.read().unwrap().mcps.is_empty());
+}
+
+#[tokio::test]
+async fn custom_mcp_urls_are_added_for_the_space_and_personally_when_allowed() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let context = space.context();
+
+    let added_space = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "space-add".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs-space".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added_space.result["scope"], json!("space"));
+    assert_eq!(added_space.result["connected"], json!(true));
+
+    let added_user = super::super::mcp_add(
+        &context,
+        &member,
+        Id::new(),
+        "user-add".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs-user".to_owned(),
+            url,
+            scope: neha::record::McpScope::User,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added_user.result["scope"], json!("user"));
+    assert_eq!(added_user.result["connected"], json!(true));
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.mcps.len(), 2);
+        let user_server: Id = serde_json::from_value(added_user.result["server"].clone()).unwrap();
+        assert_eq!(state.mcp(user_server).unwrap().user, Some(member.id));
+    }
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_deployment_that_forbids_custom_mcp_urls_still_attaches_existing_servers() {
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let admin = account(true);
+    let member = account(false);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let context = space.context();
+    let call =
+        |name: &str, scope, credential: Option<&str>, probe_only: bool| neha::surface::McpAdd {
+            name: name.to_owned(),
+            url: url.clone(),
+            scope,
+            credential: credential.map(str::to_owned),
+            probe_only,
+        };
+
+    // The Admin attaches the Space's credential to the server the Space holds.
+    let attached = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "attach-space".to_owned(),
+        call(
+            "docs",
+            neha::record::McpScope::Space,
+            Some("space-token"),
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.result["server"], json!(server));
+    assert_eq!(attached.result["scope"], json!("space"));
+    assert_eq!(attached.result["connected"], json!(true));
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("space-token")
+    );
+
+    // A Member attaches a personal credential to the same existing server.
+    let personal = super::super::mcp_add(
+        &context,
+        &member,
+        Id::new(),
+        "attach-user".to_owned(),
+        call(
+            "docs",
+            neha::record::McpScope::User,
+            Some("user-token"),
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(personal.result["server"], json!(server));
+    assert_eq!(personal.result["scope"], json!("space"));
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(member.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("user-token")
+    );
+
+    // Probing the existing server by name and exact address is allowed.
+    let probe = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "probe-existing".to_owned(),
+        call("docs", neha::record::McpScope::Space, None, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe.result["connected"], json!(true));
+    assert!(
+        !log.lock().unwrap().is_empty(),
+        "the existing server was probed"
+    );
+
+    // A new URL, an arbitrary probe, and another address under an existing name
+    // are refused before any outbound request.
+    let before = log.lock().unwrap().len();
+    for (fingerprint, arguments) in [
+        (
+            "new-space",
+            call("new-server", neha::record::McpScope::Space, None, false),
+        ),
+        (
+            "new-user",
+            call("new-user-server", neha::record::McpScope::User, None, false),
+        ),
+        (
+            "probe-new",
+            call("new-probe", neha::record::McpScope::Space, None, true),
+        ),
+    ] {
+        let error = refused(
+            super::super::mcp_add(
+                &context,
+                &admin,
+                Id::new(),
+                fingerprint.to_owned(),
+                arguments,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden, "{fingerprint}: {error}");
+    }
+    let other = neha::surface::McpAdd {
+        name: "docs".to_owned(),
+        url: "https://example.com/other".to_owned(),
+        scope: neha::record::McpScope::Space,
+        credential: Some("space-token".to_owned()),
+        probe_only: false,
+    };
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "attach-other-url".to_owned(),
+            other,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    let other_probe = neha::surface::McpAdd {
+        name: "docs".to_owned(),
+        url: "https://example.com/other".to_owned(),
+        scope: neha::record::McpScope::Space,
+        credential: None,
+        probe_only: true,
+    };
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "probe-other-url".to_owned(),
+            other_probe,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden, "{error}");
+    assert_eq!(
+        log.lock().unwrap().len(),
+        before,
+        "a refused add makes no outbound request"
+    );
+    assert_eq!(space.plane.state.read().unwrap().mcps.len(), 1);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_live_deployment_snapshot_controls_custom_mcp_urls() {
+    let mut space = TestSpace::open().await;
+    let seam = std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig {
+                allow_custom_mcp_urls: false,
+                ..PluginsConfig::default()
+            },
+            oauth_clients: Vec::new(),
+        },
+    ));
+    space.set_deployment_plugins(seam.clone());
+    let admin = account(true);
+    let context = space.context();
+    let request = |url: &str| neha::surface::McpAdd {
+        name: "docs-live".to_owned(),
+        url: url.to_owned(),
+        scope: neha::record::McpScope::Space,
+        credential: None,
+        probe_only: false,
+    };
+
+    let error = refused(
+        super::super::mcp_add(
+            &context,
+            &admin,
+            Id::new(),
+            "live-off".to_owned(),
+            request("https://example.com/mcp"),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Forbidden);
+
+    // The next command sees the Deployment's new policy without reopening.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig::default(),
+        oauth_clients: Vec::new(),
+    });
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "live-on".to_owned(),
+        request(&url),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.result["connected"], json!(true));
+    server_task.abort();
+}

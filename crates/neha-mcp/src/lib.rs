@@ -3,12 +3,14 @@
 //! redaction.
 
 pub mod auth_state;
+pub mod discovery;
 pub mod local;
 pub mod mcp;
 pub mod net;
 pub mod oauth;
 pub mod package_index;
 pub mod plugins;
+pub mod public_directory;
 pub mod redact;
 pub mod skills;
 pub mod stdio;
