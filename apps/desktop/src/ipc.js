@@ -12,6 +12,7 @@ const {
   notificationFrom,
 } = require("./notifications");
 const nodePath = require("node:path");
+const nodeFs = require("node:fs");
 const { Readable } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 
@@ -72,15 +73,24 @@ function isSafeBotFolderName(name) {
 /**
  * One safe, single-segment file name for a downloaded File.
  *
- * Path separators and control characters are dropped, leading dots and
- * trailing dots or spaces are removed, and an empty result falls back to
- * `file`; the result never names a folder.
+ * Control characters are dropped; path separators and Windows-illegal
+ * characters (`<>:"|?*`) become `_`; trailing dots and spaces are removed.
+ * A leading dot is kept, so an extension-only name like `.exe` still ends in
+ * its extension and stays blocked from being opened. An empty result or
+ * `.`/`..` falls back to `file`, and a Windows reserved device name gets a
+ * leading `_` instead of naming a device. The result is always one segment.
  */
 function safeFileName(value) {
   const raw = typeof value === "string" ? value : "";
-  const stripped = raw.replace(CONTROL_CHARACTERS, "").replace(/[/\\]/g, "").trim();
-  const name = stripped.replace(/^\.+/, "").trim().replace(/[. ]+$/, "");
-  return name === "" ? "file" : name;
+  let name = raw
+    .replace(CONTROL_CHARACTERS, "")
+    .replace(/[\\/]/g, "_")
+    .replace(/[<>:"|?*]/g, "_")
+    .trim()
+    .replace(/[. ]+$/, "");
+  if (name === "" || name === "." || name === "..") return "file";
+  if (WINDOWS_RESERVED_NAMES.has(asciiLower(name.split(".")[0]))) name = `_${name}`;
+  return name;
 }
 
 /** Whether a renderer-supplied id is a canonical entity id (UUIDv7). */
@@ -91,9 +101,15 @@ function isValidFileId(fileId) {
   );
 }
 
-/** Whether opening this downloaded file would execute it. */
+/**
+ * Whether opening this downloaded file would execute it.
+ *
+ * Matches the suffix rather than only `path.extname`, so an extension-only
+ * `.exe` or `.sh` is caught like any other executable.
+ */
 function isBlockedExecutable(fileName) {
-  return BLOCKED_OPEN_EXTENSIONS.has(nodePath.extname(String(fileName)).toLowerCase());
+  const name = asciiLower(typeof fileName === "string" ? fileName : "");
+  return [...BLOCKED_OPEN_EXTENSIONS].some((extension) => name.endsWith(extension));
 }
 
 /**
@@ -117,24 +133,91 @@ function mountRootFor(workspace, platform) {
   return mnt ? `/mnt/${mnt[1]}` : null;
 }
 
+/** Decodes the octal escapes (`\040`, `\011`, `\012`, `\134`) mountinfo uses. */
+function decodeMountInfoField(value) {
+  return value.replace(/\\([0-7]{3})/g, (_match, octal) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+/** Whether the kernel's mount table lists `root` as a mount point (field 5). */
+function mountInfoLists(text, root) {
+  for (const line of String(text ?? "").split("\n")) {
+    if (line === "") continue;
+    const fields = line.split(" ");
+    // mountinfo: id parent major:minor root mount_point options ...
+    if (fields.length < 5) continue;
+    if (decodeMountInfoField(fields[4]) === root) return true;
+  }
+  return false;
+}
+
+/** Linux's mount table, or "" when this host has none (for example macOS). */
+function readLinuxMountInfo() {
+  try {
+    return nodeFs.readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /**
- * The message for a missing drive or mount point, or null when it is reachable.
+ * The message for a missing drive or unmounted volume, or null when reachable.
  *
  * An unplugged drive must not get an empty directory created on the system
- * disk, so this runs before any `mkdir`. `statDirectory` is injectable for
- * tests on any host.
+ * disk, so this runs before any `mkdir`. A plain directory that happens to sit
+ * at a mount point path is not a mount: on macOS the anchor must be on another
+ * device than `/Volumes`; on Linux the anchor appears in the kernel's mount
+ * table or is on another device than its parent. `statDirectory` and
+ * `readMountInfo` are injectable so the rules can be tested on any host.
  */
-function mountProblem(workspace, platform, statDirectory) {
+function mountProblem(workspace, platform, statDirectory, readMountInfo = readLinuxMountInfo) {
   const root = mountRootFor(workspace, platform);
   if (root === null) return null;
-  try {
-    if (statDirectory(root).isDirectory()) return null;
-  } catch {
-    // A missing or unreadable root is the same refusal to the page.
-  }
-  return platform === "win32"
+  const refusal = platform === "win32"
     ? `The drive ${root} is not connected.`
     : `The disk ${root} is not connected.`;
+  let stats;
+  try {
+    stats = statDirectory(root);
+  } catch {
+    return refusal;
+  }
+  if (!stats || typeof stats.isDirectory !== "function" || !stats.isDirectory()) return refusal;
+  if (platform === "win32") return null;
+  const dev = stats.dev;
+  if (platform === "darwin") {
+    // `/Volumes/<vol>` is a mounted volume only when it lives on another
+    // device than `/Volumes`; a plain directory there is on the system disk.
+    let volumes;
+    try {
+      volumes = statDirectory("/Volumes");
+    } catch {
+      return refusal;
+    }
+    if (!volumes || typeof volumes.isDirectory !== "function" || !volumes.isDirectory()) {
+      return refusal;
+    }
+    return dev !== undefined && dev !== null && dev !== volumes.dev ? null : refusal;
+  }
+  // Linux and other POSIX hosts: the kernel's mount table or a device change
+  // from the parent directory proves a real mount. A plain directory on the
+  // system disk satisfies neither and is refused before any `mkdir`.
+  let parent;
+  try {
+    parent = statDirectory(nodePath.dirname(root));
+  } catch {
+    parent = null;
+  }
+  if (
+    parent &&
+    dev !== undefined && dev !== null &&
+    parent.dev !== undefined && parent.dev !== null &&
+    parent.dev !== dev
+  ) {
+    return null;
+  }
+  return mountInfoLists(readMountInfo(), root) ? null : refusal;
 }
 
 /** Whether `child` is `parent` or sits below it once both are resolved. */
@@ -883,7 +966,8 @@ function registerIpc() {
     if (!isValidFileId(fileId)) {
       return { ok: false, error: "That file is not available." };
     }
-    const safeName = safeFileName(fileName);
+    const displayName = typeof fileName === "string" ? fileName : "";
+    const safeName = safeFileName(displayName);
     let response;
     try {
       response = await downloadSpaceFile(event, key, fileId);
@@ -910,7 +994,15 @@ function registerIpc() {
       ctx.log("a Space File could not be saved for opening:", error?.message || String(error));
       return { ok: false, error: "That file could not be opened." };
     }
-    if (isBlockedExecutable(safeName)) {
+    // The download can take a while: the page may have switched Space or
+    // navigated, and its frame may be gone. Re-check before anything opens.
+    if (ctx.keyOf(event.sender) !== key || !mayUseSpaceFilesNow(event, key)) {
+      try {
+        fs.rmSync(path.dirname(localPath), { recursive: true, force: true });
+      } catch {}
+      return { ok: false, error: "This page cannot open files from this Space." };
+    }
+    if (isBlockedExecutable(displayName) || isBlockedExecutable(safeName)) {
       try {
         shell.showItemInFolder(localPath);
       } catch (error) {

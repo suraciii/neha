@@ -306,12 +306,19 @@ export function createComposer(
     return mentioned.length > 0 ? mentioned : members;
   }
 
-  // Whether any addressed Bot works on this machine's own Local Computer:
-  // only then can a folder path name a place that Bot can reach.
+  // Whether any addressed Bot works on this machine's own Local Computer: its
+  // Home Computer may be this machine, or this machine may be one of the
+  // Computers it holds a grant on. Only then can a folder path name a place
+  // that Bot can reach.
   async function anAddressedBotWorksHere(): Promise<boolean> {
-    const bots = addressedBots();
-    const answers = await Promise.all(bots.map((bot) => localComputerId(bot.computer)));
-    return bots.some((bot, index) => answers[index] === bot.computer);
+    const localId = await localComputerId();
+    if (!localId) return false;
+    return addressedBots().some(
+      (bot) =>
+        bot.computer === localId ||
+        (bot.granted_computers ?? []).includes(localId) ||
+        Object.hasOwn(bot.computer_access ?? {}, localId),
+    );
   }
 
   // A folder lands as a path at the caret, or as one calm line: only the
@@ -325,13 +332,16 @@ export function createComposer(
     else insertFolderPath(path);
   }
 
-  // The folder path joins the draft at the caret, kept apart from the text
-  // around it the way a mention is, and the caret ends up after it.
+  // The folder path joins the draft at the caret as one quoted reference —
+  // backticks keep a path with spaces a single thing — and the caret ends up
+  // after it. A path that already carries a backtick stays bare: quoting it
+  // would misread where the reference ends.
   function insertFolderPath(path: string) {
+    const quoted = path.includes("`") ? path : `\`${path}\``;
     const caret = composer?.selectionStart ?? props.draft.length;
     const before = props.draft.slice(0, caret);
     const lead = before === "" || /\s$/.test(before) ? "" : " ";
-    const inserted = `${lead}${path} `;
+    const inserted = `${lead}${quoted} `;
     props.onEdit(`${before}${inserted}${props.draft.slice(caret)}`);
     queueMicrotask(() => {
       composer?.focus();

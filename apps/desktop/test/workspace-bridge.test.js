@@ -191,16 +191,38 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
   }
 
   assert.equal(safeFileName("Report.pdf"), "Report.pdf");
-  assert.equal(safeFileName("../../etc/passwd"), "etcpasswd");
-  assert.equal(safeFileName("../../evil.sh"), "evil.sh");
-  assert.equal(safeFileName("folder\\nested.txt"), "foldernested.txt");
-  assert.equal(safeFileName(".hidden"), "hidden");
+  assert.equal(safeFileName(".exe"), ".exe");
+  assert.equal(safeFileName(".sh"), ".sh");
+  assert.equal(safeFileName(".hidden"), ".hidden");
+  assert.equal(safeFileName("../../etc/passwd"), ".._.._etc_passwd");
+  assert.equal(safeFileName("../../evil.sh"), ".._.._evil.sh");
+  assert.equal(safeFileName("folder\\nested.txt"), "folder_nested.txt");
+  // Windows-illegal characters become _, and a reserved device name gets a
+  // leading _ so it can never name a device.
+  assert.equal(safeFileName("a:b"), "a_b");
+  assert.equal(safeFileName("a*b"), "a_b");
+  assert.equal(safeFileName("a<b>c"), "a_b_c");
+  assert.equal(safeFileName('a"b'), "a_b");
+  assert.equal(safeFileName("a|b"), "a_b");
+  assert.equal(safeFileName("a?b"), "a_b");
+  assert.equal(safeFileName("CON"), "_CON");
+  assert.equal(safeFileName("NUL"), "_NUL");
+  assert.equal(safeFileName("con.txt"), "_con.txt");
+  assert.equal(safeFileName("COM1"), "_COM1");
+  assert.equal(safeFileName("LPT9.log"), "_LPT9.log");
   assert.equal(safeFileName("name. "), "name");
   assert.equal(safeFileName("a\u0000b.txt"), "ab.txt");
   assert.equal(safeFileName(""), "file");
   assert.equal(safeFileName("   "), "file");
   assert.equal(safeFileName("..."), "file");
+  assert.equal(safeFileName(".."), "file");
   assert.equal(safeFileName(null), "file");
+  // An extension-only name keeps its dot, so the executable check still sees
+  // it; the handler checks both the original and the local name.
+  assert.equal(isBlockedExecutable(".exe"), true);
+  assert.equal(isBlockedExecutable(".sh"), true);
+  assert.equal(isBlockedExecutable(safeFileName(".exe")), true);
+  assert.equal(isBlockedExecutable(safeFileName(".sh")), true);
 
   assert.equal(isValidFileId(FILE_ID), true);
   for (const id of [
@@ -219,6 +241,9 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
   }
 
   for (const name of [
+    ".exe",
+    ".sh",
+    ".EXE",
     "setup.exe",
     "SETUP.EXE",
     "installer.msi",
@@ -265,17 +290,93 @@ test("a removable drive or mount point must be connected before a folder is open
   assert.equal(mountRootFor("/mnt/disk/Neha", "linux"), "/mnt/disk");
   assert.equal(mountRootFor("/home/me/.neha/local", "linux"), null);
 
-  const directory = () => ({ isDirectory: () => true });
-  const missing = () => {
-    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  const stats = (dev, isDirectory = true) => ({ dev, isDirectory: () => isDirectory });
+  const statMap = (entries) => (target) => {
+    if (!(target in entries)) {
+      throw Object.assign(new Error(`ENOENT ${target}`), { code: "ENOENT" });
+    }
+    return entries[target];
   };
-  const file = () => ({ isDirectory: () => false });
-  assert.equal(mountProblem("E:\\Work", "win32", directory), null);
-  assert.equal(mountProblem("E:\\Work", "win32", missing), "The drive E:\\ is not connected.");
-  assert.equal(mountProblem("/Volumes/ExtSSD/Neha", "darwin", missing), "The disk /Volumes/ExtSSD is not connected.");
-  assert.equal(mountProblem("/Volumes/ExtSSD/Neha", "darwin", file), "The disk /Volumes/ExtSSD is not connected.");
-  assert.equal(mountProblem("/mnt/disk/Neha", "linux", missing), "The disk /mnt/disk is not connected.");
-  assert.equal(mountProblem("/home/me/.neha/local", "linux", missing), null);
+  const noMounts = () => "";
+  const listed = (mount) =>
+    `36 35 98:0 /mnt1 ${mount} rw,noatime - ext4 /dev/sdb1 rw\n`;
+
+  // Windows: a drive root exists and is a directory; that rule is unchanged.
+  assert.equal(mountProblem("E:\\Work", "win32", statMap({ "E:\\": stats(1) }), noMounts), null);
+  assert.equal(mountProblem("E:\\Work", "win32", statMap({}), noMounts), "The drive E:\\ is not connected.");
+  assert.equal(
+    mountProblem("E:\\Work", "win32", statMap({ "E:\\": stats(1, false) }), noMounts),
+    "The drive E:\\ is not connected.",
+  );
+
+  // macOS: /Volumes/<vol> must live on another device than /Volumes. A plain
+  // empty directory there is not a mounted disk.
+  assert.equal(
+    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(2), "/Volumes": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(1), "/Volumes": stats(1) }), noMounts),
+    "The disk /Volumes/ExtSSD is not connected.",
+    "a plain directory on the same device is not a mounted volume",
+  );
+  assert.equal(
+    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({ "/Volumes/ExtSSD": stats(2) }), noMounts),
+    "The disk /Volumes/ExtSSD is not connected.",
+    "a missing /Volumes cannot prove the volume is mounted",
+  );
+  assert.equal(
+    mountProblem("/Volumes/ExtSSD/Neha", "darwin", statMap({}), noMounts),
+    "The disk /Volumes/ExtSSD is not connected.",
+  );
+
+  // Linux: the anchor is listed in mountinfo or lives on another device than
+  // its parent. A plain directory with its parent's dev and no mount entry is
+  // refused before any ghost directory is created.
+  assert.equal(
+    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(2), "/mnt": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), noMounts),
+    "The disk /mnt/disk is not connected.",
+    "an ordinary directory under /mnt is not a mount",
+  );
+  assert.equal(
+    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/disk")),
+    null,
+    "a bind mount on the same device is still a mount when mountinfo lists it",
+  );
+  assert.equal(
+    mountProblem("/mnt/disk/Neha", "linux", statMap({ "/mnt/disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/other")),
+    "The disk /mnt/disk is not connected.",
+  );
+  // Mountinfo escapes a space as \040; the anchor compares after decoding.
+  assert.equal(
+    mountProblem("/mnt/my disk/Neha", "linux", statMap({ "/mnt/my disk": stats(1), "/mnt": stats(1) }), () => listed("/mnt/my\\040disk")),
+    null,
+  );
+  assert.equal(
+    mountProblem("/media/me/USB/Neha", "linux", statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }), () => listed("/media/me/USB")),
+    null,
+  );
+  assert.equal(
+    mountProblem("/media/me/USB/Neha", "linux", statMap({ "/media/me/USB": stats(1), "/media/me": stats(1) }), noMounts),
+    "The disk /media/me/USB is not connected.",
+  );
+  assert.equal(
+    mountProblem("/run/media/me/USB", "linux", statMap({ "/run/media/me/USB": stats(2), "/run/media/me": stats(1) }), noMounts),
+    null,
+  );
+  assert.equal(
+    mountProblem("/run/media/me/USB/Neha", "linux", statMap({ "/run/media/me/USB": stats(1), "/run/media/me": stats(1) }), noMounts),
+    "The disk /run/media/me/USB is not connected.",
+  );
+  assert.equal(
+    mountProblem("/mnt/disk/Neha", "linux", statMap({}), noMounts),
+    "The disk /mnt/disk is not connected.",
+  );
+  assert.equal(mountProblem("/home/me/.neha/local", "linux", statMap({}), noMounts), null);
 });
 
 test("opening the working directory reads the saved Workspace and refuses every other page", async (t) => {
@@ -470,7 +571,7 @@ test("opening a Space File uses only the active Space's own origin and session",
   // The dropped name cannot climb out of the File's own temp folder.
   const traversal = await open(eventOf(acme), TRAVERSAL_FILE_ID, "../../evil.txt");
   assert.deepEqual(plain(traversal), { ok: true });
-  assert.equal(main.openPaths.at(-1), path.join(openedRoot(), TRAVERSAL_FILE_ID, "evil.txt"));
+  assert.equal(main.openPaths.at(-1), path.join(openedRoot(), TRAVERSAL_FILE_ID, ".._.._evil.txt"));
   assert.equal(fs.existsSync(path.join(openedRoot(), "evil.txt")), false);
 
   // An executable is never handed to the system: it is revealed instead.
@@ -479,6 +580,20 @@ test("opening a Space File uses only the active Space's own origin and session",
   const executablePath = path.join(openedRoot(), EXECUTABLE_FILE_ID, "installer.sh");
   assert.equal(main.revealed.at(-1), executablePath);
   assert.equal(main.openPaths.includes(executablePath), false);
+
+  // An extension-only name and a name with a trailing space keep their `.exe`
+  // suffix once cleaned, so both are revealed instead of opened.
+  const dotExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, ".exe");
+  assert.deepEqual(plain(dotExecutable), { ok: true, revealed: true });
+  const dotExecutablePath = path.join(openedRoot(), EXECUTABLE_FILE_ID, ".exe");
+  assert.equal(main.revealed.at(-1), dotExecutablePath);
+  assert.equal(main.openPaths.includes(dotExecutablePath), false);
+
+  const paddedExecutable = await open(eventOf(acme), EXECUTABLE_FILE_ID, "report.exe ");
+  assert.deepEqual(plain(paddedExecutable), { ok: true, revealed: true });
+  const paddedPath = path.join(openedRoot(), EXECUTABLE_FILE_ID, "report.exe");
+  assert.equal(main.revealed.at(-1), paddedPath);
+  assert.equal(main.openPaths.includes(paddedPath), false);
 
   // A failed download reports a human message and opens nothing.
   session.fetch = async () => download("missing", 404);
@@ -504,6 +619,68 @@ test("opening a Space File uses only the active Space's own origin and session",
   assert.equal(downloads.length, fetchCount, "denied requests never download");
 });
 
+test("a finished download is not opened after the page loses its Space", async (t) => {
+  const main = loadBridge(t);
+  const open = registered(main, "openSpaceFile");
+  let release;
+  let fetched;
+  const started = new Promise((resolve) => {
+    fetched = resolve;
+  });
+  const session = {
+    fetch: async () => {
+      fetched();
+      return new Promise((resolve) => {
+        release = () => resolve(download("file bytes"));
+      });
+    },
+  };
+  const acme = spaceSender(main, ACME, ACME, session);
+  activate(main, ACME);
+  const openedBefore = main.openPaths.length;
+  const revealedBefore = main.revealed.length;
+
+  // The User switches Space while the download is in flight.
+  const pending = open(eventOf(acme), FILE_ID, "Report.pdf");
+  await started;
+  activate(main, STUDIO);
+  release();
+  const switched = await pending;
+  assert.equal(switched.ok, false);
+  assert.equal(switched.error, "This page cannot open files from this Space.");
+  assert.equal(main.openPaths.length, openedBefore, "no file is opened after the Space switched");
+  assert.equal(main.revealed.length, revealedBefore);
+  assert.equal(
+    fs.existsSync(path.join(openedRoot(), FILE_ID)),
+    false,
+    "the downloaded temporary directory is removed",
+  );
+
+  // The page navigating away during the download is refused the same way.
+  activate(main, ACME);
+  let releaseNavigated;
+  let fetchedAgain;
+  const startedAgain = new Promise((resolve) => {
+    fetchedAgain = resolve;
+  });
+  session.fetch = async () => {
+    fetchedAgain();
+    return new Promise((resolve) => {
+      releaseNavigated = () => resolve(download("file bytes"));
+    });
+  };
+  const second = open(eventOf(acme), OTHER_FILE_ID, "Report.pdf");
+  await startedAgain;
+  acme.mainFrame.url = "https://login.example.com/";
+  releaseNavigated();
+  const navigated = await second;
+  assert.equal(navigated.ok, false);
+  assert.equal(navigated.error, "This page cannot open files from this Space.");
+  assert.equal(main.openPaths.length, openedBefore);
+  assert.equal(main.revealed.length, revealedBefore);
+  assert.equal(fs.existsSync(path.join(openedRoot(), OTHER_FILE_ID)), false);
+});
+
 test("Save As cancels, writes atomically, and refuses a stale or second request", async (t) => {
   const main = loadBridge(t);
   const save = registered(main, "saveSpaceFileAs");
@@ -523,7 +700,7 @@ test("Save As cancels, writes atomically, and refuses a stale or second request"
 
   // A path-like display name is reduced to one safe default name.
   assert.deepEqual(plain(await save(eventOf(acme), FILE_ID, "../../bad.exe")), { ok: true, canceled: true });
-  assert.equal(main.saveDialogs[1].options.defaultPath, "bad.exe");
+  assert.equal(main.saveDialogs[1].options.defaultPath, ".._.._bad.exe");
 
   // Success writes the whole file where the User chose and leaves no temp file.
   main.setSaveDialogResult({ canceled: false, filePath: target });

@@ -40,8 +40,8 @@ function dropEvent(files: File[]): DropParts {
 }
 
 // The desktop shell the case needs. `localComputerId` mirrors the shell's
-// contract: it answers the id only when this machine's own paired Computer
-// carries it, so a Bot on another machine reads as unreachable.
+// contract: with no candidate it answers this machine's own paired Computer
+// id, so a machine that is not paired reads as nowhere.
 function useShell(
   overrides: {
     resolve?: (file: File) => Promise<string | null>;
@@ -50,9 +50,7 @@ function useShell(
 ) {
   const shell = {
     openSpaces: () => {},
-    localComputerId: vi.fn(
-      overrides.localId ?? (async (candidate?: string) => (candidate === "p1" ? "p1" : null)),
-    ),
+    localComputerId: vi.fn(overrides.localId ?? (async () => "p1")),
     resolveDroppedFolderPath: vi.fn(overrides.resolve ?? (async () => "/Users/ada/Reports")),
   };
   Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
@@ -148,7 +146,7 @@ describe("the composer's dropped folders", () => {
     field.selectionStart = 4;
     const dropped = droppedFolder();
     controller.onDrop(dropEvent([dropped]).event);
-    await waitFor(() => expect(state.draft).toBe("see /Users/ada/Reports "));
+    await waitFor(() => expect(state.draft).toBe("see `/Users/ada/Reports` "));
     expect(shell.resolveDroppedFolderPath).toHaveBeenCalledWith(dropped);
     expect(controller.attachment()).toBeNull();
     expect(controller.dropNotice()).toBeNull();
@@ -165,7 +163,7 @@ describe("the composer's dropped folders", () => {
     field.value = "see  next";
     field.selectionStart = 4;
     controller.onDrop(dropEvent([droppedFolder()]).event);
-    await waitFor(() => expect(state.draft).toBe("see /Users/ada/Reports  next"));
+    await waitFor(() => expect(state.draft).toBe("see `/Users/ada/Reports`  next"));
   });
 
   it("a Bot off this machine gets the paste hint instead of a path", async () => {
@@ -173,7 +171,7 @@ describe("the composer's dropped folders", () => {
     const { controller, state } = mountComposer({ bot: namedBot("b1", "p9", "Sage") });
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(controller.dropNotice()).toContain("paste its path"));
-    expect(shell.localComputerId).toHaveBeenCalledWith("p9");
+    expect(shell.localComputerId).toHaveBeenCalled();
     expect(state.draft).toBe("");
     expect(controller.attachment()).toBeNull();
   });
@@ -199,6 +197,55 @@ describe("the composer's dropped folders", () => {
     expect(state.draft).toBe("");
   });
 
+  it("a Bot granted this machine takes the path even with a Home elsewhere", async () => {
+    useShell();
+    const granted = {
+      id: "b1",
+      name: "Sage",
+      computer: "p9",
+      granted_computers: ["p1"],
+    } as unknown as Bot;
+    const { controller, container, state } = mountComposer({ bot: granted, draft: "see " });
+    const field = container.querySelector("textarea");
+    if (!field) throw new Error("no draft field");
+    field.value = "see ";
+    field.selectionStart = 4;
+    controller.onDrop(dropEvent([droppedFolder()]).event);
+    await waitFor(() => expect(state.draft).toBe("see `/Users/ada/Reports` "));
+    expect(controller.dropNotice()).toBeNull();
+  });
+
+  it("a Computer this Bot can reach through its access map also counts", async () => {
+    useShell();
+    const accessed = {
+      id: "b1",
+      name: "Sage",
+      computer: "p9",
+      computer_access: { p1: {} },
+    } as unknown as Bot;
+    const { controller, container, state } = mountComposer({ bot: accessed, draft: "" });
+    const field = container.querySelector("textarea");
+    if (!field) throw new Error("no draft field");
+    field.value = "";
+    field.selectionStart = 0;
+    controller.onDrop(dropEvent([droppedFolder()]).event);
+    await waitFor(() => expect(state.draft).toBe("`/Users/ada/Reports` "));
+  });
+
+  it("a path that already carries a backtick stays bare", async () => {
+    useShell({ resolve: async () => "/Users/ada/Re`ports" });
+    const { controller, container, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "see ",
+    });
+    const field = container.querySelector("textarea");
+    if (!field) throw new Error("no draft field");
+    field.value = "see ";
+    field.selectionStart = 4;
+    controller.onDrop(dropEvent([droppedFolder()]).event);
+    await waitFor(() => expect(state.draft).toBe("see /Users/ada/Re`ports "));
+  });
+
   it("a Group follows its mentions when deciding who can use the path", async () => {
     const shell = useShell();
     const bots = [namedBot("b1", "p1", "Al"), namedBot("b2", "p9", "Bo")];
@@ -208,7 +255,7 @@ describe("the composer's dropped folders", () => {
     expect(first.state.draft).toBe("@Bo ");
     first.controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(first.controller.dropNotice()).toContain("paste its path"));
-    expect(shell.localComputerId).toHaveBeenCalledWith("p9");
+    expect(shell.localComputerId).toHaveBeenCalled();
     expect(first.state.draft).toBe("@Bo ");
 
     // Naming the Bot on this machine instead turns the folder into its path.
@@ -221,7 +268,7 @@ describe("the composer's dropped folders", () => {
     field.value = "@Al ";
     field.selectionStart = 5;
     second.controller.onDrop(dropEvent([droppedFolder()]).event);
-    await waitFor(() => expect(second.state.draft).toBe("@Al /Users/ada/Reports "));
+    await waitFor(() => expect(second.state.draft).toBe("@Al `/Users/ada/Reports` "));
     expect(second.controller.dropNotice()).toBeNull();
   });
 
