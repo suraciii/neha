@@ -60,8 +60,11 @@ struct RawTargetList {
 pub enum CdpError {
     /// The pipe closed, a frame was too large, or JSON was malformed.
     Transport(String),
-    /// No matching response arrived before the deadline.
+    /// No matching response arrived before the deadline; the pipe stays usable.
     Timeout,
+    /// The command bytes were not fully written before the deadline; the pipe
+    /// may hold a partial frame and is poisoned with the connection.
+    SendTimeout,
     /// Chromium answered with a protocol error object.
     Command {
         /// The CDP error code.
@@ -78,6 +81,7 @@ impl std::fmt::Display for CdpError {
         match self {
             Self::Transport(message) => formatter.write_str(message),
             Self::Timeout => formatter.write_str("timed out"),
+            Self::SendTimeout => formatter.write_str("timed out sending the command"),
             Self::Command { code, message } => write!(formatter, "CDP error {code}: {message}"),
             Self::Script(message) => formatter.write_str(message),
         }
@@ -109,13 +113,13 @@ impl CdpError {
     /// response is matched by its request id.
     #[must_use]
     pub fn is_connection(&self) -> bool {
-        matches!(self, Self::Transport(_))
+        matches!(self, Self::Transport(_) | Self::SendTimeout)
     }
 
     /// Whether the error should be reported as CDP unavailability.
     #[must_use]
     pub fn is_transport(&self) -> bool {
-        matches!(self, Self::Transport(_) | Self::Timeout)
+        matches!(self, Self::Transport(_) | Self::Timeout | Self::SendTimeout)
     }
 }
 
@@ -527,7 +531,11 @@ impl CdpPipe {
             .await;
             drop(serialized);
             match sent {
-                Err(_) => return Err(CdpError::Timeout),
+                // A partial write may have left a broken frame (or half of one)
+                // in the pipe. Unlike a response timeout, the connection can no
+                // longer be trusted, so poison it and let the daemon restart
+                // Chromium.
+                Err(_) => return Err(CdpError::SendTimeout),
                 Ok(Err(error)) => return Err(CdpError::Transport(short(&error.to_string()))),
                 Ok(Ok(())) => {}
             }

@@ -906,3 +906,38 @@ async fn a_cancelled_rpc_drops_the_pipe_so_the_daemon_can_restart_the_browser() 
         "a cancelled RPC drops the pipe so the daemon restarts the browser"
     );
 }
+
+#[tokio::test]
+async fn a_write_timeout_poisons_the_pipe_so_the_browser_restarts() {
+    // A peer that never reads: the command exceeds the pipe buffer and the
+    // write future cannot finish before the deadline.
+    let (parent_commands, _server_commands) =
+        std::os::unix::net::UnixStream::pair().expect("blocked command pipe");
+    let (parent_responses, _server_responses) =
+        std::os::unix::net::UnixStream::pair().expect("blocked response pipe");
+    let mut session = BrowserSession::new();
+    session
+        .attach(BrowserPipes::from_std(parent_commands, parent_responses))
+        .expect("the blocked pipe attaches");
+    let timed_out = session
+        .command_raw_timeout(
+            "Runtime.evaluate",
+            // Larger than the socketpair buffer (~200 KiB), so the write
+            // blocks partway instead of fitting and timing out on the read.
+            json!({"expression": "x".repeat(1_500_000)}),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        matches!(timed_out, Err(CdpError::SendTimeout)),
+        "a blocked write is not a response timeout: {timed_out:?}"
+    );
+    assert!(
+        session.client.is_none(),
+        "a possibly partial write poisons the pipe"
+    );
+    assert!(
+        session.needs_restart(),
+        "the daemon restarts the browser after an incomplete send"
+    );
+}

@@ -2480,6 +2480,98 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_poisoned_browser_pipe_restarts_the_desktop_once() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let starts = root.path().join("browser-starts");
+        // Every desktop program closes the inherited DevTools fds and stays
+        // alive: the desktop and browser processes start, but the pipe can
+        // never answer a CDP command.
+        let script = script(&format!(
+            "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
+            starts.display()
+        ));
+        let displays = TestDisplays::new(2);
+        let settings = DesktopSettings {
+            server: script.clone(),
+            window_manager: script.clone(),
+            browser: script,
+            displays: displays.range(),
+            ready_limit: Duration::from_millis(300),
+            ..settings("x")
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let browser_starts = || {
+            std::fs::read_to_string(&starts)
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.contains("--remote-debugging-pipe"))
+                .count()
+        };
+        assert_eq!(browser_starts(), 1);
+
+        // A closed pipe is a transport error: the session drops its client
+        // and knows the browser needs a restart.
+        let (commands, server_commands) =
+            std::os::unix::net::UnixStream::pair().expect("command pair");
+        let (responses, server_responses) =
+            std::os::unix::net::UnixStream::pair().expect("response pair");
+        drop(server_commands);
+        drop(server_responses);
+        let mut dead = crate::browser::BrowserSession::new();
+        dead.attach(crate::browser::BrowserPipes::from_std(commands, responses))
+            .expect("the closed pipe attaches");
+        let failed = crate::browser::perform(
+            &mut dead,
+            "bot-1",
+            root.path(),
+            &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+        )
+        .await;
+        assert!(failed.is_err(), "the closed pipe fails a browser command");
+        assert!(
+            dead.needs_restart(),
+            "a transport error poisons the session"
+        );
+        desktops
+            .browser_sessions
+            .lock()
+            .expect("session lock")
+            .insert("bot-1".to_owned(), Arc::new(tokio::sync::Mutex::new(dead)));
+
+        let restarted = desktops
+            .perform_browser(
+                "bot-1",
+                &crate::screen_driver::ScreenCommand::BrowserSnapshot { query: None },
+            )
+            .await
+            .expect_err("the replacement browser's closed pipe cannot answer either");
+        assert!(
+            restarted.contains("browser tools are unavailable"),
+            "{restarted}"
+        );
+        assert_eq!(
+            browser_starts(),
+            2,
+            "perform_browser stopped and restarted the desktop exactly once"
+        );
+        let session = Arc::clone(
+            desktops
+                .browser_sessions
+                .lock()
+                .expect("session lock")
+                .get("bot-1")
+                .expect("the restarted browser has a session"),
+        );
+        assert!(
+            session.lock().await.needs_restart(),
+            "the replacement pipe's transport error also marks it for restart"
+        );
+        desktops.stop("bot-1").await;
+    }
+
     #[test]
     fn the_browser_keeps_its_profile_in_the_bot_folder() {
         let folder = std::path::Path::new("/workspace/bot-1");

@@ -13,6 +13,23 @@ use serde_json::Value;
 /// The largest summary the record keeps whole.
 pub const MAX_SUMMARY_BYTES: usize = 4096;
 
+/// Byte budgets for one `browser_act` action on an approval card.
+///
+/// Every step stays listed, so each field is budgeted in UTF-8 bytes rather
+/// than characters. A 96-character CJK path is 288 bytes; character clipping
+/// would let a 24-step batch grow past `MAX_SUMMARY_BYTES`, where the global
+/// head/tail clip would hide middle steps. With these budgets the longest
+/// rendered step is 149 bytes, which keeps 24 steps, their separators, the
+/// tool prefix, and the bounded working-directory suffix inside the card.
+const BROWSER_TARGET_BYTES: usize = 32;
+const BROWSER_ENTRY_BYTES: usize = 64;
+const BROWSER_FIELD_BYTES: usize = 32;
+const BROWSER_PATH_BYTES: usize = 96;
+const BROWSER_KEY_BYTES: usize = 64;
+const BROWSER_DIRECTION_BYTES: usize = 8;
+const BROWSER_OTHER_BYTES: usize = 32;
+const BROWSER_CWD_BYTES: usize = 128;
+
 /// Escapes control characters so a card cannot hide or rewrite itself.
 pub fn sanitize_text(text: &str) -> String {
     let mut clean = String::with_capacity(text.len());
@@ -250,7 +267,15 @@ pub fn approval_summary(
         format!("{tool}: {detail}")
     };
     if let Some(cwd) = cwd {
-        text.push_str(&format!(" (in {})", sanitize_text(cwd)));
+        let clean = sanitize_text(cwd);
+        let shown = if tool == neha::tool::BROWSER_ACT {
+            // Keep the complete browser step list even when the recorded
+            // directory is very long: only this suffix yields to the limit.
+            clip_bytes(&clean, BROWSER_CWD_BYTES)
+        } else {
+            clean
+        };
+        text.push_str(&format!(" (in {shown})"));
     }
 
     clip_summary(&text)
@@ -262,23 +287,27 @@ fn browser_action_summary(action: &Value) -> String {
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or("action");
-    let field = |name: &str, max: usize| {
+    let field = |name: &str, max_bytes: usize| {
         action
             .get(name)
             .and_then(Value::as_str)
-            .map(|value| clip_chars(&sanitize_text(value), max))
+            .map(|value| clip_bytes(&sanitize_text(value), max_bytes))
     };
-    let target = field("target", 32);
+    let target = field("target", BROWSER_TARGET_BYTES);
     let target = target.as_deref();
     match kind {
         "click" | "fill" | "type" | "select" => {
             format!("{kind} {}", target.unwrap_or("control"))
         }
         "fill_secret" => {
-            let entry = field("entry", 48).unwrap_or_default();
-            let secret = match field("field", 24) {
-                Some(field) => format!("fill secret \"{entry}\" ({field})"),
-                None => format!("fill secret \"{entry}\""),
+            let entry = action
+                .get("entry")
+                .and_then(Value::as_str)
+                .map(|entry| quoted_field(entry, BROWSER_ENTRY_BYTES))
+                .unwrap_or_else(|| "\"\"".to_owned());
+            let secret = match field("field", BROWSER_FIELD_BYTES) {
+                Some(field) => format!("fill secret {entry} ({field})"),
+                None => format!("fill secret {entry}"),
             };
             match target {
                 Some(target) => format!("{secret} into {target}"),
@@ -287,20 +316,24 @@ fn browser_action_summary(action: &Value) -> String {
         }
         "press" => format!(
             "press {}",
-            field("key", 64).unwrap_or_else(|| "a key".to_owned())
+            field("key", BROWSER_KEY_BYTES).unwrap_or_else(|| "a key".to_owned())
         ),
         "scroll" => {
-            let direction = field("direction", 8).unwrap_or_else(|| "the page".to_owned());
+            let direction = field("direction", BROWSER_DIRECTION_BYTES)
+                .unwrap_or_else(|| "the page".to_owned());
             match target {
                 Some(target) => format!("scroll {direction} in {target}"),
                 None => format!("scroll {direction}"),
             }
         }
         "upload" => {
-            let path = field("path", 96);
+            let path = action
+                .get("path")
+                .and_then(Value::as_str)
+                .map(|path| quoted_field(path, BROWSER_PATH_BYTES));
             match (path, target) {
-                (Some(path), Some(target)) => format!("upload {path:?} into {target}"),
-                (Some(path), None) => format!("upload {path:?}"),
+                (Some(path), Some(target)) => format!("upload {path} into {target}"),
+                (Some(path), None) => format!("upload {path}"),
                 (None, Some(target)) => format!("upload into {target}"),
                 (None, None) => "upload".to_owned(),
             }
@@ -313,17 +346,54 @@ fn browser_action_summary(action: &Value) -> String {
                 .unwrap_or_default()
         ),
         "back" => "back".to_owned(),
-        other => clip_chars(&sanitize_text(other), 32),
+        other => clip_bytes(&sanitize_text(other), BROWSER_OTHER_BYTES),
     }
 }
 
-/// Bounds one field of a browser action summary by characters, keeping the
-/// beginning and marking the cut.
-fn clip_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+/// Quotes one browser field for display, escaping quotes and backslashes
+/// before clipping in UTF-8 bytes.
+///
+/// Clipping after escaping means the rendered field (quotes included) never
+/// exceeds `max_bytes`, even for a value made only of escaped characters.
+fn quoted_field(value: &str, max_bytes: usize) -> String {
+    let clean = sanitize_text(value);
+    let mut escaped = String::with_capacity(clean.len());
+    for ch in clean.chars() {
+        match ch {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            _ => escaped.push(ch),
+        }
+    }
+    let inner = clip_bytes(&escaped, max_bytes.saturating_sub(2));
+    format!("\"{inner}\"")
+}
+
+/// Bounds one browser field in UTF-8 bytes, keeping the beginning and marking
+/// the cut with an ellipsis that itself fits inside the budget.
+fn clip_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
         return text.to_owned();
     }
-    let mut output: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    const MARKER: &str = "…";
+    if max_bytes <= MARKER.len() {
+        return if max_bytes == MARKER.len() {
+            MARKER.to_owned()
+        } else {
+            String::new()
+        };
+    }
+    let limit = max_bytes - MARKER.len();
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        let next = index + ch.len_utf8();
+        if next > limit {
+            break;
+        }
+        end = next;
+    }
+    let mut output = String::with_capacity(end + MARKER.len());
+    output.push_str(&text[..end]);
     output.push('…');
     output
 }
@@ -481,5 +551,147 @@ mod tests {
         assert!(summary.contains("upload \"pppp"), "{summary}");
         assert!(!summary.contains("bytes omitted"), "{summary}");
         assert!(summary.len() < MAX_SUMMARY_BYTES, "{}", summary.len());
+    }
+
+    #[test]
+    fn a_full_browser_batch_of_multibyte_paths_keeps_every_upload_step_visible() {
+        let path = "中".repeat(96);
+        assert_eq!(path.len(), 288, "the fixture path is 96 CJK characters");
+        let actions: Vec<Value> = (0..24)
+            .map(|index| {
+                json!({
+                    "kind": "upload",
+                    "target": format!("@e{:02}", index + 1),
+                    "path": path,
+                    "text": "typed-secret-do-not-show",
+                })
+            })
+            .collect();
+        let summary = approval_summary(
+            "browser_act",
+            &json!({"actions": actions}),
+            None,
+            PathStyle::Posix,
+        );
+        assert!(
+            summary.len() <= MAX_SUMMARY_BYTES,
+            "{} bytes: {summary}",
+            summary.len()
+        );
+        assert!(!summary.contains("bytes omitted"), "{summary}");
+        assert!(
+            !summary.contains("typed-secret-do-not-show"),
+            "typed text is never shown on the approval card: {summary}"
+        );
+        assert_eq!(summary.matches("upload \"").count(), 24, "{summary}");
+        for index in 0..24 {
+            assert!(
+                summary.contains(&format!("@e{:02}", index + 1)),
+                "step {} is hidden: {summary}",
+                index + 1
+            );
+        }
+        assert!(
+            summary.contains('…'),
+            "a long path marks its cut: {summary}"
+        );
+        assert!(
+            summary.contains('中'),
+            "the clipped path keeps a prefix: {summary}"
+        );
+    }
+
+    #[test]
+    fn a_full_browser_batch_of_long_fields_and_cwd_stays_below_the_card_limit() {
+        let mut actions = Vec::new();
+        for index in 0..24 {
+            let target = format!("@e{:02}", index + 1);
+            if index % 2 == 0 {
+                actions.push(json!({
+                    "kind": "fill_secret",
+                    "target": target,
+                    "entry": "密".repeat(100),
+                    "field": "码".repeat(100),
+                }));
+            } else {
+                actions.push(json!({
+                    "kind": "upload",
+                    "target": target,
+                    "path": "文".repeat(100),
+                }));
+            }
+        }
+        let cwd = format!("/{}", "d".repeat(3000));
+        let summary = approval_summary(
+            "browser_act",
+            &json!({"actions": actions}),
+            Some(&cwd),
+            PathStyle::Posix,
+        );
+        assert!(
+            summary.len() <= MAX_SUMMARY_BYTES,
+            "{} bytes: {summary}",
+            summary.len()
+        );
+        assert!(!summary.contains("bytes omitted"), "{summary}");
+        assert_eq!(summary.matches("fill secret \"").count(), 12, "{summary}");
+        assert_eq!(summary.matches("upload \"").count(), 12, "{summary}");
+        for index in 0..24 {
+            assert!(
+                summary.contains(&format!("@e{:02}", index + 1)),
+                "step {} is hidden: {summary}",
+                index + 1
+            );
+        }
+        assert!(summary.contains('…'), "{summary}");
+        assert!(
+            !summary.contains(&"d".repeat(300)),
+            "a very long working directory is clipped too: {summary}"
+        );
+    }
+
+    #[test]
+    fn escaped_browser_fields_stay_bounded_for_a_full_batch() {
+        // Quotes and backslashes expand when quoted; clipping happens after
+        // escaping so 24 worst-case steps stay inside the byte budget.
+        let mut actions = Vec::new();
+        for index in 0..24 {
+            let target = format!("@e{:02}", index + 1);
+            if index % 2 == 0 {
+                actions.push(json!({
+                    "kind": "fill_secret",
+                    "target": target,
+                    "entry": "\"".repeat(200),
+                    "field": "\\".repeat(200),
+                }));
+            } else {
+                actions.push(json!({
+                    "kind": "upload",
+                    "target": target,
+                    "path": "\"".repeat(200),
+                }));
+            }
+        }
+        let summary = approval_summary(
+            "browser_act",
+            &json!({"actions": actions}),
+            None,
+            PathStyle::Posix,
+        );
+        assert!(
+            summary.len() <= MAX_SUMMARY_BYTES,
+            "{} bytes: {summary}",
+            summary.len()
+        );
+        assert!(!summary.contains("bytes omitted"), "{summary}");
+        assert_eq!(summary.matches("fill secret \"").count(), 12, "{summary}");
+        assert_eq!(summary.matches("upload \"").count(), 12, "{summary}");
+        for index in 0..24 {
+            assert!(
+                summary.contains(&format!("@e{:02}", index + 1)),
+                "step {} is hidden: {summary}",
+                index + 1
+            );
+        }
     }
 }

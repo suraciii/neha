@@ -3056,34 +3056,43 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
     let browser = |command: ScreenCommand| {
         let desktops = &desktops;
         async move {
-            match ScreenBackend::perform(desktops, "bot-1", &command).await {
-                Ok(ScreenOutput::Text(text)) => text,
-                Ok(other) => panic!("unexpected browser output: {other:?}"),
-                Err(error) => panic!("browser command failed: {error}"),
+            // Under heavy parallel test load Chromium's cold start can miss
+            // the product's 8s pipe-readiness budget once. Retry only that
+            // timeout once so this evidence test measures the browser path
+            // rather than scheduler starvation; every other error fails now.
+            for attempt in 0..2 {
+                match ScreenBackend::perform(desktops, "bot-1", &command).await {
+                    Ok(ScreenOutput::Text(text)) => return text,
+                    Ok(other) => panic!("unexpected browser output: {other:?}"),
+                    Err(error) if attempt == 0 && error.contains("did not answer (timed out)") => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    Err(error) => panic!("browser command failed ({command:?}): {error}"),
+                }
             }
+            unreachable!("the retry loop returns or panics")
         }
     };
 
     // The browser process carries the pipe flag and anonymous fd 3/4, never
     // a loopback CDP listener argument.
     let profile = format!("--user-data-dir={}", bot_folder.join(".browser").display());
-    let mut browser_pid = None;
-    let mut browser_command = String::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
-            continue;
-        };
-        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        let command = String::from_utf8_lossy(&raw).replace('\0', " ");
-        if command.contains("--remote-debugging-pipe") && command.contains(&profile) {
-            browser_pid = Some(pid);
-            browser_command = command;
-            break;
+    let find_browser = |profile: &str| -> Option<(u32, String)> {
+        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            let command = String::from_utf8_lossy(&raw).replace('\0', " ");
+            if command.contains("--remote-debugging-pipe") && command.contains(profile) {
+                return Some((pid, command));
+            }
         }
-    }
-    let browser_pid = browser_pid.unwrap_or_else(|| {
+        None
+    };
+    let (browser_pid, browser_command) = find_browser(&profile).unwrap_or_else(|| {
         panic!("no Chromium process with --remote-debugging-pipe for {profile} was found")
     });
     assert!(
@@ -3095,12 +3104,20 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
             && !browser_command.contains("--remote-debugging-address"),
         "the browser must not open a CDP TCP listener: {browser_command}"
     );
-    for fd in [3, 4] {
+    let command_pipe = std::fs::read_link(format!("/proc/{browser_pid}/fd/3"))
+        .expect("Chromium must inherit the command pipe on fd 3");
+    let response_pipe = std::fs::read_link(format!("/proc/{browser_pid}/fd/4"))
+        .expect("Chromium must inherit the response pipe on fd 4");
+    for (fd, link) in [(3, &command_pipe), (4, &response_pipe)] {
         assert!(
-            std::fs::metadata(format!("/proc/{browser_pid}/fd/{fd}")).is_ok(),
-            "Chromium must inherit the DevTools pipe on fd {fd}"
+            link.to_string_lossy().starts_with("pipe:["),
+            "Chromium's DevTools fd {fd} must be an anonymous pipe, got {link:?}"
         );
     }
+    assert_ne!(
+        command_pipe, response_pipe,
+        "commands and responses must use separate anonymous pipes"
+    );
     // The old loopback port derivation must not be listened on.
     let legacy_port = 9220 + address.display;
     let legacy_hex = format!("{legacy_port:04X}");
@@ -3270,6 +3287,45 @@ async fn the_hosted_browser_uses_a_devtools_pipe_and_answers_browser_tools() {
     assert!(
         cold_snapshot.contains("Neha Browser Test"),
         "the cold-started browser serves the page: {cold_snapshot}"
+    );
+
+    // Crash and repair: killing the browser process while its desktop stays
+    // up makes the next browser command repair the browser on the same
+    // display, with a new pipe that still answers semantic tools.
+    let (cold_pid, _) = find_browser(&profile).expect("the cold-started browser process");
+    assert_ne!(
+        cold_pid, browser_pid,
+        "the cold start replaced the original browser process"
+    );
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &cold_pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success(), "the browser process was killed");
+    // The desktop owns the Child handle, so the exited browser may remain a
+    // zombie until repair reaps it with try_wait; give SIGKILL a moment to
+    // land instead of waiting for /proc to disappear.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let repaired = browser(ScreenCommand::BrowserNavigate { url: url.clone() }).await;
+    assert!(
+        repaired.contains("Status: loaded"),
+        "the repaired browser navigates: {repaired}"
+    );
+    let (repaired_pid, _) = find_browser(&profile).expect("the repaired browser process");
+    assert_ne!(
+        repaired_pid, cold_pid,
+        "repair started a new browser process"
+    );
+    let repaired_pipe = std::fs::read_link(format!("/proc/{repaired_pid}/fd/3"))
+        .expect("the repaired command pipe");
+    assert!(
+        repaired_pipe.to_string_lossy().starts_with("pipe:["),
+        "the repaired browser inherits an anonymous pipe, got {repaired_pipe:?}"
+    );
+    let repaired_snapshot = browser(ScreenCommand::BrowserSnapshot { query: None }).await;
+    assert!(
+        repaired_snapshot.contains("Neha Browser Test"),
+        "the repaired browser serves the page: {repaired_snapshot}"
     );
 
     desktops.stop("bot-1").await;

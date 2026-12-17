@@ -1915,7 +1915,7 @@ async fn approve_computer_mcp(
     // asking. A write offers the same tool scope a hand-written rule would.
     let ask_every =
         local && policy == LocalExecutionPolicy::AskEvery && !mode_skips && !read_only && !trusted;
-    let (reason, rule, lasting_scope, reviewable) = if let Some(rule) = ask_rule {
+    let (mut reason, mut rule, mut lasting_scope, reviewable) = if let Some(rule) = ask_rule {
         (ApprovalReason::Rule, Some(rule), None, false)
     } else if local && first_use && (!solo || policy == LocalExecutionPolicy::AskFirst) {
         (
@@ -1985,43 +1985,63 @@ async fn approve_computer_mcp(
                 // The review ran off the state read before the call. A User
                 // who tightened the mode, added an Ask rule, or left the
                 // owner's private conversation meanwhile wins over the stale
-                // answer, so the card asks instead.
-                let stale = recorder.log.state().read().map_or(true, |state| {
-                    let refusal = match (
+                // answer: a refusal now refuses, a new Ask rule names the
+                // rule, and any other change keeps the human card.
+                let outcome = match recorder.log.state().read() {
+                    Ok(state) => match (
                         state.runs.get(&recorder.log.run),
                         state.bots.get(&recorder.log.bot),
                     ) {
-                        (Some(run), Some(bot)) => crate::computer_access::computer_mcp_refusal(
-                            &state,
-                            run,
-                            bot,
-                            recorder.log.acting,
-                            source.computer,
-                            recorder.log.links(),
-                        )
-                        .is_some(),
-                        _ => true,
-                    };
-                    let asked = state.runs.get(&recorder.log.run).is_some_and(|run| {
-                        state.rules_of(run.bot).iter().any(|rule| {
-                            rule.user == recorder.log.acting
-                                && rule.tool == tool.tool
-                                && (rule.server.is_none() || rule.server == Some(tool.server))
-                                && rule.effect == RuleEffect::Ask
-                                && rule.command_prefix.is_none()
-                                && rule.path_prefix.is_none()
-                                && rule.skill.is_none()
-                                && rule.script.is_none()
-                                && match rule.computer.or(rule.app_computer) {
-                                    Some(covered) => covered == source.computer,
-                                    None => true,
-                                }
-                        })
-                    });
-                    refusal || asked || state.approval_mode(recorder.log.acting) != approval_mode
-                });
-                if !stale {
-                    return Ok(neha_loop::Authorization::Allow(dispatched));
+                        (Some(run), Some(bot)) => {
+                            if let Some(refusal) = crate::computer_access::computer_mcp_refusal(
+                                &state,
+                                run,
+                                bot,
+                                recorder.log.acting,
+                                source.computer,
+                                recorder.log.links(),
+                            ) {
+                                Err(refusal)
+                            } else {
+                                let asked = state
+                                    .rules_of(run.bot)
+                                    .into_iter()
+                                    .filter(|rule| {
+                                        rule.user == recorder.log.acting
+                                            && rule.tool == tool.tool
+                                            && (rule.server.is_none()
+                                                || rule.server == Some(tool.server))
+                                            && rule.effect == RuleEffect::Ask
+                                            && rule.command_prefix.is_none()
+                                            && rule.path_prefix.is_none()
+                                            && rule.skill.is_none()
+                                            && rule.script.is_none()
+                                            && match rule.computer.or(rule.app_computer) {
+                                                Some(covered) => covered == source.computer,
+                                                None => true,
+                                            }
+                                    })
+                                    .max_by_key(|rule| rule_specificity(rule))
+                                    .map(|rule| rule.rule);
+                                let mode_changed =
+                                    state.approval_mode(recorder.log.acting) != approval_mode;
+                                Ok((mode_changed, asked))
+                            }
+                        }
+                        _ => Err("the Computer or its Run is gone".to_owned()),
+                    },
+                    // An unreadable state proves nothing: fall back to the card.
+                    Err(_) => Ok((true, None)),
+                };
+                match outcome {
+                    Ok((false, None)) => return Ok(neha_loop::Authorization::Allow(dispatched)),
+                    Ok((_, Some(ask))) => {
+                        reason = ApprovalReason::Rule;
+                        rule = Some(ask);
+                        lasting_scope = None;
+                    }
+                    Ok((true, None)) => {}
+                    Err(refusal) => return Ok(neha_loop::Authorization::Refuse(refusal)),
                 }
             } else {
                 review_reason = decision.reason().map(str::to_owned);

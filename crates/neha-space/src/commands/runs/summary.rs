@@ -380,8 +380,9 @@ fn browser_navigate_summary(arguments: &Value) -> Option<String> {
     if url.is_empty() {
         return Some("Open page".to_owned());
     }
+    let url = masked_browser_url(url);
     Some(clipped(
-        &one_line(&format!("open {}", clipped(url, 80))),
+        &one_line(&format!("open {}", clipped(&url, 80))),
         SUMMARY_CHARS,
     ))
 }
@@ -461,10 +462,129 @@ fn browser_navigate_snapshot_summary(url: Option<&str>) -> Option<String> {
     if url.is_empty() {
         return Some("Open page".to_owned());
     }
+    let url = masked_browser_url(url);
     Some(clipped(
-        &one_line(&format!("open {}", clipped(url, 80))),
+        &one_line(&format!("open {}", clipped(&url, 80))),
         SUMMARY_CHARS,
     ))
+}
+
+/// Returns a browser URL that a Run summary may show.
+///
+/// Userinfo is dropped and query/fragment values under credential-like keys
+/// (or matching the shared redaction rules) are replaced with `[redacted]`.
+/// Ordinary path and non-sensitive query values stay readable so the summary
+/// still identifies the page; a malformed URL falls back to the shared text
+/// redaction rather than passing through raw.
+fn masked_browser_url(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return neha::redact::mask(url);
+    };
+    let authority_start = scheme_end + 3;
+    let authority_end = url[authority_start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |offset| authority_start + offset);
+    let mut authority = &url[authority_start..authority_end];
+    if let Some(userinfo_end) = authority.rfind('@') {
+        authority = &authority[userinfo_end + 1..];
+    }
+    let mut masked = String::with_capacity(url.len());
+    masked.push_str(&url[..authority_start]);
+    masked.push_str(authority);
+    masked.push_str(&mask_url_parameters(&url[authority_end..]));
+    neha::redact::mask(&masked)
+}
+
+/// Masks sensitive values in a URL's query and fragment without losing the
+/// path or harmless parameters.
+fn mask_url_parameters(rest: &str) -> String {
+    let Some(parameters_start) = rest.find(['?', '#']) else {
+        return rest.to_owned();
+    };
+    let mut output = String::with_capacity(rest.len());
+    output.push_str(&rest[..parameters_start]);
+    let tail = &rest[parameters_start..];
+    let (query, fragment) = match tail.find('#') {
+        Some(index) => (&tail[..index], Some(&tail[index + 1..])),
+        None => (tail, None),
+    };
+    if let Some(parameters) = query.strip_prefix('?') {
+        output.push('?');
+        output.push_str(&mask_parameter_list(parameters));
+    } else {
+        output.push_str(query);
+    }
+    if let Some(fragment) = fragment {
+        output.push('#');
+        if fragment.contains('=') {
+            output.push_str(&mask_parameter_list(fragment));
+        } else {
+            output.push_str(fragment);
+        }
+    }
+    output
+}
+
+/// Replaces credential-like values in one `&`-separated parameter list.
+fn mask_parameter_list(parameters: &str) -> String {
+    let mut output = String::with_capacity(parameters.len());
+    let mut start = 0;
+    for (index, character) in parameters.char_indices() {
+        if character == '&' || character == ';' {
+            output.push_str(&mask_parameter(&parameters[start..index]));
+            output.push(character);
+            start = index + character.len_utf8();
+        }
+    }
+    output.push_str(&mask_parameter(&parameters[start..]));
+    output
+}
+
+/// Masks one query parameter while leaving a non-sensitive value readable.
+fn mask_parameter(pair: &str) -> String {
+    let Some((key, value)) = pair.split_once('=') else {
+        return pair.to_owned();
+    };
+    if sensitive_query_key(key) {
+        format!("{key}=[redacted]")
+    } else {
+        format!("{key}={}", neha::redact::mask(value))
+    }
+}
+
+/// Whether a query or fragment parameter name may carry a credential.
+fn sensitive_query_key(key: &str) -> bool {
+    let key = decode_query_key(key);
+    let key = key.trim().to_ascii_lowercase();
+    sensitive_argument_key(&key)
+        || matches!(
+            key.as_str(),
+            "pass" | "pwd" | "code" | "session" | "sessionid" | "sid" | "sig"
+        )
+}
+
+/// Decodes percent escapes in a parameter name before sensitivity checks, so
+/// `access%5Ftoken` is treated like `access_token`.
+fn decode_query_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            )
+        {
+            decoded.push((high * 16 + low) as u8);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// Summarizes a projected `browser_snapshot` call from its query.
@@ -1385,6 +1505,52 @@ mod tests {
             for_snapshot(&state, &browser_act).summary.as_deref(),
             Some("Browser: fill secret")
         );
+    }
+
+    #[test]
+    fn browser_url_summaries_mask_userinfo_and_sensitive_query_values() {
+        let state = State::default();
+        let url = "https://ada:hunter2@x.test/login?token=top-secret&lang=en&access%5Ftoken=encoded-secret#frag";
+        let expected =
+            "open https://x.test/login?token=[redacted]&lang=en&access%5Ftoken=[redacted]#frag";
+        let navigate_summary = summary(&state, &action("browser_navigate", json!({"url": url})))
+            .expect("a navigation summary");
+        assert_eq!(navigate_summary, expected);
+        for secret in ["ada", "hunter2", "top-secret", "encoded-secret"] {
+            assert!(
+                !navigate_summary.contains(secret),
+                "{secret} leaked: {navigate_summary}"
+            );
+        }
+
+        let mut navigate = snapshot("browser_navigate");
+        navigate.browser_url = Some(url.to_owned());
+        assert_eq!(
+            for_snapshot(&state, &navigate).summary.as_deref(),
+            Some(expected)
+        );
+
+        // A password in the userinfo of a URL without a path is still dropped.
+        let bare = summary(
+            &state,
+            &action(
+                "browser_navigate",
+                json!({"url": "https://u:secret@x.test"}),
+            ),
+        )
+        .expect("a summary");
+        assert_eq!(bare, "open https://x.test");
+
+        // `;` is a query separator too, so a credential after it is masked.
+        let semicolon = summary(
+            &state,
+            &action(
+                "browser_navigate",
+                json!({"url": "https://x.test/?a=1;token=semicolon-secret"}),
+            ),
+        )
+        .expect("a summary");
+        assert_eq!(semicolon, "open https://x.test/?a=1;token=[redacted]");
     }
 
     #[test]
