@@ -2618,7 +2618,7 @@ mod tests {
         // Secret text is never rendered in Debug.
         let secret = ScreenCommand::AppTypeSecret {
             target: "@s:e1".to_owned(),
-            text: "hunter2".to_owned(),
+            text: "hunter2".into(),
         };
         let debug = format!("{secret:?}");
         assert!(!debug.contains("hunter2"), "{debug}");

@@ -1126,9 +1126,9 @@ pub fn screens_offered(
                 || browsers_offered_in(view, links) =>
         {
             ScreenOffer::Hosted {
-            takeover: pending.bot.owner == pending.acting,
-            images: screens_offered_in(&pending.model, view, links),
-            browser: browsers_offered_in(view, links),
+                takeover: pending.bot.owner == pending.acting,
+                images: screens_offered_in(&pending.model, view, links),
+                browser: browsers_offered_in(view, links),
             }
         }
         _ => ScreenOffer::None,

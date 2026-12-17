@@ -228,10 +228,7 @@ pub fn is_subagent(name: &str) -> bool {
 /// and the next decision, not the deliberate observation the resumed run owes.
 #[must_use]
 pub fn clears_observation(name: &str) -> bool {
-    name == SCREENSHOT
-        || name == APP_OBSERVE
-        || name == "app_snapshot"
-        || name == BROWSER_SNAPSHOT
+    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot" || name == BROWSER_SNAPSHOT
 }
 
 /// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs

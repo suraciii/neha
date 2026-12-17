@@ -2171,7 +2171,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                 &selection,
             )
             .await?;
-            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
             sanitize_summary(text, &scrubbed, limit)
         })
     }
