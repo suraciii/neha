@@ -2567,11 +2567,18 @@ for line in sys.stdin:
             let encoded = text.strip_prefix("env=").unwrap();
             let env: BTreeMap<String, String> = serde_json::from_str(encoded).unwrap();
             for key in env.keys() {
+                // macOS CoreFoundation adds `__CF_USER_TEXT_ENCODING` to
+                // child processes after launch; it is a system encoding hint,
+                // not a secret and not inherited from the daemon's env.
+                let macos_system_injected =
+                    cfg!(target_os = "macos") && key == "__CF_USER_TEXT_ENCODING";
                 assert!(
-                    matches!(
-                        key.as_str(),
-                        "API_TOKEN" | "FAKE_PID_FILE" | "FAKE_MARKER_FILE" | "FAKE_CALL_LOG"
-                    ) || SAFE_ENV_KEYS.contains(&key.as_str()),
+                    macos_system_injected
+                        || matches!(
+                            key.as_str(),
+                            "API_TOKEN" | "FAKE_PID_FILE" | "FAKE_MARKER_FILE" | "FAKE_CALL_LOG"
+                        )
+                        || SAFE_ENV_KEYS.contains(&key.as_str()),
                     "unexpected inherited env key {key}"
                 );
             }
