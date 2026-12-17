@@ -260,6 +260,10 @@ pub(super) async fn computer_ticket(
 #[derive(Deserialize)]
 pub(super) struct PairTicketRequest {
     ticket: String,
+    /// The machine's own name, when it sent one. Older CLIs send none and the
+    /// Computer keeps the default name.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -287,6 +291,18 @@ pub(super) async fn computer_pair(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::RateLimited,
             "too many pairing attempts",
+        ));
+    }
+    let requested_name = request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    if let Some(name) = requested_name
+        && !is_pairing_text(name)
+    {
+        return Err(ApiError::invalid_argument(
+            "the machine name is not usable: it must be at most 256 bytes and carry no control characters",
         ));
     }
     let start_ticket = server
@@ -391,11 +407,13 @@ pub(super) async fn computer_pair(
             "kind": "local",
             "workspace": "",
         });
-        // Only the default record carries the extra fields, so a normal local
-        // pairing keeps the event shape it always had.
+        // The default record keeps its generic name and Space flag; any other
+        // pairing records the machine name it sent when it has one.
         if is_default {
             record["name"] = serde_json::json!("This computer");
             record["space"] = serde_json::json!(true);
+        } else if let Some(name) = requested_name {
+            record["name"] = serde_json::json!(name);
         }
         let draft = EventDraft::new(EventKind::ComputerCreated, Author::User(owner), record);
         match server

@@ -527,7 +527,8 @@ pub async fn pair(
         ticket
     };
 
-    let paired = client::pair_with_ticket(&space_url, &ticket)
+    let machine = machine_name();
+    let paired = client::pair_with_ticket(&space_url, &ticket, &machine)
         .await
         .context("this Computer could not pair with the Space")?;
     let config = Config {

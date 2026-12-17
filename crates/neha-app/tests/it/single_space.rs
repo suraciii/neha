@@ -702,7 +702,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket, "test-machine")
         .await
         .expect("pair_with_ticket succeeds against *.localhost");
 
@@ -724,7 +724,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, "test-machine")
         .await
         .expect("the second pairing succeeds");
     assert_eq!(
@@ -785,7 +785,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket, "test-machine")
         .await
         .expect("pair_with_ticket succeeds against *.localhost");
 
@@ -799,7 +799,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, "test-machine")
         .await
         .expect("the second pairing succeeds");
     assert_eq!(
