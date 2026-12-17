@@ -1,36 +1,10 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
+import type { ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
 import { api } from "@/shared/api";
-import { setLocale, t } from "@/shared/i18n";
-import { botUsageOf } from "@/test/fakeSpace";
+import { setLocale } from "@/shared/i18n";
 import ChannelsSection from "./ChannelsSection";
-
-function botOf(id: string, name: string): Bot {
-  return {
-    id,
-    owner: "u1",
-    name,
-    computer: `c-${id}`,
-    chat: `h-${id}`,
-    created: "2026-01-01T00:00:00.000Z",
-    access: { kind: "owner_only" },
-    computer_access: {},
-    manage_bots: false,
-    full_access: false,
-    grants: [],
-    read_grants: [],
-    thinking: null,
-    model: null,
-    response_mode: "mentions",
-    usage: botUsageOf(),
-    skills: [],
-    mcps: [],
-  };
-}
-
-const bots = [botOf("b1", "Scout"), botOf("b2", "Quill")];
 
 function connected(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
   return {
@@ -40,6 +14,7 @@ function connected(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
     sync_mode: "smart",
     target_bot_id: "b1",
     target_bot_name: "Scout",
+    target_follows_primary: true,
     proactive_window_active: true,
     last_inbound_at: null,
     last_error: null,
@@ -47,8 +22,8 @@ function connected(overrides: Partial<ChannelSummary> = {}): ChannelSummary {
   };
 }
 
-function renderSection(overrides: { bots?: Bot[] } = {}) {
-  return render(() => <ChannelsSection shown bots={overrides.bots ?? bots} />);
+function renderSection() {
+  return render(() => <ChannelsSection shown />);
 }
 
 beforeEach(() => {
@@ -102,7 +77,6 @@ describe("the WeChat channel section", () => {
     const view = render(() => (
       <ChannelsSection
         shown
-        bots={bots}
         onHead={(head) => {
           heads.push(head ?? {});
         }}
@@ -181,7 +155,7 @@ describe("the WeChat channel section", () => {
     fireEvent.click(connect);
 
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
-    expect(start).toHaveBeenCalledWith({});
+    expect(start).toHaveBeenCalledWith();
     expect(document.body.textContent).toContain(
       "First, on your phone, open WeChat 8.0.70 or later and enable WeChat ClawBot under Me → Settings → Plugins. Then scan to confirm.",
     );
@@ -292,7 +266,7 @@ describe("the WeChat channel section", () => {
       expect(document.querySelector(".channels-scan")).toBeTruthy();
       expect(document.body.textContent).toContain("Creating QR code…");
       expect(start).toHaveBeenCalledTimes(2);
-      expect(start).toHaveBeenLastCalledWith({});
+      expect(start).toHaveBeenLastCalledWith();
 
       // The new code takes the old one's place in the same dialog.
       refreshed.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300 });
@@ -311,7 +285,7 @@ describe("the WeChat channel section", () => {
     }
   });
 
-  it("shows a connected channel with its target Bot and sync mode", async () => {
+  it("shows a connected channel with its Primary Bot target and sync mode", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
     const patch = vi
       .spyOn(api, "patchChannel")
@@ -319,22 +293,9 @@ describe("the WeChat channel section", () => {
     const view = renderSection();
 
     await waitFor(() => expect(view.container.textContent).toContain("Connected"));
-    const target = view.container.querySelector<HTMLSelectElement>(
-      'select[name="channel_target_bot"]',
-    );
-    if (!target) throw new Error("no target Bot select");
-    expect(target.value).toBe("b1");
-
-    fireEvent.change(target, { target: { value: "b2" } });
-    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "b2" }));
-    // A save keeps the row busy until the answer lands; the next change waits
-    // for that same row to accept input again.
-    await waitFor(() =>
-      expect(
-        view.container.querySelector<HTMLSelectElement>('select[name="channel_target_bot"]')
-          ?.disabled,
-      ).toBe(false),
-    );
+    expect(view.container.textContent).toContain("Talking to: Primary Bot · Scout");
+    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+    expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
 
     const only = view.getByRole<HTMLInputElement>("radio", { name: /WeChat only/ });
     fireEvent.click(only);
@@ -344,60 +305,98 @@ describe("the WeChat channel section", () => {
     );
   });
 
-  it("keeps same-named Bots apart in the target picker", async () => {
-    const twins = [botOf("wx-1", "Scout"), botOf("wx-2", "Scout")];
+  it("offers to follow the Primary Bot again after an explicit target", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
-      channels: [connected({ target_bot_id: "wx-1", target_bot_name: "Scout" })],
+      channels: [
+        connected({
+          target_follows_primary: false,
+          target_bot_id: "b2",
+          target_bot_name: "Quill",
+        }),
+      ],
     });
-    const patch = vi
-      .spyOn(api, "patchChannel")
-      .mockImplementation(async (_kind, values) => connected(values));
-    const view = renderSection({ bots: twins });
+    const saved = deferred<ChannelSummary>();
+    const patch = vi.spyOn(api, "patchChannel").mockReturnValue(saved.promise);
+    const view = renderSection();
 
-    const target = await waitFor(() => {
-      const select = view.container.querySelector<HTMLSelectElement>(
-        'select[name="channel_target_bot"]',
-      );
-      if (!select) throw new Error("no target Bot select");
-      return select;
+    await waitFor(() => expect(view.container.textContent).toContain("Talking to: Quill"));
+    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+    const follow = view.getByRole<HTMLButtonElement>("button", {
+      name: "Follow the Primary Bot again",
     });
-    const labels = [...target.options].map((option) => option.textContent);
-    expect(labels).toHaveLength(2);
-    expect(labels.every((label) => label?.includes("Scout"))).toBe(true);
-    // An indistinguishable pair would leave both options reading "Scout".
-    expect(new Set(labels).size).toBe(2);
+    fireEvent.click(follow);
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { follow_primary: true }));
+    // A second press while the first save is in flight must not send another.
+    expect(follow.disabled).toBe(true);
+    fireEvent.click(follow);
+    expect(patch).toHaveBeenCalledTimes(1);
 
-    fireEvent.change(target, { target: { value: "wx-2" } });
-    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "wx-2" }));
+    saved.resolve(connected());
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Talking to: Primary Bot · Scout"),
+    );
+    expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
   });
 
-  it("marks a target Bot the Bot list no longer offers", async () => {
+  it("keeps the explicit target and reports a failed return to the Primary Bot", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
-      channels: [connected({ target_bot_id: "wx-old", target_bot_name: "Scout" })],
+      channels: [
+        connected({
+          target_follows_primary: false,
+          target_bot_id: "b2",
+          target_bot_name: "Quill",
+        }),
+      ],
     });
-    const patch = vi
-      .spyOn(api, "patchChannel")
-      .mockImplementation(async (_kind, values) => connected(values));
-    const view = renderSection({ bots: [botOf("wx-1", "Scout")] });
+    const patch = vi.spyOn(api, "patchChannel").mockRejectedValue(new Error("offline"));
+    const view = renderSection();
 
-    const target = await waitFor(() => {
-      const select = view.container.querySelector<HTMLSelectElement>(
-        'select[name="channel_target_bot"]',
-      );
-      if (!select) throw new Error("no target Bot select");
-      return select;
+    const follow = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Follow the Primary Bot again" }),
+    );
+    fireEvent.click(follow);
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "The channel setting was not saved. Try again.",
+      ),
+    );
+    expect(patch).toHaveBeenCalledWith("weixin", { follow_primary: true });
+    expect(view.container.textContent).toContain("Talking to: Quill");
+    expect(follow.disabled).toBe(false);
+  });
+
+  it("says no Bot exists yet while the connection follows the Primary Bot", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({ target_follows_primary: true, target_bot_id: null, target_bot_name: null }),
+      ],
     });
-    const stale = [...target.options].find((option) => option.value === "wx-old");
-    const listed = [...target.options].find((option) => option.value === "wx-1");
-    // Both Bots are called Scout, so the stale option says why it has no peer row.
-    expect(stale?.textContent?.trim()).toBe(t("bot.notInList", { name: "Scout" }));
-    expect(listed?.textContent?.trim()).toBe("Scout");
+    const view = renderSection();
 
-    // Choosing the listed Bot writes its own ID, never the stale target's.
-    fireEvent.change(target, { target: { value: "wx-1" } });
-    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "wx-1" }));
+    await waitFor(() => expect(view.container.textContent).toContain("Talking to: no Bot yet"));
+    expect(view.container.textContent).toContain(
+      "Once you create a Bot, WeChat follows your Primary Bot automatically.",
+    );
+    expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
+    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+  });
+
+  it("keeps the plain target line when no target is available", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({ target_follows_primary: false, target_bot_id: null, target_bot_name: null }),
+      ],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Target Bot"));
+    expect(view.container.textContent).toContain("No Bot selected");
+    expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
+    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
   });
 
   it("stops polling the login when the QR scan page closes", async () => {
@@ -427,7 +426,7 @@ describe("the WeChat channel section", () => {
   it("disarms a pending disconnect when the section leaves the screen", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
     const [shown, setShown] = createSignal(true);
-    const view = render(() => <ChannelsSection shown={shown()} bots={bots} />);
+    const view = render(() => <ChannelsSection shown={shown()} />);
 
     await waitFor(() => expect(view.getByRole("button", { name: "Disconnect" })).toBeTruthy());
     fireEvent.click(view.getByRole("button", { name: "Disconnect" }));
@@ -439,12 +438,30 @@ describe("the WeChat channel section", () => {
     expect(view.queryByText(/Disconnect WeChat\?/)).toBeNull();
   });
 
-  it("shows the current target Bot read-only when the Bot list is unavailable", async () => {
-    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
-    const view = renderSection({ bots: [] });
+  it("names the followed Primary Bot and the restore action in Chinese", async () => {
+    setLocale("zh-CN");
+    vi.spyOn(api, "channels")
+      .mockResolvedValueOnce({ enabled: true, channels: [connected()] })
+      .mockResolvedValueOnce({
+        enabled: true,
+        channels: [
+          connected({
+            target_follows_primary: false,
+            target_bot_id: "b2",
+            target_bot_name: "Quill",
+          }),
+        ],
+      });
+    const following = renderSection();
+    await waitFor(() =>
+      expect(following.container.textContent).toContain("当前对话对象：主助手 · Scout"),
+    );
+    expect(following.queryByRole("button", { name: "恢复跟随主助手" })).toBeNull();
+    cleanup();
 
-    await waitFor(() => expect(view.container.textContent).toContain("Scout"));
-    expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+    const explicit = renderSection();
+    await waitFor(() => expect(explicit.container.textContent).toContain("当前对话对象：Quill"));
+    expect(explicit.getByRole("button", { name: "恢复跟随主助手" })).toBeTruthy();
   });
 
   it("keeps a healthy connection green and leads the first step in WeChat", async () => {
@@ -562,7 +579,7 @@ describe("the WeChat channel section", () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
     const [shown, setShown] = createSignal(true);
-    const view = render(() => <ChannelsSection shown={shown()} bots={bots} />);
+    const view = render(() => <ChannelsSection shown={shown()} />);
 
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
     flush(() => setShown(false));
@@ -616,12 +633,15 @@ describe("the WeChat channel section", () => {
   it("blocks a disconnect while a new QR code is still being created", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
     const started = deferred<{ auth_id: string; qrcode_content: string; expires_in: number }>();
-    vi.spyOn(api, "startChannelAuth").mockReturnValue(started.promise);
+    const start = vi.spyOn(api, "startChannelAuth").mockReturnValue(started.promise);
     const disconnect = vi.spyOn(api, "disconnectChannel").mockResolvedValue(undefined);
     const view = renderSection();
 
     await waitFor(() => expect(view.getByRole("button", { name: "Scan again" })).toBeTruthy());
     fireEvent.click(view.getByRole("button", { name: "Scan again" }));
+    // Re-scanning never carries the old target Bot; the connection keeps its
+    // own follow state on the Space.
+    await waitFor(() => expect(start).toHaveBeenCalledWith());
     const button = view.getByRole("button", { name: "Disconnect" });
     await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
     fireEvent.click(button);

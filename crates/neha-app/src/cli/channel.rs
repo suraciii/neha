@@ -73,8 +73,13 @@ pub(super) enum ChannelCommand {
     Target {
         /// The channel to change; only wechat is available now.
         channel: String,
-        /// The new target Bot, as an identifier or name.
-        bot: String,
+        /// The new target Bot, as an identifier or name; omit it with --follow
+        /// to follow the Primary Bot again.
+        #[arg(required_unless_present = "follow", conflicts_with = "follow")]
+        bot: Option<String>,
+        /// Follow the Primary Bot again instead of a fixed target.
+        #[arg(long)]
+        follow: bool,
     },
     /// Change how a connected channel syncs work.
     Set {
@@ -101,7 +106,11 @@ pub(super) async fn run(command: ChannelCommand) -> Result<()> {
         ChannelCommand::List { json } => list(&credential, json).await,
         ChannelCommand::Connect { bot, .. } => connect(&credential, bot).await,
         ChannelCommand::Status { channel } => status(&credential, channel.as_deref()).await,
-        ChannelCommand::Target { channel, bot } => target(&credential, &channel, &bot).await,
+        ChannelCommand::Target {
+            channel,
+            bot,
+            follow,
+        } => target(&credential, &channel, bot.as_deref(), follow).await,
         ChannelCommand::Set { channel, sync } => set(&credential, &channel, &sync).await,
         ChannelCommand::Disconnect { channel, yes } => disconnect(&credential, &channel, yes).await,
     }
@@ -247,16 +256,33 @@ async fn connect(credential: &Credential, bot: Option<String>) -> Result<()> {
 }
 
 /// Changes the target Bot of a connected channel without a new scan.
-async fn target(credential: &Credential, channel: &str, bot: &str) -> Result<()> {
+async fn target(
+    credential: &Credential,
+    channel: &str,
+    bot: Option<&str>,
+    follow: bool,
+) -> Result<()> {
     ensure_channel(channel)?;
-    let bot = resolve_bot(credential, bot).await?;
-    let summary = client::channel_patch(credential, Some(bot), None).await?;
-    let shown = summary
-        .target_bot_name
-        .as_deref()
-        .map(escape_text)
-        .unwrap_or_else(|| bot.to_string());
-    println!("目标 Bot 已切换为 {shown}。");
+    if follow {
+        let summary = client::channel_patch(credential, None, Some(true), None).await?;
+        let shown = summary
+            .target_bot_name
+            .as_deref()
+            .map(escape_text)
+            .unwrap_or_else(|| "当前无可用 Bot".to_owned());
+        println!("目标 Bot 已恢复跟随主助手（{shown}）。");
+    } else {
+        let bot = bot
+            .ok_or_else(|| anyhow!("请传入目标 Bot 的名称或 ID，或用 --follow 恢复跟随主助手。"))?;
+        let bot = resolve_bot(credential, bot).await?;
+        let summary = client::channel_patch(credential, Some(bot), None, None).await?;
+        let shown = summary
+            .target_bot_name
+            .as_deref()
+            .map(escape_text)
+            .unwrap_or_else(|| bot.to_string());
+        println!("目标 Bot 已切换为 {shown}。");
+    }
 
     Ok(())
 }
@@ -270,7 +296,7 @@ async fn set(credential: &Credential, channel: &str, sync: &str) -> Result<()> {
         "wechat-only" => "wechat_only",
         other => bail!("未知的同步模式 {other:?}；使用 smart 或 wechat-only"),
     };
-    let summary = client::channel_patch(credential, None, Some(mode)).await?;
+    let summary = client::channel_patch(credential, None, None, Some(mode)).await?;
     println!("同步模式已改为{}。", sync_label(&summary.sync_mode));
 
     Ok(())
@@ -393,13 +419,21 @@ fn sync_label(mode: &str) -> String {
     }
 }
 
-/// Returns the target Bot's name, or a dash when the connection names none.
-fn target_label(summary: &ChannelSummary) -> String {
-    summary
-        .target_bot_name
-        .as_deref()
-        .map(escape_text)
-        .unwrap_or_else(|| "—".to_owned())
+/// Returns the current target Bot's label.
+///
+/// A connection that follows the Primary Bot says so beside the current Bot,
+/// while an explicit target is named alone. A connection with no usable target
+/// keeps the dash the status output already used.
+pub(super) fn target_label(summary: &ChannelSummary) -> String {
+    let name = summary.target_bot_name.as_deref().map(escape_text);
+    if summary.target_follows_primary {
+        match name {
+            Some(name) => format!("主助手（{name}）"),
+            None => "主助手（当前无可用 Bot）".to_owned(),
+        }
+    } else {
+        name.unwrap_or_else(|| "—".to_owned())
+    }
 }
 
 /// Returns the 24-hour push window's state and the last inbound instant.

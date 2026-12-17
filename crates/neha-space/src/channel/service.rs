@@ -175,6 +175,23 @@ impl ChannelConnection {
                 .last_inbound_at
                 .is_some_and(|at| now.saturating_sub(at) <= super::PROACTIVE_WINDOW_US)
     }
+
+    /// The Bot this connection currently posts to: the explicit override when
+    /// usable, else the User's Primary Bot when usable, else None.
+    pub fn target_bot(&self, state: &crate::state::State) -> Option<Id> {
+        self.target_bot_id
+            .filter(|bot| bot_usable(state, self.user_id, *bot))
+            .or_else(|| {
+                state
+                    .primary_bot(self.user_id)
+                    .filter(|bot| bot_usable(state, self.user_id, *bot))
+            })
+    }
+
+    /// Whether the connection currently follows the Primary Bot slot.
+    pub fn follows_primary(&self) -> bool {
+        self.target_bot_id.is_none()
+    }
 }
 
 /// One QR login the Space is waiting on.
@@ -574,12 +591,10 @@ impl Channels {
     }
 
     /// Polls one QR login. A confirmed login seals the token and stores the row.
-    pub(crate) async fn auth_poll(
-        &self,
-        user: Id,
-        auth_id: Id,
-        default_bot: Option<Id>,
-    ) -> Result<PolledAuth, ApiError> {
+    ///
+    /// A login without an explicit target keeps the connection following the
+    /// User's Primary Bot; only the body of a scan names an override.
+    pub(crate) async fn auth_poll(&self, user: Id, auth_id: Id) -> Result<PolledAuth, ApiError> {
         self.require_enabled()?;
         let pending = {
             let state = self
@@ -672,12 +687,7 @@ impl Channels {
             )),
             neha_channel::QrStatus::Confirmed(credentials) => {
                 let connection = self
-                    .store_confirmed(
-                        user,
-                        Some(auth_id),
-                        pending.target_bot.or(default_bot),
-                        credentials,
-                    )
+                    .store_confirmed(user, Some(auth_id), pending.target_bot, credentials)
                     .await?;
                 self.forget_auth(auth_id);
                 Ok(PolledAuth {
@@ -857,6 +867,20 @@ impl Channels {
         }
         updated.updated_at = now_micros();
         Ok(updated.clone())
+    }
+
+    /// Clears an explicit target Bot so the connection follows the User's
+    /// Primary Bot again.
+    ///
+    /// The caller writes the cleared row first; this mirrors it in memory so
+    /// the next delivery follows the Primary Bot without reopening the Space.
+    pub(crate) fn clear_target(&self, id: Id) {
+        if let Ok(mut state) = self.state.write()
+            && let Some(connection) = state.connections.get_mut(&id)
+        {
+            connection.target_bot_id = None;
+            connection.updated_at = now_micros();
+        }
     }
 
     /// Ends one User's connection and removes every credential it holds.
@@ -1252,6 +1276,45 @@ pub(crate) fn bot_usable(state: &crate::state::State, user: Id, bot: Id) -> bool
     state.can_use_bot(bot, user).is_some()
 }
 
+/// Clears a legacy auto-pinned target that names the User's current Primary Bot.
+///
+/// A connection created before following the Primary Bot was the default stored
+/// the then-current Primary Bot in `target_bot_id`. When that target still
+/// names the current Primary Bot it is equivalent to following, so clear it
+/// persistently. A target naming another Bot stays the User's explicit choice.
+///
+/// A connection whose old auto-pinned Bot stopped being Primary before this
+/// upgrade cannot be told apart from an explicit choice; it stays explicit, and
+/// the User can restore following from Settings or with
+/// `neha channel target wechat --follow`. Writes through the public settings
+/// path already normalize a target equal to the Primary Bot to following, so a
+/// later explicit choice of the current Primary Bot is not cleared again.
+pub(crate) async fn clear_legacy_pinned_targets(
+    store: &Arc<dyn crate::store::RecordBackend>,
+    state: &crate::state::SharedState,
+) -> Result<usize, crate::store::StoreError> {
+    let rows = store.channel_connections().await?;
+    let pinned: Vec<Id> = {
+        let Ok(state) = state.read() else {
+            return Ok(0);
+        };
+        rows.iter()
+            .filter(|row| {
+                row.target_bot_id
+                    .is_some_and(|target| state.primary_bot(row.user_id) == Some(target))
+            })
+            .map(|row| row.id)
+            .collect()
+    };
+    let mut cleared = 0;
+    for id in pinned {
+        if store.update_channel_settings(id, Some(None), None).await? {
+            cleared += 1;
+        }
+    }
+    Ok(cleared)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,6 +1344,23 @@ mod tests {
         })
     }
 
+    fn connection_for(user: Id, target_bot_id: Option<Id>) -> ChannelConnection {
+        let mut connection = connection("active", "ctx", None);
+        connection.user_id = user;
+        connection.target_bot_id = target_bot_id;
+        connection
+    }
+
+    fn bot(state: &mut crate::state::State, owner: Id, name: &str) -> Id {
+        let mut view = crate::commands::fixtures::bot_view();
+        let id = Id::new();
+        view.id = id;
+        view.owner = owner;
+        view.name = name.to_owned();
+        state.bots.insert(id, view);
+        id
+    }
+
     #[test]
     fn the_qr_lifetime_is_reported_in_seconds() {
         assert_eq!(AUTH_TTL_SECONDS, 300);
@@ -1304,6 +1384,53 @@ mod tests {
         assert!(!connection("paused", "ctx", Some(now - 1)).proactive_window_open(now));
         assert!(!connection("reauth_required", "ctx", Some(now - 1)).proactive_window_open(now));
         assert!(!connection("disabled", "ctx", Some(now - 1)).proactive_window_open(now));
+    }
+
+    #[test]
+    fn a_connection_targets_its_explicit_bot_or_falls_back_to_the_primary_bot() {
+        let owner = Id::new();
+        let stranger = Id::new();
+        let mut state = crate::state::State::default();
+        let primary = bot(&mut state, owner, "Primary");
+        let other = bot(&mut state, owner, "Other");
+        state.primary_bots.insert(owner, primary);
+
+        // Following resolves the User's Primary Bot slot.
+        let following = connection_for(owner, None);
+        assert!(following.follows_primary());
+        assert_eq!(following.target_bot(&state), Some(primary));
+
+        // An explicit usable target wins over the Primary Bot.
+        let explicit = connection_for(owner, Some(other));
+        assert!(!explicit.follows_primary());
+        assert_eq!(explicit.target_bot(&state), Some(other));
+
+        // Re-pointing the Primary Bot moves a follower, not an explicit target.
+        let third = bot(&mut state, owner, "Third");
+        state.primary_bots.insert(owner, third);
+        assert_eq!(following.target_bot(&state), Some(third));
+        assert_eq!(explicit.target_bot(&state), Some(other));
+
+        // An explicit target the User can no longer use falls back to Primary.
+        state.bots.remove(&other);
+        assert_eq!(explicit.target_bot(&state), Some(third));
+        assert!(!explicit.follows_primary());
+
+        // A shared Bot is a usable explicit target, never the Primary slot.
+        let shared = bot(&mut state, owner, "Shared");
+        state.bots.get_mut(&shared).expect("the shared Bot").access =
+            neha::record::BotAccess::Everyone;
+        let shared_target = connection_for(stranger, Some(shared));
+        assert_eq!(shared_target.target_bot(&state), Some(shared));
+        assert_eq!(connection_for(stranger, None).target_bot(&state), None);
+
+        // A User with no usable Bot resolves None in both states.
+        let following_none = connection_for(stranger, None);
+        assert!(following_none.follows_primary());
+        assert_eq!(following_none.target_bot(&state), None);
+        let unusable = connection_for(stranger, Some(third));
+        assert!(!unusable.follows_primary());
+        assert_eq!(unusable.target_bot(&state), None);
     }
 
     fn pending_auth(user: Id, started_at: i64) -> PendingAuth {
@@ -1600,6 +1727,134 @@ mod tests {
         assert_eq!(again.id, historical.id);
         assert_eq!(again.token_generation, historical.token_generation + 2);
         assert_eq!(store.channel_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_pinned_targets_are_cleared_but_real_overrides_stay() {
+        let (_directory, store, _secrets) = test_store().await;
+        let owner = Id::new();
+        let other_owner = Id::new();
+        let mut state = crate::state::State::default();
+        let primary = bot(&mut state, owner, "Primary");
+        state.primary_bots.insert(owner, primary);
+        let other_primary = bot(&mut state, other_owner, "Other Primary");
+        let other = bot(&mut state, other_owner, "Other");
+        state.primary_bots.insert(other_owner, other_primary);
+        let shared = crate::state::SharedState::from_state(state);
+        let mut pinned = stored_row(owner, "active", 1);
+        pinned.target_bot_id = Some(primary);
+        let mut explicit = stored_row(other_owner, "active", 2);
+        explicit.target_bot_id = Some(other);
+        store
+            .save_channel_connection(pinned.clone())
+            .await
+            .expect("save the pinned row");
+        store
+            .save_channel_connection(explicit.clone())
+            .await
+            .expect("save the explicit row");
+
+        let cleared = clear_legacy_pinned_targets(&store, &shared)
+            .await
+            .expect("clear legacy targets");
+        assert_eq!(cleared, 1);
+        let rows = store.channel_connections().await.expect("read rows");
+        let pinned = rows
+            .iter()
+            .find(|row| row.id == pinned.id)
+            .expect("the pinned row survives");
+        assert_eq!(
+            pinned.target_bot_id, None,
+            "a target equal to the current Primary Bot starts following"
+        );
+        let explicit = rows
+            .iter()
+            .find(|row| row.id == explicit.id)
+            .expect("the explicit row survives");
+        assert_eq!(
+            explicit.target_bot_id,
+            Some(other),
+            "a target naming another Bot stays the User's override"
+        );
+
+        // The migration runs once per start but stays idempotent: a later
+        // connection with no explicit target has nothing to clear.
+        let cleared = clear_legacy_pinned_targets(&store, &shared)
+            .await
+            .expect("second pass");
+        assert_eq!(cleared, 0);
+    }
+
+    #[tokio::test]
+    async fn a_first_connection_follows_the_primary_bot_and_a_rescan_keeps_its_choice() {
+        let (_directory, store, secrets) = test_store().await;
+        let channels = Channels::open_with_enabled(
+            store,
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+
+        // A first scan without an explicit target follows the Primary Bot
+        // instead of freezing the current one into the row.
+        let follower = Id::new();
+        let connection = channels
+            .store_confirmed(follower, None, None, credentials())
+            .await
+            .expect("the first connection");
+        assert_eq!(connection.target_bot_id, None);
+        assert!(connection.follows_primary());
+        let rescan = channels
+            .store_confirmed(follower, None, None, credentials())
+            .await
+            .expect("the rescan");
+        assert_eq!(rescan.target_bot_id, None, "a rescan keeps following");
+
+        // An explicit target chosen at the scan is stored and preserved by a
+        // later scan that names none.
+        let explicit = Id::new();
+        let target = Id::new();
+        let chosen = channels
+            .store_confirmed(explicit, None, Some(target), credentials())
+            .await
+            .expect("the explicit connection");
+        assert_eq!(chosen.target_bot_id, Some(target));
+        assert!(!chosen.follows_primary());
+        let kept = channels
+            .store_confirmed(explicit, None, None, credentials())
+            .await
+            .expect("the rescan preserves the target");
+        assert_eq!(kept.target_bot_id, Some(target));
+    }
+
+    #[tokio::test]
+    async fn clearing_a_target_keeps_the_connection_following() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let row = stored_row(user, "active", 1);
+        store.save_channel_connection(row.clone()).await.unwrap();
+        let channels = Channels::open_with_enabled(
+            store,
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        assert!(
+            channels
+                .connection(row.id)
+                .expect("the stored connection")
+                .target_bot_id
+                .is_some()
+        );
+
+        channels.clear_target(row.id);
+        let cleared = channels
+            .connection(row.id)
+            .expect("clearing a target keeps the connection");
+        assert_eq!(cleared.target_bot_id, None);
+        assert!(cleared.follows_primary());
     }
 
     #[tokio::test]

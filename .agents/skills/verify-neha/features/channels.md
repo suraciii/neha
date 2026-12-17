@@ -1,0 +1,56 @@
+# Chat Channels
+
+## Sub-features
+
+- `wechat-connection`: Binds one WeChat (ClawBot) account to a User from Settings → Personal → 消息通道 or `neha channel connect wechat`, covering QR login, the 24-hour push window, sync mode, rescan, and disconnect. `neha channel list` and `neha channel status` report the connection.
+- `primary-bot-target`: The connection follows the User's Primary Bot by default and moves with that slot; an explicit target is set or cleared from the CLI (`neha channel target wechat <bot>` or `--follow`). Naming the current Primary Bot stores following. On startup, a pre-release target equal to the current Primary Bot is cleared to following; an old auto-pinned target that no longer equals the Primary Bot stays explicit and can be restored with **恢复跟随主助手** or `--follow`. Settings shows the addressee read-only, with **恢复跟随主助手** only for an explicit target.
+- `waiting-cards`: Approval, Question, Credential, and Control request cards reach WeChat. Board/Group Approval and Question cards the User may answer arrive with `[看板名 · 任务标题]` / `[群名 · 主题]` prefixes and tags (`#A<n>`, `#Q<8 hex>`); cards that pass the delivery rules within four seconds are batched; replies, `全部允许`, `/status`, `/stop`, and `/help` are handled in `crates/neha-space/src/commands/channel_inbound.rs`.
+- `results-and-pages`: Smart vs WeChat-only delivery matrix, Board Task finish/fail batching over 60–90 seconds (reopened Tasks report each terminal transition; while the desktop views that Board the batch is suppressed), the 24-hour window and near-expiry reminder (smart sync only, mute-aware, creator-owned work, once per window per process), and Page Card delivery as a public link, a desktop preview image, or a fallback notice. Page access is rechecked before delivery; a preview upload must be a PNG that matches the requester's pending request.
+
+## How to get to it (user POV)
+
+- Open **Settings → Personal → 消息通道** (Channels section; `ui/src/pages/settings/ui/settings/ChannelsSection.tsx`). With no connection it shows **微信（ClawBot）** and **连接微信**. With one it shows the **已连接** pill, window notice, read-only addressee, sync choices, **重新扫码**, and disconnect.
+- A connection that follows the Primary Bot reads **当前对话对象：主助手 · <名称>** (EN: **Talking to: Primary Bot · <name>**). An explicit target reads **当前对话对象：<名称>** with **恢复跟随主助手** (EN: **Follow the Primary Bot again**); no usable Bot reads **当前对话对象：尚未创建 Bot**. There is no target selector.
+- CLI entry points (`crates/neha-app/src/cli/channel.rs`):
+  - `neha channel connect wechat [--bot <bot>]` — no `--bot` on a first connect follows the Primary Bot; a rescan keeps an existing explicit target; `--bot` sets one.
+  - `neha channel target wechat <bot>` or `neha channel target wechat --follow` — set or clear the explicit target (mutually exclusive; usage error when both or neither are given).
+  - `neha channel list`, `neha channel status [wechat]`, `neha channel set wechat --sync smart|wechat-only`, `neha channel disconnect wechat [--yes]`.
+- HTTP surface (`crates/neha-space/src/commands/channel_api.rs`, `crates/neha-space/src/server/startup.rs`): `GET /api/channels`; `POST /api/channels/weixin/auth/start`; `GET /api/channels/weixin/auth/{auth}`; `PATCH /api/channels/weixin` with `target_bot_id`, `sync_mode`, or `follow_primary: true`; `DELETE /api/channels/weixin`. `ChannelSummary` reports the effective target plus `target_follows_primary`.
+- In WeChat, answer a card with `1 #A2`, `0 #A2`, `2 #A2`, `<answer> #Q<tag>`, or `/skip #Q<tag>`. A bare reply settles the one item in the target Bot's Chat; when that Chat has nothing waiting, it settles the one item waiting in a Board or Group (another Bot's private Chat is never bare-answerable, and Credential/Control requests only in the target Chat). `全部允许` applies only to pending Approvals in the target Bot's Chat. A burst lists the first eight cards and points at `/status`.
+- A Board Task result arrives as one buffered report per connection, flushing after 60 quiet seconds or 90 seconds from the first result. Canceled Tasks send nothing.
+- Page delivery (`crates/neha-space/src/page_preview.rs`): a Hosted Space or a Local Space with a public HTTPS origin sends `页面：<title>` plus `/api/pages/<page>/content?v=<version>`; a Local Space without one asks the running Desktop app to render a PNG preview and sends the image, or `已生成页面：<title>（<摘要>），请打开 Neha 客户端查看。` when the preview fails.
+
+## Driving it with control-neha
+
+```bash
+STATE=/tmp/neha-verify-state.json
+
+node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-mock-model
+node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
+
+# CLI surface against the real binary; no real WeChat account is involved.
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- channel --help
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- channel list
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- channel status wechat
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- channel target --help
+
+node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
+```
+
+Recorded and mocked coverage entry points:
+
+```bash
+pnpm --dir ui exec vitest run src/pages/settings/ui/settings/ChannelsSection.test.tsx
+cargo nextest run --locked --all-features -p neha-channel
+cargo nextest run --locked --all-features -p neha-space channel
+```
+
+## Gotchas
+
+- A real connect needs a physical phone with WeChat 8.0.70 or later and the ClawBot plugin enabled under **我 → 设置 → 插件 → 微信ClawBot** to scan the code and confirm. Local automation cannot scan the QR code or receive real ClawBot messages; the local boundary is the disconnected/connected Settings states mocked in `ChannelsSection.test.tsx`, the CLI surface above, and the protocol/delivery tests in `crates/neha-channel/src/weixin/tests.rs`, `crates/neha-space/src/commands/channel_{inbound,outbound}.rs`, and `crates/neha-space/src/channel/service.rs`.
+- `NEHA_CHANNEL_WEIXIN_ENABLED` gates the channel per Deployment. When it is off, Settings keeps the 消息通道 entry and states that the channel is unavailable.
+- Target follow semantics: `PATCH {"follow_primary": true}` clears an explicit target; `target_bot_id` and `follow_primary` are mutually exclusive; `follow_primary: false` alone sets no setting. Deleting an explicit target falls back to the Primary Bot; deleting the Primary Bot moves the connection to the next Primary Bot; neither disconnects the channel or its token.
+- Smart sync sends Board/Group waiting cards and Board Task reports; WeChat-only sends only replies to WeChat messages and WeChat-started waiting cards. Board/Group cards and Board Task results never enter a closed-window queue.
+- Board/Group cards go to each User who may answer them, regardless of the connection's target Bot. Control and Credential cards stay in the target Bot's Chat. A single Chat Question keeps the old card form without `#Q` only when it is that Chat's only waiting item; Board/Group cards, merged lists, cross-Bot cards, and multi-item Chat batches show `#Q<tag>`.
+- Page preview needs the Desktop app for that Local Space to be running when no public HTTPS origin exists; otherwise Neha sends the fallback notice. A public Page link still asks for a Neha session because Pages are not public.
+- Use the shared verify-neha baseline (`--browser` requires `pnpm --dir scripts/e2e install --frozen-lockfile`) and never report a mocked Settings state as a real WeChat round trip.

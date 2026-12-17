@@ -348,6 +348,7 @@ describe("the Bot details panel", () => {
           sync_mode: "smart",
           target_bot_id: space.bot.id,
           target_bot_name: space.bot.name,
+          target_follows_primary: true,
           proactive_window_active: true,
           last_inbound_at: null,
           last_error: null,

@@ -20,10 +20,15 @@ pub struct ChannelSummary {
     pub status: String,
     /// `smart` or `wechat_only`.
     pub sync_mode: String,
-    /// The Bot the connection posts to, when one is chosen.
+    /// The Bot the connection currently posts to, when one is available:
+    /// the explicit target while the User can still use it, otherwise the
+    /// User's Primary Bot.
     pub target_bot_id: Option<Id>,
-    /// The target Bot's current name, when it still exists.
+    /// The current target Bot's name, when it still exists.
     pub target_bot_name: Option<String>,
+    /// Whether the connection currently follows the User's Primary Bot.
+    #[serde(default)]
+    pub target_follows_primary: bool,
     /// Whether a proactive message may still reach WeChat.
     pub proactive_window_active: bool,
     /// When the User last wrote from WeChat, in Unix microseconds.

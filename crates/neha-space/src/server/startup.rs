@@ -909,6 +909,29 @@ impl SpaceServer {
             }
         }
         replay_record(&home, &store, &runtime, &identity, hosted, Some(&space_id)).await?;
+        // Connections created before following the Primary Bot was the default
+        // stored the then-current Primary Bot. Clear those targets now that the
+        // Record state knows who the Primary Bot is.
+        {
+            let record = store.record();
+            let shared_state = store.shared_state();
+            match crate::channel::service::clear_legacy_pinned_targets(&record, &shared_state).await
+            {
+                Ok(0) => {}
+                Ok(cleared) => tracing::info!(
+                    target: "neha::channel",
+                    event = "channel.legacy_targets_cleared",
+                    cleared,
+                    "legacy auto-pinned channel targets now follow the Primary Bot"
+                ),
+                Err(error) => tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.legacy_targets_clear_failed",
+                    error = %error,
+                    "legacy auto-pinned channel targets could not be cleared"
+                ),
+            }
+        }
         // A push service's contact must name the origin a phone can reach:
         // the external HTTPS origin when the Space serves one, not the
         // loopback origin only this machine can open.
@@ -1035,6 +1058,7 @@ impl SpaceServer {
                 bot_runtime: Arc::clone(&bot_runtime),
                 local_process_managers,
                 secrets: Arc::clone(&secrets),
+                assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
                 catalog,
                 events,
                 fanout: Arc::clone(&fanout),
@@ -1104,6 +1128,7 @@ impl SpaceServer {
             proxy: proxy.with_exempt_paths(WORKER_PROXY_EXEMPT_PATHS),
             push,
             channels,
+            page_previews: Arc::new(crate::page_preview::PagePreviews::new()),
             provisioning: tokio::sync::Mutex::new(()),
         };
         server
@@ -1550,6 +1575,16 @@ impl SpaceServer {
                     .layer(DefaultBodyLimit::max(MAX_PAGE_BYTES as usize)),
             )
             .route("/api/pages/{page}/content", get(page_content))
+            .route(
+                "/api/page-previews/pending",
+                get(crate::page_preview::pending),
+            )
+            .route(
+                "/api/page-previews/{page}",
+                post(crate::page_preview::upload).layer(DefaultBodyLimit::max(
+                    crate::page_preview::MAX_PREVIEW_BYTES,
+                )),
+            )
             .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))
             .route("/api/mcp/signin/{key}/callback", get(mcp_sign_in_callback))
             .route(

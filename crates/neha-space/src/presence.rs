@@ -198,6 +198,23 @@ impl Presence {
         })
     }
 
+    /// Returns whether a fresh lease of `user` is actively viewing
+    /// `conversation`.
+    ///
+    /// Unlike [`Self::suppresses`] with [`NoticeKind::Result`], a lease that
+    /// names no Conversation or another Conversation does not match: a Board
+    /// Task result is suppressed only while its Board is the one on screen.
+    #[must_use]
+    pub fn viewing(&self, user: Id, conversation: Id) -> bool {
+        let now = self.now();
+        let leases = self.leases.lock().expect("presence leases");
+        leases.iter().any(|((account, _), lease)| {
+            *account == user
+                && now.duration_since(lease.seen) <= LEASE_TTL
+                && lease.conversation == Some(conversation)
+        })
+    }
+
     /// Returns how many fresh or stale connection leases a User currently holds.
     #[must_use]
     pub fn lease_count(&self, user: Id) -> usize {
@@ -256,6 +273,29 @@ mod tests {
         assert!(!presence.suppresses(user, NoticeKind::Result, elsewhere));
         presence.report(user, connection, false, None);
         assert!(!presence.suppresses(user, NoticeKind::Result, elsewhere));
+    }
+
+    #[test]
+    fn viewing_matches_only_a_fresh_lease_on_that_conversation() {
+        let clock = ManualClock::default();
+        let presence = Presence::with_clock(Box::new(clock.clone()));
+        let user = Id::new();
+        let session = Id::new();
+        let connection = Id::new();
+        let board = Id::new();
+        let elsewhere = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, Some(board));
+        assert!(presence.viewing(user, board));
+        assert!(!presence.viewing(user, elsewhere));
+        assert!(!presence.viewing(Id::new(), board));
+        clock.advance(LEASE_TTL);
+        assert!(presence.viewing(user, board));
+        clock.advance(Duration::from_nanos(1));
+        assert!(!presence.viewing(user, board));
+        // A lease that names no Conversation is not viewing any Board.
+        presence.report(user, connection, true, None);
+        assert!(!presence.viewing(user, board));
     }
 
     #[test]

@@ -132,7 +132,6 @@ const core: Record<CoreKey, string> = {
   "bot.model.meta.tools": "工具",
   "bot.model.readsImages": "可读图片",
   "bot.model.thinking.supported": "支持推理等级",
-  "bot.notInList": "{name}（不在列表中）",
   "bot.picture.cancel": "取消",
   "bot.picture.catCoats.butter": "奶油折耳",
   "bot.picture.catCoats.calico": "三花",

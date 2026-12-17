@@ -171,7 +171,7 @@ use super::{
 
 use super::channel::{
     ChannelCommand, ChannelName, bot_id_by_name_or_id, confirm_disconnect, qr_lifetime,
-    status_label,
+    status_label, target_label,
 };
 use super::chats::{
     canvas_read_text, chat_list_row, chat_read_rows, group_read_rows, group_thread_row,
@@ -2474,6 +2474,55 @@ fn channel_set_parses_wechat_only_and_rejects_other_sync_modes() {
     );
 }
 
+#[test]
+fn channel_target_parses_an_explicit_bot_or_the_follow_flag() {
+    let bot = Id::new();
+    let Top::Channel {
+        command:
+            ChannelCommand::Target {
+                channel,
+                bot: Some(shown),
+                follow,
+            },
+    } = parse(&["channel", "target", "wechat", &bot.to_string()])
+    else {
+        panic!("expected channel target");
+    };
+    assert_eq!(channel, "wechat");
+    assert_eq!(shown, bot.to_string());
+    assert!(!follow);
+
+    let Top::Channel {
+        command:
+            ChannelCommand::Target {
+                channel,
+                bot: None,
+                follow: true,
+            },
+    } = parse(&["channel", "target", "wechat", "--follow"])
+    else {
+        panic!("expected channel target --follow");
+    };
+    assert_eq!(channel, "wechat");
+
+    assert!(
+        Cli::try_parse_from(["neha", "channel", "target", "wechat"]).is_err(),
+        "target needs a Bot or --follow"
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "channel",
+            "target",
+            "wechat",
+            &bot.to_string(),
+            "--follow"
+        ])
+        .is_err(),
+        "a Bot and --follow are exclusive"
+    );
+}
+
 /// One connection as `neha channel status` reads it.
 fn channel_summary(status: &str) -> ChannelSummary {
     ChannelSummary {
@@ -2483,10 +2532,28 @@ fn channel_summary(status: &str) -> ChannelSummary {
         sync_mode: "smart".to_owned(),
         target_bot_id: None,
         target_bot_name: None,
+        target_follows_primary: false,
         proactive_window_active: true,
         last_inbound_at: None,
         last_error: None,
     }
+}
+
+#[test]
+fn channel_target_label_names_a_followed_primary_bot() {
+    let mut following = channel_summary("active");
+    following.target_bot_name = Some("WeChat Bot".to_owned());
+    following.target_follows_primary = true;
+    assert_eq!(target_label(&following), "主助手（WeChat Bot）");
+
+    let mut following_none = channel_summary("active");
+    following_none.target_follows_primary = true;
+    assert_eq!(target_label(&following_none), "主助手（当前无可用 Bot）");
+
+    let mut explicit = channel_summary("active");
+    explicit.target_bot_name = Some("Other Bot".to_owned());
+    assert_eq!(target_label(&explicit), "Other Bot");
+    assert_eq!(target_label(&channel_summary("active")), "—");
 }
 
 #[test]

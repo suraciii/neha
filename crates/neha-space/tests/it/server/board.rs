@@ -157,7 +157,8 @@ async fn board_command_edges_refuse_empty_updates_and_replay_deletion_tails_once
     );
     assert_eq!(shown["active_run"], json!(null));
 
-    // A retried deletion still revokes its channel target.
+    // A retried deletion still clears its channel target and keeps the
+    // connection as a follower of the Primary Bot.
     let board = standalone_board(&mut socket, vec![victim2], vec![victim2], vec![]).await;
     let connection = neha_space::test_support::server::seed_channel_target_for_test(
         &running,
@@ -188,9 +189,9 @@ async fn board_command_edges_refuse_empty_updates_and_replay_deletion_tails_once
     )
     .await;
     assert!(
-        !neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
+        neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
             .await,
-        "a retried deletion still revokes its channel target"
+        "a retried deletion keeps the channel connection and clears its target"
     );
 
     provider.abort();
@@ -2163,7 +2164,7 @@ async fn a_committed_board_update_wakes_its_task_when_the_retry_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
+async fn board_results_never_reach_the_channel_while_answerable_waiting_cards_pass() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider) = scripted_provider(vec![
@@ -2181,8 +2182,8 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
     let (bot, chat, _) = tool_bot(&mut socket, base).await;
     let server = neha_space::test_support::server::server_for_test(&running);
 
-    // A private Chat result still resolves, so the refusals below are about
-    // the Conversation, not about the delivery code being idle.
+    // A private Chat result still resolves, so the result refusal below is
+    // about the Conversation, not about the delivery code being idle.
     let sent = submit(&mut socket, chat, "chat work", None).await;
     let chat_run = run_of(&sent);
     wait_status(&mut socket, chat_run, "succeeded").await;
@@ -2209,8 +2210,8 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         })
         .expect("the Board Task asks a Question");
     assert!(
-        !neha_space::commands::channel_outbound::deliver_waiting_for_test(&server, waiting).await,
-        "the real waiting entry point refuses the Board before any delivery"
+        neha_space::commands::channel_outbound::deliver_waiting_for_test(&server, waiting).await,
+        "the waiting permission gate admits a Board Question for its answerable owner"
     );
 
     // A private Chat waiting card passes the same gate.
@@ -2226,7 +2227,7 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         .expect("the Chat Run asks a Question");
     assert!(
         neha_space::commands::channel_outbound::deliver_waiting_for_test(&server, waiting).await,
-        "the gate admits a private Chat"
+        "the gate admits a private Chat Question for its acting User"
     );
 
     command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;

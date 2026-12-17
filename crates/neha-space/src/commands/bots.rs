@@ -1214,7 +1214,8 @@ pub(crate) async fn bot_delete_inner(
         replay_owned(context.store, command_id, &fingerprint, account).await?
     {
         // The deletion committed before its follow-up work; a retry repeats
-        // the same recorded Board set and still revokes the channel target.
+        // the same recorded Board set and still clears the deleted Bot's
+        // channel target.
         let boards = deleted_bot_boards(&outcome.result);
         outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
@@ -1630,7 +1631,7 @@ pub(crate) async fn bot_delete_inner(
 
     // Releasing a claimed Task or clearing an assignee can make a ready Task
     // runnable on a Board that still has an idle claimant. The channel target
-    // is revoked whether or not that scheduling pass succeeds.
+    // is cleared whether or not that scheduling pass succeeds.
     queued.extend(finish_deleted_bot(context, &scheduled_boards, bot).await?);
 
     Ok(Outcome {
@@ -1665,15 +1666,16 @@ async fn schedule_deleted_bot_boards(
 /// Repeats the work a committed Bot deletion does outside its transaction.
 ///
 /// The Boards are the ones the commit recorded, so a replay schedules the same
-/// set the first attempt did. The channel revocation runs whether or not that
-/// scheduling succeeds: a removed Bot must never stay a target.
+/// set the first attempt did. The channel target cleanup runs whether or not
+/// that scheduling succeeds: a removed Bot must never stay an explicit target,
+/// while its connection keeps following the User's Primary Bot.
 async fn finish_deleted_bot(
     context: &CommandContext<'_>,
     boards: &std::collections::BTreeSet<Id>,
     bot: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let queued = schedule_deleted_bot_boards(context, boards).await;
-    if let Err(error) = revoke_channel_target(context, bot).await {
+    if let Err(error) = clear_deleted_channel_target(context, bot).await {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.target_revoke_failed",
@@ -1695,7 +1697,7 @@ async fn finish_deleted_bot(
 /// The Boards one recorded Bot deletion scheduled.
 ///
 /// A commit from before the Board set was recorded names none: only the
-/// channel revocation repeats for it.
+/// channel target cleanup repeats for it.
 fn deleted_bot_boards(result: &serde_json::Value) -> std::collections::BTreeSet<Id> {
     result
         .get("boards")
@@ -1709,8 +1711,12 @@ fn deleted_bot_boards(result: &serde_json::Value) -> std::collections::BTreeSet<
         .unwrap_or_default()
 }
 
-/// Revokes every channel connection whose target is one deleted Bot.
-async fn revoke_channel_target(
+/// Clears every explicit channel target that names one deleted Bot.
+///
+/// The connection and its sealed token stay: the connection follows the User's
+/// Primary Bot again. Deleting the Primary Bot itself needs no per-row write,
+/// because following resolves the current Primary Bot slot.
+async fn clear_deleted_channel_target(
     context: &CommandContext<'_>,
     bot: Id,
 ) -> Result<(), crate::store::StoreError> {
@@ -1720,10 +1726,10 @@ async fn revoke_channel_target(
             continue;
         }
         store
-            .delete_channel_connection_with_secret(row.id, crate::channel::secret_name(row.id))
+            .update_channel_settings(row.id, Some(None), None)
             .await?;
         if let Some(channels) = context.channels {
-            channels.forget_connection(row.id);
+            channels.clear_target(row.id);
         }
     }
     Ok(())
@@ -4094,5 +4100,196 @@ mod tests {
         connect(neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION);
         let shown = bot_show(&context, &account, bot_id).await.unwrap();
         assert_eq!(shown.result["bot"]["workspace_dir"], json!("Scout"));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_channel_target_clears_it_and_keeps_the_connection_and_secret() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let primary = Id::new();
+        let other = Id::new();
+        let third = Id::new();
+        let now = crate::channel::now_micros();
+        let mut drafts = vec![EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        )];
+        for (bot, name, chat) in [
+            (primary, "Primary", Id::new()),
+            (other, "Other", Id::new()),
+            (third, "Third", Id::new()),
+        ] {
+            let computer = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": format!("/tmp/{name}"),
+                }),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": name,
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ));
+        }
+        drafts.push(EventDraft::new(
+            EventKind::UserPrimaryBotSet,
+            Author::User(owner),
+            json!({"user": owner, "bot": primary}),
+        ));
+        space
+            .record(Id::new(), "channel-target-bots", drafts, json!({}))
+            .await;
+
+        let connection = Id::new();
+        let secret = crate::channel::secret_name(connection);
+        space
+            .plane
+            .secrets
+            .put_named_secret(&secret, b"token")
+            .await
+            .unwrap();
+        space
+            .plane
+            .store
+            .record()
+            .save_channel_connection(crate::store::StoredChannelConnection {
+                id: connection,
+                user_id: owner,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: Some(other),
+                external_bot_id: "bot@external.example".to_owned(),
+                external_user_id: "user@external.example".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: Some(now),
+                sync_mode: "smart".to_owned(),
+                status: "active".to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let channels = crate::channel::Channels::open_with_enabled(
+            space.plane.store.record(),
+            std::sync::Arc::clone(&space.plane.secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        let mut context = space.context();
+        context.channels = Some(&channels);
+
+        // Deleting the explicit target clears the target, keeping the row and
+        // its sealed token as a connection following the Primary Bot.
+        bot_delete(
+            &context,
+            &account,
+            Id::new(),
+            "channel-target-delete".to_owned(),
+            other,
+        )
+        .await
+        .unwrap();
+        let rows = space
+            .plane
+            .store
+            .record()
+            .channel_connections()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the channel connection survives its target");
+        assert_eq!(
+            rows[0].target_bot_id, None,
+            "the explicit target is cleared"
+        );
+        assert_eq!(
+            space
+                .plane
+                .secrets
+                .get_named_secret(&secret)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("token"),
+            "the sealed token survives"
+        );
+        let cached = channels
+            .connection(connection)
+            .expect("the live connection survives");
+        assert_eq!(cached.target_bot_id, None);
+        assert!(cached.follows_primary());
+        {
+            let state = space.state.read().unwrap();
+            assert_eq!(cached.target_bot(&state), Some(primary));
+        }
+
+        // Deleting the Primary Bot needs no row write: the same connection
+        // follows the next Primary Bot.
+        bot_delete(
+            &context,
+            &account,
+            Id::new(),
+            "primary-target-delete".to_owned(),
+            primary,
+        )
+        .await
+        .unwrap();
+        let rows = space
+            .plane
+            .store
+            .record()
+            .channel_connections()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_bot_id, None);
+        assert!(
+            space
+                .plane
+                .secrets
+                .get_named_secret(&secret)
+                .await
+                .unwrap()
+                .is_some(),
+            "the sealed token still survives"
+        );
+        let cached = channels
+            .connection(connection)
+            .expect("the connection stays live");
+        let state = space.state.read().unwrap();
+        assert_eq!(
+            cached.target_bot(&state),
+            Some(third),
+            "the connection follows the next Primary Bot"
+        );
     }
 }

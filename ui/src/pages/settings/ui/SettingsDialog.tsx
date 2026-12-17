@@ -1111,11 +1111,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               devicePush={props.devicePush}
             />
 
-            <ChannelsSection
-              shown={shown() === "channels"}
-              bots={props.state.bots}
-              onHead={setChannelsHead}
-            />
+            <ChannelsSection shown={shown() === "channels"} onHead={setChannelsHead} />
 
             <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
 

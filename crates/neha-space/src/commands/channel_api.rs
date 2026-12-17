@@ -32,6 +32,8 @@ pub(crate) struct ChannelPatchBody {
     pub target_bot_id: Option<Id>,
     #[serde(default)]
     pub sync_mode: Option<String>,
+    #[serde(default)]
+    pub follow_primary: Option<bool>,
 }
 
 /// Lists the signed-in User's channel connections.
@@ -69,20 +71,21 @@ pub(crate) async fn auth_start(
     Authed { account, .. }: Authed,
     Json(body): Json<ChannelAuthStartBody>,
 ) -> Result<Json<ChannelAuthStarted>, ApiError> {
-    if let Some(bot) = body.target_bot_id {
-        ensure_target(&server, account.id, bot)?;
-    }
     server.channels.ensure_loaded().await?;
-    // A re-scan keeps the User's chosen target; only a first connection may
-    // fall back to the Space's Primary Bot.
-    let existing_target = server
-        .channels
-        .connection_for(account.id)
-        .and_then(|connection| connection.target_bot_id);
-    let started = server
-        .channels
-        .auth_start(account.id, body.target_bot_id.or(existing_target))
-        .await?;
+    let existing = server.channels.connection_for(account.id).is_some();
+    let mut target = body.target_bot_id;
+    if let Some(bot) = target {
+        ensure_target(&server, account.id, bot)?;
+        // On a first connection a target that is the Primary Bot is the
+        // following state, not an override. A re-scan keeps its replace
+        // semantics and is normalized when it confirms.
+        if !existing && primary_bot(&server, account.id) == Some(bot) {
+            target = None;
+        }
+    }
+    // Only an explicit target from this request is stored: a re-scan that
+    // names none keeps the connection's chosen target, or keeps following.
+    let started = server.channels.auth_start(account.id, target).await?;
     Ok(Json(ChannelAuthStarted {
         auth_id: started.auth_id,
         qrcode_content: started.qrcode_content,
@@ -97,19 +100,23 @@ pub(crate) async fn auth_poll(
     Path(auth): Path<Id>,
 ) -> Result<Json<ChannelAuthPoll>, ApiError> {
     server.channels.ensure_loaded().await?;
-    let default_bot = if server.channels.connection_for(account.id).is_some() {
-        None
-    } else {
-        default_target(&server, account.id)
-    };
-    let polled = server
-        .channels
-        .auth_poll(account.id, auth, default_bot)
-        .await?;
+    let polled = server.channels.auth_poll(account.id, auth).await?;
+    let status = polled.status;
+    let mut connection = polled.connection;
+    if let Some(current) = &connection
+        && current
+            .target_bot_id
+            .is_some_and(|bot| primary_bot(&server, account.id) == Some(bot))
+        && let Ok(cleared) = server
+            .channels
+            .apply_settings(account.id, Some(None), None)
+            .await
+    {
+        connection = Some(cleared);
+    }
     Ok(Json(ChannelAuthPoll {
-        status: polled.status.to_owned(),
-        connection: polled
-            .connection
+        status: status.to_owned(),
+        connection: connection
             .as_ref()
             .map(|connection| summary(&server, connection)),
     }))
@@ -124,8 +131,14 @@ pub(crate) async fn patch(
 ) -> Result<Json<ChannelSummary>, ApiError> {
     ensure_kind(&kind)?;
     server.channels.require_enabled()?;
-    if body.target_bot_id.is_none() && body.sync_mode.is_none() {
+    let follow_primary = body.follow_primary == Some(true);
+    if body.target_bot_id.is_none() && body.sync_mode.is_none() && !follow_primary {
         return Err(ApiError::invalid_argument("no channel setting named"));
+    }
+    if follow_primary && body.target_bot_id.is_some() {
+        return Err(ApiError::invalid_argument(
+            "follow_primary and target_bot_id cannot be combined",
+        ));
     }
     // Validate the whole request before the first write, so an invalid mode
     // cannot leave a half-applied patch.
@@ -141,9 +154,23 @@ pub(crate) async fn patch(
     server.channels.ensure_loaded().await?;
     // One update carries both fields, so an invalid mode or a failed second
     // write cannot leave a half-applied patch.
+    let target = if follow_primary {
+        Some(None)
+    } else {
+        body.target_bot_id.map(|bot| {
+            // Naming the current Primary Bot is the following state, not an
+            // override; store it as None so a later Primary Bot change moves
+            // the connection and a restart never clears a real override.
+            if primary_bot(&server, account.id) == Some(bot) {
+                None
+            } else {
+                Some(bot)
+            }
+        })
+    };
     let connection = server
         .channels
-        .apply_settings(account.id, body.target_bot_id.map(Some), mode)
+        .apply_settings(account.id, target, mode)
         .await?;
     Ok(Json(summary(&server, &connection)))
 }
@@ -181,22 +208,19 @@ fn ensure_target(server: &Arc<SpaceServer>, user: Id, bot: Id) -> Result<(), Api
     }
 }
 
-/// The User's Primary Bot when they may still use it.
-fn default_target(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
+/// The User's current Primary Bot, when the state still names one.
+fn primary_bot(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
     let state = server.state.read().ok()?;
-    let bot = state.primary_bots.get(&user).copied()?;
-    bot_usable(&state, user, bot).then_some(bot)
+    state.primary_bot(user)
 }
 
 fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> ChannelSummary {
     let (target, target_bot_name, now) = match server.state.read() {
         Ok(state) => {
-            // A target Bot the User may no longer use is not a target: report
-            // it absent, as an inbound message already reports it
-            // unavailable, so the client offers the chooser again.
-            let target = connection
-                .target_bot_id
-                .filter(|bot| bot_usable(&state, connection.user_id, *bot));
+            // Report the effective target: the explicit override while usable,
+            // otherwise the User's Primary Bot. A connection with no usable
+            // target reports none, so the client offers the chooser again.
+            let target = connection.target_bot(&state);
             (
                 target,
                 target.and_then(|bot| bot_name(&state, bot)),
@@ -212,6 +236,7 @@ fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> Channel
         sync_mode: connection.sync_mode.as_str().to_owned(),
         target_bot_id: target,
         target_bot_name,
+        target_follows_primary: connection.follows_primary(),
         proactive_window_active: connection.proactive_window_open(now),
         last_inbound_at: connection.last_inbound_at,
         last_error: connection.last_error.clone(),

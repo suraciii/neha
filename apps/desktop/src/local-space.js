@@ -5,6 +5,7 @@
 
 const selection = require("./selection");
 const { messages: desktopMessages } = require("./i18n");
+const { startPagePreviews } = require("./page-preview");
 
 /** How much of the child's stderr a start keeps to recognize a bind refusal. */
 const STDERR_LIMIT = 16_384;
@@ -237,6 +238,8 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   let sessionRecoveryInstalled = false;
   /** Origins whose one guarded 401 recovery already ran for the current child. */
   const unauthorizedRecoveryAttempts = new Set();
+  /** The Page preview poller for the running Local Space origin. */
+  let pagePreviews = null;
 
 /** Whether a start or restart is still in flight. */
 function localSpaceTransitionsPending() {
@@ -259,8 +262,32 @@ async function waitForLocalSpaceTransitions() {
   }
 }
 
+/** Stops the Local Space Page preview poller, if one runs. */
+function stopPagePreviews() {
+  if (pagePreviews) {
+    pagePreviews.stop();
+    pagePreviews = null;
+  }
+}
+
+/** Starts Page preview polling for one Local Space origin. */
+function startLocalPagePreviews(origin) {
+  stopPagePreviews();
+  if (!origin) return;
+  try {
+    pagePreviews = startPagePreviews(origin, {
+      session: electron?.session,
+      BrowserWindow: electron?.BrowserWindow,
+      log: (message) => ctx.log(message),
+    });
+  } catch (error) {
+    ctx.log("Page previews could not start:", error?.message ?? error);
+  }
+}
+
 /** Forgets the address of a Local Space that is no longer answering. */
 function forgetLocalSpaceAddress() {
+  stopPagePreviews();
   ctx.localUrl = null;
   ctx.localOrigin = null;
   ctx.localListening = undefined;
@@ -872,6 +899,7 @@ async function closeSpace(child) {
 }
 
 function stopSpace() {
+  stopPagePreviews();
   if (ctx.spaceStopTask !== null) return ctx.spaceStopTask;
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
@@ -954,6 +982,7 @@ async function startLocalSpaceOnce() {
   if (ctx.quitting) await abortStart(started);
   ctx.log(`the browser origin is ${origin}`);
   ctx.localOrigin = origin;
+  startLocalPagePreviews(origin);
   ctx.localListening = started.listening;
   // A fresh child prints a one-time Setup link: the desktop exchanges its
   // token for the passwordless local owner and a Host Session so the view
@@ -1067,6 +1096,7 @@ function recoverLocalSpaceAfterAbortedInstall() {
   const pendingCleanup = ctx.cleanupTask;
   ctx.invalidateCleanup();
   void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
+  stopPagePreviews();
   ctx.localUrl = null;
   ctx.localOrigin = null;
   ctx.localListening = null;

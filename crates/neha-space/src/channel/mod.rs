@@ -12,6 +12,7 @@
 //! auxiliary credential.
 
 pub mod api;
+pub(crate) mod batch;
 pub mod http;
 pub mod offline;
 pub mod service;

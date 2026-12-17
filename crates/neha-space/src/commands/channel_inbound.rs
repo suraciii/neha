@@ -22,23 +22,24 @@ use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
 use crate::server::SpaceServer;
-use crate::state::ChatStatus;
+use crate::state::waits::{ActiveWait, WaitSlots};
+use crate::state::{ChatStatus, ContainerKind, State, StateAccess};
 
 /// The most Files one inbound message may hand to the Space.
 const MAX_FILES: usize = 4;
 
 /// The guidance when the bound account has no target Bot.
-const NO_TARGET_BOT: &str = "尚未选择目标 Bot，请打开 Neha 在设置 → 消息通道中选择一个 Bot。";
+const NO_TARGET_BOT: &str = "还没有可用的 Bot。创建或启用 Bot 后，这里会自动跟随你的主助手。";
 /// The guidance when the chosen Bot can no longer be used by this User.
-const TARGET_BOT_UNAVAILABLE: &str =
-    "当前绑定的 Bot 已不可用，请打开 Neha 在设置 → 消息通道中重新选择目标 Bot。";
+const TARGET_BOT_UNAVAILABLE: &str = "当前目标 Bot 暂时不可用，请确认 Bot 已创建并启用。";
 
 /// The short help a User reads when they send `/help`.
 const HELP: &str = "你可以这样回复：
-1 #A<n>：允许该操作
+1 #A<n>：允许该操作（同意 / 可以 / 好 也可以）
 2 #A<n>：总是允许该操作
-0 #A<n>：拒绝该操作
-全部允许：允许当前所有待批操作
+0 #A<n>：拒绝该操作（不用 / 取消 也可以）
+<回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
+全部允许：允许当前对话中所有待批操作
 直接回复编号或文字：回答提问
 /skip：跳过当前提问
 /stop：停止正在运行的任务
@@ -58,7 +59,7 @@ pub(crate) enum TagKind {
 }
 
 /// What one inbound text means to the Space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ControlText {
     /// `/stop`
     Stop,
@@ -72,6 +73,14 @@ pub(crate) enum ControlText {
         kind: TagKind,
         /// The numeric tag, without the `#A` prefix.
         tag: u64,
+    },
+    /// An answer addressed to one Question by its deterministic `#Q<8hex>`
+    /// tag.
+    TaggedQuestion {
+        /// The lowercase hex tag without the `#Q` prefix.
+        tag: String,
+        /// The option number, `/skip`/`跳过`, or answer text before the tag.
+        answer: String,
     },
     /// `全部允许` / `allow all`
     AllowAll,
@@ -88,7 +97,10 @@ enum Pending {
     /// An Approval that waits.
     Approval { approval: Id },
     /// A pending Question, which any text answers.
-    Question,
+    Question {
+        question: Id,
+        options: Option<Vec<String>>,
+    },
     /// A takeover request.
     Takeover { run: Id, request: Id },
     /// A credential request.
@@ -96,7 +108,7 @@ enum Pending {
 }
 
 /// How one inbound message's text may be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reading {
     /// The message carries Files, so its text is a caption for them.
     Caption,
@@ -109,9 +121,11 @@ struct ChatAttention {
     bot_name: String,
     chat_status: ChatStatus,
     approvals: Vec<(Id, String)>,
-    questions: Vec<String>,
+    questions: Vec<(Id, String)>,
     takeovers: Vec<(Id, Option<String>)>,
     vaults: Vec<String>,
+    other_approvals: Vec<(Id, Id, Id, Id, String)>,
+    other_questions: Vec<(Id, Id, Id, Id, String)>,
 }
 
 /// Handles one inbound channel message.
@@ -183,7 +197,14 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         files = inbound.files.len(),
         "a channel message entered the Space"
     );
-    let Some(bot) = connection.target_bot_id else {
+    let target_bot = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        connection.target_bot(&state)
+    };
+    let Some(bot) = target_bot else {
         reply(server, &connection, NO_TARGET_BOT).await;
         return Ok(());
     };
@@ -216,6 +237,9 @@ pub(crate) fn classify_text(text: &str) -> ControlText {
     if let Some((kind, tag)) = parse_tagged(text) {
         return ControlText::Tagged { kind, tag };
     }
+    if let Some((tag, answer)) = parse_tagged_question(text) {
+        return ControlText::TaggedQuestion { tag, answer };
+    }
     if text.chars().all(|character| character.is_ascii_digit())
         && let Ok(number) = text.parse::<u32>()
     {
@@ -246,9 +270,9 @@ fn parse_tagged(text: &str) -> Option<(TagKind, u64)> {
     }
     let keyword = tokens.join(" ").to_ascii_lowercase();
     let kind = match keyword.as_str() {
-        "1" | "允许" | "allow" => TagKind::Allow,
+        "1" | "允许" | "同意" | "可以" | "好" | "allow" => TagKind::Allow,
         "2" | "总是允许" | "always" => TagKind::Always,
-        "0" | "拒绝" | "deny" => TagKind::Deny,
+        "0" | "拒绝" | "不用" | "取消" | "deny" => TagKind::Deny,
         _ => return None,
     };
     let digits = tag_token
@@ -259,6 +283,19 @@ fn parse_tagged(text: &str) -> Option<(TagKind, u64)> {
     }
     let tag = digits.parse::<u64>().ok()?;
     (tag > 0).then_some((kind, tag))
+}
+
+/// Parses `<answer> #Q<8hex>` into its lowercase tag and answer text.
+///
+/// The tag must be the last whitespace-separated token and the answer must be
+/// non-empty; `#Q` is accepted in any case.
+fn parse_tagged_question(text: &str) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    let mut tokens = trimmed.rsplitn(2, char::is_whitespace);
+    let tag_token = tokens.next()?;
+    let tag = crate::channel::batch::parse_question_tag_token(tag_token)?;
+    let answer = tokens.next()?.trim();
+    (!answer.is_empty()).then(|| (tag, answer.to_owned()))
 }
 
 /// Derives the deterministic id of one action on one inbound message.
@@ -388,12 +425,12 @@ async fn dispatch(
         }
         Reading::Text(control) => control,
     };
-    match control {
+    match &control {
         ControlText::Stop => {
             return stop_run(server, connection, account, session, inbound, chat).await;
         }
         ControlText::Status => {
-            match status_summary(server, connection, chat, bot).await {
+            match status_summary(server, connection, account.id, chat, bot).await {
                 Ok(summary) => reply(server, connection, &summary).await,
                 Err(error) => reply(server, connection, &format!("状态读取失败：{error}")).await,
             }
@@ -404,7 +441,13 @@ async fn dispatch(
             return Ok(());
         }
         ControlText::Tagged { kind, tag } => {
-            return decide_tagged(server, connection, account, session, inbound, kind, tag).await;
+            return decide_tagged(server, connection, account, session, inbound, *kind, *tag).await;
+        }
+        ControlText::TaggedQuestion { tag, answer } => {
+            return answer_tagged_question(
+                server, connection, account, session, inbound, tag, answer,
+            )
+            .await;
         }
         ControlText::AllowAll => {
             return allow_all(server, connection, account, session, inbound, chat).await;
@@ -412,73 +455,234 @@ async fn dispatch(
         ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
     if !text.is_empty()
-        && let Some((question, options)) = pending_question(server, chat)
-    {
-        return answer_question(
-            server,
-            connection,
-            account,
-            session,
-            inbound,
-            question,
-            options.as_deref(),
-            text,
-            control,
+        && let Some(pending) = only_pending(server, chat)
+        && settle_pending(
+            server, connection, account, session, inbound, pending, text, &control,
         )
-        .await;
+        .await?
+    {
+        return Ok(());
     }
     if !text.is_empty()
-        && let Some(pending) = only_pending(server, chat)
+        && !chat_waiting_exists(server, chat)
+        && let Some(pending) = unique_answerable_pending(server, account.id, chat)
+        && settle_pending(
+            server, connection, account, session, inbound, pending, text, &control,
+        )
+        .await?
     {
-        match pending {
-            Pending::Approval { approval, .. } => {
-                if let Some(kind) = exact_approval_word(text) {
-                    return decide_approval(
-                        server, connection, account, session, inbound, approval, kind,
-                    )
-                    .await;
-                }
-            }
-            Pending::Takeover { run, request } => {
-                if declines_takeover(text) {
-                    let call = CommandCall::TakeoverDecide {
-                        run,
-                        request,
-                        take_control: false,
-                    };
-                    return finish(
-                        server,
-                        connection,
-                        account,
-                        session,
-                        inbound,
-                        b"takeover-decline",
-                        call,
-                        "已回复不需要你接管屏幕，任务会继续。",
-                    )
-                    .await;
-                }
-            }
-            Pending::Vault { request } => {
-                if declines_vault(text) {
-                    let call = CommandCall::VaultDecline { request };
-                    return finish(
-                        server,
-                        connection,
-                        account,
-                        session,
-                        inbound,
-                        b"vault-decline",
-                        call,
-                        "已拒绝该凭据请求。",
-                    )
-                    .await;
-                }
-            }
-            Pending::Question => {}
-        }
+        return Ok(());
     }
     send_message(server, connection, account, session, inbound, chat, text).await
+}
+
+/// Answers one `#Q<8hex>` tagged reply.
+///
+/// The scan covers every container the account may answer in. No match, a
+/// handled/expired Question, or an ambiguous tag answers with a short notice
+/// and never becomes an ordinary Message.
+#[allow(clippy::too_many_arguments)]
+async fn answer_tagged_question(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    tag: &str,
+    answer: &str,
+) -> Result<(), ApiError> {
+    let tag_text = format!("#Q{tag}");
+    let found = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        tagged_question_match(&state, account.id, tag)
+    };
+    let (question, options) = match found {
+        TaggedQuestionMatch::Found { question, options } => (question, options),
+        TaggedQuestionMatch::Handled => {
+            reply(
+                server,
+                connection,
+                &format!("{tag_text} 对应的提问已处理或已失效。"),
+            )
+            .await;
+            return Ok(());
+        }
+        TaggedQuestionMatch::Missing => {
+            reply(
+                server,
+                connection,
+                &format!("没有找到 {tag_text} 对应的待回答提问。"),
+            )
+            .await;
+            return Ok(());
+        }
+        TaggedQuestionMatch::Conflict => {
+            reply(
+                server,
+                connection,
+                &format!("没有找到 {tag_text} 对应的唯一待回答提问。"),
+            )
+            .await;
+            return Ok(());
+        }
+    };
+    let answer = answer.trim();
+    let lower = answer.to_ascii_lowercase();
+    let reply_control = if lower == "/skip" || answer == "跳过" {
+        ControlText::Skip
+    } else if answer.chars().all(|character| character.is_ascii_digit())
+        && let Ok(number) = answer.parse::<u32>()
+        && number >= 1
+        && options
+            .as_ref()
+            .is_some_and(|options| (number as usize) <= options.len())
+    {
+        ControlText::Number(number)
+    } else {
+        ControlText::Text
+    };
+    answer_question(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        question,
+        options.as_deref(),
+        answer,
+        &reply_control,
+    )
+    .await
+}
+
+/// The result of matching one deterministic `#Q` tag against current state.
+enum TaggedQuestionMatch {
+    Found {
+        question: Id,
+        options: Option<Vec<String>>,
+    },
+    Handled,
+    Missing,
+    Conflict,
+}
+
+/// Matches one lowercase 8-hex tag against the Questions this account may
+/// answer in any container.
+fn tagged_question_match(state: &State, account: Id, tag: &str) -> TaggedQuestionMatch {
+    let mut found = Vec::new();
+    let mut known = false;
+    for question in state.questions.values() {
+        if crate::channel::batch::question_tag_hex(question.question) != tag {
+            continue;
+        }
+        known = true;
+        if !question.pending() {
+            continue;
+        }
+        let Some(run) = state.runs.get(&question.run) else {
+            continue;
+        };
+        if run.status != RunStatus::Waiting || run.question != Some(question.question) {
+            continue;
+        }
+        if state.question_refusal(question, account).is_some() {
+            continue;
+        }
+        found.push((question.question, question.input.options.clone()));
+    }
+    match found.len() {
+        0 if known => TaggedQuestionMatch::Handled,
+        0 => TaggedQuestionMatch::Missing,
+        1 => {
+            let (question, options) = found.pop().expect("one match");
+            TaggedQuestionMatch::Found { question, options }
+        }
+        _ => TaggedQuestionMatch::Conflict,
+    }
+}
+
+/// Settles the one pending item a bare reply addresses, when it matches.
+#[allow(clippy::too_many_arguments)]
+async fn settle_pending(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    pending: Pending,
+    text: &str,
+    control: &ControlText,
+) -> Result<bool, ApiError> {
+    match pending {
+        Pending::Approval { approval } => {
+            let Some(kind) = exact_approval_word(text) else {
+                return Ok(false);
+            };
+            decide_approval(
+                server, connection, account, session, inbound, approval, kind,
+            )
+            .await?;
+            Ok(true)
+        }
+        Pending::Question { question, options } => {
+            answer_question(
+                server,
+                connection,
+                account,
+                session,
+                inbound,
+                question,
+                options.as_deref(),
+                text,
+                control,
+            )
+            .await?;
+            Ok(true)
+        }
+        Pending::Takeover { run, request } => {
+            if !declines_takeover(text) {
+                return Ok(false);
+            }
+            let call = CommandCall::TakeoverDecide {
+                run,
+                request,
+                take_control: false,
+            };
+            finish(
+                server,
+                connection,
+                account,
+                session,
+                inbound,
+                b"takeover-decline",
+                call,
+                "已回复不需要你接管屏幕，任务会继续。",
+            )
+            .await?;
+            Ok(true)
+        }
+        Pending::Vault { request } => {
+            if !declines_vault(text) {
+                return Ok(false);
+            }
+            let call = CommandCall::VaultDecline { request };
+            finish(
+                server,
+                connection,
+                account,
+                session,
+                inbound,
+                b"vault-decline",
+                call,
+                "已拒绝该凭据请求。",
+            )
+            .await?;
+            Ok(true)
+        }
+    }
 }
 
 /// Stops the Chat's active Run, when it has one.
@@ -573,6 +777,11 @@ fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
     let Ok(state) = server.state.read() else {
         return false;
     };
+    approval_waiting(&state, approval)
+}
+
+/// Returns whether the Approval still waits for an answer in any container.
+fn approval_waiting(state: &State, approval: Id) -> bool {
     state
         .approvals
         .iter()
@@ -646,7 +855,10 @@ fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
     }
     for view in state.questions.values() {
         if view.chat == chat && view.pending() {
-            pending.push(Pending::Question);
+            pending.push(Pending::Question {
+                question: view.question,
+                options: view.input.options.clone(),
+            });
         }
     }
     for view in state.vault_requests.values() {
@@ -751,9 +963,9 @@ fn allow_all_action(approval: Id) -> String {
 /// Maps a bare exact word to an Approval answer.
 fn exact_approval_word(text: &str) -> Option<TagKind> {
     match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "允许" | "allow" => Some(TagKind::Allow),
+        "1" | "允许" | "同意" | "可以" | "好" | "allow" => Some(TagKind::Allow),
         "2" | "总是允许" | "always" => Some(TagKind::Always),
-        "0" | "拒绝" | "deny" => Some(TagKind::Deny),
+        "0" | "拒绝" | "不用" | "取消" | "deny" => Some(TagKind::Deny),
         _ => None,
     }
 }
@@ -774,17 +986,6 @@ fn declines_vault(text: &str) -> bool {
     )
 }
 
-/// Returns the Chat's waiting Question that any text may answer.
-fn pending_question(server: &SpaceServer, chat: Id) -> Option<(Id, Option<Vec<String>>)> {
-    let state = server.state.read().ok()?;
-    state
-        .questions
-        .values()
-        .filter(|view| view.chat == chat && view.pending())
-        .min_by_key(|view| view.seq)
-        .map(|view| (view.question, view.input.options.clone()))
-}
-
 /// Answers or skips the Chat's waiting Question.
 #[allow(clippy::too_many_arguments)]
 async fn answer_question(
@@ -796,7 +997,7 @@ async fn answer_question(
     question: Id,
     options: Option<&[String]>,
     text: &str,
-    control: ControlText,
+    control: &ControlText,
 ) -> Result<(), ApiError> {
     let (decision, action, confirmation): (QuestionDecision, &[u8], &str) = match control {
         ControlText::Skip => (
@@ -805,9 +1006,10 @@ async fn answer_question(
             "已跳过该问题。",
         ),
         ControlText::Number(number)
-            if number >= 1 && options.is_some_and(|options| (number as usize) <= options.len()) =>
+            if *number >= 1
+                && options.is_some_and(|options| (*number as usize) <= options.len()) =>
         {
-            let index = number as usize - 1;
+            let index = *number as usize - 1;
             let text = options
                 .and_then(|options| options.get(index))
                 .cloned()
@@ -844,6 +1046,156 @@ async fn answer_question(
     .await
 }
 
+/// Returns whether this Chat still has any waiting item.
+fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
+    let Ok(state) = server.state.read() else {
+        return true;
+    };
+    state
+        .approvals
+        .iter()
+        .any(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+        || state
+            .questions
+            .values()
+            .any(|view| view.chat == chat && view.pending())
+        || state.vault_requests.values().any(|view| {
+            view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered
+        })
+        || state.runs.values().any(|view| {
+            view.chat == chat
+                && view
+                    .waiting
+                    .as_ref()
+                    .is_some_and(outbound::takeover_wait_pending)
+        })
+}
+
+/// Returns the one waiting item this account may answer outside its Chat.
+///
+/// The target Bot's Chat's bare-answer rules run first; this fallback only
+/// runs when that Chat has nothing waiting. Only Boards and Groups and the
+/// target Chat itself are addressable: another Bot's private Chat and items
+/// the channel never sends (Credential and Control requests outside the
+/// target Chat) are not answered by a bare reply. Two or more answerable
+/// items are ambiguous and answer `None`.
+fn unique_answerable_pending(
+    server: &SpaceServer,
+    account: Id,
+    target_chat: Id,
+) -> Option<Pending> {
+    let state = server.state.read().ok()?;
+    unique_answerable_pending_in_state(&state, account, target_chat)
+}
+
+/// Returns the one pending item `account` may answer in any container.
+fn unique_answerable_pending_in_state(
+    state: &State,
+    account: Id,
+    target_chat: Id,
+) -> Option<Pending> {
+    let mut pending = Vec::new();
+    for view in &state.approvals {
+        if view.decided.is_some() || view.expired {
+            continue;
+        }
+        if !addressable_conversation(state, view.chat, target_chat)
+            || !matches!(
+                state.container_kind(view.chat),
+                Some(ContainerKind::Chat | ContainerKind::Group | ContainerKind::Board)
+            )
+        {
+            continue;
+        }
+        if state.is_threaded_container(view.chat) && !state.reads_container(view.chat, account) {
+            continue;
+        }
+        let Some(audience) = state.approval_audience(view, account) else {
+            continue;
+        };
+        if !audience.can_answer {
+            continue;
+        }
+        pending.push(Pending::Approval {
+            approval: view.approval,
+        });
+    }
+    for view in state.questions.values() {
+        if !view.pending() {
+            continue;
+        }
+        if !addressable_conversation(state, view.chat, target_chat) {
+            continue;
+        }
+        let Some(run) = state.runs.get(&view.run) else {
+            continue;
+        };
+        if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+            continue;
+        }
+        if state.question_refusal(view, account).is_some() {
+            continue;
+        }
+        pending.push(Pending::Question {
+            question: view.question,
+            options: view.input.options.clone(),
+        });
+    }
+    for view in state.vault_requests.values() {
+        if !view.pending() || view.acting != account {
+            continue;
+        }
+        if !target_chat_only(state, view.chat, target_chat) {
+            continue;
+        }
+        if state.credential_refusal(view, account).is_some() {
+            continue;
+        }
+        let waiting = state
+            .runs
+            .get(&view.run)
+            .is_some_and(|run| run.active_wait() == Some(ActiveWait::VaultRequest(view.request)));
+        if waiting {
+            pending.push(Pending::Vault {
+                request: view.request,
+            });
+        }
+    }
+    for view in state.runs.values() {
+        if let Some(waiting) = &view.waiting
+            && outbound::takeover_wait_pending(waiting)
+            && target_chat_only(state, view.chat, target_chat)
+            && state.takeover_refusal(view, account).is_none()
+            && let Some(request) = waiting.request
+        {
+            pending.push(Pending::Takeover {
+                run: view.id,
+                request,
+            });
+        }
+    }
+    if pending.len() == 1 {
+        pending.pop()
+    } else {
+        None
+    }
+}
+
+/// Whether a bare reply may address one Conversation: the target Bot's Chat,
+/// or a Board or Group. Another Bot's private Chat stays out of the fallback.
+fn addressable_conversation(state: &State, chat: Id, target_chat: Id) -> bool {
+    match state.container_kind(chat) {
+        Some(ContainerKind::Chat) => chat == target_chat,
+        Some(ContainerKind::Group | ContainerKind::Board) => true,
+        None => false,
+    }
+}
+
+/// Whether one waiting item belongs to the target Bot's Chat itself.
+fn target_chat_only(state: &State, chat: Id, target_chat: Id) -> bool {
+    state.container_kind(chat) == Some(ContainerKind::Chat) && chat == target_chat
+}
+
 /// Returns the Chat's active Run, when one works or waits.
 fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
     let state = server.state.read().ok()?;
@@ -867,6 +1219,7 @@ fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
 async fn status_summary(
     server: &SpaceServer,
     connection: &ChannelConnection,
+    account: Id,
     chat: Id,
     bot: Id,
 ) -> Result<String, ApiError> {
@@ -885,17 +1238,36 @@ async fn status_summary(
             .get(&chat)
             .map(|view| view.status)
             .unwrap_or_default();
-        let approvals = state
+        let mut approvals: Vec<(neha::seq::Seq, Id, String)> = state
             .approvals
             .iter()
             .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-            .map(|view| (view.approval, short(&view.summary, 60)))
+            .filter_map(|view| {
+                let audience = state.approval_audience(view, account)?;
+                audience
+                    .can_answer
+                    .then(|| (view.seq, view.approval, short(&audience.summary, 60)))
+            })
             .collect();
-        let questions = state
+        approvals.sort_by_key(|(seq, _, _)| *seq);
+        let approvals = approvals
+            .into_iter()
+            .map(|(_, approval, summary)| (approval, summary))
+            .collect();
+        let mut questions: Vec<(neha::seq::Seq, Id, String)> = state
             .questions
             .values()
-            .filter(|view| view.chat == chat && view.pending())
-            .map(|view| short(&view.input.text, 60))
+            .filter(|view| {
+                view.chat == chat
+                    && view.pending()
+                    && state.question_refusal(view, account).is_none()
+            })
+            .map(|view| (view.seq, view.question, short(&view.input.text, 60)))
+            .collect();
+        questions.sort_by_key(|(seq, _, _)| *seq);
+        let questions = questions
+            .into_iter()
+            .map(|(_, question, text)| (question, text))
             .collect();
         let takeovers = state
             .runs
@@ -929,6 +1301,65 @@ async fn status_summary(
             })
             .map(|view| short(&view.label, 60))
             .collect();
+        let mut other_approvals: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
+        for view in &state.approvals {
+            if view.chat == chat || !state.is_threaded_container(view.chat) {
+                continue;
+            }
+            if view.decided.is_some() || view.expired {
+                continue;
+            }
+            if !state.reads_container(view.chat, account) {
+                continue;
+            }
+            let Some(audience) = state.approval_audience(view, account) else {
+                continue;
+            };
+            if !audience.can_answer {
+                continue;
+            }
+            other_approvals.push((
+                view.seq,
+                view.approval,
+                view.chat,
+                view.run,
+                view.bot,
+                short(&audience.summary, 60),
+            ));
+        }
+        other_approvals.sort_by_key(|entry| entry.0);
+        let other_approvals = other_approvals
+            .into_iter()
+            .map(|(_, approval, chat, run, bot, summary)| (approval, chat, run, bot, summary))
+            .collect();
+        let mut other_questions: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
+        for view in state.questions.values() {
+            if view.chat == chat || !state.is_threaded_container(view.chat) || !view.pending() {
+                continue;
+            }
+            let Some(run) = state.runs.get(&view.run) else {
+                continue;
+            };
+            if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+                continue;
+            }
+            if state.question_refusal(view, account).is_some() {
+                continue;
+            }
+            other_questions.push((
+                view.seq,
+                view.question,
+                view.chat,
+                view.run,
+                view.bot,
+                short(&view.input.text, 60),
+            ));
+        }
+        other_questions.sort_by_key(|entry| entry.0);
+        let other_questions = other_questions
+            .into_iter()
+            .map(|(_, question, chat, run, bot, text)| (question, chat, run, bot, text))
+            .collect();
         ChatAttention {
             bot_name,
             chat_status,
@@ -936,6 +1367,8 @@ async fn status_summary(
             questions,
             takeovers,
             vaults,
+            other_approvals,
+            other_questions,
         }
     };
     let mut lines = Vec::new();
@@ -961,8 +1394,9 @@ async fn status_summary(
         lines.push("待回答提问：无".to_owned());
     } else {
         lines.push(format!("待回答提问：{} 个", attention.questions.len()));
-        for (index, question) in attention.questions.iter().enumerate() {
-            lines.push(format!("{}. {question}", index + 1));
+        for (index, (question, text)) in attention.questions.iter().enumerate() {
+            let tag = crate::channel::batch::question_tag(*question);
+            lines.push(format!("{}. {tag} {text}", index + 1));
         }
     }
     if !attention.takeovers.is_empty() {
@@ -978,6 +1412,24 @@ async fn status_summary(
         lines.push(format!("待填写凭据：{} 个", attention.vaults.len()));
         for vault in &attention.vaults {
             lines.push(vault.clone());
+        }
+    }
+    let other_total = attention.other_approvals.len() + attention.other_questions.len();
+    if other_total > 0 {
+        lines.push(format!("其它待处理：{other_total} 个"));
+        for (approval, other_chat, run, other_bot, summary) in &attention.other_approvals {
+            let tag = server
+                .channels
+                .tag_for_approval(connection.id, *approval)
+                .await
+                .unwrap_or_else(|| "#A?".to_owned());
+            let source = outbound::container_source(server, *other_chat, *run, *other_bot).await;
+            lines.push(format!("{tag} [{source}] {summary}"));
+        }
+        for (question, other_chat, run, other_bot, text) in &attention.other_questions {
+            let tag = crate::channel::batch::question_tag(*question);
+            let source = outbound::container_source(server, *other_chat, *run, *other_bot).await;
+            lines.push(format!("{tag} [{source}] {text}"));
         }
     }
     Ok(lines.join("\n"))
@@ -1591,5 +2043,324 @@ mod tests {
         assert_eq!(pending_approvals(&state, chat), vec![second, first]);
         assert!(pending_approvals(&state, other_chat).len() == 1);
         assert!(pending_approvals(&state, Id::new()).is_empty());
+    }
+
+    #[test]
+    fn chinese_synonyms_answer_approvals_like_their_numeric_forms() {
+        assert_eq!(
+            classify_text("同意 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("可以 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("好 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Allow,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("不用 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Deny,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("取消 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Deny,
+                tag: 3
+            }
+        );
+        assert_eq!(
+            classify_text("总是允许 #A3"),
+            ControlText::Tagged {
+                kind: TagKind::Always,
+                tag: 3
+            }
+        );
+
+        assert_eq!(exact_approval_word("同意"), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word("可以"), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word("好"), Some(TagKind::Allow));
+        assert_eq!(exact_approval_word("不用"), Some(TagKind::Deny));
+        assert_eq!(exact_approval_word("取消"), Some(TagKind::Deny));
+        assert_eq!(exact_approval_word("总是允许"), Some(TagKind::Always));
+        assert_eq!(exact_approval_word("yes"), None);
+        assert_eq!(exact_approval_word("no"), None);
+        // The unsupported English words stay plain text even with a tag.
+        assert_eq!(classify_text("yes #A1"), ControlText::Text);
+        assert_eq!(classify_text("no #A1"), ControlText::Text);
+    }
+
+    #[test]
+    fn a_question_tag_parses_any_answer_before_it() {
+        assert_eq!(
+            classify_text("1 #Q1A2B3C4D"),
+            ControlText::TaggedQuestion {
+                tag: "1a2b3c4d".to_owned(),
+                answer: "1".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("/skip #q1a2b3c4d"),
+            ControlText::TaggedQuestion {
+                tag: "1a2b3c4d".to_owned(),
+                answer: "/skip".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("跳过 #Q1a2b3c4d"),
+            ControlText::TaggedQuestion {
+                tag: "1a2b3c4d".to_owned(),
+                answer: "跳过".to_owned(),
+            }
+        );
+        assert_eq!(
+            classify_text("部署到生产环境 #Q1a2b3c4d"),
+            ControlText::TaggedQuestion {
+                tag: "1a2b3c4d".to_owned(),
+                answer: "部署到生产环境".to_owned(),
+            }
+        );
+        // A tag without an answer, a malformed tag, or a short tag stays text.
+        assert_eq!(classify_text("#Q1a2b3c4d"), ControlText::Text);
+        assert_eq!(classify_text("1 #Q1a2b"), ControlText::Text);
+        assert_eq!(classify_text("1 #Q1a2b3c4g"), ControlText::Text);
+    }
+
+    fn chat_question_state() -> (State, Id, Id, Id, Id, Id, Id) {
+        use crate::commands::fixtures::{bot_view, private_chat, run_view};
+        let bot = bot_view();
+        let owner = bot.owner;
+        let other = Id::new();
+        let chat = bot.chat;
+        let run = Id::new();
+        let question = Id::new();
+        let mut state = State::default();
+        for user in [owner, other] {
+            state.users.insert(
+                user,
+                crate::state::UserView {
+                    id: user,
+                    display_name: format!("User {user}"),
+                    role: neha::role::Role::Member,
+                    authenticator: false,
+                },
+            );
+        }
+        state.bots.insert(bot.id, bot.clone());
+        state.chats.insert(chat, private_chat(&bot));
+        let mut run_view = run_view(None);
+        run_view.id = run;
+        run_view.chat = chat;
+        run_view.bot = bot.id;
+        run_view.acting = owner;
+        run_view.status = RunStatus::Waiting;
+        run_view.question = Some(question);
+        state.runs.insert(run, run_view);
+        state.questions.insert(
+            question,
+            crate::state::QuestionView {
+                question,
+                message: Id::new(),
+                run,
+                chat,
+                bot: bot.id,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Which region?".to_owned(),
+                    options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+            },
+        );
+        (state, owner, other, bot.id, chat, run, question)
+    }
+
+    #[test]
+    fn a_question_tag_matches_only_answerable_pending_questions() {
+        let (mut state, owner, other, _bot, _chat, _run, question) = chat_question_state();
+        let tag = crate::channel::batch::question_tag_hex(question);
+        assert_eq!(
+            crate::channel::batch::question_tag(question),
+            format!("#Q{tag}")
+        );
+        match tagged_question_match(&state, owner, &tag) {
+            TaggedQuestionMatch::Found {
+                question: found,
+                options,
+            } => {
+                assert_eq!(found, question);
+                assert_eq!(options, Some(vec!["EU".to_owned(), "US".to_owned()]));
+            }
+            _ => panic!("the owner should match the pending Question"),
+        }
+        // Another User's tag lookup never reveals a Chat Question as answerable.
+        assert!(matches!(
+            tagged_question_match(&state, other, &tag),
+            TaggedQuestionMatch::Handled
+        ));
+        let missing = crate::channel::batch::question_tag_hex(Id::new());
+        assert!(matches!(
+            tagged_question_match(&state, owner, &missing),
+            TaggedQuestionMatch::Missing
+        ));
+        // Once decided, the same tag reports the Question as handled.
+        state.questions.get_mut(&question).unwrap().decision =
+            Some(neha::record::QuestionDecision::Skipped);
+        assert!(matches!(
+            tagged_question_match(&state, owner, &tag),
+            TaggedQuestionMatch::Handled
+        ));
+    }
+
+    #[test]
+    fn tagged_approvals_resolve_across_chats_and_never_leak_into_allow_all() {
+        let chat = Id::new();
+        let board = Id::new();
+        let board_approval = Id::new();
+        let mut state = State::default();
+        state
+            .approvals
+            .push(approval_view(chat, Id::new(), 1, false, false));
+        state
+            .approvals
+            .push(approval_view(board, board_approval, 2, false, false));
+        // A persisted connection tag resolves to the Board Approval regardless
+        // of the Chat it came from; `全部允许` stays scoped to this Chat.
+        assert!(approval_waiting(&state, board_approval));
+        assert!(!pending_approvals(&state, chat).contains(&board_approval));
+        assert_eq!(pending_approvals(&state, board), vec![board_approval]);
+    }
+
+    #[test]
+    fn a_bare_reply_addresses_only_the_target_chat_or_a_shared_item() {
+        let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
+        match unique_answerable_pending_in_state(&state, owner, chat) {
+            Some(Pending::Question {
+                question: found, ..
+            }) => assert_eq!(found, question),
+            _ => panic!("the one pending target-Chat Question should be bare-answerable"),
+        }
+        // A Question in another Bot's private Chat is never bare-answerable and
+        // does not make the target Chat's single Question ambiguous.
+        let second_chat = Id::new();
+        let second_run = Id::new();
+        let second_question = Id::new();
+        state.chats.insert(
+            second_chat,
+            crate::state::ChatView {
+                id: second_chat,
+                owner,
+                bot,
+                status: ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        let mut run_view = crate::commands::fixtures::run_view(None);
+        run_view.id = second_run;
+        run_view.chat = second_chat;
+        run_view.bot = bot;
+        run_view.acting = owner;
+        run_view.status = RunStatus::Waiting;
+        run_view.question = Some(second_question);
+        state.runs.insert(second_run, run_view);
+        state.questions.insert(
+            second_question,
+            crate::state::QuestionView {
+                question: second_question,
+                message: Id::new(),
+                run: second_run,
+                chat: second_chat,
+                bot,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q2".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Second?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(3).unwrap(),
+            },
+        );
+        match unique_answerable_pending_in_state(&state, owner, chat) {
+            Some(Pending::Question {
+                question: found, ..
+            }) => assert_eq!(found, question),
+            _ => panic!("another Bot's private Chat stays outside the bare reply"),
+        }
+        assert!(
+            unique_answerable_pending_in_state(&state, owner, Id::new()).is_none(),
+            "two private Chats are not cross-container bare-answerable"
+        );
+        // A second pending Question in the target Chat makes a bare reply
+        // ambiguous; the card's tag is then required.
+        let third_run = Id::new();
+        let third_question = Id::new();
+        let mut run_view = crate::commands::fixtures::run_view(None);
+        run_view.id = third_run;
+        run_view.chat = chat;
+        run_view.bot = bot;
+        run_view.acting = owner;
+        run_view.status = RunStatus::Waiting;
+        run_view.question = Some(third_question);
+        state.runs.insert(third_run, run_view);
+        state.questions.insert(
+            third_question,
+            crate::state::QuestionView {
+                question: third_question,
+                message: Id::new(),
+                run: third_run,
+                chat,
+                bot,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q3".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Third?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(4).unwrap(),
+            },
+        );
+        assert!(unique_answerable_pending_in_state(&state, owner, chat).is_none());
     }
 }
