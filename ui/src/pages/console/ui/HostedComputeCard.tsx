@@ -3,6 +3,9 @@
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
 import { formatHourlyRate, microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import StatePill from "@/shared/ui/StatePill";
 
@@ -49,10 +52,9 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
     <form class="host__card host__compute" onSubmit={(event) => void saveComputeRate(event)}>
       <h3 class="host__compute-title">{t("console.admin.compute.title")}</h3>
       <div class="host__compute-row">
-        <label class="field">
-          <span class="field__label">{t("console.admin.compute.rate")}</span>
-          <input
-            class="input host__num"
+        <Field label={t("console.admin.compute.rate")}>
+          <Input
+            class="host__num"
             type="text"
             name="hosted_compute_rate_usd"
             inputmode="decimal"
@@ -60,19 +62,13 @@ export default function HostedComputeCard(props: HostedComputeCardProps) {
             disabled={props.busy}
             onInput={(event) => setComputeInput(event.currentTarget.value)}
           />
-        </label>
-        <button class="btn btn--primary" type="submit" disabled={props.busy}>
+        </Field>
+        <Button variant="primary" type="submit" disabled={props.busy}>
           {t("common.save")}
-        </button>
+        </Button>
       </div>
       <p class="host__muted">{t("console.admin.compute.hint")}</p>
-      <Show when={computeError()}>
-        {(message) => (
-          <p class="field__error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
+      <Show when={computeError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
       <p class="host__muted">{t("console.admin.compute.current", { rate: currentRateLabel() })}</p>
       <div class="host__billing-status">
         <StatePill

@@ -5,6 +5,8 @@ import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
 import { lastKnownDeploymentMode } from "@/shared/lib/deploymentMode";
 import { browserLocation } from "@/shared/lib/navigation";
 import { markBrowserConnected } from "@/shared/lib/pwa";
+import Button from "@/shared/ui/Button";
+import VerificationCode from "@/shared/ui/VerificationCode";
 import AuthShell from "./AuthShell";
 import { formatDeviceCode } from "./model";
 
@@ -284,57 +286,62 @@ export default function ConnectView(props: ConnectViewProps) {
   };
 
   const signInLink = () => (
-    <a class="auth__link" href="/login">
+    <Button variant="link" href="/login" class="auth__link">
       {t("connect.password")}
-    </a>
+    </Button>
   );
 
   return (
     <AuthShell title={title()} hint={hint()}>
       <p class="connect__space">{t("connect.space", { space: spaceName() })}</p>
       <Show when={signedIn()}>
-        <a class="auth__link" href="/">
+        <Button variant="link" href="/" class="auth__link">
           {t("connect.open")}
-        </a>
+        </Button>
       </Show>
       <Show when={!signedIn()}>
         <Show when={state() === "waiting"}>
           <div class="connect__status">
-            <p class="connect__code" aria-live="polite">
-              {formatDeviceCode(started()?.code ?? "")}
-            </p>
+            <VerificationCode
+              size="lg"
+              live
+              code={formatDeviceCode(started()?.code ?? "")}
+              copyLabel={t("device.code.copy")}
+              copiedLabel={t("device.code.copied")}
+              failedLabel={t("device.code.copyFailed")}
+            />
             <p class="connect__countdown">
               {t("connect.expires", { time: countdown(remaining()) })}
             </p>
           </div>
         </Show>
         <Show when={state() === "idle"}>
-          <button class="btn btn--primary btn--wide" type="button" onClick={() => void start()}>
+          <Button variant="primary" wide type="button" onClick={() => void start()}>
             {t("connect.request")}
-          </button>
+          </Button>
           {signInLink()}
         </Show>
         <Show when={state() === "starting"}>
-          <button class="btn btn--primary btn--wide" type="button" disabled>
+          <Button variant="primary" wide type="button" disabled>
             {t("connect.starting")}
-          </button>
+          </Button>
         </Show>
         <Show when={state() === "denied" || state() === "expired"}>
-          <button class="btn btn--primary btn--wide" type="button" onClick={() => void start()}>
+          <Button variant="primary" wide type="button" onClick={() => void start()}>
             {t("connect.retry")}
-          </button>
+          </Button>
           {signInLink()}
         </Show>
         <Show when={state() === "failed"}>
-          <button class="btn btn--primary btn--wide" type="button" onClick={retry}>
+          <Button variant="primary" wide type="button" onClick={retry}>
             {t("common.retry")}
-          </button>
+          </Button>
           {signInLink()}
         </Show>
         <Show when={state() === "offline"}>
-          <button class="btn btn--primary btn--wide" type="button" onClick={retry}>
+          <Button variant="primary" wide type="button" onClick={retry}>
             {t("common.retry")}
-          </button>
+          </Button>
           {signInLink()}
         </Show>
       </Show>

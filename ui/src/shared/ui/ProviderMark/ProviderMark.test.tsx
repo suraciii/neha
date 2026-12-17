@@ -15,6 +15,8 @@ describe("ProviderMark", () => {
     expect(resolveProviderIcon("togetherai", "My Renamed Provider")).not.toBeNull();
     expect(resolveProviderIcon("openrouter", "OpenRouter")).not.toBeNull();
     expect(resolveProviderIcon(null, "Google Gemini")).not.toBeNull();
+    expect(resolveProviderIcon("microsoft", "Microsoft")).not.toBeNull();
+    expect(resolveProviderIcon(null, "Microsoft Entra ID")).not.toBeNull();
     expect(resolveProviderIcon(undefined, "127.0.0.1")).toBeNull();
   });
 
@@ -46,5 +48,13 @@ describe("ProviderMark", () => {
     expect(custom.container.querySelector("svg.provider-mark__svg")).toBeNull();
     expect(custom.container.querySelector('use[href="/sprite.svg#i-server"]')).toBeTruthy();
     custom.unmount();
+
+    // An identity provider without a brand mark falls back to its shield.
+    const identity = render(() => (
+      <ProviderMark name="Acme SSO" vendor="oidc" size="sm" bare fallback="shield" />
+    ));
+    expect(identity.container.querySelector("svg.provider-mark__svg")).toBeNull();
+    expect(identity.container.querySelector('use[href="/sprite.svg#i-shield"]')).toBeTruthy();
+    identity.unmount();
   });
 });

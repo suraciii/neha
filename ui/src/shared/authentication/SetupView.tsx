@@ -1,6 +1,9 @@
 import { createSignal, Show } from "solid-js";
 import { api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import AuthShell from "./AuthShell";
 import { clearFragment, entryError, identifierLabel } from "./model";
 
@@ -66,15 +69,12 @@ export default function SetupView(props: SetupViewProps) {
         onSubmit={(event) => void submit(event)}
       >
         <Show when={tokenDraft().trim() === ""}>
-          <p class="form__error" role="alert">
-            {t("auth.setup.missingToken")}
-          </p>
+          <Banner tone="error">{t("auth.setup.missingToken")}</Banner>
         </Show>
         <Show when={props.config?.ux_mode === "multi" || props.token.trim() === ""}>
-          <label class="field">
-            <span class="field__label">{t("auth.setup.token")}</span>
-            <input
-              class="input mono"
+          <Field label={t("auth.setup.token")}>
+            <Input
+              class="mono"
               name="setup_token"
               autocomplete="one-time-code"
               autocapitalize="none"
@@ -84,12 +84,10 @@ export default function SetupView(props: SetupViewProps) {
               value={tokenDraft()}
               onInput={(event) => setTokenDraft(event.currentTarget.value)}
             />
-          </label>
+          </Field>
         </Show>
-        <label class="field">
-          <span class="field__label">{identifierLabel(props.config)}</span>
-          <input
-            class="input"
+        <Field label={identifierLabel(props.config)}>
+          <Input
             name="identifier"
             type={hosted() ? "email" : "text"}
             autocomplete={hosted() ? "email" : "username"}
@@ -100,12 +98,10 @@ export default function SetupView(props: SetupViewProps) {
             value={identifier()}
             onInput={(event) => setIdentifier(event.currentTarget.value)}
           />
-        </label>
+        </Field>
         <Show when={hosted()}>
-          <label class="field">
-            <span class="field__label">{t("auth.displayName")}</span>
-            <input
-              class="input"
+          <Field label={t("auth.displayName")}>
+            <Input
               name="display_name"
               autocomplete="name"
               maxlength={64}
@@ -114,12 +110,10 @@ export default function SetupView(props: SetupViewProps) {
               value={displayName()}
               onInput={(event) => setDisplayName(event.currentTarget.value)}
             />
-          </label>
+          </Field>
         </Show>
-        <label class="field">
-          <span class="field__label">{t("auth.password")}</span>
-          <input
-            class="input"
+        <Field label={t("auth.password")} hint={t("auth.password.hint")}>
+          <Input
             name="password"
             type="password"
             autocomplete="new-password"
@@ -129,22 +123,16 @@ export default function SetupView(props: SetupViewProps) {
             value={password()}
             onInput={(event) => setPassword(event.currentTarget.value)}
           />
-          <span class="field__hint">{t("auth.password.hint")}</span>
-        </label>
-        <Show when={error()}>
-          {(message) => (
-            <p class="form__error" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
-        <button
-          class="btn btn--primary btn--wide"
+        </Field>
+        <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
+        <Button
+          variant="primary"
+          wide
           type="submit"
           disabled={pending() || tokenDraft().trim() === ""}
         >
           {pending() ? t("auth.working") : action()}
-        </button>
+        </Button>
       </form>
     </AuthShell>
   );

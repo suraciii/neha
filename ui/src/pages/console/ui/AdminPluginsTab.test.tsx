@@ -212,14 +212,14 @@ describe("AdminPluginsTab", () => {
 
     expect(
       (
-        view.getByRole("switch", {
+        view.getByRole("checkbox", {
           name: "Show linear in the official directory",
         }) as HTMLInputElement
       ).checked,
     ).toBe(false);
     expect(
       (
-        view.getByRole("switch", {
+        view.getByRole("checkbox", {
           name: "Show notion in the official directory",
         }) as HTMLInputElement
       ).checked,
@@ -240,7 +240,9 @@ describe("AdminPluginsTab", () => {
 
     // Hide another built-in and add a trusted index.
     flush(() =>
-      fireEvent.click(view.getByRole("switch", { name: "Show notion in the official directory" })),
+      fireEvent.click(
+        view.getByRole("checkbox", { name: "Show notion in the official directory" }),
+      ),
     );
     typeInto(input(view.container, "plugin_index_url"), "https://extra.example.test/index.json");
     typeInto(input(view.container, "plugin_index_label"), "Extra");
@@ -260,7 +262,7 @@ describe("AdminPluginsTab", () => {
       input(view.container, "plugin_public_directory_url"),
       "https://registry.example.test/",
     );
-    flush(() => fireEvent.click(view.getByRole("switch", { name: /Allow custom MCP URLs/ })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: /Allow custom MCP URLs/ })));
 
     const save = view.getByRole("button", { name: "Save settings" }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
@@ -305,7 +307,7 @@ describe("AdminPluginsTab", () => {
     typeInto(view.getByLabelText("Client ID") as HTMLInputElement, "new-client");
     typeInto(secretField, "top-secret-value");
     typeInto(view.getByLabelText("Scopes (optional)") as HTMLInputElement, "read write");
-    flush(() => fireEvent.click(view.getByRole("switch", { name: /Send resource indicator/ })));
+    flush(() => fireEvent.click(view.getByRole("checkbox", { name: /Send resource indicator/ })));
     submitForm(secretField);
 
     await waitFor(() => expect(requests.some((request) => request.method === "POST")).toBe(true));

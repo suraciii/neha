@@ -3,8 +3,11 @@
 import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
 import type { DepartureImpact } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { call, HostError } from "../model/hostApi";
 import type { Space } from "../model/hostTypes";
 
@@ -47,17 +50,12 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
   return (
     <div id={props.id}>
       <Show when={props.loading()}>
-        <p class="host__muted" role="status">
-          {t("console.departure_impact.loading")}
-        </p>
+        <LoadingState label={t("console.departure_impact.loading")} />
       </Show>
       <Show when={!props.loading() && props.failed()}>
-        <div class="banner banner--error">
-          <p role="alert">{t("console.departure_impact.unavailable")}</p>
-          <button class="banner__retry" type="button" onClick={props.onRetry}>
-            {t("common.retry")}
-          </button>
-        </div>
+        <Banner tone="error" retryLabel={t("common.retry")} onRetry={props.onRetry}>
+          {t("console.departure_impact.unavailable")}
+        </Banner>
       </Show>
       <Show when={!props.loading() && !props.failed() && props.impact()}>
         {(impact) => (
@@ -200,14 +198,19 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
       <p class="dialog__text" id={descriptionId}>
         {t("console.space_delete.description")}
       </p>
-      <label class="field" for="host-space-delete-name">
-        <span class="field__label">{t("console.space_delete.name")}</span>
-        <input
+      <Field
+        label={t("console.space_delete.name")}
+        forId="host-space-delete-name"
+        hintId={hintId}
+        hint={t("console.space_delete.name_hint", { name: props.space.name })}
+        errorId={errorId}
+        error={error() ?? undefined}
+      >
+        <Input
           id="host-space-delete-name"
           ref={(element) => {
             nameInput = element;
           }}
-          class="input"
           type="text"
           value={confirmation()}
           onInput={(event) => {
@@ -217,22 +220,10 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
           autocomplete="off"
           autocapitalize="off"
           spellcheck={false}
-          aria-describedby={`${hintId}${error() ? ` ${errorId}` : ""}`}
-          aria-invalid={error() ? "true" : undefined}
           disabled={busy() || notFound()}
           required
         />
-        <span class="field__hint" id={hintId}>
-          {t("console.space_delete.name_hint", { name: props.space.name })}
-        </span>
-      </label>
-      <Show when={error()}>
-        {(message) => (
-          <p class="field__error" id={errorId} role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
+      </Field>
     </DialogShell>
   );
 }

@@ -812,6 +812,12 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(rowNamed("Quill")).toBeTruthy());
     await drain();
     flush(() => fireEvent.click(rowNamed("Quill").querySelector<HTMLButtonElement>("button")!));
+    await waitFor(() => expect(rowNamed("Quill").querySelector(".inline-confirm")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        rowNamed("Quill").querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!,
+      ),
+    );
     await waitFor(() =>
       expect(space.boardGrantRevokes).toContainEqual({
         board: "board1",
@@ -1759,6 +1765,12 @@ describe("a standalone Board", () => {
     expect(remove).toBeTruthy();
     await waitFor(() => expect((remove as HTMLButtonElement).disabled).toBe(false));
     flush(() => fireEvent.click(remove!));
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm .btn--danger")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
     await waitFor(() =>
       expect(space.boardGrantRevokes.at(-1)).toEqual({
         board: "board1",
@@ -2764,6 +2776,12 @@ describe("a standalone Board", () => {
     )!;
     flush(() =>
       fireEvent.click(botRow.querySelector<HTMLButtonElement>(".board-settings__remove")!),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm .btn--danger")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
     );
     await waitFor(() => expect(claimantBox.checked).toBe(false));
   });

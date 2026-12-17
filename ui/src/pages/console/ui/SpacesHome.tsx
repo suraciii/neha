@@ -6,6 +6,11 @@ import { createResendCooldown } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
 import type { Account, Space } from "../model/hostTypes";
 
 export interface SpacesHomeState {
@@ -208,18 +213,17 @@ export default function SpacesHome(props: SpacesHomeProps) {
           </div>
           <div class="host__spaces-actions">
             <Show when={canCreate()}>
-              <button
+              <Button
+                variant="quiet"
                 ref={(element) => {
                   createTrigger = element;
                 }}
-                class="btn btn--quiet"
-                type="button"
-                aria-expanded={creating() ? "true" : "false"}
-                aria-controls={creating() ? "host-create-space-panel" : undefined}
+                ariaExpanded={creating()}
+                ariaControls={creating() ? "host-create-space-panel" : undefined}
                 onClick={toggleCreate}
               >
                 {t("console.create.title")}
-              </button>
+              </Button>
             </Show>
           </div>
         </div>
@@ -239,16 +243,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
                 </p>
               </div>
               <Show when={!props.state.emailCodeSent}>
-                <button
-                  class="btn btn--primary"
-                  type="button"
+                <Button
+                  variant="primary"
                   onClick={() => void requestEmailCode()}
                   disabled={props.state.busy || cooldown.active()}
                 >
                   {props.state.emailCodeBusy === "request"
                     ? t("console.verify.sending")
                     : verifyLabel("send")}
-                </button>
+                </Button>
               </Show>
             </div>
             <Show when={props.state.emailCodeSent}>
@@ -261,14 +264,19 @@ export default function SpacesHome(props: SpacesHomeProps) {
                 <p class="host__muted host__verify-sent" role="status">
                   {t("console.verify.sent", { email: props.state.account?.email ?? "" })}
                 </p>
-                <label class="field host__verify-code" for="host-verify-code">
-                  <span class="field__label">{t("console.verify.code")}</span>
-                  <input
+                <Field
+                  label={t("console.verify.code")}
+                  class="host__verify-code"
+                  forId="host-verify-code"
+                  hintId="host-verify-code-hint"
+                  hint={t("console.verify.code_hint")}
+                >
+                  <Input
                     id="host-verify-code"
                     ref={(element) => {
                       props.refs.setEmailCodeInput(element);
                     }}
-                    class="input host__code"
+                    class="host__code"
                     type="text"
                     inputmode="numeric"
                     pattern="[0-9]{6}"
@@ -283,37 +291,30 @@ export default function SpacesHome(props: SpacesHomeProps) {
                     autocomplete="one-time-code"
                     autocapitalize="off"
                     spellcheck={false}
-                    aria-describedby="host-verify-code-hint"
                     disabled={props.state.busy}
                     required
                   />
-                  <span id="host-verify-code-hint" class="field__hint">
-                    {t("console.verify.code_hint")}
-                  </span>
-                </label>
+                </Field>
                 <div class="host__verify-actions">
-                  <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+                  <Button variant="primary" type="submit" disabled={props.state.busy}>
                     {props.state.emailCodeBusy === "verify"
                       ? t("console.verify.verifying")
                       : t("console.verify.action")}
-                  </button>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="quiet"
                     onClick={() => void requestEmailCode()}
                     disabled={props.state.busy || cooldown.active()}
                   >
                     {props.state.emailCodeBusy === "request"
                       ? t("console.verify.sending")
                       : verifyLabel("resend")}
-                  </button>
+                  </Button>
                 </div>
               </form>
             </Show>
             <Show when={props.state.emailVerificationError}>
-              <p class="host__verify-error" role="alert">
-                {props.state.emailVerificationError}
-              </p>
+              <Banner tone="error">{props.state.emailVerificationError}</Banner>
             </Show>
           </section>
         </Show>
@@ -326,43 +327,35 @@ export default function SpacesHome(props: SpacesHomeProps) {
             <div class="host__section-head">
               <h2 id="host-create-space-title">{t("console.create.title")}</h2>
               <Show when={props.state.spaces.length > 0}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  onClick={() => closeCreate(createTrigger)}
-                >
+                <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
                   {t("common.cancel")}
-                </button>
+                </Button>
               </Show>
             </div>
             <p class="host__muted">{t("console.create.hint")}</p>
             <form onSubmit={(event) => void submitCreate(event)}>
-              <label class="field">
-                <span class="field__label">{t("console.create.name")}</span>
-                <input
+              <Field label={t("console.create.name")}>
+                <Input
                   ref={(element) => {
                     createNameInput = element;
                   }}
-                  class="input"
                   value={props.state.spaceName}
                   onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
                   placeholder={t("console.create.name_hint")}
                   required
                 />
-              </label>
-              <label class="field">
-                <span class="field__label">{t("console.create.address")}</span>
-                <input
-                  class="input"
+              </Field>
+              <Field label={t("console.create.address")}>
+                <Input
                   value={props.state.spaceAddress}
                   onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
                   placeholder={t("console.create.address_hint")}
                   pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
                 />
-              </label>
-              <button class="btn btn--primary" type="submit" disabled={props.state.busy}>
+              </Field>
+              <Button variant="primary" type="submit" disabled={props.state.busy}>
                 {props.state.busy ? t("console.working") : t("console.create.action")}
-              </button>
+              </Button>
             </form>
           </section>
         </Show>
@@ -370,11 +363,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
         <Show
           when={props.state.spaces.length > 0}
           fallback={
-            <p class="host__muted">
-              {props.state.canCreate && quota() === 0
-                ? t("console.spaces.emptyJoin")
-                : t("console.spaces.empty")}
-            </p>
+            <EmptyState
+              align="start"
+              size="sm"
+              title={
+                props.state.canCreate && quota() === 0
+                  ? t("console.spaces.emptyJoin")
+                  : t("console.spaces.empty")
+              }
+            />
           }
         >
           <ul class="host__spaces">
@@ -395,27 +392,28 @@ export default function SpacesHome(props: SpacesHomeProps) {
                         : `${space.address}.${props.domain}`}
                     </span>
                     <Show when={space.status !== "active"}>
-                      <span class="host__badge badge">{t("console.spaces.paused")}</span>
+                      <Badge class="host__badge" tone="warning">
+                        {t("console.spaces.paused")}
+                      </Badge>
                     </Show>
                   </div>
                   <div class="host__space-actions">
                     <Show when={!props.actions.ownsSpace(space)}>
-                      <span class="host__badge badge">
+                      <Badge class="host__badge" tone="subtle">
                         {space.role === "admin"
                           ? t("console.space_invite.role.admin")
                           : t("console.space_invite.role.member")}
-                      </span>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
+                      </Badge>
+                      <Button
+                        variant="quiet"
                         onClick={(event) =>
                           props.actions.requestLeaveSpace(space, event.currentTarget)
                         }
                         disabled={props.state.busy}
-                        aria-label={t("console.space_leave.aria", { name: space.name })}
+                        ariaLabel={t("console.space_leave.aria", { name: space.name })}
                       >
                         {t("console.space_leave.action")}
-                      </button>
+                      </Button>
                     </Show>
                     <Show when={spaceMenuItems(space).length > 0}>
                       <ActionMenu
@@ -425,22 +423,20 @@ export default function SpacesHome(props: SpacesHomeProps) {
                         items={spaceMenuItems(space)}
                       />
                     </Show>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
+                      variant="quiet"
                       onClick={() => props.actions.openSettings(space)}
                       disabled={props.state.busy || space.status !== "active"}
                     >
                       {t("console.spaces.settings")}
-                    </button>
-                    <button
-                      class="btn btn--primary"
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="primary"
                       onClick={() => props.actions.open(space)}
                       disabled={props.state.busy || space.status !== "active"}
                     >
                       {t("console.spaces.open")}
-                    </button>
+                    </Button>
                   </div>
                 </li>
               )}

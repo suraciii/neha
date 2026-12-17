@@ -111,9 +111,14 @@ describe("first run", () => {
       "Hi, I'm Neha. I don't have a model yet. Pick a provider to get started.",
     );
     expect(view.container.querySelector(".setup__bot-identity")?.textContent).toContain("Neha");
-    expect(view.container.querySelector(".setup__composer-bar")?.textContent).toContain(
-      "Connect a model and Neha can get to work.",
-    );
+    // The entry head is the shared 52px page header.
+    expect(view.container.querySelector("header.setup__head.page__head")).toBeTruthy();
+    // The composer is a real, locked Input carrying the placeholder and an
+    // accessible name, not a painted imitation.
+    const composer = view.container.querySelector<HTMLInputElement>(".setup__composer-bar input");
+    expect(composer?.disabled).toBe(true);
+    expect(composer?.placeholder).toBe("Connect a model and Neha can get to work.");
+    expect(composer?.getAttribute("aria-label")).toBe("Connect a model and Neha can get to work.");
     // The first Bot is the Space's own work; first run never names one.
     expect(view.container.querySelector(".setup__progress")).toBeNull();
     expect(view.container.querySelector('[name="bot_name"]')).toBeNull();

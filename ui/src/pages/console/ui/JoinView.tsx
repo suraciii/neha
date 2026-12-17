@@ -10,6 +10,9 @@ import {
   oauthErrorText,
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 
 export interface JoinViewProps {
   inviteToken: string;
@@ -78,16 +81,12 @@ export default function JoinView(props: JoinViewProps) {
         <section class="host__card">
           <h1>{t("console.join.title")}</h1>
           <Show when={oauthError()}>
-            {(code) => (
-              <p class="host__error" role="alert">
-                {oauthErrorText(code())}
-              </p>
-            )}
+            {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
           </Show>
           <p class="host__muted">{t("console.join.missing")}</p>
-          <a class="btn btn--quiet" href="/">
+          <Button variant="quiet" href="/">
             {t("console.join.back")}
-          </a>
+          </Button>
         </section>
       }
     >
@@ -97,11 +96,7 @@ export default function JoinView(props: JoinViewProps) {
           {props.account ? t("console.join.hint") : t("console.join.redeem_hint")}
         </p>
         <Show when={oauthError()}>
-          {(code) => (
-            <p class="host__error" role="alert">
-              {oauthErrorText(code())}
-            </p>
-          )}
+          {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
         </Show>
         <Show
           when={props.account}
@@ -113,10 +108,8 @@ export default function JoinView(props: JoinViewProps) {
               >
                 <form onSubmit={props.redeemInvitation} aria-busy={props.busy ? "true" : "false"}>
                   <div class="host__email-field">
-                    <label class="field">
-                      <span class="field__label">{t("console.email")}</span>
-                      <input
-                        class="input"
+                    <Field label={t("console.email")}>
+                      <Input
                         type="email"
                         value={props.email}
                         onInput={(event) => props.updateInviteEmail(event.currentTarget.value)}
@@ -124,28 +117,32 @@ export default function JoinView(props: JoinViewProps) {
                         disabled={props.busy}
                         required
                       />
-                    </label>
+                    </Field>
                     <Show when={props.config?.email_delivery === true}>
-                      <button
-                        class="btn btn--quiet host__send-code"
-                        type="button"
+                      <Button
+                        variant="quiet"
+                        class="host__send-code"
                         onClick={() => void sendCode()}
                         disabled={props.busy || cooldown.active()}
-                        aria-controls={props.inviteCodeSent ? "host-invite-code" : undefined}
+                        ariaControls={props.inviteCodeSent ? "host-invite-code" : undefined}
                       >
                         {sendCodeLabel()}
-                      </button>
+                      </Button>
                     </Show>
                   </div>
                   <Show when={props.config?.email_delivery === true && props.inviteCodeSent}>
-                    <label class="field" for="host-invite-code">
-                      <span class="field__label">{t("console.join.code")}</span>
-                      <input
+                    <Field
+                      label={t("console.join.code")}
+                      forId="host-invite-code"
+                      hintId="host-invite-code-hint"
+                      hint={t("console.join.code_hint")}
+                    >
+                      <Input
                         id="host-invite-code"
                         ref={(element) => {
                           props.setCodeInput(element);
                         }}
-                        class="input host__code"
+                        class="host__code"
                         type="text"
                         inputmode="numeric"
                         pattern="[0-9]{6}"
@@ -157,30 +154,22 @@ export default function JoinView(props: JoinViewProps) {
                           )
                         }
                         autocomplete="one-time-code"
-                        aria-describedby="host-invite-code-hint"
                         disabled={props.busy}
                         required
                       />
-                      <span id="host-invite-code-hint" class="field__hint">
-                        {t("console.join.code_hint")}
-                      </span>
-                    </label>
+                    </Field>
                   </Show>
-                  <label class="field">
-                    <span class="field__label">{t("console.display_name")}</span>
-                    <input
-                      class="input"
+                  <Field label={t("console.display_name")}>
+                    <Input
                       value={props.displayName}
                       onInput={(event) => props.setDisplayName(event.currentTarget.value)}
                       autocomplete="name"
                       disabled={props.busy}
                       required
                     />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("console.password")}</span>
-                    <input
-                      class="input"
+                  </Field>
+                  <Field label={t("console.password")}>
+                    <Input
                       type="password"
                       value={props.password}
                       onInput={(event) => props.setPassword(event.currentTarget.value)}
@@ -189,26 +178,25 @@ export default function JoinView(props: JoinViewProps) {
                       disabled={props.busy}
                       required
                     />
-                  </label>
-                  <button
-                    class="btn btn--primary"
+                  </Field>
+                  <Button
+                    variant="primary"
                     type="submit"
                     disabled={
                       props.busy || (props.config?.email_delivery === true && !props.inviteCodeSent)
                     }
                   >
                     {props.busy ? t("console.join.creating") : t("console.join.create")}
-                  </button>
+                  </Button>
                 </form>
                 <div class="host__join-switch">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
+                  <Button
+                    variant="quiet"
                     onClick={() => props.switchInviteMode(true)}
                     disabled={props.busy}
                   >
                     {t("console.join.login_switch")}
-                  </button>
+                  </Button>
                 </div>
               </Show>
               <ExternalProviders
@@ -232,19 +220,17 @@ export default function JoinView(props: JoinViewProps) {
               </p>
             </Show>
             <Show when={props.inviteQuotaFailed}>
-              <p class="host__error" role="alert">
-                {t("console.error.generic")}
-              </p>
+              <Banner tone="error">{t("console.error.generic")}</Banner>
             </Show>
             <Show when={props.inviteQuotaEnough}>
-              <p class="host__notice" role="status">
+              <Banner tone="success" role="status">
                 {t("console.join.already_enough")}
-              </p>
+              </Banner>
             </Show>
             <Show when={!props.inviteQuotaEnough}>
-              <button class="btn btn--primary" type="submit" disabled={props.busy}>
+              <Button variant="primary" type="submit" disabled={props.busy}>
                 {props.busy ? t("console.join.accepting") : t("console.join.accept")}
-              </button>
+              </Button>
             </Show>
           </form>
         </Show>

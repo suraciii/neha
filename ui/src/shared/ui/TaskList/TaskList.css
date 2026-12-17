@@ -146,17 +146,6 @@
     padding-left: 15px;
   }
 
-  .task-list__tag {
-    color: var(--ink-3);
-  }
-
-  .task-list__empty {
-    margin: 0;
-    padding: var(--sp-4) var(--sp-2);
-    color: var(--ink-3);
-    font-size: var(--text-md);
-  }
-
   @media (max-width: 900px) {
     .task-list__assignee .input {
       min-height: 40px;

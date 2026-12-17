@@ -14,8 +14,12 @@ import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import { TerminalApprovalPage } from "@/shared/terminal";
+import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
+import Button from "@/shared/ui/Button";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import PageHeader from "@/shared/ui/PageHeader";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { createAdminActions } from "../model/adminActions";
 import { createAdminBillingActions } from "../model/adminBillingActions";
 import { activeAdminTab, adminTabs, defaultAdminTab } from "../model/adminTabs";
@@ -366,14 +370,12 @@ export default function ConsoleApp() {
     invitations,
     invitationQuota,
     setInvitationQuota,
-    copyState,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
     resetInvitations,
     generateInvitation,
     generatedLink,
-    copyInvitation,
     revokeInvitation,
   } = createOperatorInvitations({
     busy,
@@ -1021,8 +1023,6 @@ export default function ConsoleApp() {
       setInvitationQuota={setInvitationQuota}
       generateInvitation={generateInvitation}
       generatedLink={generatedLink()}
-      copyState={copyState()}
-      copyInvitation={copyInvitation}
       invitations={invitations()}
       armedRevoke={armedRevoke()}
       setArmedRevoke={setArmedRevoke}
@@ -1135,51 +1135,59 @@ export default function ConsoleApp() {
   return (
     <div class="host console">
       <Show when={!hasOwnEntryHeader()}>
-        <header class="host__bar console__bar">
-          {/* One single-line head: the mark returns to Your Spaces, and the
-              language switch stays on the right at every width. */}
-          <a
-            class="host__brand console__brand"
-            href={consoleHref("spaces")}
-            aria-label={t("console.brand")}
-            onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.altKey ||
-                event.shiftKey
-              ) {
-                return;
-              }
-              event.preventDefault();
-              navigate(consoleHref("spaces"));
-            }}
-          >
-            <Brand compact />
-            <span class="console__brand-name">{t("console.brand")}</span>
-          </a>
-          <div class="host__bar-actions">
-            <Show when={singleOrigin() && account()}>
-              <a class="btn btn--quiet console__back" href="/">
-                <span class="console__back-label">
-                  ← {t("console.backToSpace", { name: spaceLabel() })}
-                </span>
-              </a>
-            </Show>
-            <Show when={account()}>
-              {(known) => (
-                <>
-                  <span class="host__who">{known().display_name}</span>
-                  <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
-                    {t("console.logout")}
-                  </button>
-                </>
-              )}
-            </Show>
-            <LocaleSwitch />
-          </div>
-        </header>
+        {/* One single-line head on the shared PageHeader rail: the mark returns
+            to Your Spaces, and the language switch stays on the right at every
+            width. */}
+        <PageHeader
+          variant="bar"
+          measure="full"
+          class="host__bar console__bar"
+          start={
+            <a
+              class="host__brand console__brand"
+              href={consoleHref("spaces")}
+              aria-label={t("console.brand")}
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.altKey ||
+                  event.shiftKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                navigate(consoleHref("spaces"));
+              }}
+            >
+              <Brand compact />
+              <span class="console__brand-name">{t("console.brand")}</span>
+            </a>
+          }
+          actions={
+            <div class="host__bar-actions">
+              <Show when={singleOrigin() && account()}>
+                <Button variant="quiet" class="console__back" href="/">
+                  <span class="console__back-label">
+                    ← {t("console.backToSpace", { name: spaceLabel() })}
+                  </span>
+                </Button>
+              </Show>
+              <Show when={account()}>
+                {(known) => (
+                  <>
+                    <span class="host__who">{known().display_name}</span>
+                    <Button variant="quiet" onClick={logout} disabled={busy()}>
+                      {t("console.logout")}
+                    </Button>
+                  </>
+                )}
+              </Show>
+              <LocaleSwitch />
+            </div>
+          }
+        />
       </Show>
       <div class={`console__body${chrome() ? " console__body--sections" : ""}`}>
         <Show when={chrome()}>
@@ -1221,33 +1229,34 @@ export default function ConsoleApp() {
           <Show
             when={!loading() && !returning() && config()}
             fallback={
-              <p class="host__muted">
-                {t(section() === "admin" ? "console.admin.loading" : "console.loading")}
-              </p>
+              <LoadingState
+                label={t(section() === "admin" ? "console.admin.loading" : "console.loading")}
+              />
             }
           >
             {(known) => (
               <>
                 <Show when={error()}>
-                  <div class="host__error" role="alert">
-                    <span>{error()}</span>
-                    <Show when={section() === "admin" && isOperator()}>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => void load()}
-                        disabled={busy()}
-                      >
-                        {t("console.admin.retry")}
-                      </button>
-                    </Show>
-                  </div>
+                  <Banner
+                    tone="error"
+                    role="alert"
+                    class="host__error"
+                    action={
+                      <Show when={section() === "admin" && isOperator()}>
+                        <Button variant="quiet" onClick={() => void load()} disabled={busy()}>
+                          {t("console.admin.retry")}
+                        </Button>
+                      </Show>
+                    }
+                  >
+                    {error()}
+                  </Banner>
                 </Show>
                 <Show when={notice()}>
                   {(message) => (
-                    <p class="host__notice" role="status">
+                    <Banner tone="success" role="status" class="host__notice">
                       {message()}
-                    </p>
+                    </Banner>
                   )}
                 </Show>
 
@@ -1437,9 +1446,9 @@ export default function ConsoleApp() {
                       <section class="host__card">
                         <h1>{t("console.admin.forbidden.title")}</h1>
                         <p class="host__muted">{t("console.admin.forbidden.hint")}</p>
-                        <a class="btn btn--quiet" href="/">
+                        <Button variant="quiet" href="/">
                           {t(singleOrigin() ? "console.admin.backToSpace" : "console.admin.back")}
-                        </a>
+                        </Button>
                       </section>
                     }
                   >

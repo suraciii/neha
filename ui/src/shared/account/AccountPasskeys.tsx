@@ -4,8 +4,11 @@ import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { LoadingState } from "@/shared/ui/Spinner";
 import type { createAccountSectionState, ReadStatus } from "./state";
 
 // The Account section's passkeys. A Space that answers on no public HTTPS
@@ -235,10 +238,8 @@ export default function AccountPasskeys(props: {
             void add();
           }}
         >
-          <label class="field">
-            <span class="field__label">{t("settings.account.passkeys.nameLabel")}</span>
-            <input
-              class="input"
+          <Field label={t("settings.account.passkeys.nameLabel")}>
+            <Input
               name="passkey_name"
               type="text"
               autocomplete="off"
@@ -247,11 +248,10 @@ export default function AccountPasskeys(props: {
               value={newName()}
               onInput={(event) => setNewName(event.currentTarget.value)}
             />
-          </label>
-          <button class="btn btn--quiet" type="submit" disabled={busy()}>
-            <Icon name="plus" size="sm" />
+          </Field>
+          <Button variant="quiet" icon="plus" type="submit" disabled={busy()}>
             {t("settings.account.passkeys.add")}
-          </button>
+          </Button>
         </form>
       </Show>
       <Show when={status()}>
@@ -262,29 +262,24 @@ export default function AccountPasskeys(props: {
         )}
       </Show>
       <Show when={loadStatus() === "error"}>
-        <div class="settings-error-bar">
-          <p class="panel__note">{t("settings.account.passkeys.unreadable")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={busy() || loadStatus() === "loading"}
-            onClick={() => void load()}
-          >
-            {t("common.retry")}
-          </button>
-        </div>
+        <Banner
+          tone="error"
+          action={
+            <Button
+              variant="quiet"
+              disabled={busy() || loadStatus() === "loading"}
+              onClick={() => void load()}
+            >
+              {t("common.retry")}
+            </Button>
+          }
+        >
+          {t("settings.account.passkeys.unreadable")}
+        </Banner>
       </Show>
-      <Show when={error()}>
-        {(text) => (
-          <p class="form__error" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
+      <Show when={error()}>{(text) => <Banner tone="error">{text()}</Banner>}</Show>
       <Show when={loadStatus() === "idle" || loadStatus() === "loading"}>
-        <p class="rows__empty" role="status">
-          {t("common.loading")}
-        </p>
+        <LoadingState label={t("common.loading")} />
       </Show>
       <Show when={keys()}>
         {(list) => (
@@ -318,20 +313,19 @@ export default function AccountPasskeys(props: {
                         </span>
                       </Show>
                       <Show when={renaming() !== key.id}>
-                        <button
+                        <Button
+                          variant="quiet"
                           ref={(element) => {
                             renameTriggers.set(key.id, element);
                           }}
-                          class="btn btn--quiet"
-                          type="button"
                           disabled={busy() || armedPasskeyRemove() !== null}
-                          aria-label={t("settings.account.passkeys.rename.aria", {
+                          ariaLabel={t("settings.account.passkeys.rename.aria", {
                             name: passkeyName(key),
                           })}
                           onClick={() => beginRename(key)}
                         >
                           {t("settings.account.passkeys.rename")}
-                        </button>
+                        </Button>
                         <InlineConfirm
                           armed={armedPasskeyRemove() === key.id}
                           label={t("settings.account.passkeys.remove")}
@@ -392,22 +386,20 @@ export default function AccountPasskeys(props: {
                             />
                           </label>
                           <div class="panel__foot panel__foot--end">
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
+                            <Button
+                              variant="quiet"
                               disabled={busy()}
                               onClick={() => cancelRename()}
                             >
                               {t("common.cancel")}
-                            </button>
-                            <button
-                              class="btn btn--primary"
-                              type="button"
+                            </Button>
+                            <Button
+                              variant="primary"
                               disabled={busy()}
                               onClick={() => void rename(key.id)}
                             >
                               {t("settings.account.passkeys.rename.save")}
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       </fieldset>

@@ -1,221 +1,8 @@
 @layer pages {
-  /* One single-line entry head: Brand on the left, the language switch on the
-     right. It never wraps, so the phone card keeps its own centre and no
-     second header row appears above the form. */
-  .auth__head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: nowrap;
-    gap: var(--sp-3);
-    width: 100%;
-    min-width: 0;
-  }
-
-  .auth__passkey-note {
-    text-align: left;
-  }
-
-  .auth__card-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--sp-4);
-  }
-
-  .auth__card-head h2 {
-    min-width: 0;
-    flex: 1;
-    overflow-wrap: anywhere;
-  }
-
-  @media (max-width: 900px) {
-    /* The entry bar is the page's first element and its one full-bleed
-       surface: it touches the top edge with its hairline spanning the
-       viewport. The page's gutter moves to the content under the bar. */
-    .auth {
-      justify-content: flex-start;
-      gap: 0;
-      padding: 0;
-    }
-    .auth__head {
-      flex: none;
-      /* The bar is the page's first surface: its own top padding adds the
-         device's safe area so the controls clear the status bar. */
-      padding: calc(14px + var(--safe-top)) calc(16px + var(--safe-right)) 14px
-        calc(16px + var(--safe-left));
-    }
-    .auth__main {
-      flex: 1;
-      justify-content: center;
-      padding: var(--sp-5) calc(16px + var(--safe-right)) calc(20px + var(--safe-bottom))
-        calc(16px + var(--safe-left));
-    }
-  }
-
-  .auth__banner {
-    margin-bottom: var(--sp-5);
-  }
-
-  .auth__actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: var(--sp-2);
-    margin-top: var(--sp-2);
-  }
-
-  .auth__actions--stack {
-    flex-direction: column;
-  }
-
-  /* External sign-in is one quiet group under the form's primary action: each
-     provider is a full-width row with its mark at the start, and a long custom
-     display name wraps inside the 440px card instead of overflowing it. */
-  .auth__providers {
-    display: grid;
-    gap: var(--sp-2);
-    margin-top: var(--sp-1);
-  }
-
-  /* The callback's reason can land above a page that has no form yet (an
-     invitation the redirect could not carry), so it keeps its own spacing. */
-  .auth__oauth-error {
-    margin: 0 0 var(--sp-4);
-  }
-
-  .auth .auth__provider {
-    justify-content: flex-start;
-    gap: var(--sp-3);
-    padding: 0 14px;
-    white-space: normal;
-    text-align: left;
-  }
-
-  .auth__provider-mark {
-    flex: none;
-  }
-
-  .auth__provider-label {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .auth__link {
-    display: inline-flex;
-    align-items: center;
-    margin-top: var(--sp-3);
-    min-height: var(--h-ctl-sm);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-    transition: color var(--dur-fast) var(--ease-soft);
-  }
-
-  .auth__link:hover {
-    color: var(--ink);
-  }
-
-  /* The invited registration exit keeps its own line under the form, even when
-     the reset link shares the card. */
-  .auth__link--invite {
-    display: flex;
-  }
-
-  @media (max-width: 900px) {
-    .auth__link {
-      min-height: var(--h-ctl-md);
-    }
-  }
-
-  .auth__details {
-    display: grid;
-    gap: var(--sp-3);
-    margin: 0 0 var(--sp-5);
-  }
-
-  .auth__details > div {
-    display: grid;
-    grid-template-columns: minmax(88px, max-content) minmax(0, 1fr);
-    gap: var(--sp-4);
-    padding-bottom: var(--sp-3);
-    border-bottom: 1px solid var(--line);
-  }
-
-  .auth__details dt {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .auth__details dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-    font-size: var(--text-sm);
-  }
-
-  .auth__status,
-  .auth__error {
-    margin: var(--sp-4) 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    line-height: 1.55;
-  }
-
-  .auth__error {
-    color: var(--danger);
-  }
-
-  .auth__error .btn {
-    margin-top: var(--sp-3);
-    margin-right: var(--sp-2);
-  }
-
-  /* The phone's connect code is the page's one value: a large mono group under
-     the card heading, with its remaining lifetime below it. */
-  .connect__space {
-    margin: 0 0 var(--sp-4);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    text-align: center;
-    overflow-wrap: anywhere;
-  }
-
-  .connect__status {
-    display: grid;
-    justify-items: center;
-    gap: var(--sp-2);
-    margin: var(--sp-2) 0 var(--sp-5);
-  }
-
-  .connect__code {
-    width: fit-content;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    font-family: var(--font-mono);
-    font-size: 28px;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    line-height: 1.2;
-    white-space: nowrap;
-  }
-
-  .connect__countdown {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-/* The shared auth layout and its one entry head moved out of primitives.css.
-   They keep the primitives layer so the page-specific rules above still win
-   where the two layers touch the same element. */
-@layer primitives {
+  /* The auth entry: one shared 52px page header over a centred 440px card.
+     Every rule lives in this one layer so the layout has a single authority
+     and inherits the shared Field, Input, Button, Banner, and LocaleSwitch
+     primitives on both desktop and phone. */
   .auth {
     min-height: var(--viewport-height, 100%);
     display: flex;
@@ -224,26 +11,23 @@
     background: var(--bg);
   }
 
-  /* Auth cards are a compact, full-surface exception: their fields keep the
-     pre-S2 6px rhythm until the sign-in and registration surfaces can be
-     verified in a hosted fixture. */
-  .auth .field {
-    gap: 6px;
-  }
-
-  /* The one entry head belongs to the page, not to either column. */
+  /* The shared PageHeader keeps its 52px bar and page gutter; the auth page
+     adds the device safe area so the brand clears the status bar on a phone. */
   .auth__head {
     width: 100%;
-    padding: 18px clamp(16px, 4vw, 48px);
-    border-bottom: 1px solid var(--line-soft);
-    background: var(--bg);
+    padding: calc(8px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 8px
+      calc(var(--gutter-page) + var(--safe-left));
+  }
+
+  .auth__head .page__head-inner {
+    justify-content: space-between;
   }
 
   .auth__main {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--sp-6);
+    gap: var(--gap-section);
     width: min(100%, 720px);
     margin-inline: auto;
     padding: clamp(24px, 5vw, 56px) clamp(16px, 4vw, 32px) 48px;
@@ -287,20 +71,116 @@
   }
 
   .auth__hint {
-    margin-top: 9px;
+    margin-top: var(--gap-cluster);
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.55;
   }
 
-  .auth__fine {
-    margin-top: 28px;
-    padding-top: 18px;
-    border-top: 1px solid var(--line-soft);
-    color: var(--ink-4);
+  .auth__banner {
+    margin-bottom: var(--sp-5);
+  }
+
+  .auth__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+
+  .auth__actions--stack {
+    flex-direction: column;
+  }
+
+  /* External sign-in is one quiet group under the form's primary action: each
+     provider is a full-width row with its mark at the start, and a long custom
+     display name wraps inside the 440px card instead of overflowing it. */
+  .auth__providers {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  /* The callback's reason can land above a page that has no form yet (an
+     invitation the redirect could not carry), so it keeps its own spacing. */
+  .auth__oauth-error {
+    margin: 0 0 var(--sp-4);
+  }
+
+  .auth__provider {
+    justify-content: flex-start;
+    gap: var(--sp-3);
+    padding: 0 var(--sp-4);
+    white-space: normal;
+    text-align: left;
+  }
+
+  .auth__provider-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* A text link that follows a form starts on its own line; the invitation
+     exit keeps its own line even when the reset link shares the card. */
+  .auth__link {
+    justify-self: start;
+    margin-top: var(--sp-3);
+  }
+
+  .auth__link--invite {
+    display: flex;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .auth__details {
+    display: grid;
+    gap: var(--sp-3);
+    margin: 0 0 var(--sp-5);
+  }
+
+  .auth__details > div {
+    display: grid;
+    grid-template-columns: minmax(88px, max-content) minmax(0, 1fr);
+    gap: var(--sp-4);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .auth__details dt {
+    color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.6;
-    text-wrap: pretty;
+  }
+
+  .auth__details dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-sm);
+  }
+
+  /* The phone's connect code is the page's one value: a large mono group under
+     the card heading, with its remaining lifetime below it. */
+  .connect__space {
+    margin: 0 0 var(--sp-4);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .connect__status {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-2) 0 var(--sp-5);
+  }
+
+  .connect__countdown {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
   }
 
   @media (max-width: 1080px) {
@@ -311,30 +191,19 @@
 
   @media (max-width: 900px) {
     /* The sign-in page on a phone is the reference's centred composition: the
-       mark and its one-line tagline over the white ground, the Bot pictures
-       floating around them, and the form's one ink pill. The invitation and
-       missing-link states keep their own words and the same readable steps. */
+       mark and its one-line tagline over the ground, then the form. The shared
+       header carries the safe area; the main column owns the scroll and its
+       bottom inset. */
     .auth {
-      position: relative;
-      isolation: isolate;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: var(--sp-6);
-      /* A taller form scrolls the page instead of being clipped. */
       overflow-x: hidden;
-      padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
-        calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
     }
 
     .auth__main {
+      flex: 1;
+      justify-content: center;
       gap: var(--sp-4);
-      padding: 0 var(--sp-4) var(--sp-6);
-    }
-
-    .auth__head {
-      padding: 14px var(--sp-4);
+      padding: var(--sp-5) calc(var(--gutter-page) + var(--safe-right))
+        calc(var(--sp-5) + var(--safe-bottom)) calc(var(--gutter-page) + var(--safe-left));
     }
 
     .auth__copy {
@@ -379,40 +248,6 @@
       max-width: 34ch;
       text-align: center;
       text-wrap: balance;
-    }
-
-    .auth__card .muted {
-      text-align: center;
-    }
-
-    .auth .field__label {
-      text-align: left;
-    }
-
-    .auth .input {
-      height: var(--h-ctl-lg);
-      padding: 0 18px;
-      border-radius: var(--r-pill);
-      font-size: 16px;
-    }
-
-    .auth .form {
-      gap: var(--sp-3);
-      margin-top: var(--sp-5);
-    }
-
-    .auth__card .btn--wide {
-      min-height: var(--h-ctl-lg);
-      border-radius: var(--r-pill);
-      font-size: var(--text-md);
-      font-weight: 500;
-    }
-
-    .auth__fine {
-      margin-top: var(--sp-5);
-      padding-top: 0;
-      border-top: 0;
-      text-align: center;
     }
   }
 }

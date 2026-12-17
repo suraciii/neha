@@ -46,11 +46,16 @@ import {
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Textarea } from "@/shared/ui/Field";
 import FileCard from "@/shared/ui/FileCard";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Markdown from "@/shared/ui/Markdown";
 import PageHeader from "@/shared/ui/PageHeader";
 import PageViewer, { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
 import { boardCommandError } from "../model/errors";
@@ -811,34 +816,23 @@ export default function BoardThread(props: BoardThreadProps) {
                 <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
                 <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
                   <Show when={stoppable()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
+                      variant="quiet"
                       disabled={taskBusy()}
                       onClick={() => void stopTaskRun()}
                     >
                       {t("chat.stop")}
-                    </button>
+                    </Button>
                   </Show>
                   <Show when={manageable()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={taskBusy()}
-                      onClick={() => setEditing(true)}
-                    >
+                    <Button variant="quiet" disabled={taskBusy()} onClick={() => setEditing(true)}>
                       {t("task.edit")}
-                    </button>
+                    </Button>
                   </Show>
                   <Show when={reopenable()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={taskBusy()}
-                      onClick={() => void reopenTask()}
-                    >
+                    <Button variant="quiet" disabled={taskBusy()} onClick={() => void reopenTask()}>
                       {props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
-                    </button>
+                    </Button>
                   </Show>
                   <Show when={cancellable()}>
                     <InlineConfirm
@@ -930,9 +924,9 @@ export default function BoardThread(props: BoardThreadProps) {
 
       <Show when={taskError() ?? cardError()}>
         {(said) => (
-          <p class="board-thread__banner banner banner--error" role="alert">
+          <Banner tone="error" class="board-thread__banner">
             {said()}
-          </p>
+          </Banner>
         )}
       </Show>
 
@@ -944,18 +938,20 @@ export default function BoardThread(props: BoardThreadProps) {
       >
         <Show when={error()}>
           {(said) => (
-            <div class="board-thread__state">
-              <p role="alert">{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                {t("boards.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              action={
+                <Button variant="quiet" onClick={() => void load()}>
+                  {t("boards.retry")}
+                </Button>
+              }
+            >
+              {said()}
+            </Banner>
           )}
         </Show>
         <Show when={!error() && loading()}>
-          <p class="board-thread__state" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState label={t("common.loading")} />
         </Show>
         <Show when={!error() && !loading()}>
           <Show when={!archived() && requestCards()}>
@@ -1044,13 +1040,9 @@ export default function BoardThread(props: BoardThreadProps) {
                     <p class="board-thread__note">{t("boards.thread.controlScreen")}</p>
                     <Show when={taskBot()}>
                       {(bot) => (
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          onClick={() => props.onOpenBotChat(bot().id)}
-                        >
+                        <Button variant="quiet" onClick={() => props.onOpenBotChat(bot().id)}>
                           {t("boards.thread.openBotChat")}
-                        </button>
+                        </Button>
                       )}
                     </Show>
                   </>
@@ -1060,13 +1052,13 @@ export default function BoardThread(props: BoardThreadProps) {
           </Show>
 
           <Show when={props.onNextRequest && !waitingCards()}>
-            <button
-              class="btn btn--quiet board-thread__next-request"
-              type="button"
+            <Button
+              variant="quiet"
+              class="board-thread__next-request"
               onClick={() => props.onNextRequest?.()}
             >
               {t("boards.requests.next")}
-            </button>
+            </Button>
           </Show>
 
           <Show when={hasDependencies()}>
@@ -1104,7 +1096,14 @@ export default function BoardThread(props: BoardThreadProps) {
 
           <Show
             when={messages().length > 0}
-            fallback={<p class="board-thread__empty">{t("boards.threadEmpty")}</p>}
+            fallback={
+              <EmptyState
+                class="board-thread__empty"
+                size="sm"
+                align="start"
+                title={t("boards.threadEmpty")}
+              />
+            }
           >
             <Show when={hasEarlier()}>
               <div class="board-thread__load-earlier">
@@ -1185,34 +1184,30 @@ export default function BoardThread(props: BoardThreadProps) {
           <Show when={!archived() && !canPost()}>
             <p class="board-thread__note">{t("boards.threadReadOnly")}</p>
           </Show>
-          <form class="board-thread__composer" onSubmit={(event) => void send(event)}>
-            <label class="field board-thread__field">
-              <span class="field__label">{t("boards.threadReply")}</span>
-              <textarea
-                class="input board-thread__input"
+          <form
+            class={`board-thread__composer${canPost() ? "" : " board-thread__composer--readonly"}`}
+            onSubmit={(event) => void send(event)}
+          >
+            <Field label={t("boards.threadReply")} error={sendError() ?? undefined}>
+              <Textarea
+                class="board-thread__input"
                 name="board_reply"
                 rows={3}
                 value={draft()}
-                placeholder={t("boards.threadPlaceholder")}
+                placeholder={canPost() ? t("boards.threadPlaceholder") : undefined}
                 disabled={!canPost() || sending()}
                 onInput={(event) => setDraft(event.currentTarget.value)}
               />
-            </label>
-            <Show when={sendError()}>
-              {(said) => (
-                <p class="field__error" role="alert">
-                  {said()}
-                </p>
-              )}
-            </Show>
+            </Field>
             <div class="board-thread__composer-actions">
-              <button
-                class="btn btn--primary"
+              <Button
+                variant="primary"
                 type="submit"
+                class="board-thread__send"
                 disabled={!canPost() || sending() || draft().trim() === ""}
               >
                 {sending() ? t("boards.threadSending") : t("boards.threadSend")}
-              </button>
+              </Button>
             </div>
           </form>
         </Show>

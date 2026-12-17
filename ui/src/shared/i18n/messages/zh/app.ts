@@ -114,6 +114,7 @@ const app: Record<AppKey, string> = {
   "boards.grants.owner": "看板所有者",
   "boards.grants.readOnly": "只有看板管理员可以更改这些权限。",
   "boards.grants.remove": "移除 {name}",
+  "boards.grants.removeConfirm": "从此看板中移除 {name}？",
   "boards.grants.removeShort": "移除",
   "boards.grants.removeEveryone": "移除所有人",
   "boards.grants.roleFor": "为 {name} 设置角色",

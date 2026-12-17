@@ -9,6 +9,8 @@ import {
   taskMatchesFilter,
   taskTitle,
 } from "@/shared/lib/domain";
+import Badge from "@/shared/ui/Badge";
+import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import "./TaskList.css";
@@ -103,9 +105,11 @@ export default function TaskList(props: TaskListProps) {
       </Show>
 
       <Show when={filtered().length === 0}>
-        <p class="task-list__empty">
-          {props.tasks.length === 0 ? t("task.list.empty") : t("task.filter.empty")}
-        </p>
+        <EmptyState
+          class="task-list__empty"
+          align="start"
+          title={props.tasks.length === 0 ? t("task.list.empty") : t("task.filter.empty")}
+        />
       </Show>
 
       <For each={grouped()}>
@@ -150,7 +154,7 @@ export default function TaskList(props: TaskListProps) {
                         <Show when={task.tags.length > 0}>
                           <span class="task-list__row-tags">
                             <For each={task.tags}>
-                              {(tag) => <span class="task-list__tag badge">{tag}</span>}
+                              {(tag) => <Badge class="task-list__tag">{tag}</Badge>}
                             </For>
                           </span>
                         </Show>

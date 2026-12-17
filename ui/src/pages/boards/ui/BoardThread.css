@@ -42,18 +42,6 @@
     gap: var(--sp-3);
   }
 
-  .board-thread__state {
-    display: grid;
-    gap: var(--sp-2);
-    justify-items: start;
-    color: var(--ink-3);
-  }
-
-  .board-thread__empty {
-    margin: var(--sp-5) 0;
-    color: var(--ink-3);
-  }
-
   .board-thread__load-earlier {
     display: flex;
     justify-content: center;
@@ -101,15 +89,6 @@
     min-width: 0;
   }
 
-  .board-thread__card {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
   .board-thread__note {
     margin: 0;
     padding: var(--sp-2) 0;
@@ -124,9 +103,24 @@
     border-top: 1px solid var(--line);
   }
 
-  .board-thread__input {
-    min-height: 88px;
-    resize: vertical;
+  /* Read-only Threads keep the field and its send action in place for a
+     screen reader, but the disabled state no longer reads as an editable
+     composer. */
+  .board-thread__composer--readonly {
+    border-top-color: var(--line-soft);
+  }
+
+  .board-thread__composer--readonly .field__label {
+    color: var(--ink-4);
+  }
+
+  .board-thread__composer--readonly .board-thread__input:disabled {
+    border-color: var(--line);
+  }
+
+  .board-thread__composer--readonly .board-thread__send:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .board-thread__composer-actions {
@@ -134,34 +128,12 @@
     justify-content: flex-end;
   }
 
-  @media (max-width: 900px) {
-    .board-thread__input {
-      font-size: 16px;
-    }
-
-    /* The Thread head's actions wrap inside the head instead of widening the
-       page: on a phone the state, the Task controls, and the process pill sit
-       at the right and continue on a second line when they run out of room. */
-    .board-thread .page__actions {
-      flex-shrink: 1;
-      min-width: 0;
-    }
-
-    .board-thread__head-actions {
-      min-width: 0;
-    }
-  }
-}
-
-@layer pages {
   .board-thread__next-request {
     justify-self: start;
     width: auto;
     margin-bottom: var(--sp-2);
   }
-}
 
-@layer pages {
   /* The Thread's own bar: the Task state and the few changes its owner or a
      Board manager may make. */
   .board-thread__head-actions {
@@ -261,5 +233,19 @@
     margin: var(--sp-4) 0 0;
     font-size: var(--text-lg);
     font-weight: 600;
+  }
+
+  @media (max-width: 900px) {
+    /* The Thread head's actions wrap inside the head instead of widening the
+       page: on a phone the state, the Task controls, and the process pill sit
+       at the right and continue on a second line when they run out of room. */
+    .board-thread .page__actions {
+      flex-shrink: 1;
+      min-width: 0;
+    }
+
+    .board-thread__head-actions {
+      min-width: 0;
+    }
   }
 }

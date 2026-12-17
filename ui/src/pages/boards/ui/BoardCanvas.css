@@ -34,36 +34,12 @@
     font-size: var(--text-sm);
   }
 
-  .board-canvas__hint {
-    margin: 0;
-  }
-
   .board-canvas__read {
     width: min(100%, var(--measure-read));
     min-width: 0;
     color: var(--ink);
     font-size: var(--text-base);
     line-height: 1.6;
-  }
-
-  .board-canvas__blank {
-    display: grid;
-    gap: var(--sp-2);
-    justify-items: start;
-    padding: var(--sp-6) 0;
-  }
-
-  .board-canvas__blank h3 {
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-lg);
-    font-weight: 600;
-  }
-
-  .board-canvas__blank p {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-md);
   }
 
   .board-canvas__editor {
@@ -74,41 +50,11 @@
 
   .board-canvas__textarea {
     min-height: 360px;
-    resize: vertical;
     line-height: 1.55;
-  }
-
-  .board-canvas__conflict {
-    display: grid;
-    gap: var(--sp-2);
-    justify-items: start;
-    padding: var(--sp-3);
-    border: 1px solid var(--danger-line);
-    border-radius: var(--r-md);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-md);
-  }
-
-  .board-canvas__conflict p {
-    margin: 0;
   }
 
   .board-canvas__actions {
     display: flex;
     gap: var(--sp-2);
-  }
-
-  .board-canvas__state {
-    display: grid;
-    gap: var(--sp-2);
-    justify-items: start;
-    color: var(--ink-3);
-  }
-
-  @media (max-width: 900px) {
-    .board-canvas__textarea {
-      font-size: 16px;
-    }
   }
 }

@@ -12,12 +12,15 @@ import { ApiError, api, MAX_FILE_BYTES, MAX_FILE_LABEL, mediaTypeFor } from "@/s
 import { t } from "@/shared/i18n";
 import { canDeleteBoardFile, canPostBoard } from "@/shared/lib/domain";
 import { dateTimeLabel } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import FileCard from "@/shared/ui/FileCard";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageViewer from "@/shared/ui/PageViewer";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { boardCommandError } from "../model/errors";
 import { createBoardPageOverlay } from "../model/pageOverlay";
 import "./BoardLibrary.css";
@@ -288,47 +291,55 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
       <Show when={actionError()}>
         {(said) => (
-          <p class="banner banner--error board-library__banner" role="alert">
+          <Banner tone="error" class="board-library__banner">
             {said()}
-          </p>
+          </Banner>
         )}
       </Show>
 
       <Show when={error()}>
         {(said) => (
-          <div class="board-library__state">
-            <p role="alert">{said()}</p>
-            <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-              {t("boards.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            class="board-library__state"
+            action={
+              <Button variant="quiet" onClick={() => void load()}>
+                {t("boards.retry")}
+              </Button>
+            }
+          >
+            {said()}
+          </Banner>
         )}
       </Show>
 
       <Show when={!error() && loading()}>
-        <p class="board-library__state" role="status">
-          {t("common.loading")}
-        </p>
+        <LoadingState class="board-library__state" label={t("common.loading")} />
       </Show>
 
       <Show when={!error() && !loading()}>
         <Show
           when={hasItems()}
           fallback={
-            <div class="board-library__blank">
-              <h2>{t("boards.library.empty")}</h2>
-              <p>{writable() ? t("boards.library.empty.write") : t("boards.library.empty.read")}</p>
-              <Show when={writable()}>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={uploading()}
-                  onClick={() => fileInput?.click()}
-                >
-                  {uploading() ? t("boards.library.uploading") : t("boards.library.upload")}
-                </button>
-              </Show>
-            </div>
+            <EmptyState
+              class="board-library__blank"
+              align="start"
+              title={t("boards.library.empty")}
+              description={
+                writable() ? t("boards.library.empty.write") : t("boards.library.empty.read")
+              }
+              action={
+                <Show when={writable()}>
+                  <Button
+                    variant="primary"
+                    disabled={uploading()}
+                    onClick={() => fileInput?.click()}
+                  >
+                    {uploading() ? t("boards.library.uploading") : t("boards.library.upload")}
+                  </Button>
+                </Show>
+              }
+            />
           }
         >
           <div class="board-library__toolbar">
@@ -356,14 +367,14 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               </FilterChip>
             </fieldset>
             <Show when={writable()}>
-              <button
-                class="btn btn--primary board-library__upload"
-                type="button"
+              <Button
+                variant="primary"
+                class="board-library__upload"
                 disabled={uploading()}
                 onClick={() => fileInput?.click()}
               >
                 {uploading() ? t("boards.library.uploading") : t("boards.library.upload")}
-              </button>
+              </Button>
             </Show>
           </div>
 
@@ -375,9 +386,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
                 live
                 title={t("boards.library.empty.filter")}
                 action={
-                  <button class="btn btn--quiet" type="button" onClick={() => setFilter("all")}>
+                  <Button variant="quiet" onClick={() => setFilter("all")}>
                     {t("boards.library.clearFilter")}
-                  </button>
+                  </Button>
                 }
               />
             }
