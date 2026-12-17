@@ -1553,7 +1553,7 @@ export default function ComputersSection(
         : t("settings.computers.ssh.title");
     }
     return t("settings.computers.add.title");
-  }
+  };
 
   // The Space this page shows, when the Space reports a name. The Add card and
   // the Remove action name it so a User with several Spaces never guesses.
