@@ -1169,6 +1169,22 @@
     color: var(--ink);
   }
 
+  /* Three Model suggestions replace the static starting copy in place with a
+     quiet fade, so the empty Chat never waits on the network to open. */
+  .chat__suggestions--live {
+    animation: chat-suggestions-in var(--dur-base) var(--ease-soft);
+  }
+
+  @keyframes chat-suggestions-in {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
   /* A short window cannot afford to centre the welcome block: top-align it so
      every starting prompt stays in the stream's scroll instead of above it. */
 

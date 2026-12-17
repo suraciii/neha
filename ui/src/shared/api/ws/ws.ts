@@ -169,6 +169,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_move",
   "bot_show",
   "chat_open",
+  "chat_suggestions",
   "group_create",
   "group_update",
   "group_show",

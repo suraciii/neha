@@ -1080,6 +1080,7 @@ impl SpaceServer {
                 local_process_managers,
                 secrets: Arc::clone(&secrets),
                 assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
+                suggestions: crate::commands::suggestions::SuggestionCache::new(),
                 catalog,
                 events,
                 fanout: Arc::clone(&fanout),

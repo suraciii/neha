@@ -88,6 +88,8 @@ pub struct CommandPlane {
     pub(crate) secrets: Arc<Secrets>,
     /// The shared lightweight read-only LLM helper.
     pub(crate) assist: crate::assist_llm::Assist,
+    /// The command layer's in-memory cache of validated empty-Chat suggestions.
+    pub(crate) suggestions: crate::commands::suggestions::SuggestionCache,
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,
@@ -292,6 +294,7 @@ impl CommandPlane {
             authority: self.authority.as_ref(),
             directory: self.directory.as_ref(),
             space_id: &self.space_id,
+            plane: self,
             models: self.models.as_ref(),
             quota_reservations: &self.quota_reservations,
         }

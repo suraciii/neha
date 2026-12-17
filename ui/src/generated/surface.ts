@@ -922,7 +922,15 @@ subagent: string, } } | { "name": "subagent_stop", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "attention_list" } | { "name": "approval_list", "args": {
+subagent: string, } } | { "name": "attention_list" } | { "name": "chat_suggestions", "args": {
+/**
+ * The Bot whose empty Chat asks for suggestions.
+ */
+bot: string,
+/**
+ * The reader's language, `zh` or `en`; absent reads as `en`.
+ */
+locale?: string, } } | { "name": "approval_list", "args": {
 /**
  * Only this Chat's approvals, when named.
  */

@@ -1631,21 +1631,142 @@ describe("ChatView", () => {
     );
   });
 
-  it("offers prompts only before drafting and focuses the suggested text without sending", () => {
+  it("starts with the refined static prompts and focuses a chosen one without sending", () => {
     const onSend = vi.fn<ChatViewProps["onSend"]>();
     const screen = view({ onSend });
     expect(element(screen.container, ".chat__empty-avatar .bav")).toBeTruthy();
     expect(element(screen.container, ".chat__empty h2").textContent).toContain("Scout");
+    const prompts = [
+      "Help me pick the one thing to finish today.",
+      "Tell me what you can do best for me now.",
+      "Break this week into steps and follow up.",
+    ];
+    const labels = () =>
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      );
+    expect(labels()).toEqual(prompts);
+    expect(labels().join(" ")).not.toContain("Create a research assistant");
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
     flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
     expect(screen.container.querySelector(".chat__empty button")).toBeNull();
     flush(() => fireEvent.input(input, { target: { value: "" } }));
-    flush(() =>
-      fireEvent.click(screen.getByRole("button", { name: "What can you help me with?" })),
-    );
-    expect(input.value).toBe("What can you help me with?");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: prompts[0] })));
+    expect(input.value).toBe(prompts[0]);
     expect(document.activeElement).toBe(input);
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("opens the empty chat at once and discards suggestions that arrive after a draft", async () => {
+    let resolveAnswer: (value: unknown) => void = () => undefined;
+    const command = vi.fn((name: string) => {
+      if (name === "chat_suggestions") {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const screen = view({ commands: { command } as unknown as Commands });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    const staticPrompts = [
+      "Help me pick the one thing to finish today.",
+      "Tell me what you can do best for me now.",
+      "Break this week into steps and follow up.",
+    ];
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(staticPrompts);
+    // The composer is live before the Model answers.
+    flush(() => fireEvent.input(input, { target: { value: "My unfinished message" } }));
+    expect(input.value).toBe("My unfinished message");
+    resolveAnswer({
+      suggestions: ["Dynamic one", "Dynamic two", "Dynamic three"],
+      from_model: true,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(staticPrompts);
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeNull();
+  });
+
+  it("fades in model suggestions without stealing focus, and fills the composer without sending", async () => {
+    let resolveAnswer: (value: unknown) => void = () => undefined;
+    const onSend = vi.fn<ChatViewProps["onSend"]>();
+    const command = vi.fn((name: string) => {
+      if (name === "chat_suggestions") {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const screen = view({ onSend, commands: { command } as unknown as Commands });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    const before = document.activeElement;
+    resolveAnswer({
+      suggestions: ["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"],
+      from_model: true,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Plan the launch checklist" })).toBeTruthy(),
+    );
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeTruthy();
+    expect(document.activeElement).toBe(before);
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Plan the launch checklist" })));
+    expect(input.value).toBe("Plan the launch checklist");
+    expect(document.activeElement).toBe(input);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("keeps the static prompts when suggestions fail or are not model answers", async () => {
+    const staticPrompts = [
+      "Help me pick the one thing to finish today.",
+      "Tell me what you can do best for me now.",
+      "Break this week into steps and follow up.",
+    ];
+    const rejected = vi.fn(async (name: string) => {
+      if (name === "chat_suggestions") throw new Error("offline");
+      return {};
+    });
+    const first = view({ commands: { command: rejected } as unknown as Commands });
+    await waitFor(() => expect(rejected).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(
+      [...first.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(staticPrompts);
+    expect(first.container.querySelector(".chat__suggestions--live")).toBeNull();
+    cleanup();
+
+    const fallback = vi.fn(async (name: string) =>
+      name === "chat_suggestions"
+        ? { suggestions: ["Server fallback one", "Server fallback two", "Server fallback three"] }
+        : {},
+    );
+    const second = view({ commands: { command: fallback } as unknown as Commands });
+    await waitFor(() => expect(fallback).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(
+      [...second.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(staticPrompts);
+    expect(second.container.querySelector(".chat__suggestions--live")).toBeNull();
   });
 
   // A Chat the reader opens at a named Message holds at that Message: the

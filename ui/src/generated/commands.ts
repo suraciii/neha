@@ -1007,6 +1007,23 @@ user: string,
 created: boolean, };
 
 /**
+ * The starting suggestions for an empty Chat with one Bot.
+ */
+export type ChatSuggestionsResult = {
+/**
+ * The three suggestions in the reader's language.
+ */
+suggestions: Array<string>,
+/**
+ * Whether a Model generated the suggestions.
+ *
+ * `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+ * optional: an older or fallback answer leaves it out and reads as
+ * `false`, so the client keeps its static fallback copy.
+ */
+from_model?: boolean, };
+
+/**
  * One Bot row of a managed Computer.
  */
 export type ComputerAdminBot = {
@@ -4306,6 +4323,7 @@ export type CommandResultMap = {
   subagent_show: SubagentShowResult;
   subagent_stop: SubagentStopResult;
   attention_list: AttentionListResult;
+  chat_suggestions: ChatSuggestionsResult;
   approval_list: Array<ApprovalCard>;
   approval_decide: ApprovalDecisionResult;
   question_decide: QuestionDecideResult;

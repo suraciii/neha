@@ -67,6 +67,12 @@ const CACHE_CAPACITY: usize = 256;
 pub(crate) enum AssistKind {
     /// A WeChat batch summary of finished Board Task results.
     WechatBatch,
+    /// Three starting suggestions for an empty Bot Chat.
+    ///
+    /// This variant stays inside the Space: it is never serialized to the
+    /// wire, and the usage ledger keeps attributing assist calls to the
+    /// existing `review` call kind.
+    ChatSuggestions,
 }
 
 impl AssistKind {
@@ -74,6 +80,7 @@ impl AssistKind {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::WechatBatch => "wechat_batch",
+            Self::ChatSuggestions => "chat_suggestions",
         }
     }
 }
@@ -376,6 +383,7 @@ mod tests {
         let prompt = AssistPrompt::new(AssistKind::WechatBatch, "system", "input".to_owned());
         assert_eq!(prompt.max_output, 256);
         assert_eq!(AssistKind::WechatBatch.as_str(), "wechat_batch");
+        assert_eq!(AssistKind::ChatSuggestions.as_str(), "chat_suggestions");
     }
 
     #[test]
@@ -1020,6 +1028,7 @@ mod tests {
             assist: Assist::new(Arc::new(
                 ModelClient::new(SecurityPolicy::default()).unwrap(),
             )),
+            suggestions: crate::commands::suggestions::SuggestionCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
             ssh: crate::ssh::SshPool::new(

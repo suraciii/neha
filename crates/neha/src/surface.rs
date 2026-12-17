@@ -1106,6 +1106,20 @@ pub enum CommandCall {
     /// request, or screen takeover request leaves the list as soon as the
     /// record settles it.
     AttentionList,
+    /// Suggests three starting prompts for an empty Chat with one Bot.
+    ///
+    /// The answer is read-only: it records no Event, and when no Model can
+    /// answer it returns the static fallback suggestions. A Space from before
+    /// this command refuses it as unknown, so a client reads the failure as no
+    /// dynamic suggestions and keeps its own static copy.
+    ChatSuggestions {
+        /// The Bot whose empty Chat asks for suggestions.
+        bot: Id,
+        /// The reader's language, `zh` or `en`; absent reads as `en`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        locale: Option<String>,
+    },
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.

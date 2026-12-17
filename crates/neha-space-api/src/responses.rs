@@ -167,6 +167,7 @@ macro_rules! with_command_results {
             "subagent_show" => $crate::responses::SubagentShowResult,
             "subagent_stop" => $crate::responses::SubagentStopResult,
             "attention_list" => $crate::responses::AttentionListResult,
+            "chat_suggestions" => $crate::responses::ChatSuggestionsResult,
             "approval_list" => ::std::vec::Vec<$crate::responses::ApprovalCard>,
             "approval_decide" => $crate::responses::ApprovalDecisionResult,
             "question_decide" => $crate::responses::QuestionDecideResult,
@@ -1387,6 +1388,21 @@ pub struct AttentionItem {
 pub struct AttentionListResult {
     /// Every request that waits for the caller, oldest first.
     pub items: Vec<AttentionItem>,
+}
+
+/// The starting suggestions for an empty Chat with one Bot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ChatSuggestionsResult {
+    /// The three suggestions in the reader's language.
+    pub suggestions: Vec<String>,
+    /// Whether a Model generated the suggestions.
+    ///
+    /// `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+    /// optional: an older or fallback answer leaves it out and reads as
+    /// `false`, so the client keeps its static fallback copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_model: bool,
 }
 
 /// What an Always allow would cover, as an old Space spells it.
@@ -3998,6 +4014,10 @@ mod tests {
                 CommandCall::AttentionList => {
                     result_type("attention_list").expect("the map answers attention_list");
                     "attention_list"
+                }
+                CommandCall::ChatSuggestions { .. } => {
+                    result_type("chat_suggestions").expect("the map answers chat_suggestions");
+                    "chat_suggestions"
                 }
                 CommandCall::ApprovalList { .. } => {
                     result_type("approval_list").expect("the map answers approval_list");

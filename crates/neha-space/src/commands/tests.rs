@@ -28,5 +28,6 @@ mod runs;
 mod skill;
 mod space_info;
 mod ssh_computers;
+mod suggestions;
 mod test_support;
 mod vault;

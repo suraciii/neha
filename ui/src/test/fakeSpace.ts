@@ -6000,6 +6000,7 @@ export class FakeCommands {
           | "group_threads_list"
           | "group_canvas_save"
           | "space_info"
+          | "chat_suggestions"
           | "computer_grant_add"
           | "computer_grant_remove"
           | "computer_permission_request"
