@@ -66,7 +66,10 @@ pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 
 /// The policy a client applies when an app's resource declares none.
-pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; object-src 'none'";
+///
+/// It admits no network: the app runs its own code and inline styles, and may
+/// create local blob workers, local image and media previews, and data fonts.
+pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; worker-src blob:";
 
 /// The longest `ui://` resource URI this client accepts from one declaration.
 pub const MAX_UI_RESOURCE_URI: usize = 2048;
@@ -403,7 +406,10 @@ impl McpResource {
     /// A resource that declares no policy gets the restrictive default. A
     /// policy names only the origins this Space accepts: the declared domains
     /// widen the directives the MCP Apps extension assigns them, and every
-    /// directive it does not assign stays locked down.
+    /// directive it does not assign stays locked down. The app keeps the same
+    /// local capabilities under either policy: `blob:` workers, `blob:` image
+    /// and media previews, and `data:` fonts; `worker-src` admits only `blob:`
+    /// and never a declared origin.
     ///
     /// A declared source that names the credential, or whose origin would, is
     /// dropped: the policy is stored in the record, and a credential never is.
@@ -447,9 +453,9 @@ impl McpResource {
             "default-src 'none'".to_owned(),
             with_sources("script-src 'self' 'unsafe-inline'", &resources),
             with_sources("style-src 'self' 'unsafe-inline'", &resources),
-            with_sources("img-src 'self' data:", &resources),
-            with_sources("media-src 'self' data:", &resources),
-            with_sources("font-src 'self'", &resources),
+            with_sources("img-src 'self' data: blob:", &resources),
+            with_sources("media-src 'self' data: blob:", &resources),
+            with_sources("font-src 'self' data:", &resources),
             if connect.is_empty() {
                 "connect-src 'none'".to_owned()
             } else {
@@ -466,6 +472,9 @@ impl McpResource {
                 with_sources("base-uri", &base)
             },
             "object-src 'none'".to_owned(),
+            // A blob worker inherits the app's own policy and shares its opaque
+            // origin; it is never widened by a declared resource origin.
+            "worker-src blob:".to_owned(),
         ];
         let mut policy = String::new();
         for directive in directives {
@@ -1224,15 +1233,15 @@ mod tests {
             "{policy}"
         );
         assert!(
-            policy.contains("img-src 'self' data: https://cdn.example.com;"),
+            policy.contains("img-src 'self' data: blob: https://cdn.example.com;"),
             "{policy}"
         );
         assert!(
-            policy.contains("media-src 'self' data: https://cdn.example.com;"),
+            policy.contains("media-src 'self' data: blob: https://cdn.example.com;"),
             "{policy}"
         );
         assert!(
-            policy.contains("font-src 'self' https://cdn.example.com;"),
+            policy.contains("font-src 'self' data: https://cdn.example.com;"),
             "{policy}"
         );
         assert!(
@@ -1246,6 +1255,11 @@ mod tests {
             "{policy}"
         );
         assert!(policy.contains("base-uri 'self';"), "{policy}");
+        assert!(
+            policy.ends_with("; worker-src blob:"),
+            "a declared origin never widens worker-src: {policy}"
+        );
+        assert!(!policy.contains("'unsafe-eval'"), "{policy}");
         for refused in [
             "http://example.com",
             "ftp://",
@@ -1262,9 +1276,19 @@ mod tests {
 
     #[test]
     fn an_apps_policy_that_would_outgrow_a_card_is_restricted() {
-        let many: Vec<String> = (0..40)
-            .map(|index| format!("https://cdn{index}.example.com"))
-            .collect();
+        // A resource origin is named by five directives. Derive a bounded
+        // number of unique origins that outgrow the Card's whole-policy bound
+        // from that bound, with each origin large enough that the size bound
+        // trips before the collection's origin count.
+        let copies = 5;
+        let origin = |index: usize| format!("https://{}{index}.example.com", "a".repeat(175));
+        let per_origin = origin(0).len() + 1;
+        let count = neha::record::MAX_CARD_CSP_BYTES / (per_origin * copies) + 1;
+        assert!(
+            count <= MAX_CSP_ORIGINS,
+            "the size bound trips before the origin count"
+        );
+        let many: Vec<String> = (0..count).map(origin).collect();
         let declared = UiCsp {
             connect_domains: Vec::new(),
             resource_domains: many,
@@ -1277,6 +1301,80 @@ mod tests {
             DEFAULT_APP_CSP,
             "a policy a Card cannot hold falls back instead of failing the record"
         );
+    }
+
+    #[test]
+    fn the_default_app_policy_grants_only_local_capabilities() {
+        assert_eq!(
+            DEFAULT_APP_CSP.split("; ").collect::<Vec<_>>(),
+            vec![
+                "default-src 'none'",
+                "script-src 'self' 'unsafe-inline'",
+                "style-src 'self' 'unsafe-inline'",
+                "img-src 'self' data: blob:",
+                "media-src 'self' data: blob:",
+                "font-src 'self' data:",
+                "connect-src 'none'",
+                "object-src 'none'",
+                "worker-src blob:",
+            ]
+        );
+        assert!(!DEFAULT_APP_CSP.contains("'unsafe-eval'"));
+    }
+
+    #[test]
+    fn an_apps_policy_keeps_blob_workers_frames_and_bases_local() {
+        let declared = UiCsp {
+            connect_domains: vec!["https://api.example.com".to_owned()],
+            resource_domains: vec!["https://cdn.example.com".to_owned()],
+            frame_domains: vec!["https://frames.example.com".to_owned()],
+            base_uri_domains: vec!["https://base.example.com".to_owned()],
+        };
+        let policy = app_resource(Some(declared)).content_security_policy(None);
+        let directive = |name: &str| {
+            policy
+                .split("; ")
+                .find(|part| part.split_whitespace().next() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name} directive in {policy}"))
+        };
+        assert_eq!(
+            directive("img-src"),
+            "img-src 'self' data: blob: https://cdn.example.com"
+        );
+        assert_eq!(
+            directive("media-src"),
+            "media-src 'self' data: blob: https://cdn.example.com"
+        );
+        assert_eq!(
+            directive("font-src"),
+            "font-src 'self' data: https://cdn.example.com"
+        );
+        assert_eq!(directive("worker-src"), "worker-src blob:");
+        assert_eq!(
+            directive("frame-src"),
+            "frame-src https://frames.example.com"
+        );
+        assert_eq!(directive("base-uri"), "base-uri https://base.example.com");
+        assert_eq!(
+            directive("connect-src"),
+            "connect-src https://api.example.com"
+        );
+        // The local blob capability never widens a directive that could run
+        // code, frame a document, or resolve a base URL.
+        for name in [
+            "script-src",
+            "style-src",
+            "font-src",
+            "connect-src",
+            "frame-src",
+            "base-uri",
+        ] {
+            assert!(
+                !directive(name).contains("blob:"),
+                "{name} must not admit blob: {policy}"
+            );
+        }
+        assert!(!policy.contains("'unsafe-eval'"), "{policy}");
     }
 
     #[test]

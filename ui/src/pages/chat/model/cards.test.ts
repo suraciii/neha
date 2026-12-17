@@ -31,6 +31,21 @@ describe("cards", () => {
     expect(cardCsp(null)).toContain("connect-src 'none'");
   });
 
+  it("gives a card the local capabilities it needs without widening its frame", () => {
+    expect(cardCsp(null).split("; ")).toEqual([
+      "default-src 'none'",
+      "script-src 'self' 'unsafe-inline'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "media-src 'self' data: blob:",
+      "font-src 'self' data:",
+      "connect-src 'none'",
+      "object-src 'none'",
+      "worker-src blob:",
+    ]);
+    expect(cardCsp(null)).not.toContain("'unsafe-eval'");
+  });
+
   it("uses the policy a card names exactly", () => {
     const csp = `default-src 'none'; img-src "https://a.example" data:; report-uri & <x>`;
     expect(cardCsp(csp)).toBe(csp);
@@ -39,18 +54,49 @@ describe("cards", () => {
     expect(cardCsp(csp)).not.toContain("&quot;");
   });
 
-  it("builds the proxy frame's URL with the card's policy as one query value", () => {
-    expect(cardSandboxUrl(DEFAULT_CARD_CSP)).toBe(
-      `/api/mcp/card/sandbox?csp=${encodeURIComponent(DEFAULT_CARD_CSP)}`,
-    );
-    // A declared frame-src survives into the query, so the proxy derives the
-    // rule the app frame's own navigation is held to from the policy the Card
-    // named. The whole policy is one encoded value: its semicolons, quotes, and
-    // spaces never split the URL.
+  it("builds the proxy frame's URL from only the card's first frame-src directive", () => {
+    // The default policy names no frame-src, so the proxy route carries no
+    // query and the app frame may navigate nowhere.
+    expect(cardSandboxUrl(DEFAULT_CARD_CSP)).toBe("/api/mcp/card/sandbox");
+
+    // A declared frame-src survives, normalized, while every other directive
+    // stays out of the URL: the proxy rebuilds only the frame rule from the
+    // query, and the rest of the policy travels on the Card's mount message.
     const policy = "default-src 'none'; frame-src https://embed.example.com; img-src data:";
     const url = cardSandboxUrl(policy);
-    expect(url.split("?csp=")[1]).toBe(encodeURIComponent(policy));
-    expect(new URL(url, "http://space.test").searchParams.get("csp")).toBe(policy);
+    expect(url).toBe(
+      `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src https://embed.example.com")}`,
+    );
+    expect(new URL(url, "http://space.test").searchParams.get("csp")).toBe(
+      "frame-src https://embed.example.com",
+    );
+    expect(url).not.toContain("default-src");
+    expect(url).not.toContain("img-src");
+
+    // The directive name is matched without regard to case, surrounding
+    // whitespace is trimmed, and only the first occurrence is used.
+    const mixed = "  FRAME-SRC   https://embed.example.com   ; frame-src https://other.example  ";
+    expect(cardSandboxUrl(mixed)).toBe(
+      `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src https://embed.example.com")}`,
+    );
+    expect(cardSandboxUrl("default-src 'none'; frame-src")).toBe(
+      `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src")}`,
+    );
+
+    // A policy with no frame-src omits the query cleanly, and a long policy's
+    // URL carries only its short frame-src instead of the whole policy.
+    expect(cardSandboxUrl("default-src 'none'; img-src https://a.example")).toBe(
+      "/api/mcp/card/sandbox",
+    );
+    const long = `default-src 'none'; frame-src https://embed.example.com; img-src ${Array.from(
+      { length: 200 },
+      (_, index) => `https://cdn${index}.example.com`,
+    ).join(" ")}`;
+    const longUrl = cardSandboxUrl(long);
+    expect(longUrl).toBe(
+      `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src https://embed.example.com")}`,
+    );
+    expect(longUrl.length).toBeLessThan(100);
   });
 
   it("copies a value to plain JSON, the shape a frame boundary needs", () => {

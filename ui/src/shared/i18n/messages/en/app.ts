@@ -1177,6 +1177,7 @@ const app = {
   "package.contents": "What it brings",
   "package.description.coding": "Install, configure, and run local coding CLIs like dsh and pi",
   "package.description.context7": "Find current library docs and code examples",
+  "package.description.drawio": "Create and edit diagrams and whiteboards",
   "package.description.excalidraw": "Turn conversations into diagrams",
   "package.description.fastmail": "Sort mail and draft replies for review",
   "package.description.gmail": "Summarize email and draft replies",

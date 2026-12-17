@@ -81,10 +81,11 @@ export function cardModelContext(params: Record<string, unknown>): string | null
 }
 
 // What a Card's frame may load when the Card names no policy of its own: no
-// network at all, its own inline scripts and styles, and data: media. A Card
-// cannot reach the Space, a Model, or another origin under this policy.
+// network at all, its own inline scripts and styles, local blob workers, local
+// image and media previews, and data fonts. A Card cannot reach the Space, a
+// Model, or another origin under this policy.
 export const DEFAULT_CARD_CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'none'; object-src 'none'";
+  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; worker-src blob:";
 
 // The largest Card document the client reads. A Card's HTML is one File, and
 // the Space keeps no File beyond its own limit; the read is guarded so a Card
@@ -126,14 +127,31 @@ export function cardCsp(csp: string | null | undefined): string {
   return csp && csp.trim() !== "" ? csp : DEFAULT_CARD_CSP;
 }
 
-// Where one Card's sandbox proxy is loaded. The route is a fixed page; it takes
-// the Card's effective policy as one query value so the page it serves can
-// derive the frame rule the app's own navigation is held to — a policy that
-// names no `frame-src` leaves the proxy blocking every navigation of the app's
-// frame. The whole policy travels percent-encoded as one value, so its `;`,
-// quotes, and spaces never split the URL.
+// The first `frame-src` directive of a policy, normalized, or null when the
+// policy names none. The sandbox proxy rebuilds only that rule for the app
+// frame's own navigation; every other directive stays on the Card's mount
+// message.
+function cardFrameSource(csp: string): string | null {
+  for (const part of csp.split(";")) {
+    const tokens = part.trim().split(/\s+/);
+    if (tokens[0]?.toLowerCase() !== "frame-src") continue;
+    return ["frame-src", ...tokens.slice(1)].join(" ");
+  }
+  return null;
+}
+
+// Where one Card's sandbox proxy is loaded. The route is a fixed page; only
+// the policy's first `frame-src` directive travels in the query, so a policy
+// too long to put whole in a URL still reaches the proxy's frame rule without
+// bloating the request line. A policy that names no `frame-src` leaves the
+// proxy blocking every navigation of the app's frame, so the query is omitted.
+// The extracted directive is percent-encoded as one value, so its spaces and
+// sources never split the URL.
 export function cardSandboxUrl(csp: string): string {
-  return `/api/mcp/card/sandbox?csp=${encodeURIComponent(csp)}`;
+  const frame = cardFrameSource(csp);
+  return frame === null
+    ? "/api/mcp/card/sandbox"
+    : `/api/mcp/card/sandbox?csp=${encodeURIComponent(frame)}`;
 }
 
 // Reads a Card's HTML from the Space. A File's bytes are the one transfer the

@@ -30,6 +30,7 @@ import {
   loadCardHtml,
   plainJson,
 } from "../model/cards";
+import { hostStyles, type McpUiHostStyles } from "../model/hostStyles";
 
 interface AppCardProps {
   card: Card;
@@ -123,6 +124,7 @@ interface CardHostContext {
   locale: string;
   displayMode: CardDisplayMode;
   availableDisplayModes: readonly CardDisplayMode[];
+  styles: McpUiHostStyles;
   containerDimensions: { width: number; height: number };
 }
 
@@ -245,9 +247,10 @@ export default function AppCard(props: AppCardProps) {
   // further app data may reach that frame.
   let revoked = false;
   // The host context the Card last heard, so a change is told once: its theme,
-  // its language, the mode it occupies, and the room it has.
+  // its styles, its language, the mode it occupies, and the room it has.
   let toldLocale: string | null = null;
   let toldTheme: ResolvedTheme | null = null;
+  let toldStyles: McpUiHostStyles | null = null;
   let toldDisplayMode: CardDisplayMode | null = null;
   let toldDimensions: string | null = null;
   // The teardown request the host sent for this Card's document, if it sent
@@ -341,6 +344,7 @@ export default function AppCard(props: AppCardProps) {
       ready = false;
       toldLocale = null;
       toldTheme = null;
+      toldStyles = null;
       toldDisplayMode = null;
       toldDimensions = null;
       if (id === null) {
@@ -378,15 +382,20 @@ export default function AppCard(props: AppCardProps) {
     return Math.max(0, Math.round(rect));
   }
 
-  // What a Card reads about its host: the client's current theme, the reader's
-  // language, the mode it occupies, and the size the frame really has.
+  // What a Card reads about its host: the client's current theme and its
+  // styles, the reader's language, the mode it occupies, and the size the
+  // frame really has.
   function hostContext(): CardHostContext {
     const mode = displayMode();
+    const theme = cardTheme();
     return {
-      theme: cardTheme(),
+      theme,
       locale: cardLocale(),
       displayMode: mode,
       availableDisplayModes: [...CARD_DISPLAY_MODES],
+      // The paper-ink palette for the theme the reader sees. `cardTheme()` is
+      // read here in the compute phase, so a theme switch republishes it.
+      styles: hostStyles(theme),
       // An inline Card occupies the height it asked for; a fullscreen one fills
       // the viewport below its bar, whatever the inline request was.
       containerDimensions: {
@@ -405,6 +414,7 @@ export default function AppCard(props: AppCardProps) {
     if (
       context.locale === toldLocale &&
       context.theme === toldTheme &&
+      context.styles === toldStyles &&
       context.displayMode === toldDisplayMode &&
       dimensions === toldDimensions
     ) {
@@ -412,6 +422,7 @@ export default function AppCard(props: AppCardProps) {
     }
     toldLocale = context.locale;
     toldTheme = context.theme;
+    toldStyles = context.styles;
     toldDisplayMode = context.displayMode;
     toldDimensions = dimensions;
     post({ method: "ui/notifications/host-context-changed", params: context });
@@ -436,6 +447,7 @@ export default function AppCard(props: AppCardProps) {
     ready = false;
     toldLocale = context.locale;
     toldTheme = context.theme;
+    toldStyles = context.styles;
     toldDisplayMode = context.displayMode;
     toldDimensions = `${context.containerDimensions.width}x${context.containerDimensions.height}`;
     answer(id, {

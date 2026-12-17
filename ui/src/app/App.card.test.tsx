@@ -81,10 +81,13 @@ async function openServerCard(): Promise<{ view: View; message: Message }> {
   return { view: await openChat(), message };
 }
 
-// The URL a Card's proxy frame is loaded from: the Space's route, carrying the
-// Card's effective policy as one encoded query value.
-function sandboxSrc(csp: string): string {
-  return `/api/mcp/card/sandbox?csp=${encodeURIComponent(csp)}`;
+// The URL a Card's proxy frame is loaded from: the Space's route, carrying only
+// the Card's first frame-src directive as one encoded query value, or no query
+// at all when the Card names no frame source.
+function sandboxSrc(frameSrc?: string): string {
+  return frameSrc === undefined
+    ? "/api/mcp/card/sandbox"
+    : `/api/mcp/card/sandbox?csp=${encodeURIComponent(frameSrc)}`;
 }
 
 // The Card's outer frame: the Space's sandbox proxy route, never the Card's own
@@ -253,10 +256,10 @@ describe("App with an app Card", () => {
     const { frame, spy } = await mountedApp(view);
 
     // The frame is the Space's proxy route, not the Card's document, and it
-    // shares no origin with the Space: scripts run, and nothing else. The route
-    // carries the Card's effective policy as one query value, so the proxy can
-    // derive the rule the app frame's own navigation is held to.
-    expect(frame.getAttribute("src")).toBe(sandboxSrc(DEFAULT_CARD_CSP));
+    // shares no origin with the Space: scripts run, and nothing else. The
+    // default policy names no frame-src, so the route carries no query and the
+    // proxy blocks every navigation of the app's frame.
+    expect(frame.getAttribute("src")).toBe(sandboxSrc());
     expect(frame.hasAttribute("srcdoc")).toBe(false);
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
@@ -278,7 +281,12 @@ describe("App with an app Card", () => {
 
   it("carries each card's own policy in the proxy's query", async () => {
     serveFiles();
-    const framed = "default-src 'none'; frame-src https://embed.example.com";
+    // A long policy: the proxy's query carries only its first frame-src
+    // directive instead of the whole policy.
+    const framed = `default-src 'none'; frame-src https://embed.example.com; img-src ${Array.from(
+      { length: 100 },
+      (_, index) => `https://cdn${index}.example.com`,
+    ).join(" ")}`;
     space.showAppCard(appCard, appHtml);
     space.showAppCard(
       { ...appCard, file: "f3", csp: framed },
@@ -297,15 +305,17 @@ describe("App with an app Card", () => {
       for (const spy of spies) expect(mountNotice(spy)).toBeTruthy();
     });
 
-    // Every proxy frame loads with the policy its own Card carries: the default
-    // when it names none, and the declared frame-src policy when it does. The
-    // proxy reads the app frame's frame rule from that same value.
-    expect(frames[0]?.getAttribute("src")).toBe(sandboxSrc(DEFAULT_CARD_CSP));
-    expect(frames[1]?.getAttribute("src")).toBe(sandboxSrc(framed));
+    // Every proxy frame loads with the frame rule its own Card carries: none
+    // when the default policy names no frame-src, and the declared frame-src
+    // when it does. The mount message still carries each Card's whole policy.
+    expect(frames[0]?.getAttribute("src")).toBe(sandboxSrc());
+    expect(frames[1]?.getAttribute("src")).toBe(sandboxSrc("frame-src https://embed.example.com"));
+    expect(frames[1]?.getAttribute("src")?.length).toBeLessThan(100);
+    expect(frames[1]?.getAttribute("src")).not.toContain("img-src");
     expect(mountNotice(spies[0]!)?.csp).toBe(DEFAULT_CARD_CSP);
     expect(mountNotice(spies[1]!)?.csp).toBe(framed);
     const query = new URL(frames[1]!.getAttribute("src")!, "http://space.test").searchParams;
-    expect(query.get("csp")).toBe(framed);
+    expect(query.get("csp")).toBe("frame-src https://embed.example.com");
   });
 
   it("relays only the proxy's envelope, never a document's own wrapping", async () => {
@@ -472,9 +482,9 @@ describe("App with an app Card", () => {
     const view = await openCard({ ...appCard, csp });
     const { frame, spy } = await mountedApp(view);
     expect(mountNotice(spy)?.csp).toBe(csp);
-    // The same policy travels in the proxy's query, so the frame rule the proxy
-    // derives is the one this Card declared.
-    expect(frame.getAttribute("src")).toBe(sandboxSrc(csp));
+    // The policy names no frame-src, so the proxy route carries no query; the
+    // mount message still carries the whole policy.
+    expect(frame.getAttribute("src")).toBe(sandboxSrc());
   });
 
   it("passes the clipboard permission to both the frame and the proxy's mount", async () => {

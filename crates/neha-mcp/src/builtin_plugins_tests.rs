@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::plugins::{PackageTransport, digest, neha_version, validate};
+use crate::plugins::{AssetMediaType, PackageTransport, digest, neha_version, safe_icon, validate};
 use neha::builtin_plugins::{OFFICIAL, entries, files, find};
 
 #[test]
@@ -261,11 +261,34 @@ fn every_official_package_is_valid_embeddable_package_data() {
             }
         }
     }
+    // The MCP App entry carries a safe SVG icon and one endpoint, and its
+    // shelf matches its manifest.
+    let package = find("drawio").expect("the built-in MCP App");
+    assert_eq!(package.category, "design");
+    let package_files = files(package);
+    let manifest: Value = serde_json::from_slice(&package_files["plugin.json"]).unwrap();
+    assert_eq!(manifest["homepage"], json!("https://www.drawio.com/"));
+    assert_eq!(
+        safe_icon(&package_files["assets/icon.svg"]),
+        Some(AssetMediaType::Svg),
+        "drawio carries a safe SVG icon"
+    );
+    let loaded = validate(&package_files).expect("the MCP App package validates");
+    assert_eq!(loaded.servers.len(), 1, "drawio brings one endpoint");
+    let PackageTransport::Http { url, headers } = &loaded.servers[0].transport else {
+        panic!("drawio is an HTTP MCP package");
+    };
+    assert!(
+        url.starts_with("https://"),
+        "drawio reaches an HTTPS endpoint"
+    );
+    assert!(headers.is_empty(), "drawio configures no headers");
     assert_eq!(
         names,
         BTreeSet::from([
             "coding",
             "context7",
+            "drawio",
             "excalidraw",
             "fastmail",
             "gmail",

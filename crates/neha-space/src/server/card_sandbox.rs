@@ -273,7 +273,10 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden}
 // frame-src: the route appends exactly one frame-src, built from the Card's
 // policy ([`card_sandbox_policy`]), because the first occurrence of a
 // directive is the one a browser applies.
-pub(crate) const CARD_SANDBOX_CSP: &str = "script-src 'unsafe-inline' https: http://127.0.0.1:* http://localhost:*; style-src 'unsafe-inline' https: http://127.0.0.1:* http://localhost:*; img-src data: https: http://127.0.0.1:* http://localhost:*; font-src data: https: http://127.0.0.1:* http://localhost:*; media-src data: https: http://127.0.0.1:* http://localhost:*; connect-src https: http://127.0.0.1:* http://localhost:*; base-uri https: http://127.0.0.1:* http://localhost:*; object-src 'none'";
+// It also admits the local capabilities the Card's own policy grants: `blob:`
+// workers, `blob:` image and media previews, and `'self' data:` fonts. `blob:`
+// stays out of `script-src`, `base-uri`, and the appended `frame-src`.
+pub(crate) const CARD_SANDBOX_CSP: &str = "script-src 'unsafe-inline' https: http://127.0.0.1:* http://localhost:*; style-src 'unsafe-inline' https: http://127.0.0.1:* http://localhost:*; img-src data: blob: https: http://127.0.0.1:* http://localhost:*; font-src 'self' data: https: http://127.0.0.1:* http://localhost:*; media-src data: blob: https: http://127.0.0.1:* http://localhost:*; connect-src https: http://127.0.0.1:* http://localhost:*; base-uri https: http://127.0.0.1:* http://localhost:*; object-src 'none'; worker-src blob:";
 
 /// The query the sandbox proxy page carries.
 #[derive(Deserialize)]
@@ -332,4 +335,85 @@ pub(super) async fn mcp_card_sandbox(
         CARD_SANDBOX_PAGE,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE, card_sandbox_policy};
+
+    fn directive(policy: &str, name: &str) -> String {
+        policy
+            .split("; ")
+            .find(|part| part.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name} directive in {policy}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn the_card_sandbox_policy_adds_local_capabilities_without_opening_the_frame() {
+        assert_eq!(
+            directive(CARD_SANDBOX_CSP, "img-src"),
+            "img-src data: blob: https: http://127.0.0.1:* http://localhost:*"
+        );
+        assert_eq!(
+            directive(CARD_SANDBOX_CSP, "media-src"),
+            "media-src data: blob: https: http://127.0.0.1:* http://localhost:*"
+        );
+        assert_eq!(
+            directive(CARD_SANDBOX_CSP, "font-src"),
+            "font-src 'self' data: https: http://127.0.0.1:* http://localhost:*"
+        );
+        assert_eq!(
+            directive(CARD_SANDBOX_CSP, "worker-src"),
+            "worker-src blob:"
+        );
+        assert_eq!(
+            directive(CARD_SANDBOX_CSP, "object-src"),
+            "object-src 'none'"
+        );
+        for name in ["default-src", "frame-src"] {
+            assert!(
+                CARD_SANDBOX_CSP
+                    .split("; ")
+                    .all(|part| part.split_whitespace().next() != Some(name)),
+                "the inherited policy leaves {name} to the route"
+            );
+        }
+        for name in ["script-src", "connect-src", "base-uri"] {
+            let text = directive(CARD_SANDBOX_CSP, name);
+            assert!(
+                !text.contains("blob:") && !text.contains("data:"),
+                "{name} must not admit blob: or data: {text}"
+            );
+        }
+        assert!(!CARD_SANDBOX_CSP.contains("'unsafe-eval'"));
+    }
+
+    #[test]
+    fn the_card_sandbox_policy_appends_the_cards_frame_sources() {
+        assert_eq!(
+            card_sandbox_policy(&[]),
+            format!("{CARD_SANDBOX_CSP}; frame-src 'none'")
+        );
+        assert_eq!(
+            card_sandbox_policy(&["https://frames.example".to_owned()]),
+            format!("{CARD_SANDBOX_CSP}; frame-src https://frames.example")
+        );
+    }
+
+    #[test]
+    fn the_card_sandbox_page_keeps_its_sandbox_allowlist() {
+        assert!(CARD_SANDBOX_PAGE.contains(r#"sandbox="allow-scripts""#));
+        for forbidden in [
+            "allow-same-origin",
+            "allow-top-navigation",
+            "allow-popups",
+            "allow-forms",
+        ] {
+            assert!(
+                !CARD_SANDBOX_PAGE.contains(forbidden),
+                "{forbidden} must not widen the app frame"
+            );
+        }
+    }
 }

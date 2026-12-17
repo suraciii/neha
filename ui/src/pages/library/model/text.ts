@@ -17,6 +17,7 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   coding: "package.description.coding",
   context7: "package.description.context7",
+  drawio: "package.description.drawio",
   excalidraw: "package.description.excalidraw",
   fastmail: "package.description.fastmail",
   gmail: "package.description.gmail",
@@ -35,6 +36,7 @@ const NAME_KEYS: Record<string, MessageKey> = {
 // name its manifest states.
 const PACKAGE_NAMES: Record<string, string> = {
   context7: "Context7",
+  drawio: "draw.io",
   excalidraw: "Excalidraw",
   fastmail: "Fastmail",
   gmail: "Gmail",

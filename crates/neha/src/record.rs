@@ -2470,7 +2470,7 @@ pub const TASK_CARD_KIND: &str = "task";
 pub const MAX_CARD_VALUE_BYTES: usize = 64 * 1024;
 
 /// The largest Content Security Policy a Card carries.
-pub const MAX_CARD_CSP_BYTES: usize = 2 * 1024;
+pub const MAX_CARD_CSP_BYTES: usize = 6 * 1024;
 
 /// The most permissions one `app` Card carries.
 pub const MAX_CARD_PERMISSIONS: usize = 8;
