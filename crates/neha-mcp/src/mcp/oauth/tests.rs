@@ -14,12 +14,27 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 
+use neha::record::OAuthTokenAuthMethod;
+
 use super::{
-    MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthError, RegistrationCache, issuer_key,
+    MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthClientSource, OAuthError,
+    RegistrationCache, advertises_client_metadata_documents, client_metadata_document_url,
+    issuer_key, public_https_origin,
 };
 
 /// The redirect base every test signs in with.
 const REDIRECT_BASE: &str = "http://127.0.0.1:41111";
+
+/// The public redirect base a Client ID Metadata Document names.
+const PUBLIC_REDIRECT_BASE: &str = "https://space.example/api/mcp/signin";
+
+/// A dynamic choice that may use a Client ID Metadata Document at one origin.
+fn cimd_choice(origin: Option<&str>) -> OAuthClientChoice {
+    OAuthClientChoice {
+        client_metadata_origin: origin.map(str::to_owned),
+        ..OAuthClientChoice::dynamic()
+    }
+}
 
 /// The headers a package configures when a test configures none.
 fn headers() -> BTreeMap<String, String> {
@@ -93,6 +108,9 @@ struct Fake {
     /// The `authorization_response_iss_parameter_supported` value the
     /// authorization server metadata names, when it names one.
     iss_parameter_supported: Option<Value>,
+    /// Whether the authorization server metadata advertises Client ID Metadata
+    /// Documents.
+    cimd_supported: bool,
     /// How the registration endpoint answers.
     registration: Registration,
     /// How the token endpoint answers.
@@ -110,8 +128,20 @@ struct Fake {
     /// How many protected resource metadata requests the challenge named.
     challenged_metadata: AtomicUsize,
     /// How many protected resource metadata requests the well-known URL
-    /// named.
+    /// under the resource path named.
     well_known_metadata: AtomicUsize,
+    /// How many protected resource metadata requests the origin-root URL named.
+    root_metadata: AtomicUsize,
+    /// Whether the challenge-named metadata address is served.
+    challenged_metadata_available: bool,
+    /// Whether the path-scoped metadata address is served.
+    path_metadata_available: bool,
+    /// Whether the origin-root metadata address is served.
+    root_metadata_available: bool,
+    /// The `resource` the path-scoped metadata names, when it differs.
+    path_resource: Option<String>,
+    /// The `resource` the origin-root metadata names, when it differs.
+    root_resource: Option<String>,
     /// How many OpenID configuration requests arrived.
     openid_fetches: AtomicUsize,
 }
@@ -131,6 +161,7 @@ impl Fake {
             server_scopes: Vec::new(),
             pkce_methods: vec!["S256".to_owned()],
             iss_parameter_supported: None,
+            cimd_supported: false,
             registration: Registration::Public,
             token: TokenAnswer::Bearer,
             rfc8414: true,
@@ -140,6 +171,12 @@ impl Fake {
             token_requests: Mutex::new(Vec::new()),
             challenged_metadata: AtomicUsize::new(0),
             well_known_metadata: AtomicUsize::new(0),
+            root_metadata: AtomicUsize::new(0),
+            challenged_metadata_available: true,
+            path_metadata_available: true,
+            root_metadata_available: true,
+            path_resource: None,
+            root_resource: None,
             openid_fetches: AtomicUsize::new(0),
         }
     }
@@ -162,6 +199,9 @@ impl Fake {
         }
         if let Some(supported) = &self.iss_parameter_supported {
             metadata["authorization_response_iss_parameter_supported"] = supported.clone();
+        }
+        if self.cimd_supported {
+            metadata["client_id_metadata_document_supported"] = Value::Bool(true);
         }
         if !self.server_scopes.is_empty() {
             metadata["scopes_supported"] = json!(self.server_scopes);
@@ -239,12 +279,41 @@ async fn anonymous_initialize(State(_fake): State<Arc<Fake>>, body: Bytes) -> Re
 /// The protected resource metadata the challenge names.
 async fn challenged_metadata(State(fake): State<Arc<Fake>>) -> Response {
     fake.challenged_metadata.fetch_add(1, Ordering::SeqCst);
+    if !fake.challenged_metadata_available {
+        return status_answer(StatusCode::NOT_FOUND);
+    }
     json_answer(&protected_resource(&fake))
 }
 
 /// The protected resource metadata the RFC 9728 well-known URL names.
 async fn well_known_metadata(State(fake): State<Arc<Fake>>) -> Response {
     fake.well_known_metadata.fetch_add(1, Ordering::SeqCst);
+    if !fake.path_metadata_available {
+        return status_answer(StatusCode::NOT_FOUND);
+    }
+    if let Some(resource) = &fake.path_resource {
+        return json_answer(&json!({
+            "resource": resource,
+            "authorization_servers": fake.authorization_servers.clone(),
+            "scopes_supported": fake.scopes.clone(),
+        }));
+    }
+    json_answer(&protected_resource(&fake))
+}
+
+/// The protected resource metadata the RFC 9728 origin-root URL names.
+async fn root_metadata(State(fake): State<Arc<Fake>>) -> Response {
+    fake.root_metadata.fetch_add(1, Ordering::SeqCst);
+    if !fake.root_metadata_available {
+        return status_answer(StatusCode::NOT_FOUND);
+    }
+    if let Some(resource) = &fake.root_resource {
+        return json_answer(&json!({
+            "resource": resource,
+            "authorization_servers": fake.authorization_servers.clone(),
+            "scopes_supported": fake.scopes.clone(),
+        }));
+    }
     json_answer(&protected_resource(&fake))
 }
 
@@ -398,6 +467,11 @@ async fn serve(build: impl FnOnce(&str) -> Fake) -> (String, Arc<Fake>) {
         .route("/nochallenge", post(bare_initialize))
         .route("/no401", post(anonymous_initialize))
         .route("/prm", get(challenged_metadata))
+        .route("/.well-known/oauth-protected-resource", get(root_metadata))
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(well_known_metadata),
+        )
         .route(
             "/.well-known/oauth-protected-resource/nochallenge",
             get(well_known_metadata),
@@ -903,6 +977,139 @@ async fn a_challenge_without_resource_metadata_falls_back_to_the_well_known_url(
     assert_eq!(plan.resource, format!("{base}/nochallenge"));
     assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
     assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fake.root_metadata.load(Ordering::SeqCst),
+        0,
+        "a published path-scoped document needs no root request"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_path_scoped_metadata_falls_back_to_the_origin_root() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_metadata_available = false;
+        fake
+    })
+    .await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/nochallenge"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.resource, format!("{base}/nochallenge"));
+    assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn path_metadata_naming_another_resource_falls_back_to_the_origin_root() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_resource = Some(format!("{base}/other"));
+        fake
+    })
+    .await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/nochallenge"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.resource, format!("{base}/nochallenge"));
+    assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_origin_root_metadata_must_name_the_target_resource() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_metadata_available = false;
+        fake.root_resource = Some(format!("{base}/other"));
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/nochallenge"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("another resource"), "{error}");
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_challenge_named_metadata_address_is_authoritative() {
+    let (base, fake) = serve(Fake::new).await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.resource, format!("{base}/mcp"));
+    assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fake.well_known_metadata.load(Ordering::SeqCst),
+        0,
+        "a challenge-named document is fetched once, at the address it names"
+    );
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_missing_challenge_named_metadata_address_never_falls_back() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.challenged_metadata_available = false;
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("the protected resource metadata answered with HTTP 404"),
+        "{error}"
+    );
+    assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fake.well_known_metadata.load(Ordering::SeqCst),
+        0,
+        "the path-scoped address is not tried behind a challenge-named one"
+    );
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1162,6 +1369,280 @@ async fn an_authorization_server_without_dynamic_registration_is_refused() {
             .contains("does not support dynamic registration"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn begin_uses_a_client_metadata_document_when_the_server_registers_no_clients() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.registration = Registration::Unsupported;
+        fake.cimd_supported = true;
+        fake
+    })
+    .await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            PUBLIC_REDIRECT_BASE,
+            &headers(),
+            &cimd_choice(Some("https://space.example")),
+        )
+        .await
+        .unwrap();
+
+    let key = issuer_key(&base);
+    assert_eq!(
+        plan.client_id,
+        format!("https://space.example/.well-known/neha-oauth-client/{key}.json")
+    );
+    assert_eq!(
+        plan.client_id,
+        client_metadata_document_url("https://space.example", &base)
+    );
+    assert_eq!(
+        plan.redirect_uri,
+        format!("https://space.example/api/mcp/signin/{key}/callback")
+    );
+    assert_eq!(plan.client_secret, None, "a CIMD client has no secret");
+    assert_eq!(plan.auth_method, OAuthTokenAuthMethod::None);
+    assert_eq!(
+        plan.client_source,
+        OAuthClientSource::Dynamic,
+        "a CIMD credential refreshes like a public client with no secret"
+    );
+    let query = parameters(&plan.authorize_url);
+    assert_eq!(query["client_id"], plan.client_id);
+    assert_eq!(query["redirect_uri"], plan.redirect_uri);
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["resource"], plan.resource);
+    assert!(
+        fake.registrations.lock().unwrap().is_empty(),
+        "CIMD makes no registration request"
+    );
+    assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn dynamic_registration_is_preferred_when_the_server_also_supports_cimd() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.cimd_supported = true;
+        fake
+    })
+    .await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            PUBLIC_REDIRECT_BASE,
+            &headers(),
+            &cimd_choice(Some("https://space.example")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.client_id, "client-1");
+    assert_eq!(fake.registrations.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_configured_client_wins_over_a_client_metadata_document() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.registration = Registration::Unsupported;
+        fake.cimd_supported = true;
+        fake
+    })
+    .await;
+    let choice = OAuthClientChoice {
+        client_id: Some("configured".to_owned()),
+        ..cimd_choice(Some("https://space.example"))
+    };
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            PUBLIC_REDIRECT_BASE,
+            &headers(),
+            &choice,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(plan.client_id, "configured");
+    assert!(fake.registrations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_client_metadata_document_needs_a_public_https_origin() {
+    for (origin, redirect_base) in [
+        (None, REDIRECT_BASE),
+        (Some("http://127.0.0.1:41111"), REDIRECT_BASE),
+        (
+            Some("https://localhost:8443"),
+            "https://localhost:8443/api/mcp/signin",
+        ),
+        (
+            Some("https://127.0.0.1"),
+            "https://127.0.0.1/api/mcp/signin",
+        ),
+        (
+            Some("https://192.168.1.10"),
+            "https://192.168.1.10/api/mcp/signin",
+        ),
+        (Some("https://[::1]"), "https://[::1]/api/mcp/signin"),
+    ] {
+        let (base, fake) = serve(|base| {
+            let mut fake = Fake::new(base);
+            fake.registration = Registration::Unsupported;
+            fake.cimd_supported = true;
+            fake
+        })
+        .await;
+        let error = OAuthClient::new()
+            .begin(
+                &format!("{base}/mcp"),
+                redirect_base,
+                &headers(),
+                &cimd_choice(origin),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.to_string().contains(
+                "requires a client metadata document, which needs a public HTTPS Space origin"
+            ),
+            "{origin:?}: {error}"
+        );
+        assert!(
+            fake.registrations.lock().unwrap().is_empty(),
+            "{origin:?}: a refused CIMD flow registers no client"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cimd_flow_with_a_redirect_outside_the_metadata_origin_is_refused() {
+    let (base, _fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.registration = Registration::Unsupported;
+        fake.cimd_supported = true;
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            "https://other.example/api/mcp/signin",
+            &headers(),
+            &cimd_choice(Some("https://space.example")),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("public HTTPS Space origin"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_root_fallback_and_a_client_metadata_document_combine() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_metadata_available = false;
+        fake.registration = Registration::Unsupported;
+        fake.cimd_supported = true;
+        fake
+    })
+    .await;
+    let plan = OAuthClient::new()
+        .begin(
+            &format!("{base}/nochallenge"),
+            PUBLIC_REDIRECT_BASE,
+            &headers(),
+            &cimd_choice(Some("https://space.example")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        plan.client_id,
+        client_metadata_document_url("https://space.example", &base)
+    );
+    assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
+    assert!(fake.registrations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn authorization_info_reports_whether_the_server_accepts_a_client_metadata_document() {
+    for supported in [false, true] {
+        let (base, _fake) = serve(move |base| {
+            let mut fake = Fake::new(base);
+            fake.cimd_supported = supported;
+            fake
+        })
+        .await;
+        let info = OAuthClient::new()
+            .authorization_info(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+            .await
+            .unwrap();
+
+        assert_eq!(info.client_id_metadata_document_supported, supported);
+    }
+}
+
+#[test]
+fn the_client_metadata_capability_is_an_optional_boolean() {
+    assert!(advertises_client_metadata_documents(&json!({
+        "client_id_metadata_document_supported": true,
+    })));
+    for metadata in [
+        json!({}),
+        json!({"client_id_metadata_document_supported": false}),
+        json!({"client_id_metadata_document_supported": "true"}),
+        json!({"client_id_metadata_document_supported": 1}),
+    ] {
+        assert!(
+            !advertises_client_metadata_documents(&metadata),
+            "{metadata}"
+        );
+    }
+}
+
+#[test]
+fn a_client_metadata_origin_must_be_public_https() {
+    assert_eq!(
+        public_https_origin("https://space.example").as_deref(),
+        Some("https://space.example")
+    );
+    assert_eq!(
+        public_https_origin("https://Space.Example:443/").as_deref(),
+        Some("https://space.example")
+    );
+    assert_eq!(
+        public_https_origin("https://space.example:8443").as_deref(),
+        Some("https://space.example:8443")
+    );
+    for origin in [
+        "http://space.example",
+        "https://localhost",
+        "https://space.localhost",
+        "https://127.0.0.1",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.10",
+        "https://169.254.169.254",
+        "https://[::1]",
+        "https://[fd00::1]",
+        "https://[fe80::1]",
+        "https://user:password@space.example",
+        "https://space.example/path",
+        "https://space.example/?query=1",
+    ] {
+        assert_eq!(public_https_origin(origin), None, "{origin}");
+    }
 }
 
 #[tokio::test]

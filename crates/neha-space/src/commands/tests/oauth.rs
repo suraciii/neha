@@ -1246,11 +1246,13 @@ fn space_client_view(
     client_id: &str,
     has_secret: bool,
     auth_method: neha::record::OAuthTokenAuthMethod,
+    send_resource: bool,
 ) -> crate::state::McpOAuthClientView {
     crate::state::McpOAuthClientView {
         client_id: client_id.to_owned(),
         has_secret,
         auth_method,
+        send_resource,
         scopes: Some("mail.readonly".to_owned()),
         source: crate::state::McpOAuthClientSource::Space,
         generation: None,
@@ -1280,6 +1282,7 @@ async fn a_space_client_wins_over_a_deployment_client() {
         "space-client",
         true,
         neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+        true,
     );
 
     let choice =
@@ -1310,6 +1313,49 @@ async fn a_space_client_wins_over_a_deployment_client() {
 }
 
 #[tokio::test]
+async fn a_space_clients_resource_switch_reaches_the_sign_in_choice() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            "space-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretPost,
+            "space-secret",
+        )
+        .await
+        .unwrap();
+    let context = space.context();
+    let view = space_client_view(
+        "space-client",
+        true,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost,
+        false,
+    );
+
+    let choice =
+        super::super::oauth_sign_in::sign_in_client(&context, Some(server), &url, Some(&view))
+            .await
+            .unwrap();
+
+    assert_eq!(choice.client_id.as_deref(), Some("space-client"));
+    assert_eq!(choice.client_secret.as_deref(), Some("space-secret"));
+    assert_eq!(
+        choice.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(
+        !choice.send_resource,
+        "a Space client that turned the switch off keeps it off"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn a_space_client_whose_secret_is_missing_is_refused() {
     let space = TestSpace::open().await;
     let admin = account(true);
@@ -1320,6 +1366,7 @@ async fn a_space_client_whose_secret_is_missing_is_refused() {
         "space-client",
         true,
         neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+        true,
     );
 
     let error = refused(

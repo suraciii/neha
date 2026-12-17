@@ -1596,6 +1596,14 @@ auth_method: OAuthTokenAuthMethod,
  */
 scopes?: string | null,
 /**
+ * Whether the authorization and token requests carry the RFC 8707
+ * `resource`.
+ *
+ * A standard MCP authorization server requires it. A record written before
+ * this field decodes as true, preserving the standard exchange.
+ */
+send_resource: boolean,
+/**
  * The account that configured it.
  */
 by: string,

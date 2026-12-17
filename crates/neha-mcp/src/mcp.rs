@@ -22,8 +22,25 @@ pub(super) mod oauth;
 pub(super) mod stdio;
 pub use http::{McpClient, OpenDetails, ServerIcon, ServerInfo};
 
-/// The MCP protocol revision this client speaks.
+/// The MCP protocol revision this client offers in its handshake.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// The MCP protocol revisions this client accepts from a server's handshake.
+///
+/// The client offers [`PROTOCOL_VERSION`]; a server may answer with an older
+/// revision of the compatibility window or with a newer one it supports, and
+/// every later request carries the negotiated revision in
+/// `MCP-Protocol-Version`.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// The supported protocol revision one server's handshake named, when the
+/// client speaks it.
+pub(crate) fn supported_protocol_version(version: &str) -> Option<&'static str> {
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|supported| *supported == version)
+}
 
 /// The client name every transport states in its handshake.
 pub(crate) const CLIENT_NAME: &str = "neha";

@@ -36,6 +36,8 @@ const INDEX_PACKAGE_TIMEOUT_MS = 120_000;
 // What `mcp_oauth_info` answers: the client a sign-in would use and the
 // redirect URI an Admin registers at its authorization server.
 export type ServerOAuthInfo = CommandResultMap["mcp_oauth_info"];
+// How a Space-configured OAuth client authenticates at the token endpoint.
+export type OAuthAuthMethod = NonNullable<CommandArgs<"mcp_oauth_client_set">["auth_method"]>;
 
 function skillDocument(name: string, description: string, body: string): string {
   const instructions = body.trim();
@@ -448,12 +450,16 @@ export function createLibrary(deps: LibraryDeps) {
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
+    authMethod?: OAuthAuthMethod,
+    sendResource?: boolean,
   ): Promise<boolean> {
     const args: CommandArgs<"mcp_oauth_client_set"> = {
       server,
       client_id: clientId,
       client_secret: clientSecret,
       scopes,
+      ...(authMethod === undefined ? {} : { auth_method: authMethod }),
+      ...(sendResource === undefined ? {} : { send_resource: sendResource }),
     };
     return libraryCommand(() => commands.command("mcp_oauth_client_set", args)).then((accepted) => {
       if (accepted) forgetServerOAuthInfo(server);

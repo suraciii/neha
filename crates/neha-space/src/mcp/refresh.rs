@@ -1004,6 +1004,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_client_metadata_document_credential_refreshes_without_a_secret() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let token_server = FakeTokenServer::start(vec![Answer::Bearer {
+            access_token: "access-2",
+            refresh_token: None,
+            expires_in: Some(3600),
+        }])
+        .await;
+        let client_id = "https://space.example/.well-known/neha-oauth-client/0123456789abcdef.json";
+        let credential = OAuthCredential {
+            client_id: client_id.to_owned(),
+            ..credential_at(
+                &credential(&format!("{}/token", token_server.base), None),
+                now_seconds() - 10,
+            )
+        };
+        store(&secrets, server, &credential).await;
+
+        let resolved = resolve(&secrets, server).await.unwrap();
+
+        assert_eq!(resolved.token(), Some("access-2"));
+        let requests = token_server.requests();
+        assert_eq!(requests.len(), 1);
+        let (headers, form) = &requests[0];
+        assert_eq!(form["grant_type"], "refresh_token");
+        assert_eq!(
+            form["client_id"], client_id,
+            "the metadata document URL is the public client identifier"
+        );
+        assert!(
+            !form.contains_key("client_secret"),
+            "a client metadata document has no secret"
+        );
+        assert!(
+            headers.get("authorization").is_none(),
+            "a public CIMD client presents no Basic credentials"
+        );
+        assert_eq!(stored(&secrets, server).await.client_id, client_id);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn ten_concurrent_calls_renew_the_credential_once() {
         let (_directory, secrets) = space().await;

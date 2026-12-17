@@ -88,6 +88,142 @@ fn reads_a_manifest() {
     assert!(loaded.servers.is_empty());
 }
 
+/// The Agent Plugins 1.1.0 manifest schema URL.
+const PLUGIN_SCHEMA_1_1: &str = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+/// The Agent Plugins 1.1.0 MCP schema URL.
+const MCP_SCHEMA_1_1: &str = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
+/// The Agent Plugins 1.0.0 MCP schema URL.
+const MCP_SCHEMA_1_0: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+
+/// A valid Agent Plugins 1.1.0 manifest, with its optional display fields.
+fn plugin_json_1_1(name: &str) -> String {
+    format!(
+        "{{\"$schema\":\"{PLUGIN_SCHEMA_1_1}\",\"name\":\"{name}\",\"version\":\"1.2.0\",\
+         \"displayName\":\"Weekly Tools\",\"privacyPolicyUrl\":\"https://example.com/privacy\",\
+         \"termsOfServiceUrl\":\"https://example.com/terms\"}}"
+    )
+}
+
+#[test]
+fn reads_an_agent_plugins_1_1_0_manifest_and_its_mcp_configuration() {
+    let manifest = plugin_json_1_1("weekly.tools");
+    let mcp = format!(
+        r#"{{"$schema":"{MCP_SCHEMA_1_1}","mcpServers":{{"reports":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+    );
+    let files = package(&[("plugin.json", &manifest), ("mcp.json", &mcp)]);
+
+    let loaded = validate(&files).expect("a 1.1.0 package reads");
+
+    assert_eq!(loaded.manifest.name, "weekly.tools");
+    assert_eq!(loaded.manifest.version.as_deref(), Some("1.2.0"));
+    assert_eq!(loaded.servers.len(), 1);
+    assert_eq!(loaded.servers[0].key, "reports");
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+#[test]
+fn a_1_1_0_optional_field_must_be_text() {
+    for field in ["displayName", "privacyPolicyUrl", "termsOfServiceUrl"] {
+        let manifest = format!(
+            "{{\"$schema\":\"{PLUGIN_SCHEMA_1_1}\",\"name\":\"weekly.tools\",\"{field}\":42}}"
+        );
+        let files = package(&[("plugin.json", &manifest)]);
+
+        let error = validate(&files).unwrap_err();
+
+        assert!(
+            matches!(error, PluginError::Manifest(_)),
+            "{field} must be validated as text, answered {error}"
+        );
+    }
+}
+
+#[test]
+fn a_1_0_0_manifest_reports_1_1_0_fields_as_unknown() {
+    let manifest = format!(
+        "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"weekly.tools\",\
+         \"displayName\":\"Weekly Tools\",\"privacyPolicyUrl\":\"https://example.com/privacy\",\
+         \"termsOfServiceUrl\":\"https://example.com/terms\"}}"
+    );
+    let files = package(&[("plugin.json", &manifest)]);
+
+    let loaded = validate(&files).expect("a 1.0.0 manifest still reads");
+
+    assert_eq!(
+        loaded.skipped,
+        [
+            "plugin.json: unknown field `displayName`",
+            "plugin.json: unknown field `privacyPolicyUrl`",
+            "plugin.json: unknown field `termsOfServiceUrl`",
+        ]
+    );
+}
+
+#[test]
+fn a_1_1_0_manifest_still_reports_unknown_fields_and_accepts_known_ones() {
+    let manifest =
+        format!("{{\"$schema\":\"{PLUGIN_SCHEMA_1_1}\",\"name\":\"weekly.tools\",\"x\":true}}");
+    let files = package(&[("plugin.json", &manifest)]);
+
+    let loaded = validate(&files).expect("a 1.1.0 manifest with an unknown field reads");
+
+    assert_eq!(loaded.skipped, ["plugin.json: unknown field `x`"]);
+}
+
+#[test]
+fn the_mcp_schema_version_must_match_the_manifest_version() {
+    // A 1.1.0 manifest pairs with 1.1.0 `mcp.json`; a 1.0.0 manifest pairs
+    // with 1.0.0. A mismatch disables only MCP, as a bad `mcp.json` does.
+    for (manifest, mcp, loads) in [
+        (plugin_json("weekly.tools"), MCP_SCHEMA_1_0, true),
+        (plugin_json_1_1("weekly.tools"), MCP_SCHEMA_1_1, true),
+        (plugin_json("weekly.tools"), MCP_SCHEMA_1_1, false),
+        (plugin_json_1_1("weekly.tools"), MCP_SCHEMA_1_0, false),
+    ] {
+        let mcp = format!(
+            r#"{{"$schema":"{mcp}","mcpServers":{{"reports":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+        );
+        let files = package(&[
+            ("plugin.json", &manifest),
+            ("mcp.json", &mcp),
+            (
+                "skills/summarize/SKILL.md",
+                &skill_md("summarize", "Report."),
+            ),
+        ]);
+
+        let loaded = validate(&files).expect("a version mismatch disables only MCP");
+
+        assert_eq!(loaded.servers.len(), usize::from(loads), "{mcp}");
+        assert_eq!(loaded.skills.len(), 1, "{mcp}");
+        if loads {
+            assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+        } else {
+            assert_eq!(loaded.skipped.len(), 1, "{:?}", loaded.skipped);
+            assert!(
+                loaded.skipped[0].starts_with("mcp.json: "),
+                "{:?}",
+                loaded.skipped
+            );
+        }
+    }
+}
+
+#[test]
+fn refuses_an_unsupported_agent_plugins_version() {
+    for schema in [
+        "https://agent-plugins.org/schemas/1.2.0/plugin.schema.json",
+        "https://agent-plugins.org/schemas/2.0.0/plugin.schema.json",
+    ] {
+        let manifest = format!("{{\"$schema\":\"{schema}\",\"name\":\"weekly.tools\"}}");
+        let files = package(&[("plugin.json", &manifest)]);
+        assert!(
+            matches!(validate(&files), Err(PluginError::Manifest(_))),
+            "{schema} must be refused"
+        );
+    }
+}
+
 /// The `plugin.json` of a package that declares the `ai.neha` extension.
 fn plugin_json_with_extension(name: &str, extension: &str) -> String {
     format!(
@@ -504,6 +640,246 @@ fn reports_an_extensions_field_that_is_not_an_object() {
         loaded.skipped,
         ["plugin.json: the `extensions` field is not an object, so it is ignored"]
     );
+}
+
+#[test]
+fn reads_a_claude_plugin_manifest_as_read_only_data_when_no_root_manifest_exists() {
+    let manifest = r#"{
+      "name": "weekly-tools",
+      "version": "1.2.0",
+      "description": "Weekly reports.",
+      "author": {"name": "Ada", "email": "ada@example.com"},
+      "homepage": "https://example.com/weekly",
+      "keywords": ["reports", "weekly"],
+      "commands": "./commands",
+      "hooks": "./hooks.json",
+      "agents": "./agents",
+      "mcpServers": "./.mcp.json"
+    }"#;
+    let mcp = format!(
+        r#"{{"$schema":"{MCP_SCHEMA_1_0}","mcpServers":{{"docs":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+    );
+    let files = package(&[
+        (".claude-plugin/plugin.json", manifest),
+        ("mcp.json", &mcp),
+        (
+            "skills/summarize/SKILL.md",
+            &skill_md("summarize", "Report."),
+        ),
+        (
+            "hooks/on-start.sh",
+            "#!/bin/sh\ntouch /tmp/should-not-run\n",
+        ),
+        ("rules/style.md", "Rule."),
+        (".lsp.json", "{}"),
+        ("commands/run.md", "Run."),
+        ("agents/reviewer.md", "Agent."),
+    ]);
+
+    let loaded = validate(&files).expect("the Claude manifest reads as data");
+
+    assert_eq!(loaded.manifest.name, "weekly-tools");
+    assert_eq!(loaded.manifest.version.as_deref(), Some("1.2.0"));
+    assert_eq!(
+        loaded.manifest.description.as_deref(),
+        Some("Weekly reports.")
+    );
+    assert_eq!(loaded.manifest.author.as_deref(), Some("Ada"));
+    assert_eq!(
+        loaded.manifest.homepage.as_deref(),
+        Some("https://example.com/weekly")
+    );
+    // Only the Neha package shape loads: the root `mcp.json` and `skills/`.
+    assert_eq!(loaded.skills.len(), 1);
+    assert_eq!(loaded.skills[0].name, "summarize");
+    assert_eq!(loaded.servers.len(), 1);
+    assert_eq!(loaded.servers[0].key, "docs");
+    assert!(loaded.icon.is_none());
+    assert!(loaded.preview.is_none());
+    let skipped = loaded.skipped.join("\n");
+    for field in [
+        "commands",
+        "hooks",
+        "agents",
+        "mcpServers",
+        "author` field's `email",
+    ] {
+        assert!(
+            skipped.contains(field),
+            "the extra field {field:?} is reported: {skipped}"
+        );
+    }
+    // Host-only files are data reported as skipped, never loaded as a server
+    // or a skill, and nothing from the package is executed.
+    for path in [
+        "hooks/on-start.sh",
+        "rules/style.md",
+        ".lsp.json",
+        "commands/run.md",
+        "agents/reviewer.md",
+    ] {
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains(path) && line.contains("ignored")),
+            "{path:?} is reported in {skipped}"
+        );
+    }
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line == ".claude-plugin/plugin.json: unknown field `commands`"),
+        "the host manifest's path names the report: {skipped}"
+    );
+}
+
+#[test]
+fn reads_a_cursor_plugin_manifest_with_an_author_string() {
+    let files = package(&[
+        (
+            ".cursor-plugin/plugin.json",
+            r#"{"name":"weekly-tools","version":"1.2.0","description":"Weekly.","author":"Ada","homepage":"https://example.com/weekly"}"#,
+        ),
+        ("commands/run.md", "Run."),
+        (".lsp.json", "{}"),
+    ]);
+
+    let loaded = validate(&files).expect("the Cursor manifest reads as data");
+
+    assert_eq!(loaded.manifest.name, "weekly-tools");
+    assert_eq!(loaded.manifest.version.as_deref(), Some("1.2.0"));
+    assert_eq!(loaded.manifest.author.as_deref(), Some("Ada"));
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("commands/run.md"))
+    );
+    assert!(loaded.skipped.iter().any(|line| line.contains(".lsp.json")));
+}
+
+#[test]
+fn picks_claude_before_cursor_and_reports_the_other_host_manifest() {
+    let files = package(&[
+        (".claude-plugin/plugin.json", r#"{"name":"claude-tools"}"#),
+        (".cursor-plugin/plugin.json", r#"{"name":"cursor-tools"}"#),
+    ]);
+
+    let loaded = validate(&files).expect("a host manifest is picked deterministically");
+
+    assert_eq!(loaded.manifest.name, "claude-tools");
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains(".cursor-plugin/plugin.json")),
+        "{:?}",
+        loaded.skipped
+    );
+}
+
+#[test]
+fn the_root_manifest_wins_over_a_host_manifest() {
+    let root = format!(
+        "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"root-tools\",\"version\":\"1.0.0\"}}"
+    );
+    let files = package(&[
+        ("plugin.json", &root),
+        (".claude-plugin/plugin.json", r#"{"name":"claude-tools"}"#),
+        (".cursor-plugin/plugin.json", r#"{"name":"cursor-tools"}"#),
+    ]);
+
+    let loaded = validate(&files).expect("the root manifest wins");
+
+    assert_eq!(loaded.manifest.name, "root-tools");
+    assert_eq!(loaded.manifest.version.as_deref(), Some("1.0.0"));
+    for host in [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"] {
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains(host) && line.contains("ignored")),
+            "{host} is reported in {:?}",
+            loaded.skipped
+        );
+    }
+}
+
+#[test]
+fn a_host_manifest_keeps_the_name_and_version_rules() {
+    for (path, manifest) in [
+        (".claude-plugin/plugin.json", "{}"),
+        (".claude-plugin/plugin.json", r#"{"name":""}"#),
+        (".claude-plugin/plugin.json", r#"{"name":"Weekly-Tools"}"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"weekly","version":3}"#,
+        ),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"weekly","version":null}"#,
+        ),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"weekly","author":{"name":42}}"#,
+        ),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"weekly","author":42}"#,
+        ),
+        (".claude-plugin/plugin.json", "not json"),
+        (".claude-plugin/plugin.json", "[]"),
+        (".cursor-plugin/plugin.json", "{}"),
+        (".cursor-plugin/plugin.json", r#"{"name":"weekly--tools"}"#),
+    ] {
+        let files = package(&[(path, manifest)]);
+        let error = validate(&files).unwrap_err();
+        assert!(
+            matches!(error, PluginError::Manifest(_)),
+            "{path} {manifest:?} must be refused, answered {error}"
+        );
+    }
+    // A package with no manifest at any location is still an error.
+    assert!(matches!(
+        validate(&BTreeMap::new()),
+        Err(PluginError::Manifest(_))
+    ));
+}
+
+#[test]
+fn a_host_package_mcp_json_accepts_either_supported_version() {
+    let host = r#"{"name":"weekly-tools","version":"1.2.0"}"#;
+    for (schema, loads) in [
+        (MCP_SCHEMA_1_0, true),
+        (MCP_SCHEMA_1_1, true),
+        (
+            "https://agent-plugins.org/schemas/2.0.0/mcp.schema.json",
+            false,
+        ),
+    ] {
+        let mcp = format!(
+            r#"{{"$schema":"{schema}","mcpServers":{{"docs":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+        );
+        let files = package(&[(".claude-plugin/plugin.json", host), ("mcp.json", &mcp)]);
+
+        let loaded = validate(&files).expect("a host package reads its MCP configuration");
+
+        assert_eq!(loaded.servers.len(), usize::from(loads), "{schema}");
+        if loads {
+            assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+        } else {
+            assert!(
+                loaded
+                    .skipped
+                    .iter()
+                    .any(|line| line.starts_with("mcp.json: ")),
+                "{:?}",
+                loaded.skipped
+            );
+        }
+    }
 }
 
 #[test]

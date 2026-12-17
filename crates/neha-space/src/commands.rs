@@ -277,9 +277,9 @@ pub(crate) use oauth_sign_in::complete_sign_in;
 #[cfg(test)]
 use oauth_sign_in::{PendingExchange, callback_path_matches, loopback_redirect_base};
 pub(crate) use oauth_sign_in::{
-    PendingSignIn, SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL,
-    SignInCommit, SignInStatus, SignInWrites, accepts_response_issuer, exchange_and_commit,
-    sweep_sign_ins,
+    PendingSignIn, SIGN_IN_CALLBACK_PATH, SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE,
+    SIGN_IN_TTL, SignInCommit, SignInStatus, SignInWrites, accepts_response_issuer,
+    exchange_and_commit, sweep_sign_ins,
 };
 use oauth_sign_in::{mcp_sign_in_finish, mcp_sign_in_start, mcp_sign_in_status};
 use page::{page_delete, page_library, page_rename, page_sharing, page_show};
@@ -1338,6 +1338,8 @@ async fn execute_inner(
             client_id,
             client_secret,
             scopes,
+            auth_method,
+            send_resource,
         } => {
             oauth_client::mcp_oauth_client_set(
                 CommandEnvelope {
@@ -1350,6 +1352,8 @@ async fn execute_inner(
                 client_id,
                 client_secret,
                 scopes,
+                auth_method,
+                send_resource,
             )
             .await
         }

@@ -14,7 +14,7 @@ use semver::{Version, VersionReq};
 use super::{MAX_PACKAGE_FILE_BYTES, PluginError};
 
 mod mcp;
-pub use mcp::{MCP_SCHEMA, PackageServer, PackageTransport};
+pub use mcp::{MCP_SCHEMA, MCP_SCHEMAS, PackageServer, PackageTransport};
 pub(crate) use mcp::{check_http_server, valid_server_name};
 
 #[cfg(test)]
@@ -52,8 +52,12 @@ pub fn safe_homepage(text: &str) -> bool {
         && address.username().is_empty()
         && address.password().is_none()
 }
-/// The Agent Plugins version this Space reads.
+/// The Agent Plugins version this Space synthesizes and reads by default.
 pub const PLUGIN_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+/// The Agent Plugins 1.1.0 manifest schema this Space also reads.
+const PLUGIN_SCHEMA_1_1: &str = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+/// The Agent Plugins manifest schema versions this Space reads.
+pub const PLUGIN_SCHEMAS: [&str; 2] = [PLUGIN_SCHEMA, PLUGIN_SCHEMA_1_1];
 /// The client extension namespace this Space reads in `plugin.json`.
 pub const CLIENT_EXTENSION: &str = "ai.neha";
 /// What a package holds, read.
@@ -249,6 +253,82 @@ const MANIFEST_FIELDS: [&str; 10] = [
     "keywords",
     "extensions",
 ];
+/// The fields Agent Plugins 1.1.0 adds to the closed schema of §5.2.
+const MANIFEST_FIELDS_1_1: [&str; 3] = ["displayName", "privacyPolicyUrl", "termsOfServiceUrl"];
+/// The host manifests read as read-only compatibility, in the order one is
+/// picked when the root `plugin.json` is absent: Claude first, then Cursor.
+const HOST_MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".cursor-plugin/plugin.json"];
+/// The fields of a host manifest mapped into the package manifest.
+const HOST_MANIFEST_FIELDS: [&str; 6] = [
+    "name",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "keywords",
+];
+
+/// One Agent Plugins specification version this Space reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentPluginsVersion {
+    /// Agent Plugins 1.0.0.
+    V1_0,
+    /// Agent Plugins 1.1.0.
+    V1_1,
+}
+
+impl AgentPluginsVersion {
+    /// Reads the version a manifest `$schema` names, or `None` for one this
+    /// Space does not read.
+    fn from_plugin_schema(schema: &str) -> Option<Self> {
+        match schema {
+            PLUGIN_SCHEMA => Some(Self::V1_0),
+            PLUGIN_SCHEMA_1_1 => Some(Self::V1_1),
+            _ => None,
+        }
+    }
+
+    /// The `mcp.json` schema that must pair with this manifest version.
+    fn mcp_schema(self) -> &'static str {
+        match self {
+            Self::V1_0 => mcp::MCP_SCHEMA,
+            Self::V1_1 => mcp::MCP_SCHEMA_1_1,
+        }
+    }
+
+    /// Whether the manifest version carries the named top-level field.
+    fn knows_field(self, field: &str) -> bool {
+        MANIFEST_FIELDS.contains(&field)
+            || (self == Self::V1_1 && MANIFEST_FIELDS_1_1.contains(&field))
+    }
+}
+
+/// Where a package's manifest was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManifestSource {
+    /// The Agent Plugins `plugin.json` at the package root.
+    AgentPlugins(AgentPluginsVersion),
+    /// A read-only host manifest at this package path.
+    Host(&'static str),
+}
+
+impl ManifestSource {
+    /// The package-relative path of the manifest.
+    fn path(self) -> &'static str {
+        match self {
+            Self::AgentPlugins(_) => "plugin.json",
+            Self::Host(path) => path,
+        }
+    }
+
+    /// The `mcp.json` schema the package requires, when its manifest pins one.
+    fn expected_mcp_schema(self) -> Option<&'static str> {
+        match self {
+            Self::AgentPlugins(version) => Some(version.mcp_schema()),
+            Self::Host(_) => None,
+        }
+    }
+}
 
 /// Validates one package.
 ///
@@ -264,15 +344,33 @@ const MANIFEST_FIELDS: [&str; 10] = [
 ///
 /// Returns [`PluginError::Manifest`] for a `plugin.json` that does not conform.
 pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginError> {
-    let (mut manifest, mut skipped) = read_manifest(files)?;
+    let (mut manifest, source, mut skipped) = read_manifest(files)?;
+    match source {
+        ManifestSource::AgentPlugins(_) => {
+            // The Agent Plugins manifest wins; a host manifest beside it is
+            // data the package does not read, so it is reported and ignored.
+            for host in HOST_MANIFESTS {
+                if files.contains_key(host) {
+                    skipped.push(format!(
+                        "{host}: the root `plugin.json` is the manifest, so this host manifest is \
+                         ignored"
+                    ));
+                }
+            }
+        }
+        ManifestSource::Host(path) => {
+            report_host_only_files(files, path, &mut skipped);
+        }
+    }
     // The page shows a homepage as its link destination, so it keeps one only
     // whole: an address longer than the page bounds is reported and left out
     // rather than clipped into a destination the package never declared.
     if let Some(homepage) = manifest.homepage.take() {
         if homepage.len() > MAX_HOMEPAGE_BYTES {
             skipped.push(format!(
-                "plugin.json: the `homepage` field is longer than {MAX_HOMEPAGE_BYTES} bytes, so \
-                 the page does not link it"
+                "{}: the `homepage` field is longer than {MAX_HOMEPAGE_BYTES} bytes, so the page \
+                 does not link it",
+                source.path()
             ));
         } else {
             manifest.homepage = Some(homepage);
@@ -280,7 +378,12 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
     }
     let client = read_client_extension(files, &mut skipped);
     let skills = read_skills(files, &mut skipped);
-    let mut servers = mcp::read_servers(files, &manifest.name, &mut skipped);
+    let mut servers = mcp::read_servers(
+        files,
+        &manifest.name,
+        source.expected_mcp_schema(),
+        &mut skipped,
+    );
     for server in &mut servers {
         server.auth_required = client.auth_required_servers.contains(&server.key);
     }
@@ -677,14 +780,46 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
     name == "svg" && boundary
 }
 
-/// Reads `plugin.json`: the closed schema of §5, and the name rules of §5.5.
+/// Reads the package manifest.
+///
+/// The Agent Plugins `plugin.json` at the package root always wins. When it is
+/// absent, a `.claude-plugin/plugin.json` or `.cursor-plugin/plugin.json` is
+/// read as read-only data compatibility, picking Claude first when both are
+/// present.
 fn read_manifest(
     files: &BTreeMap<String, Vec<u8>>,
-) -> Result<(Manifest, Vec<String>), PluginError> {
+) -> Result<(Manifest, ManifestSource, Vec<String>), PluginError> {
+    if files.contains_key("plugin.json") {
+        let (manifest, schema_version, skipped) = read_agent_plugins_manifest(files)?;
+        return Ok((
+            manifest,
+            ManifestSource::AgentPlugins(schema_version),
+            skipped,
+        ));
+    }
+    for &path in &HOST_MANIFESTS {
+        if files.contains_key(path) {
+            let (manifest, skipped) = read_host_manifest(files, path)?;
+            return Ok((manifest, ManifestSource::Host(path), skipped));
+        }
+    }
+
+    Err(PluginError::Manifest(
+        "plugin.json: a plugin package has no plugin.json, .claude-plugin/plugin.json, or \
+         .cursor-plugin/plugin.json"
+            .to_owned(),
+    ))
+}
+
+/// Reads the Agent Plugins `plugin.json`: the closed schema of §5, and the name
+/// rules of §5.5.
+fn read_agent_plugins_manifest(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(Manifest, AgentPluginsVersion, Vec<String>), PluginError> {
     let invalid = |cause: String| PluginError::Manifest(format!("plugin.json: {cause}"));
-    let Some(bytes) = files.get("plugin.json") else {
-        return Err(invalid("a plugin package has no plugin.json".to_owned()));
-    };
+    let bytes = files
+        .get("plugin.json")
+        .expect("the root manifest was found before it is read");
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Err(invalid("plugin.json is not text".to_owned()));
     };
@@ -694,17 +829,18 @@ fn read_manifest(
         return Err(invalid("plugin.json is not a JSON object".to_owned()));
     };
     let schema = fields.get("$schema").and_then(serde_json::Value::as_str);
-    if schema != Some(PLUGIN_SCHEMA) {
+    let Some(schema_version) = schema.and_then(AgentPluginsVersion::from_plugin_schema) else {
         return Err(invalid(format!(
-            "`$schema` must be {PLUGIN_SCHEMA}, which is the version this Space reads"
+            "`$schema` must be {PLUGIN_SCHEMA} or {PLUGIN_SCHEMA_1_1}, which are the versions \
+             this Space reads"
         )));
-    }
+    };
 
     let mut skipped = Vec::new();
     for field in fields.keys() {
         // An unknown field is reported and ignored: the schema is closed, but
         // an otherwise valid package is not refused for one (§5.2).
-        if !MANIFEST_FIELDS.contains(&field.as_str()) {
+        if !schema_version.knows_field(field) {
             skipped.push(format!("plugin.json: unknown field `{field}`"));
         }
     }
@@ -717,22 +853,15 @@ fn read_manifest(
             "plugin.json: the `extensions` field is not an object, so it is ignored".to_owned(),
         );
     }
+    // The optional fields 1.1.0 adds are display data: each is validated as
+    // text like the other closed-schema fields, and a non-text value is fatal.
+    if schema_version == AgentPluginsVersion::V1_1 {
+        for field in MANIFEST_FIELDS_1_1 {
+            text_field(fields, field).map_err(invalid)?;
+        }
+    }
 
-    let name = match fields.get("name") {
-        Some(serde_json::Value::String(name)) if valid_plugin_name(name) => name.clone(),
-        Some(serde_json::Value::String(name)) if name.is_empty() => {
-            return Err(invalid("the `name` field is empty".to_owned()));
-        }
-        Some(serde_json::Value::String(_)) => {
-            return Err(invalid(
-                "the `name` field is not 1 to 64 lowercase letters, digits, `.`, or `-`, \
-                 beginning and ending with one, with no `--` or `..`"
-                    .to_owned(),
-            ));
-        }
-        Some(_) => return Err(invalid("the `name` field is not text".to_owned())),
-        None => return Err(invalid("the `name` field is required".to_owned())),
-    };
+    let name = manifest_name(fields).map_err(invalid)?;
     let version = text_field(fields, "version")
         .map_err(invalid)?
         .map(str::to_owned);
@@ -764,16 +893,61 @@ fn read_manifest(
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
     }
-    if let Some(keywords) = fields.get("keywords") {
-        let is_list = keywords
-            .as_array()
-            .is_some_and(|list| list.iter().all(serde_json::Value::is_string));
-        if !is_list {
-            return Err(invalid(
-                "the `keywords` field is not a list of text".to_owned(),
-            ));
+    check_keywords(fields).map_err(invalid)?;
+
+    Ok((
+        Manifest {
+            name,
+            version,
+            description,
+            author,
+            homepage,
+        },
+        schema_version,
+        skipped,
+    ))
+}
+
+/// Reads a read-only host manifest at `path` into the package manifest.
+///
+/// Its conventional fields — `name`, `version`, `description`, `author` (a
+/// string, or an object whose `name` is the author), `homepage`, and
+/// `keywords` — map into [`Manifest`]. Every other field is reported in
+/// `skipped` and never acted on, and the mapped fields keep the validation
+/// rules of `plugin.json`.
+fn read_host_manifest(
+    files: &BTreeMap<String, Vec<u8>>,
+    path: &'static str,
+) -> Result<(Manifest, Vec<String>), PluginError> {
+    let invalid = |cause: String| PluginError::Manifest(format!("{path}: {cause}"));
+    let bytes = files.get(path).expect("the selected host manifest exists");
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err(invalid(format!("{path} is not text")));
+    };
+    let document: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| invalid(format!("{path} is not JSON: {error}")))?;
+    let Some(fields) = document.as_object() else {
+        return Err(invalid(format!("{path} is not a JSON object")));
+    };
+
+    let mut skipped = Vec::new();
+    for field in fields.keys() {
+        if !HOST_MANIFEST_FIELDS.contains(&field.as_str()) {
+            skipped.push(format!("{path}: unknown field `{field}`"));
         }
     }
+    let name = manifest_name(fields).map_err(invalid)?;
+    let version = text_field(fields, "version")
+        .map_err(invalid)?
+        .map(str::to_owned);
+    let description = text_field(fields, "description")
+        .map_err(invalid)?
+        .map(str::to_owned);
+    let homepage = text_field(fields, "homepage")
+        .map_err(invalid)?
+        .map(str::to_owned);
+    let author = read_host_author(fields, path, &mut skipped).map_err(invalid)?;
+    check_keywords(fields).map_err(invalid)?;
 
     Ok((
         Manifest {
@@ -785,6 +959,93 @@ fn read_manifest(
         },
         skipped,
     ))
+}
+
+/// Reads a host manifest's `author`: a string, or an object whose `name` is
+/// the author.
+///
+/// Other object fields (`email`, `url`, and anything else) are host data this
+/// package does not map, so each is reported and ignored.
+fn read_host_author(
+    fields: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+    skipped: &mut Vec<String>,
+) -> Result<Option<String>, String> {
+    let Some(value) = fields.get("author") else {
+        return Ok(None);
+    };
+    match value {
+        serde_json::Value::String(author) => Ok(Some(author.clone())),
+        serde_json::Value::Object(author) => {
+            for (field, value) in author {
+                if field != "name" {
+                    skipped.push(format!(
+                        "{path}: the `author` field's `{field}` is not supported, so it is \
+                         ignored"
+                    ));
+                } else if !value.is_string() {
+                    return Err("the `author` field names no `name` of text".to_owned());
+                }
+            }
+            Ok(author
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned))
+        }
+        _ => Err("the `author` field is not text or an object".to_owned()),
+    }
+}
+
+/// Reads a manifest's required `name` field under the §5.5 rules.
+fn manifest_name(fields: &serde_json::Map<String, serde_json::Value>) -> Result<String, String> {
+    match fields.get("name") {
+        Some(serde_json::Value::String(name)) if valid_plugin_name(name) => Ok(name.clone()),
+        Some(serde_json::Value::String(name)) if name.is_empty() => {
+            Err("the `name` field is empty".to_owned())
+        }
+        Some(serde_json::Value::String(_)) => Err(
+            "the `name` field is not 1 to 64 lowercase letters, digits, `.`, or `-`, \
+             beginning and ending with one, with no `--` or `..`"
+                .to_owned(),
+        ),
+        Some(_) => Err("the `name` field is not text".to_owned()),
+        None => Err("the `name` field is required".to_owned()),
+    }
+}
+
+/// Validates the optional `keywords` field, when present.
+fn check_keywords(fields: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    if let Some(keywords) = fields.get("keywords") {
+        let is_list = keywords
+            .as_array()
+            .is_some_and(|list| list.iter().all(serde_json::Value::is_string));
+        if !is_list {
+            return Err("the `keywords` field is not a list of text".to_owned());
+        }
+    }
+
+    Ok(())
+}
+
+/// Reports every file of a host-compatibility package that the Neha package
+/// shape does not read.
+///
+/// The package loads only its manifest, `mcp.json`, and `skills/`; host-only
+/// commands, agents, hooks, rules, language servers, and every other file are
+/// data reported here and never executed.
+fn report_host_only_files(
+    files: &BTreeMap<String, Vec<u8>>,
+    manifest: &str,
+    skipped: &mut Vec<String>,
+) {
+    for path in files.keys() {
+        if path == manifest || path == "mcp.json" || path.starts_with("skills/") {
+            continue;
+        }
+        skipped.push(format!(
+            "{path}: a host-only or unsupported plugin file, ignored"
+        ));
+    }
 }
 
 /// Reads the skills under `skills/`: §7.1.

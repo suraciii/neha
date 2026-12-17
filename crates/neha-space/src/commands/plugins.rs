@@ -32,10 +32,10 @@ use crate::package_index::InstalledPackage;
 use crate::plugins::{
     InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
     Source, decode_stored_archive, directory_source_identity, encode_stored_archive,
-    extract_archive, fetch_archive, index_source_identity, neha_version, normalize_plugin_name,
-    package_executable_paths, parse_source, planned_package_root, read_authorized_directory,
-    read_installed_package, repository_source_identity, synthesize_mcp_plugin, url_source_identity,
-    validate,
+    extract_archive, extract_archive_subdir, fetch_archive, index_source_identity, neha_version,
+    normalize_plugin_name, package_executable_paths, parse_source, planned_package_root,
+    read_authorized_directory, read_installed_package, repository_subdir_source_identity,
+    synthesize_mcp_plugin, url_source_identity, validate,
 };
 use crate::state::State;
 
@@ -460,7 +460,7 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         Source::Directory { path } => {
             read_authorized_directory(path, sources, &mut skipped).map_err(plugin_error)?
         }
-        Source::Repository { .. } => {
+        Source::Repository { subdir, .. } => {
             // What the Space may install from is the loader's one decision, and
             // it is checked before anything is fetched: a refused source costs
             // no request.
@@ -468,7 +468,10 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
             let bytes = fetch_archive(&parsed, sources, &context.config.policy.security)
                 .await
                 .map_err(plugin_error)?;
-            extract_archive(&bytes, &mut skipped).map_err(plugin_error)?
+            // A `#subdir` source selects the package under that directory of
+            // the archive; the loader keeps the wrapper-strip and selection
+            // rules in one place.
+            extract_archive_subdir(&bytes, subdir.as_deref(), &mut skipped).map_err(plugin_error)?
         }
     };
     let package = validate(&files).map_err(plugin_error)?;
@@ -482,7 +485,9 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         Source::Directory { .. } => None,
     };
     let source_identity = match &parsed {
-        Source::Repository { url, .. } => repository_source_identity(url),
+        Source::Repository { url, subdir, .. } => {
+            repository_subdir_source_identity(url, subdir.as_deref())
+        }
         Source::Directory { .. } => directory_source_identity(&source),
     };
 

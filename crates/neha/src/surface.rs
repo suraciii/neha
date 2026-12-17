@@ -13,8 +13,8 @@ use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
     ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event,
     GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode,
-    LocalExecutionPolicy, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus,
-    ScreenGeometry, SkillLibrary,
+    LocalExecutionPolicy, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect,
+    RunOrigin, RunStatus, ScreenGeometry, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -1220,6 +1220,13 @@ pub enum CommandCall {
         /// The scope the client asks for; absent asks for what discovery names.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scopes: Option<String>,
+        /// How the client authenticates at the token endpoint; absent defaults
+        /// to `client_secret_basic` when a secret is given, else `none`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_method: Option<OAuthTokenAuthMethod>,
+        /// Whether the client sends the RFC 8707 `resource`; absent stays on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_resource: Option<bool>,
     },
     /// Removes a server's preconfigured OAuth client and its secret.
     #[serde(rename = "mcp_oauth_client_clear")]
@@ -1686,6 +1693,12 @@ pub struct McpOAuthClientView {
     pub has_secret: bool,
     /// How the client authenticates at the token endpoint.
     pub auth_method: crate::record::OAuthTokenAuthMethod,
+    /// Whether the client sends the RFC 8707 `resource`.
+    ///
+    /// Absent in an answer from a reader that predates the switch, which kept
+    /// the standard exchange.
+    #[serde(default = "default_send_resource")]
+    pub send_resource: bool,
     /// The scope the client asks for; absent asks for what discovery names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1699,6 +1712,12 @@ pub struct McpOAuthClientView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub generation: Option<Id>,
+}
+
+/// The default of [`McpOAuthClientView::send_resource`]: the RFC 8707
+/// parameter travels unless a configuration turns it off.
+const fn default_send_resource() -> bool {
+    true
 }
 
 /// The parameters of `mcp_app_call`.

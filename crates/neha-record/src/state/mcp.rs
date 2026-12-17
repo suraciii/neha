@@ -174,6 +174,7 @@ pub(super) fn apply_oauth_client_set<S: StateAccess>(
         client_id: data.client_id,
         has_secret: data.has_secret,
         auth_method: data.auth_method,
+        send_resource: data.send_resource,
         scopes: data.scopes,
         source: McpOAuthClientSource::Space,
         generation: data.generation,

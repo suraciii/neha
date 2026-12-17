@@ -86,12 +86,47 @@ fn client_secret_argument(client_secret: Option<VaultSecret>) -> Result<Option<S
     }
 }
 
+/// Resolves the client's token-endpoint authentication method and checks it
+/// against whether a secret is configured.
+///
+/// An omitted method keeps the historical default: a client with a secret
+/// authenticates with HTTP Basic, and a public client authenticates with its
+/// identifier alone. Explicitly naming a confidential method without a secret,
+/// or a public method with one, is refused rather than silently rewritten.
+fn auth_method_argument(
+    auth_method: Option<OAuthTokenAuthMethod>,
+    has_secret: bool,
+) -> Result<OAuthTokenAuthMethod, ApiError> {
+    let auth_method = match auth_method {
+        Some(method) => method,
+        None if has_secret => OAuthTokenAuthMethod::ClientSecretBasic,
+        None => OAuthTokenAuthMethod::None,
+    };
+    if auth_method.presents_secret() && !has_secret {
+        return Err(ApiError::invalid_argument(
+            "a confidential OAuth client requires a client secret",
+        ));
+    }
+    if !auth_method.presents_secret() && has_secret {
+        return Err(ApiError::invalid_argument(
+            "a public OAuth client cannot carry a client secret",
+        ));
+    }
+    Ok(auth_method)
+}
+
 /// Whether a sign-in can start, and why it cannot when it cannot.
+///
+/// A configured client wins over every discovery option; a server that
+/// registers clients dynamically needs none; a server that advertises Client
+/// ID Metadata Documents can sign in without either when this Space has a
+/// public HTTPS origin for the document the authorization server fetches.
 fn sign_in_readiness(
     registration_supported: bool,
     configured: bool,
+    client_metadata_supported: bool,
 ) -> (bool, Option<McpOAuthInfoReason>) {
-    if registration_supported || configured {
+    if registration_supported || configured || client_metadata_supported {
         (true, None)
     } else {
         (false, Some(McpOAuthInfoReason::ClientRequired))
@@ -111,6 +146,8 @@ pub(super) async fn mcp_oauth_client_set(
     client_id: String,
     client_secret: Option<VaultSecret>,
     scopes: Option<String>,
+    auth_method: Option<OAuthTokenAuthMethod>,
+    send_resource: Option<bool>,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
@@ -152,11 +189,8 @@ pub(super) async fn mcp_oauth_client_set(
     let scopes = scopes_argument(scopes)?;
     let client_secret = client_secret_argument(client_secret)?;
     let has_secret = client_secret.is_some();
-    let auth_method = if has_secret {
-        OAuthTokenAuthMethod::ClientSecretBasic
-    } else {
-        OAuthTokenAuthMethod::None
-    };
+    let auth_method = auth_method_argument(auth_method, has_secret)?;
+    let send_resource = send_resource.unwrap_or(true);
     let mut secret_writes = match &client_secret {
         Some(secret) => vec![
             context
@@ -193,6 +227,7 @@ pub(super) async fn mcp_oauth_client_set(
             "client_id": client_id,
             "has_secret": has_secret,
             "auth_method": auth_method,
+            "send_resource": send_resource,
             "scopes": scopes,
             "generation": Id::new(),
             "by": account.id,
@@ -206,6 +241,7 @@ pub(super) async fn mcp_oauth_client_set(
         client_id: Some(client_id),
         has_secret,
         auth_method: Some(auth_method),
+        send_resource: Some(send_resource),
         scopes,
         source: Some(McpOAuthClientSource::Space),
         cleared: false,
@@ -300,6 +336,7 @@ pub(super) async fn mcp_oauth_client_clear(
         client_id: None,
         has_secret: false,
         auth_method: None,
+        send_resource: None,
         scopes: None,
         source: None,
         cleared: true,
@@ -359,8 +396,9 @@ pub(super) async fn mcp_oauth_info(
         ));
     };
     let redirect_base = format!(
-        "{}/api/mcp/signin",
-        context.browser_origin.trim_end_matches('/')
+        "{}{}",
+        context.browser_origin.trim_end_matches('/'),
+        super::oauth_sign_in::SIGN_IN_CALLBACK_PATH
     );
     let info = context
         .oauth
@@ -372,8 +410,16 @@ pub(super) async fn mcp_oauth_info(
     // lives beside the `mcp_list` row that shows the same client.
     let deployment = context.deployment_plugins().await?;
     let oauth_client = super::mcp::effective_oauth_client(&view, &deployment.oauth_clients);
-    let (sign_in_ready, reason) =
-        sign_in_readiness(info.registration_supported, oauth_client.is_some());
+    // A Client ID Metadata Document is served by this Space, so the Space needs
+    // a public HTTPS origin the authorization server can fetch it from; a
+    // configured client or dynamic registration needs no such origin.
+    let client_metadata_supported = info.client_id_metadata_document_supported
+        && super::oauth_sign_in::client_metadata_origin(context).is_some();
+    let (sign_in_ready, reason) = sign_in_readiness(
+        info.registration_supported,
+        oauth_client.is_some(),
+        client_metadata_supported,
+    );
     let result = serde_json::to_value(McpOAuthInfoResult {
         server,
         url,
@@ -479,14 +525,37 @@ mod tests {
             Some("shhh".to_owned())
         );
         assert!(client_secret_argument(Some(VaultSecret::from("a\nb".to_owned()))).is_err());
+
+        assert_eq!(
+            auth_method_argument(None, true).unwrap(),
+            OAuthTokenAuthMethod::ClientSecretBasic
+        );
+        assert_eq!(
+            auth_method_argument(None, false).unwrap(),
+            OAuthTokenAuthMethod::None
+        );
+        assert_eq!(
+            auth_method_argument(Some(OAuthTokenAuthMethod::ClientSecretPost), true).unwrap(),
+            OAuthTokenAuthMethod::ClientSecretPost
+        );
+        assert!(auth_method_argument(Some(OAuthTokenAuthMethod::ClientSecretPost), false).is_err());
+        assert!(
+            auth_method_argument(Some(OAuthTokenAuthMethod::ClientSecretBasic), false).is_err()
+        );
+        assert!(auth_method_argument(Some(OAuthTokenAuthMethod::None), true).is_err());
     }
 
     #[test]
     fn a_sign_in_needs_dynamic_registration_or_a_configured_client() {
-        assert_eq!(sign_in_readiness(true, false), (true, None));
-        assert_eq!(sign_in_readiness(true, true), (true, None));
-        assert_eq!(sign_in_readiness(false, true), (true, None));
-        let (ready, reason) = sign_in_readiness(false, false);
+        assert_eq!(sign_in_readiness(true, false, false), (true, None));
+        assert_eq!(sign_in_readiness(true, true, false), (true, None));
+        assert_eq!(sign_in_readiness(false, true, false), (true, None));
+        assert_eq!(
+            sign_in_readiness(false, false, true),
+            (true, None),
+            "a client metadata document needs no configured client"
+        );
+        let (ready, reason) = sign_in_readiness(false, false, false);
         assert!(!ready);
         assert_eq!(reason, Some(McpOAuthInfoReason::ClientRequired));
     }
@@ -517,6 +586,7 @@ mod tests {
             client_id: Some("client".to_owned()),
             has_secret: true,
             auth_method: Some(OAuthTokenAuthMethod::ClientSecretBasic),
+            send_resource: Some(true),
             scopes: None,
             source: Some(McpOAuthClientSource::Space),
             cleared: false,

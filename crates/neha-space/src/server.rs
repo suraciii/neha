@@ -106,7 +106,7 @@ use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unen
 pub use proxy::{loopback_host, normalize_public_url};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
-use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
+use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback, oauth_client_metadata};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};
 #[cfg(test)]
