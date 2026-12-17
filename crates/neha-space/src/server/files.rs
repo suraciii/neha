@@ -1088,14 +1088,14 @@ async fn bot_thread_tail(
 
 /// Keeps the newest Messages that fit the history answer bound.
 ///
-/// The bound is the same [`crate::bot::run::MAX_ANSWER_BYTES`] a `group_read`
+/// The bound is the same [`neha_bot::run::MAX_ANSWER_BYTES`] a `group_read`
 /// answer uses, so a Bot shell never pulls a larger window than the Model tool
 /// would. A single newest Message larger than the whole bound keeps its
 /// opening instead of returning nothing.
 fn cap_bot_messages(
     mut messages: Vec<crate::state::MessageView>,
 ) -> (Vec<crate::state::MessageView>, bool) {
-    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    let budget = neha_bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
     let mut kept = Vec::new();
     let mut bytes = 0usize;
     let mut truncated = false;
@@ -1625,7 +1625,7 @@ mod tests {
         assert!(truncated, "the oversized Message is reported truncated");
         let size = serde_json::to_vec(&messages).unwrap().len();
         assert!(
-            size <= crate::bot::run::MAX_ANSWER_BYTES,
+            size <= neha_bot::run::MAX_ANSWER_BYTES,
             "the serialized answer fits: {size}"
         );
         assert!(

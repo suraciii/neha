@@ -1,7 +1,8 @@
 //! The effective default Model and the Deployment catalog read.
 //!
-//! These helpers live in the Model tier because both Auto review (Tier 3) and
-//! the command handlers (Tier 5) resolve the same effective default Model.
+//! These helpers live in the Model subsystem because both Auto review
+//! (`neha-bot`) and the command handlers (Tier 3) resolve the same effective
+//! default Model.
 
 use std::sync::Arc;
 

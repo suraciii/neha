@@ -4,13 +4,13 @@ use neha::id::Id;
 use neha::record::StandingWorkUpdate;
 use serde_json::{Value, json};
 
-use crate::bot::automation::StandingOps;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::State;
+use neha_bot::automation::StandingOps;
 
-use crate::bot::run::RunLog;
 use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
+use neha_bot::run::RunLog;
 
 fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
     StandingOps {

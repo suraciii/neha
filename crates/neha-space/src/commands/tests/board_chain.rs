@@ -610,7 +610,7 @@ async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles
     let allowed = std::collections::HashSet::from([child]);
     let readable = {
         let state = scope.space.plane.state.read().unwrap();
-        crate::bot::run::deliveries_in_thread(
+        neha_bot::run::deliveries_in_thread(
             &state,
             binding,
             candidates,

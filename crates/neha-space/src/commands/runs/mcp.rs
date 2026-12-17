@@ -5,12 +5,12 @@
 //! block the server sent, and an accepted answer may stage its app as a Card.
 //! Every string passes the run's redaction rule before it enters the record.
 
-use crate::bot::run::{
-    ExposedMcpTool, McpCatalog, OfferedTools, ScreenOffer, UnavailableMcp, run_tools_and_skills,
-};
 use crate::local::LocalPluginRoot;
 use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::secrets::Secrets;
+use neha_bot::run::{
+    ExposedMcpTool, McpCatalog, OfferedTools, ScreenOffer, UnavailableMcp, run_tools_and_skills,
+};
 
 use neha::id::Id;
 use neha::record::{Author, FileAdded, MAX_FILE_NAME_BYTES, McpTransport};
@@ -23,7 +23,7 @@ use crate::conversation::drafts::{MessageDraft, file_added};
 use crate::vault::SecretSet;
 
 use super::runtime::RedactingRuntime;
-use crate::bot::run::redaction::scrubbed_app_card;
+use neha_bot::run::redaction::scrubbed_app_card;
 
 /// The extension a File of one image media type takes.
 pub(crate) fn media_extension(media_type: &str) -> &'static str {
@@ -1204,7 +1204,7 @@ pub(crate) async fn discover_tools(
     screens: ScreenOffer,
     run: Option<Id>,
     chat: Option<Id>,
-    links: Option<&dyn crate::bot::ports::BotLinksPort>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
     let (mut tools, skills) = run_tools_and_skills(

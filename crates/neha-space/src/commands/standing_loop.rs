@@ -1,7 +1,7 @@
 //! App entry for Standing Work startup scans and the deadline watcher.
 //!
 //! Scheduling rules, limits, and idempotent firing live in
-//! [`crate::bot::automation`]; this module owns the Space handle that scans at
+//! [`neha_bot::automation`]; this module owns the Space handle that scans at
 //! startup, watches deadlines, wakes Bots, and stops with the hosting open.
 
 use std::sync::Arc;
@@ -13,9 +13,9 @@ use neha::time::Timestamp;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::bot::automation::{StandingOps, fire_command, latest_due_with};
 use crate::server::SpaceServer;
 use crate::state::{RunStatus, StandingWorkView};
+use neha_bot::automation::{StandingOps, fire_command, latest_due_with};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;

@@ -16,15 +16,15 @@ mod standing_work {
     use neha::time::Timestamp;
     use serde_json::json;
 
-    use crate::bot::automation::{
-        Admission, FireResult, StandingAppend, StandingControl, StandingOps,
-    };
-    use crate::bot::expiry::Expiry;
     use crate::config::LimitsConfig;
     use crate::home::Home;
     use crate::state::{RunStatus, StandingWorkFireView, State};
     use crate::store::read::StandingBaselineRequest;
     use crate::store::{AppendRequest, AppendResult, Store, StoreError};
+    use neha_bot::automation::{
+        Admission, FireResult, StandingAppend, StandingControl, StandingOps,
+    };
+    use neha_bot::expiry::Expiry;
 
     /// The record seam exactly as the Space's bare SQLite test store exposed
     /// before the Bot domain moved out: appends are not applied to Hot state by
@@ -261,7 +261,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -319,7 +319,7 @@ mod standing_work {
             )
             .await
             .unwrap();
-        crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
+        neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
         assert!(ops.view(work.work).unwrap().done);
         let before = store.last_seq().await.unwrap();
         let refused = ops
@@ -346,7 +346,7 @@ mod standing_work {
         let (state, user, bot, chat) = base_state();
         let computer = state.read().unwrap().bots[&bot].computer;
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -440,7 +440,7 @@ mod standing_work {
             )
             .await
             .unwrap();
-        crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
+        neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
         let historical = EventDraft::new(
             EventKind::StandingWorkUpdated,
             Author::Bot(bot),
@@ -454,7 +454,7 @@ mod standing_work {
             )
             .await
             .unwrap();
-        crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
+        neha_bot::error::BotError::apply(&state, &appended.events).unwrap();
         let mut replayed = State::default();
         store.replay(&mut replayed).await.unwrap();
         let replayed = replayed.standing_work.get(&work.work).unwrap();
@@ -468,7 +468,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -546,7 +546,7 @@ mod standing_work {
         let (state, user, bot, chat) = base_state();
         let chat_view = state.read().unwrap().chats[&chat].clone();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -676,7 +676,7 @@ mod standing_work {
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
-            let runs = crate::bot::run::RunQueue::new();
+            let runs = neha_bot::run::RunQueue::new();
             let links = crate::computer_link::ComputerLinks::new();
             let expiry = Expiry::with_clock(
                 Arc::new(neha_record::clock::ManualClock::default()),
@@ -753,7 +753,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -875,7 +875,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -971,7 +971,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -1061,7 +1061,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -1297,7 +1297,7 @@ mod standing_work {
             let (_directory, store) = store().await;
             let (state, user, bot, chat) = base_state();
             let (events, _) = tokio::sync::broadcast::channel(64);
-            let runs = crate::bot::run::RunQueue::new();
+            let runs = neha_bot::run::RunQueue::new();
             let links = crate::computer_link::ComputerLinks::new();
             let expiry = Expiry::with_clock(
                 Arc::new(neha_record::clock::ManualClock::default()),
@@ -1384,7 +1384,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -1473,7 +1473,7 @@ mod standing_work {
         let (_directory, store) = store().await;
         let (state, user, bot, chat) = base_state();
         let (events, _) = tokio::sync::broadcast::channel(64);
-        let runs = crate::bot::run::RunQueue::new();
+        let runs = neha_bot::run::RunQueue::new();
         let links = crate::computer_link::ComputerLinks::new();
         let expiry = Expiry::with_clock(
             Arc::new(neha_record::clock::ManualClock::default()),
@@ -1624,20 +1624,20 @@ mod process_events {
     use neha_computer::HostFrame;
     use serde_json::json;
 
-    use crate::bot::ports::PlaneHolder;
-    use crate::bot::process_events::{
+    use crate::commands::fixtures::TestSpace;
+    use neha_bot::ports::PlaneHolder;
+    use neha_bot::process_events::{
         Cleanup, EventScope, apply_exit_off_queue, clear_auto_wakes, delete_launch_secrets,
         ended_elsewhere, fail_next_background_exit_write_for_test, finish_reconciled_end,
         flush_early_watch_if_recorded, load_launch_secrets, on_ended, on_sync, owner_key,
         reap_computer, record_watch_request, startup_reconcile, store_launch_secrets, sweep,
         wake_unregistered_exit,
     };
-    use crate::bot::process_sessions::LaunchSecrets;
-    use crate::bot::run::process_wake;
-    use crate::bot::run::process_wake::{
+    use neha_bot::process_sessions::LaunchSecrets;
+    use neha_bot::run::process_wake;
+    use neha_bot::run::process_wake::{
         ENDED_WAKE_TAG, EndStage, MAX_PROCESS_AUTO_WAKES, WakeOutcome, wake_command,
     };
-    use crate::commands::fixtures::TestSpace;
     use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
     /// Returns the current Unix time in milliseconds, the record's column unit.
@@ -4933,11 +4933,11 @@ mod compaction {
     use neha::surface::ProviderProtocol;
     use neha_loop::model::{Message as LoopMessage, ToolSpec};
 
-    use crate::bot::ports::BotModelPort;
-    use crate::bot::run::journal::{Compactor, FlushedNote};
     use crate::commands::bot_ports::BareModelClient;
     use crate::config::SecurityPolicy;
     use crate::model::ModelClient;
+    use neha_bot::ports::BotModelPort;
+    use neha_bot::run::journal::{Compactor, FlushedNote};
 
     /// A private-call test server that records every request body.
     async fn recording_server(

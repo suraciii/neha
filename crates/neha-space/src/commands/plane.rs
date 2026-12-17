@@ -8,9 +8,6 @@ use neha::id::Id;
 use tokio::sync::broadcast;
 
 use crate::blobs::Blobs;
-use crate::bot::automation::StandingControl;
-use crate::bot::expiry::Expiry;
-use crate::bot::run::RunQueue;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{DeploymentMode, SpaceConfig};
@@ -28,6 +25,9 @@ use crate::ssh::SshPool;
 use crate::state::SharedRuntime;
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
+use neha_bot::automation::StandingControl;
+use neha_bot::expiry::Expiry;
+use neha_bot::run::RunQueue;
 
 use super::{CommandContext, Locks, McpToolsCache, PendingSignIn};
 
@@ -73,7 +73,7 @@ pub struct CommandPlane {
     pub(crate) runtime: SharedRuntime,
     /// The Bot domain's process-local runtime state: Run tokens, resume
     /// markers, and managed process sessions.
-    pub(crate) bot_runtime: crate::bot::runtime::SharedRuntime,
+    pub(crate) bot_runtime: neha_bot::runtime::SharedRuntime,
     /// Concrete in-process process managers shared with `ProcessSessions`.
     pub(crate) local_process_managers: Arc<crate::commands::bot_ports::SpaceProcessManagers>,
     pub(crate) closed: Arc<AtomicBool>,
@@ -140,7 +140,7 @@ pub struct CommandPlane {
 
 impl CommandPlane {
     /// Builds the Bot-facing plane holder for this command plane.
-    pub(crate) fn plane_holder(self: &Arc<Self>) -> Arc<crate::bot::ports::PlaneHolder> {
+    pub(crate) fn plane_holder(self: &Arc<Self>) -> Arc<neha_bot::ports::PlaneHolder> {
         crate::commands::bot_ports::plane_holder(self)
     }
 
@@ -154,7 +154,7 @@ impl CommandPlane {
 
     /// Returns the managed process sessions this process knows about.
     #[must_use]
-    pub(crate) fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
+    pub(crate) fn process_sessions(&self) -> Arc<neha_bot::process_sessions::ProcessSessions> {
         Arc::clone(
             &self
                 .bot_runtime

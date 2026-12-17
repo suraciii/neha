@@ -18,16 +18,6 @@ use neha_loop::{LoopError, RecordedCall as LoopCall, Recorder, Resume, RunOutcom
 use serde_json::json;
 
 use crate::blobs::Blobs;
-use crate::bot::expiry::Expiry;
-use crate::bot::ports::BotModelPort;
-use crate::bot::run::RunDeps;
-use crate::bot::run::provider_protocol;
-use crate::bot::run::{
-    CallIndex, Compactor, Finished, InstructionState, McpCatalog, OfferedTools, PendingRun,
-    PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp, bot_environment,
-    build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
-    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
-};
 use crate::commands::plane::CommandPlane;
 use crate::commands::runs::{
     McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
@@ -42,6 +32,16 @@ use crate::secrets::Secrets;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 use crate::workers::DemandKind;
+use neha_bot::expiry::Expiry;
+use neha_bot::ports::BotModelPort;
+use neha_bot::run::RunDeps;
+use neha_bot::run::provider_protocol;
+use neha_bot::run::{
+    CallIndex, Compactor, Finished, InstructionState, McpCatalog, OfferedTools, PendingRun,
+    PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp, bot_environment,
+    build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
+    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
+};
 
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
 
@@ -104,7 +104,7 @@ pub(crate) async fn finish_quiet_run(
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
     let expiry: &Expiry = &plane.expiry;
-    let standing: &crate::bot::automation::StandingControl = &plane.standing;
+    let standing: &neha_bot::automation::StandingControl = &plane.standing;
 
     if !pending.quiet {
         return Err(ApiError::internal("a quiet finish needs a quiet run"));
@@ -315,7 +315,7 @@ pub(crate) async fn finish_quiet_run(
     // runs, and a recorded Action rebuilds that from the record. The record
     // read happens after the lock is released, so no read guard crosses the
     // await.
-    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -537,12 +537,12 @@ async fn finish_quiet_terminal(
 ) -> Result<Finished, ApiError> {
     // The recorded Actions rebuild the taint this quiet check already read;
     // the end persists it so a child delivery cannot launder it.
-    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
     }
-    let draft = crate::bot::run::finish_run(
+    let draft = neha_bot::run::finish_run(
         pending.bot.id,
         pending.acting,
         pending.run,
@@ -578,12 +578,12 @@ async fn finish_quiet_cancelled(
 ) -> Result<Finished, ApiError> {
     // The recorded Actions rebuild the taint this quiet check already read;
     // the end persists it so a child delivery cannot launder it.
-    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
     }
-    let draft = crate::bot::run::finish_run(
+    let draft = neha_bot::run::finish_run(
         pending.bot.id,
         pending.acting,
         pending.run,
@@ -666,7 +666,7 @@ pub(crate) async fn finish_run(
     let links: &ComputerLinks = &plane.links;
 
     let prerequisite_evidence =
-        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
+        neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let (history_snapshot, history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
         let history =
@@ -674,7 +674,7 @@ pub(crate) async fn finish_run(
         (snapshot, history)
     };
     let history_cursors =
-        crate::bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
+        neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let deployment = plane.deployment_plugins().await?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
@@ -784,7 +784,7 @@ pub(crate) struct FinishInput {
     pub(super) pending: PendingRun,
     pub(super) history: Vec<neha_loop::Message>,
     /// The record cursor of every Chat-history entry in `history`.
-    pub(super) history_cursors: Vec<crate::bot::run::HistoryCursor>,
+    pub(super) history_cursors: Vec<neha_bot::run::HistoryCursor>,
     pub(super) continuation: Option<neha_loop::Continuation>,
     pub(super) resume: Option<Resume>,
     pub(super) base_usage: neha::usage::Usage,
@@ -1007,7 +1007,7 @@ pub(crate) async fn finish_run_with(
         }
     };
     let prerequisite_evidence =
-        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
+        neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -1107,10 +1107,10 @@ pub(crate) async fn offered_tools(
     bot: Id,
     acting: Id,
     instructions_only: bool,
-    screens: crate::bot::run::ScreenOffer,
+    screens: neha_bot::run::ScreenOffer,
     chat: Option<Id>,
     run: Option<Id>,
-    links: Option<&dyn crate::bot::ports::BotLinksPort>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1199,7 +1199,7 @@ pub(crate) fn offer_multi_computer_tools(
     let Some(bot) = state.bots.get(&bot) else {
         return;
     };
-    if crate::bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {
+    if neha_bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {
         return;
     }
     for tool in &mut offered.tools {
@@ -1276,7 +1276,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
 mod tests {
     use neha::id::Id;
 
-    use crate::bot::run::journal::McpCatalog;
+    use neha_bot::run::journal::McpCatalog;
 
     use super::{OfferedTools, offer_subagent_tools};
 

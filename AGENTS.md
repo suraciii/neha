@@ -25,12 +25,12 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 
 | Rule | Enforcer |
 | --- | --- |
-| Workspace 3-layer metadata/matrix/naming, transitive heavy-I/O purity, `control_plane`/`board`/`vault` isolation, `neha-space` 5-tier FSD | `just check-arch`, `just check-arch-metadata` (`scripts/check_arch.py`) |
+| Workspace 3-layer metadata/matrix/naming, transitive heavy-I/O purity, `control_plane`/`board`/`vault`/`neha_bot` isolation, `neha-space` 3-tier layering | `just check-arch`, `just check-arch-metadata` (`scripts/check_arch.py`) |
 | Rust <-> TypeScript wire type parity | `just wire-types` (`crates/neha-wire`) |
 | UI FSD boundaries, visual/mobile floors, WCAG contrast, icon/font integrity | `just ui-check` (`steiger`, `styleInvariants.test.ts`, `styleAudit.test.ts`, `theme.test.ts`, `font.test.ts`, `Icon.test.ts`) |
 | Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |
 | Windows-reserved names and case-insensitive module collisions | `just check-windows-paths` (`scripts/check_windows_paths.py`) |
-| No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-space` `bot::approval` |
+| No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-bot` `approval` |
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
 | Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
 | Dependency licenses, advisories, single-wrapper bans, and `unsafe_code = "forbid"` | `cargo deny check` (`deny.toml`), `cargo clippy -- -D warnings` |

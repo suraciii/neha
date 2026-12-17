@@ -42,7 +42,7 @@ impl SharedTransport {
     pub fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
         let model = Arc::new(ModelClient::new(security.clone())?);
         let catalog = Arc::new(build_catalog_http_client(&security)?);
-        let oauth = Arc::new(crate::oauth::build_http_client(&security));
+        let oauth = Arc::new(neha_mcp::oauth::build_http_client(&security));
         let push = Arc::new(crate::push::build_http_client());
         let worker = Arc::new(build_worker_http_client().map_err(SharedTransportError::Worker)?);
 

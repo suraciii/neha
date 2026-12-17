@@ -14,12 +14,12 @@ use neha::surface::{BotComputer, BotCreate, BotPicture, BotSharing, BotUpdate, G
 use rand::RngExt as _;
 use serde_json::{Value, json};
 
-use crate::bot::run::check_thinking_capability;
 use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::seam::DeploymentModelCatalog;
 use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
+use neha_bot::run::check_thinking_capability;
 
 use crate::commands::{
     CommandContext, Outcome, append, append_confirming, checked_grant, computer_users,
@@ -1004,7 +1004,7 @@ pub(crate) async fn bot_move(
             .links
             .access_capabilities(computer)
             .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.workspace));
-        let path_style = crate::bot::computer_access::computer_path_style(
+        let path_style = neha_bot::computer_access::computer_path_style(
             &to_view,
             None,
             context.links.declared_path_style(computer),
@@ -1708,14 +1708,14 @@ async fn revoke_channel_target(
 
 /// Builds the background-process cleanup handles one command context owns.
 ///
-/// A command handler is Tier 5, so it may name both the command context and
-/// the Tier 3 event layer; this helper keeps the upward reference in one
+/// A command handler is Tier 3, so it may name both the command context and
+/// `neha-bot`'s process-event layer; this helper keeps the wiring in one
 /// place for every cascade entry.
 pub(crate) fn background_cleanup<'a>(
     context: &'a CommandContext<'a>,
-) -> Option<crate::bot::process_events::Cleanup<'a>> {
+) -> Option<neha_bot::process_events::Cleanup<'a>> {
     let sessions = std::sync::Arc::clone(&context.processes);
-    Some(crate::bot::process_events::Cleanup::from_parts(
+    Some(neha_bot::process_events::Cleanup::from_parts(
         context.store,
         context.secrets,
         context.links,
@@ -2019,7 +2019,7 @@ fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> 
         .computers
         .get(&target)
         .map_or_else(Default::default, |computer| {
-            crate::bot::computer_access::computer_path_style(
+            neha_bot::computer_access::computer_path_style(
                 computer,
                 None,
                 context.links.declared_path_style(target),
@@ -2359,7 +2359,7 @@ fn plan_update(
         .links
         .access_capabilities(computer.id)
         .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
-    let path_style = crate::bot::computer_access::computer_path_style(
+    let path_style = neha_bot::computer_access::computer_path_style(
         computer,
         None,
         context.links.declared_path_style(computer.id),

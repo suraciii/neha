@@ -47,7 +47,7 @@ const BANNED: &[&str] = &[
     "crate::runtime",
     "neha_space::server",
     "neha_space::commands",
-    "neha_space::bot",
+    "neha_bot",
     "neha_space::state",
     "SpaceServer",
     "HostedSpace",

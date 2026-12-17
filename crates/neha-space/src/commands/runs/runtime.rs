@@ -2,7 +2,7 @@
 //!
 //! [`RedactingRuntime`] delivers each action's Vault entries, records the use,
 //! runs the action on its Computer, and scrubs the result with the run's
-//! [`crate::bot::run::redaction`] rule. It also serves the calls the Space
+//! [`neha_bot::run::redaction`] rule. It also serves the calls the Space
 //! answers itself and stands aside while a User holds the Bot's screen. The
 //! MCP answers it records live in [`super::mcp`].
 
@@ -23,18 +23,18 @@ use serde_json::{Value, json};
 
 use super::{RunRuntime, ssh_runtime};
 use crate::blobs::Blobs;
-use crate::bot::process_sessions::LaunchSecrets;
-use crate::bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
-use crate::bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
+use neha_bot::process_sessions::LaunchSecrets;
+use neha_bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
+use neha_bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 
 /// Widens the Space's concrete secrets handle to the Bot port.
-fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn crate::bot::ports::BotSecrets> {
-    secrets.map(|secrets| secrets as &dyn crate::bot::ports::BotSecrets)
+fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn neha_bot::ports::BotSecrets> {
+    secrets.map(|secrets| secrets as &dyn neha_bot::ports::BotSecrets)
 }
 use crate::state::StateAccess as _;
 #[cfg(test)]
@@ -45,8 +45,8 @@ use crate::vault::{VaultSelection, secret_environment};
 use crate::commands::pause_after_screen_check;
 
 #[cfg(test)]
-use crate::bot::run::redaction::historical_values;
-use crate::bot::run::redaction::{
+use neha_bot::run::redaction::historical_values;
+use neha_bot::run::redaction::{
     Scrubbed, process_scrubber, reasoning_row, reasoning_row_with, redacted_result,
     redaction_values, sanitize_summary, withheld_vault_result,
 };
@@ -176,10 +176,10 @@ pub(crate) fn watch_budget_refusal(
                 .to_owned(),
         );
     }
-    if row.consecutive_auto_wakes >= crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES {
+    if row.consecutive_auto_wakes >= neha_bot::run::process_wake::MAX_PROCESS_AUTO_WAKES {
         return Some(format!(
             "this background process has used all {} automatic wakeups; wait for the User to write again before arming another watch (a read or write without watch_idle_secs, or watch_idle_secs 0, is still allowed)",
-            crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES
+            neha_bot::run::process_wake::MAX_PROCESS_AUTO_WAKES
         ));
     }
     None
@@ -291,7 +291,7 @@ pub(crate) struct RedactingRuntime<'a> {
     /// action's final generation check and dispatch.
     pub(crate) locks: &'a crate::commands::Locks,
     /// The Space's run dependencies, for a Group tool that starts a queued Run.
-    pub(crate) deps: Option<&'a crate::bot::run::RunDeps>,
+    pub(crate) deps: Option<&'a neha_bot::run::RunDeps>,
     /// Where this run records the Files an MCP answer carries.
     pub(crate) log: Option<RunLog<'a>>,
     /// The MCP tools this run offers, by the name the Model sees.
@@ -326,7 +326,7 @@ impl RedactingRuntime<'_> {
     }
 
     /// Returns the Bot-facing plane holder carried by this Run's log or deps.
-    fn plane_holder(&self) -> Option<&crate::bot::ports::PlaneHolder> {
+    fn plane_holder(&self) -> Option<&neha_bot::ports::PlaneHolder> {
         self.log
             .as_ref()
             .map(|log| log.plane)
@@ -740,7 +740,7 @@ impl RedactingRuntime<'_> {
     fn derived_background_start(&self, target: Id) -> Option<(String, BackgroundStart)> {
         let state = self.state.read().ok()?;
         let run = state.runs.get(&self.run)?;
-        let owner_key = crate::bot::process_events::owner_key(run.chat, run.thread_id, run.acting);
+        let owner_key = neha_bot::process_events::owner_key(run.chat, run.thread_id, run.acting);
         let hosted = state
             .computers
             .get(&target)
@@ -762,7 +762,7 @@ impl RedactingRuntime<'_> {
     fn derived_owner_key(&self) -> Option<String> {
         let state = self.state.read().ok()?;
         let run = state.runs.get(&self.run)?;
-        Some(crate::bot::process_events::owner_key(
+        Some(neha_bot::process_events::owner_key(
             run.chat,
             run.thread_id,
             run.acting,
@@ -969,7 +969,7 @@ impl RedactingRuntime<'_> {
     }
 
     /// Returns the Space's managed session registry.
-    fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
+    fn process_sessions(&self) -> Arc<neha_bot::process_sessions::ProcessSessions> {
         self.plane
             .map(|plane| plane.process_sessions())
             .or_else(|| self.plane_holder().map(|plane| plane.process_sessions()))
@@ -1154,13 +1154,13 @@ impl RedactingRuntime<'_> {
             origin_message_id: start.origin_message,
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),
-            label: crate::bot::process_events::clean_text(
+            label: neha_bot::process_events::clean_text(
                 &label,
-                crate::bot::process_events::MAX_LABEL_CHARS,
+                neha_bot::process_events::MAX_LABEL_CHARS,
             ),
-            command_summary: crate::bot::process_events::clean_text(
+            command_summary: neha_bot::process_events::clean_text(
                 &scrubber.text(command),
-                crate::bot::process_events::MAX_SUMMARY_CHARS,
+                neha_bot::process_events::MAX_SUMMARY_CHARS,
             ),
             cwd: cwd.clone().unwrap_or_default(),
             pty: reply.pty,
@@ -1204,7 +1204,7 @@ impl RedactingRuntime<'_> {
             ));
         }
         if let (Some(launch), Some(secrets)) = (launch, self.secrets)
-            && let Err(error) = crate::bot::process_events::store_launch_secrets(
+            && let Err(error) = neha_bot::process_events::store_launch_secrets(
                 secrets,
                 computer,
                 &row.session_id,
@@ -1227,7 +1227,7 @@ impl RedactingRuntime<'_> {
             // A short watch can fire while this answer is still in flight: the
             // row now exists, so its wake must not be lost.
             if let Some(holder) = self.plane_holder() {
-                crate::bot::process_events::flush_early_watch(holder, computer, &row.session_id)
+                neha_bot::process_events::flush_early_watch(holder, computer, &row.session_id)
                     .await;
             }
         }
@@ -1241,7 +1241,7 @@ impl RedactingRuntime<'_> {
                 .and_then(|plane| plane.process_sessions().event_scope())
                 .and_then(|scope| scope.upgrade())
             {
-                crate::bot::process_events::wake_unregistered_exit(
+                neha_bot::process_events::wake_unregistered_exit(
                     &deps,
                     computer,
                     row.session_id.clone(),
@@ -1268,7 +1268,7 @@ impl RedactingRuntime<'_> {
         reply: &neha_computer::ProcessReply,
     ) {
         if let Some(secrets) = self.secrets {
-            crate::bot::process_events::delete_launch_secrets(secrets, computer, &reply.session)
+            neha_bot::process_events::delete_launch_secrets(secrets, computer, &reply.session)
                 .await;
         }
         self.process_sessions()
@@ -1392,7 +1392,7 @@ impl RedactingRuntime<'_> {
                     _ => None,
                 };
                 if let Some(holder) = self.plane_holder() {
-                    crate::bot::process_events::record_watch_request(
+                    neha_bot::process_events::record_watch_request(
                         holder,
                         computer,
                         &reply.session,
@@ -1409,7 +1409,7 @@ impl RedactingRuntime<'_> {
         // stop or read finds it. Only an ended session gives them up.
         if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
             if let Some(holder) = self.plane_holder() {
-                crate::bot::process_events::stop_background(
+                neha_bot::process_events::stop_background(
                     holder,
                     computer,
                     &reply.session,
@@ -1439,7 +1439,7 @@ impl RedactingRuntime<'_> {
         else {
             return result;
         };
-        let rows = crate::bot::process_events::owner_rows(self.store, self.bot, owner_key).await;
+        let rows = neha_bot::process_events::owner_rows(self.store, self.bot, owner_key).await;
         let sessions = self.process_sessions();
         let entries = listed
             .sessions
@@ -1451,7 +1451,7 @@ impl RedactingRuntime<'_> {
                 let cursors = info
                     .background
                     .then(|| sessions.model_cursors(computer, &info.session));
-                crate::bot::process_events::listing_entry(
+                neha_bot::process_events::listing_entry(
                     info,
                     row.flatten(),
                     cursors,
@@ -1596,7 +1596,7 @@ impl RedactingRuntime<'_> {
                     return Err(format!("the Bot has no skill named {name:?}"));
                 };
                 let screen_tools = self.log.as_ref().is_some_and(|log| {
-                    crate::bot::run::screen_tools_visible(
+                    neha_bot::run::screen_tools_visible(
                         &state,
                         self.bot,
                         self.acting,
@@ -1604,7 +1604,7 @@ impl RedactingRuntime<'_> {
                         log.links(),
                     )
                 });
-                if !crate::bot::run::guide_visible(
+                if !neha_bot::run::guide_visible(
                     &state,
                     self.bot,
                     self.acting,
@@ -1619,7 +1619,7 @@ impl RedactingRuntime<'_> {
                     .references
                     .iter()
                     .filter(|reference| {
-                        crate::bot::run::guide_visible(
+                        neha_bot::run::guide_visible(
                             &state,
                             self.bot,
                             self.acting,
@@ -2380,9 +2380,9 @@ impl RedactingRuntime<'_> {
             Some(bot) => bot,
             None => return Some("the Bot is gone".to_owned()),
         };
-        match crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
-            Ok(crate::bot::computer_access::ComputerUseKind::Granted) => None,
-            Ok(crate::bot::computer_access::ComputerUseKind::Home) => None,
+        match neha_bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
+            Ok(neha_bot::computer_access::ComputerUseKind::Granted) => None,
+            Ok(neha_bot::computer_access::ComputerUseKind::Home) => None,
             Err(error) => Some(error.message().to_owned()),
         }
     }
@@ -2508,7 +2508,7 @@ impl RedactingRuntime<'_> {
             refused: None,
         };
         let bound = ssh.target();
-        match crate::bot::run::journal::bound_ssh_decision_holds(
+        match neha_bot::run::journal::bound_ssh_decision_holds(
             &state,
             log,
             &call,
@@ -2957,7 +2957,7 @@ impl RedactingRuntime<'_> {
                 plane.links.ids(),
                 timeout,
             )
-            .with_access(crate::bot::run::run_access(&access, None))
+            .with_access(neha_bot::run::run_access(&access, None))
             .with_env(self.system_env.clone())
             // A Hosted background start carries its lifetime limits so the
             // Worker enforces them even while the Space is unreachable.
@@ -3094,14 +3094,14 @@ impl RedactingRuntime<'_> {
         let Some(bot) = state.bots.get(&run.bot) else {
             return neha_computer::ActionResult::failed("the Bot is gone");
         };
-        let home = crate::bot::computer_access::home_computer(run, bot);
+        let home = neha_bot::computer_access::home_computer(run, bot);
         // An SSH Computer is dialed by this process, so only the pool knows
         // whether its last attempt in this process worked. A fixture with no
         // command plane falls back to the projection's recorded answer.
         let ssh = self.plane;
         let mut computers = Vec::new();
         for (role, id) in std::iter::once(("home", home)).chain(
-            crate::bot::computer_access::eligible_granted_computers(&state, run, bot)
+            neha_bot::computer_access::eligible_granted_computers(&state, run, bot)
                 .into_iter()
                 .map(|id| ("granted", id)),
         ) {
@@ -3149,7 +3149,7 @@ impl RedactingRuntime<'_> {
                 "name": view.name,
                 "role": role,
                 "kind": view.kind,
-                "path_style": crate::bot::computer_access::computer_path_style(
+                "path_style": neha_bot::computer_access::computer_path_style(
                     view,
                     (id == home).then_some(run.cwd.as_deref()).flatten(),
                     self.log
@@ -3238,7 +3238,7 @@ impl RedactingRuntime<'_> {
                 .bots
                 .get(&run.bot)
                 .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
-            let home = crate::bot::computer_access::home_computer(run, bot);
+            let home = neha_bot::computer_access::home_computer(run, bot);
             // The answer named the Computer that receives the bytes. The
             // dispatch takes the target it selected, not the name the call
             // carried: a Computer renamed while the card waited cannot move
@@ -3254,7 +3254,7 @@ impl RedactingRuntime<'_> {
                 .and_then(|approval| approval.transfer_from);
             let from = match recorded {
                 Some(from) => from,
-                None => crate::bot::computer_access::resolve_named_computer(
+                None => neha_bot::computer_access::resolve_named_computer(
                     &state,
                     run,
                     bot,
@@ -3263,7 +3263,7 @@ impl RedactingRuntime<'_> {
                 .map_err(LoopError::Record)?,
             };
             for target in [from, to] {
-                crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
+                neha_bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
                     .map_err(|error| LoopError::Record(error.message().to_owned()))?;
             }
             (home, from, to, state.computers.get(&to).cloned())
@@ -3318,9 +3318,9 @@ impl RedactingRuntime<'_> {
                     || call.to_path.starts_with('\\')
                     || call.to_path.get(1..2) == Some(":");
                 if absolute
-                    && !roots.iter().any(|root| {
-                        crate::bot::approval::under_root_for(&call.to_path, root, style)
-                    })
+                    && !roots
+                        .iter()
+                        .any(|root| neha_bot::approval::under_root_for(&call.to_path, root, style))
                 {
                     return Ok(neha_computer::ActionResult::failed(
                         "the destination path is outside what this Bot may write on that Computer",
@@ -4140,14 +4140,14 @@ mod tests {
         DIRECT_SSH_DECISION_CHANGED, RedactingRuntime, RunRuntime, background_start_refusal,
         watch_budget_refusal,
     };
-    use crate::bot::run::redaction::process_scrubber;
-    use crate::bot::run::{McpCatalog, PromptParts, RunLog};
     use crate::commands::fixtures::{TestSpace, ask, bot_view, run_view};
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, ScreenDeclaration};
     use crate::locks::GroupLocks;
     use crate::remote::RemoteRuntime;
     use crate::ssh::{SshRuntime, SshTarget};
     use crate::state::{AccessView, ActionView, RunStatus, StateCollections as _};
+    use neha_bot::run::redaction::process_scrubber;
+    use neha_bot::run::{McpCatalog, PromptParts, RunLog};
 
     /// One Computer as the live State holds it.
     fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {

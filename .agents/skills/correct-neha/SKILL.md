@@ -18,7 +18,7 @@ Climb from top (cheapest, 0 tokens, always enforced) to bottom; stop at the high
 
 1. **Architecture / types**: Eliminate duplicated sources of truth, hide internal modules behind `pub(crate)`, remove dead/legacy APIs agents might copy, or make invalid states unrepresentable.
 2. **Static check with fix-pointing errors**:
-   - Rust crate / 5-tier FSD / `control_plane` / `board` / `vault` isolation -> `scripts/check_arch.py` (`just check-arch`). If legacy violations exist, ratchet them in `NEHA_SPACE_UPWARD_ALLOWLIST` (new edges fail; removed edges must be deleted from the allowlist).
+   - Rust crate / 3-tier `neha-space` layering / `control_plane` / `board` / `vault` / `neha_bot` isolation -> `scripts/check_arch.py` (`just check-arch`). If legacy violations exist, ratchet them in `NEHA_SPACE_UPWARD_ALLOWLIST` (new edges fail; removed edges must be deleted from the allowlist).
    - Spec / doc hygiene -> `scripts/check_specs.py` (`just check-specs`).
    - UI tokens / layout / contrast / fonts / icons -> `ui/src/{styleInvariants,styleAudit,theme,font}.test.ts`, `Icon.test.ts` (`just ui-check`).
    - Wire types -> `crates/neha-wire` (`just wire-types`).

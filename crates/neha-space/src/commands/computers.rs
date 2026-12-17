@@ -1207,7 +1207,7 @@ async fn confirm_host_key(
 /// An empty value means the login directory. A non-empty value is a POSIX
 /// absolute path with no control characters, `..`, unsafe component, or
 /// unbounded length; the normalized spelling is what the record keeps.
-pub(crate) use crate::bot::run::ssh_plan::normalize_ssh_workspace;
+pub(crate) use neha_bot::run::ssh_plan::normalize_ssh_workspace;
 /// Creates an SSH Computer and seals its credential beside the Record.
 pub(crate) async fn computer_ssh_create(
     context: &CommandContext<'_>,
@@ -1929,7 +1929,7 @@ pub(crate) async fn computer_update(
             arguments.clear_default_working_dir,
         ) {
             (Some(path), false) => {
-                let style = crate::bot::computer_access::computer_path_style(
+                let style = neha_bot::computer_access::computer_path_style(
                     &current,
                     None,
                     context.links.declared_path_style(current.id),
@@ -4151,7 +4151,7 @@ enum ResetOwner {
 struct ResetRun {
     runtime: crate::state::SharedRuntime,
     computer: Id,
-    wake: Option<Arc<crate::bot::run::RunDeps>>,
+    wake: Option<Arc<neha_bot::run::RunDeps>>,
     claimed_command: Option<Id>,
     owner: ResetOwner,
 }
@@ -4271,7 +4271,7 @@ struct LocalReset {
     runtime: crate::state::SharedRuntime,
     computer: Id,
     command_id: Id,
-    wake: Option<Arc<crate::bot::run::RunDeps>>,
+    wake: Option<Arc<neha_bot::run::RunDeps>>,
     done: bool,
 }
 
@@ -4499,7 +4499,7 @@ pub(crate) fn viewed_computer(
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
         computer.supports_cwd = access.supports_cwd;
-        computer.path_style = crate::bot::computer_access::computer_path_style(
+        computer.path_style = neha_bot::computer_access::computer_path_style(
             &computer,
             None,
             known.map(|access| access.path_style),

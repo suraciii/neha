@@ -132,8 +132,8 @@ fn call(call: &str, tool: &str) -> neha_loop::RecordedCall {
 }
 
 /// The run's recorder log, built the way a live run builds it.
-fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
-    crate::bot::run::RunLog {
+fn log(space: &CanvasSpace) -> neha_bot::run::RunLog<'_> {
+    neha_bot::run::RunLog {
         plane: space.space.deps().plane.as_ref(),
         deps: space.space.deps(),
         bot: space.bot,
@@ -150,7 +150,7 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
         },
         cards: std::sync::Arc::new(Mutex::new(HashMap::new())),
         attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        parts: crate::bot::run::PromptParts {
+        parts: neha_bot::run::PromptParts {
             bot_name: "Scout".to_owned(),
             bot: space.bot,
             chat: space.group,
@@ -207,7 +207,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     let log = log(&space);
 
     let read_call = call("call-1", "canvas_read");
-    let read = crate::bot::run::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead)
+    let read = neha_bot::run::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead)
         .await
         .unwrap();
     let read_text = read.text.clone();
@@ -221,7 +221,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     );
 
     let edit_call = call("call-2", "canvas_edit");
-    let answer = crate::bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+    let answer = neha_bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
         .await
         .unwrap();
     let answer_json: Value = serde_json::from_str(&answer.text).unwrap();
@@ -242,7 +242,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     // The recorded answer replays exactly, with no second save and no second
     // answer event.
     let seq = space.last_seq().await;
-    let replay = crate::bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+    let replay = neha_bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
         .await
         .unwrap();
     assert_eq!(replay.text, answer.text);
@@ -254,7 +254,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
 async fn a_stale_canvas_edit_answers_the_current_revision() {
     let space = canvas_space().await;
     let log = log(&space);
-    crate::bot::run::canvas::answer(
+    neha_bot::run::canvas::answer(
         &log,
         1,
         &call("call-1", "canvas_edit"),
@@ -263,7 +263,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     .await
     .unwrap();
 
-    let stale = crate::bot::run::canvas::answer(
+    let stale = neha_bot::run::canvas::answer(
         &log,
         2,
         &call("call-2", "canvas_edit"),
@@ -279,7 +279,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     // `old_text` must name exactly one occurrence: zero and two answer their
     // count and change nothing.
-    let missing = crate::bot::run::canvas::answer(
+    let missing = neha_bot::run::canvas::answer(
         &log,
         3,
         &call("call-3", "canvas_edit"),
@@ -291,7 +291,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     assert_eq!(missing["matches"], 0);
     assert_eq!(space.canvas().content, "one");
 
-    crate::bot::run::canvas::answer(
+    neha_bot::run::canvas::answer(
         &log,
         4,
         &call("call-4", "canvas_edit"),
@@ -299,7 +299,7 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     )
     .await
     .unwrap();
-    let twice = crate::bot::run::canvas::answer(
+    let twice = neha_bot::run::canvas::answer(
         &log,
         5,
         &call("call-5", "canvas_edit"),
@@ -312,14 +312,10 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     assert_eq!(space.canvas().content, "x x");
 
     // An empty whole write clears the Canvas at a new revision.
-    let cleared = crate::bot::run::canvas::answer(
-        &log,
-        6,
-        &call("call-6", "canvas_edit"),
-        &edit(2, None, ""),
-    )
-    .await
-    .unwrap();
+    let cleared =
+        neha_bot::run::canvas::answer(&log, 6, &call("call-6", "canvas_edit"), &edit(2, None, ""))
+            .await
+            .unwrap();
     let cleared: Value = serde_json::from_str(&cleared.text).unwrap();
     assert_eq!(cleared["revision"], 3);
     assert_eq!(space.canvas().content, "");
@@ -378,7 +374,7 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     space.space.plane.secrets.mark_legacy_import_pending();
 
     // A read records nothing, so the freeze leaves it available.
-    crate::bot::run::canvas::answer(
+    neha_bot::run::canvas::answer(
         &log,
         1,
         &call("call-1", "canvas_read"),
@@ -388,7 +384,7 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     .expect("a Canvas read stays available while the import is pending");
 
     let seq = space.last_seq().await;
-    let refused = crate::bot::run::canvas::answer(
+    let refused = neha_bot::run::canvas::answer(
         &log,
         2,
         &call("call-2", "canvas_edit"),
@@ -424,7 +420,7 @@ async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
     let log = log(&space);
     let seq = space.last_seq().await;
 
-    let refused = crate::bot::run::canvas::answer(
+    let refused = neha_bot::run::canvas::answer(
         &log,
         1,
         &call("call-1", "canvas_edit"),

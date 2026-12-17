@@ -23,7 +23,6 @@ use serde_json::json;
 use subtle::ConstantTimeEq as _;
 
 use crate::blobs::Blobs;
-use crate::bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::commands::plane::CommandPlane;
@@ -43,6 +42,7 @@ use crate::state::SharedRuntime;
 use crate::store::ProjectedStorePostgresExt as _;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
+use neha_bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 
 /// Outbound Worker Computer channel routes that must always use the direct TCP
 /// peer and never trust `X-Forwarded-For` or internal Gateway control signatures.
@@ -846,7 +846,7 @@ impl SpaceServer {
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
-        let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        let bot_runtime = neha_bot::runtime::SharedRuntime::default();
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
@@ -854,7 +854,7 @@ impl SpaceServer {
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
             .set_manager_factory(Arc::clone(&local_process_managers)
-                as Arc<dyn crate::bot::ports::BotProcessManagerFactory>);
+                as Arc<dyn neha_bot::ports::BotProcessManagerFactory>);
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&bot_runtime);
@@ -1036,11 +1036,11 @@ impl SpaceServer {
                 compute_meter: compute_meter.clone(),
                 mcp_tools: crate::commands::McpToolsCache::default(),
                 runs,
-                expiry: crate::bot::expiry::Expiry::with_clock(
+                expiry: neha_bot::expiry::Expiry::with_clock(
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(crate::bot::automation::StandingControl::new(
+                standing: std::sync::Arc::new(neha_bot::automation::StandingControl::new(
                     space_config.limits,
                 )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
@@ -1106,9 +1106,9 @@ impl SpaceServer {
         // create an in-process manager, and hand the session registry the
         // authority its event consumer needs.
         server.plane.process_sessions().install_event_scope(
-            crate::bot::process_events::EventScope::from_deps(&server.run_deps()),
+            neha_bot::process_events::EventScope::from_deps(&server.run_deps()),
         );
-        crate::bot::process_events::startup_reconcile(&server.plane.plane_holder()).await?;
+        neha_bot::process_events::startup_reconcile(&server.plane.plane_holder()).await?;
         Ok(server)
     }
 
@@ -1236,12 +1236,12 @@ impl SpaceServer {
     /// Reaps the background processes of a Worker that is going away.
     ///
     /// A drain or a Compute refusal stops the machine the processes run on, so
-    /// their rows cannot be resumed by any reconnect. This Tier 5 entry keeps
-    /// the Worker manager from depending upward on the Bot context; both call
-    /// sites in the manager and the channel handshake use it.
+    /// their rows cannot be resumed by any reconnect. This Tier 3 entry keeps
+    /// the Worker manager from depending on `neha-bot`; both call sites in the
+    /// manager and the channel handshake use it.
     pub(crate) async fn reap_drained_background(&self, computer: Id, reason: &str) {
         let deps = self.run_deps();
-        crate::bot::process_events::reap_computer(&deps, computer, reason).await;
+        neha_bot::process_events::reap_computer(&deps, computer, reason).await;
     }
 
     /// Returns the narrow capabilities a Run pump owns.
@@ -2587,7 +2587,7 @@ async fn record_recovered_management(
         else {
             continue;
         };
-        let expected = crate::bot::run::management_call::tool_fingerprint(&call);
+        let expected = neha_bot::run::management_call::tool_fingerprint(&call);
         // A single command records its answer under the action's own id. A
         // composed Board write records the answer after its steps, so a stop
         // in between leaves every step command behind; rebuild the answer from
@@ -2711,7 +2711,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         // resume is recorded so a later restart reads the run as working.
         let resume = crate::state::waits::startup_screen_resume(&run);
         #[cfg(test)]
-        let plan = crate::bot::run::prepare_recovery_snapshot(
+        let plan = neha_bot::run::prepare_recovery_snapshot(
             store,
             state,
             &run,
@@ -2786,7 +2786,7 @@ async fn fail_interrupted(
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
-        crate::bot::run::finish_run(
+        neha_bot::run::finish_run(
             run.bot,
             run.acting,
             run.id,

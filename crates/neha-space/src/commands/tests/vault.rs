@@ -3445,7 +3445,7 @@ async fn an_action_keeps_its_output_when_no_unreadable_entry_was_delivered() {
     );
     assert_ne!(
         result.output.text,
-        crate::bot::run::redaction::VAULT_WITHHELD_SUCCESS
+        neha_bot::run::redaction::VAULT_WITHHELD_SUCCESS
     );
 }
 
@@ -7387,7 +7387,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
                 read_only: false,
             }
         };
-    let target = crate::bot::run::ssh_plan::ssh_create_target(
+    let target = neha_bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,
@@ -7403,7 +7403,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
     assert_eq!(target.username, "ubuntu");
     assert_eq!(target.workspace, "");
 
-    let explicit = crate::bot::run::ssh_plan::ssh_create_target(
+    let explicit = neha_bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,
@@ -7439,7 +7439,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
             "default remote directory",
         ),
     ] {
-        let error = crate::bot::run::ssh_plan::ssh_create_target(
+        let error = neha_bot::run::ssh_plan::ssh_create_target(
             &space.plane.state,
             owner.id,
             bot,
@@ -7454,19 +7454,14 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
     }
     let mut empty = arguments(None, None, None, None);
     empty.name = "   ".to_owned();
-    let error = crate::bot::run::ssh_plan::ssh_create_target(
-        &space.plane.state,
-        owner.id,
-        bot,
-        run,
-        &empty,
-    )
-    .unwrap_err();
+    let error =
+        neha_bot::run::ssh_plan::ssh_create_target(&space.plane.state, owner.id, bot, run, &empty)
+            .unwrap_err();
     assert!(error.to_string().contains("needs a name"), "{error}");
     let mut long = arguments(None, None, None, None);
     long.name = "x".repeat(65);
     let error =
-        crate::bot::run::ssh_plan::ssh_create_target(&space.plane.state, owner.id, bot, run, &long)
+        neha_bot::run::ssh_plan::ssh_create_target(&space.plane.state, owner.id, bot, run, &long)
             .unwrap_err();
     assert!(
         error.to_string().contains("at most 64 characters"),
@@ -7509,7 +7504,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
             .unwrap(),
         )
     };
-    let target = crate::bot::run::ssh_plan::ssh_create_target(
+    let target = neha_bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,

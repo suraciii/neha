@@ -6,8 +6,6 @@
 
 use super::super::*;
 use super::test_support::*;
-use crate::bot::process_events::{delete_launch_secrets, store_launch_secrets};
-use crate::bot::process_sessions::LaunchSecrets;
 use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
@@ -15,6 +13,8 @@ use neha::surface::{
     CommandCall, MessageSend, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
     ProcessSessionSnapshot, ProcessSessionStop, ProcessSessionView,
 };
+use neha_bot::process_events::{delete_launch_secrets, store_launch_secrets};
+use neha_bot::process_sessions::LaunchSecrets;
 use neha_computer::{
     ActionResult, HostFrame, ProcessChunk, ProcessReply, ProcessScreen, ToolOutput,
 };
@@ -171,7 +171,7 @@ fn row(
     session: &str,
     label: &str,
 ) -> BackgroundProcessRow {
-    let owner_key = crate::bot::process_events::owner_key(chat, None, acting);
+    let owner_key = neha_bot::process_events::owner_key(chat, None, acting);
     BackgroundProcessRow {
         computer_id: computer,
         session_id: session.to_owned(),
@@ -601,11 +601,11 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
         }
         other => panic!("expected a session-scoped stop, got {other:?}"),
     }
-    let scope = crate::bot::process_events::EventScope::from_deps(fixture.space.deps());
-    crate::bot::process_events::handle(
+    let scope = neha_bot::process_events::EventScope::from_deps(fixture.space.deps());
+    neha_bot::process_events::handle(
         &scope,
         fixture.computer,
-        crate::bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+        neha_bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
             bot: fixture.bot_owner.to_string(),
             run: Id::new().to_string(),
             session: "w-1".to_owned(),
@@ -713,7 +713,7 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
         .plane
         .process_sessions()
         .set_reconcile_exit_grace(std::time::Duration::from_millis(1));
-    crate::bot::process_events::ended_elsewhere(
+    neha_bot::process_events::ended_elsewhere(
         fixture.space.deps(),
         fixture.computer,
         "w-2".to_owned(),
@@ -1556,7 +1556,7 @@ async fn group_process(fixture: &GroupFixture, acting: Id, session: &str) -> Bac
         session,
         "group build",
     );
-    process.owner_key = crate::bot::process_events::owner_key(fixture.group, None, acting);
+    process.owner_key = neha_bot::process_events::owner_key(fixture.group, None, acting);
     fixture
         .space
         .plane
@@ -1610,7 +1610,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
         "the removed member's process row is gone"
     );
     assert!(
-        crate::bot::process_events::load_launch_secrets(
+        neha_bot::process_events::load_launch_secrets(
             fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &member_process.session_id,
@@ -1631,7 +1631,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
         "another member's process keeps running"
     );
     assert!(
-        crate::bot::process_events::load_launch_secrets(
+        neha_bot::process_events::load_launch_secrets(
             fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &owner_process.session_id,
@@ -1664,7 +1664,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
         "deleting the Group removes the remaining process"
     );
     assert!(
-        crate::bot::process_events::load_launch_secrets(
+        neha_bot::process_events::load_launch_secrets(
             fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &owner_process.session_id,
@@ -1810,7 +1810,7 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
         )
         .await;
     let mut process = row(computer, bot, board, member, "b-bg", "board build");
-    process.owner_key = crate::bot::process_events::owner_key(board, None, member);
+    process.owner_key = neha_bot::process_events::owner_key(board, None, member);
     space
         .plane
         .store
@@ -1909,7 +1909,7 @@ async fn lowering_a_group_member_to_read_ends_their_background_process() {
         "the downgraded member's process is gone"
     );
     assert!(
-        crate::bot::process_events::load_launch_secrets(
+        neha_bot::process_events::load_launch_secrets(
             fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &member_process.session_id,
@@ -1962,7 +1962,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             "x-bg-everyone-read",
             "other build",
         );
-        process.owner_key = crate::bot::process_events::owner_key(fixture.group, None, other);
+        process.owner_key = neha_bot::process_events::owner_key(fixture.group, None, other);
         fixture
             .space
             .plane
@@ -2045,7 +2045,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
         "a User who only had Post through Everyone loses their process"
     );
     assert!(
-        crate::bot::process_events::load_launch_secrets(
+        neha_bot::process_events::load_launch_secrets(
             fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &other_process.session_id,
@@ -2064,7 +2064,7 @@ async fn an_unmentioned_group_message_resets_the_wake_budget() {
     let context = fixture.space.context();
     let member = fixture.account(fixture.member, false);
     let mut process = group_process(&fixture, fixture.member, "m-bg").await;
-    process.consecutive_auto_wakes = crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES;
+    process.consecutive_auto_wakes = neha_bot::run::process_wake::MAX_PROCESS_AUTO_WAKES;
     fixture
         .space
         .plane

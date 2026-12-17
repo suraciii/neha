@@ -6,7 +6,7 @@
 //!
 //! It knows nothing about the Run queue, a Model, or a Provider credential.
 //! A caller that starts work asks the Run domain separately: the send path
-//! lives in the Space's `dispatch`, and the Run plan in `bot::run`.
+//! lives in the Space's `dispatch`, and the Run plan in `neha_bot::run`.
 
 pub mod access;
 pub mod drafts;

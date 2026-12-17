@@ -5,7 +5,7 @@
 //! [`execution`], its resume and recovery in [`recovery`], its Computer and
 //! Model adapter in [`runtime`], and the answers of MCP servers in [`mcp`].
 //! The redaction rule and the early-end draft builders live in
-//! [`crate::bot::run::redaction`] and [`crate::bot::run::drafts`].
+//! [`neha_bot::run::redaction`] and [`neha_bot::run::drafts`].
 
 mod computer;
 mod execution;
@@ -45,13 +45,13 @@ pub(crate) use self::runtime::pause_process_dispatch_for_test;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::redaction::Scrubbed;
+pub(crate) use neha_bot::run::redaction::Scrubbed;
 #[cfg(test)]
-pub(crate) use crate::bot::run::redaction::reasoning_row;
+pub(crate) use neha_bot::run::redaction::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::redaction::redacted_result;
+pub(crate) use neha_bot::run::redaction::redacted_result;
 #[cfg(test)]
-pub(crate) use crate::bot::run::redaction::{scrubbed_app_card, serialized_redacted};
+pub(crate) use neha_bot::run::redaction::{scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 pub(crate) fn content_carries_vault(
     content: &crate::mcp::McpContent,
@@ -64,48 +64,48 @@ pub(crate) use crate::vault::{distinct_forms, percent_encoded, redaction_spans};
 
 pub(crate) use self::computer::{RunRuntime, ssh_runtime};
 #[cfg(test)]
-pub(crate) use crate::bot::approval::{
-    ScriptCall, grant_folder, persistable_grant, resolve_action_path, rule_matches_at,
-};
-#[cfg(test)]
-pub(crate) use crate::bot::approval::{
-    ambiguous_path, ambiguous_path_at, lasting_rule_path, lasting_rule_path_at, lasting_scope,
-    path_covers, path_matches, path_matches_at, path_parent, rule_matches, under_root,
-};
-#[cfg(test)]
-pub(crate) use crate::bot::memory::{MemoryWrite, plan_memory};
-#[cfg(test)]
-pub(crate) use crate::bot::run::finish_completion;
-#[cfg(test)]
-pub(crate) use crate::bot::run::history_messages_for_run;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::load_resume_continuation;
-#[cfg(test)]
-pub(crate) use crate::bot::run::run_access;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::verify_recovered_action;
-#[cfg(test)]
-pub(crate) use crate::bot::run::{
-    compaction_span, history_messages, memory_prompt, model_message, recorded_pictures,
-    screens_offered_in, system_prompt, unrecoverable_action_reply,
-};
-#[cfg(test)]
 pub(crate) use crate::vault::{
     UnreadableSecret, VaultRead, read_selected_vault_value, read_selected_vault_value_bounded,
 };
 #[cfg(test)]
 pub(crate) use crate::vault::{VaultSelection, VaultValueRef, secret_environment};
+#[cfg(test)]
+pub(crate) use neha_bot::approval::{
+    ScriptCall, grant_folder, persistable_grant, resolve_action_path, rule_matches_at,
+};
+#[cfg(test)]
+pub(crate) use neha_bot::approval::{
+    ambiguous_path, ambiguous_path_at, lasting_rule_path, lasting_rule_path_at, lasting_scope,
+    path_covers, path_matches, path_matches_at, path_parent, rule_matches, under_root,
+};
+#[cfg(test)]
+pub(crate) use neha_bot::memory::{MemoryWrite, plan_memory};
+#[cfg(test)]
+pub(crate) use neha_bot::run::finish_completion;
+#[cfg(test)]
+pub(crate) use neha_bot::run::history_messages_for_run;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use neha_bot::run::load_resume_continuation;
+#[cfg(test)]
+pub(crate) use neha_bot::run::run_access;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use neha_bot::run::verify_recovered_action;
+#[cfg(test)]
+pub(crate) use neha_bot::run::{
+    compaction_span, history_messages, memory_prompt, model_message, recorded_pictures,
+    screens_offered_in, system_prompt, unrecoverable_action_reply,
+};
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
-use crate::bot::run::drafts::stop_run_drafts;
-use crate::bot::run::known_usage;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{RunStatus, RunView};
+use neha_bot::run::drafts::stop_run_drafts;
+use neha_bot::run::known_usage;
 
 use crate::commands::{
     CommandContext, Outcome, existing, existing_outcome, json_error, store_error,

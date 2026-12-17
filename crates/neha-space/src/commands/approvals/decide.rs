@@ -142,7 +142,7 @@ pub(crate) async fn approval_decide(
             .map_err(|_| ApiError::internal("state lock"))?;
         revalidate_under_locks(&state, &view, approval, account.id)?;
         refuse_stale_ssh_lasting(&state, &view, lasting)?;
-        crate::bot::expiry::due_request(
+        neha_bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Approval(approval),
@@ -270,7 +270,7 @@ pub(crate) async fn approval_decide(
         // A quiet Watcher check has no Model loop to resume after a denial, so
         // the answer cancels it here: no Chat Message, and the Automation keeps
         // its normal state.
-        drafts.push(crate::bot::run::finish_run(
+        drafts.push(neha_bot::run::finish_run(
             view.bot,
             view.acting,
             view.run,
@@ -534,7 +534,7 @@ async fn record_expiry(
     approval: Id,
     view: &ApprovalView,
     account: Id,
-    due: crate::bot::expiry::DueRequest,
+    due: neha_bot::expiry::DueRequest,
 ) -> Result<Outcome, ApiError> {
     let result = json!({
         "approval": approval,
@@ -546,7 +546,7 @@ async fn record_expiry(
         context.store,
         command_id,
         fingerprint,
-        vec![crate::bot::expiry::expiry_draft(due)],
+        vec![neha_bot::expiry::expiry_draft(due)],
         Some(result.clone()),
         None,
     )
@@ -797,7 +797,7 @@ fn lasting_consequences(
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
                 .filter(|ask| ask.effect == RuleEffect::Ask)
                 .filter(|ask| {
-                    crate::bot::approval::rule_covers_for_target(&derived, ask, path_style, ssh)
+                    neha_bot::approval::rule_covers_for_target(&derived, ask, path_style, ssh)
                 })
                 .map(|ask| ask.rule)
         } else {

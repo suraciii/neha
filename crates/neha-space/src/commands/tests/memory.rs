@@ -1,7 +1,7 @@
 use super::super::*;
 use super::test_support::*;
-use crate::bot::memory::{MemorySaveWrite, plan_memory_save};
 use crate::store::Projection as _;
+use neha_bot::memory::{MemorySaveWrite, plan_memory_save};
 use neha_loop::tools::MemoryCall;
 
 /// Adds another User's Chat with the Bot, so a non-owner writes there.
@@ -1668,7 +1668,7 @@ fn the_bot_instructions_reach_every_conversation_and_owner_rules_stay_private() 
     let state = crate::state::SharedState::from_state(state);
 
     let prompt =
-        |chat, acting| crate::bot::run::prompt_for(&state, "Scout", bot, chat, run, acting, "");
+        |chat, acting| neha_bot::run::prompt_for(&state, "Scout", bot, chat, run, acting, "");
     let owner_prompt = prompt(chat, owner);
     assert!(
         owner_prompt.contains("Keep answers short."),
@@ -1744,7 +1744,7 @@ fn each_memory_scope_has_its_own_budget_and_used() {
     ));
 
     let used = |acting, chat| {
-        serde_json::from_str::<Value>(&crate::bot::memory::list_memories_output(
+        serde_json::from_str::<Value>(&neha_bot::memory::list_memories_output(
             &state, bot, acting, chat, owner,
         ))
         .unwrap()
@@ -2089,9 +2089,8 @@ fn the_memory_tool_guidance_names_the_conversation() {
     let group = group_for(&mut state, owner, bot, 6);
     let state = crate::state::SharedState::from_state(state);
 
-    let prompt = |chat, acting| {
-        crate::bot::run::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "")
-    };
+    let prompt =
+        |chat, acting| neha_bot::run::prompt_for(&state, "Scout", bot, chat, Id::new(), acting, "");
     assert!(
         prompt(chat, owner).contains("your owner's Chat"),
         "the owner's Chat says so"
@@ -2298,7 +2297,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             .resume_notes
             .insert(run, "one-time resume hint".to_owned());
     }
-    let log = crate::bot::run::RunLog {
+    let log = neha_bot::run::RunLog {
         plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
@@ -2341,11 +2340,11 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
         "building the flush prompt consumes nothing"
     );
     log.write_flushed_notes(vec![
-        crate::bot::run::FlushedNote {
+        neha_bot::run::FlushedNote {
             text: "merged group fact".to_owned(),
             replaces: vec![replaced],
         },
-        crate::bot::run::FlushedNote {
+        neha_bot::run::FlushedNote {
             text: "attempted rule overwrite".to_owned(),
             replaces: vec![rule],
         },
@@ -2387,13 +2386,13 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
     // The silent flush path plans through `plan_remember`, so a note carrying
     // a credential is refused there exactly like an explicit `remember`.
     log.write_flushed_notes(vec![
-        crate::bot::run::FlushedNote {
+        neha_bot::run::FlushedNote {
             text: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n\
                      -----END RSA PRIVATE KEY-----"
                 .to_owned(),
             replaces: Vec::new(),
         },
-        crate::bot::run::FlushedNote {
+        neha_bot::run::FlushedNote {
             text: "deploy key sk-proj-Abc123defGHI456jkl".to_owned(),
             replaces: Vec::new(),
         },
@@ -2430,7 +2429,7 @@ fn each_scope_and_kind_has_its_own_budget() {
         4,
     );
     assert!(matches!(
-        crate::bot::memory::plan_remember(
+        neha_bot::memory::plan_remember(
             &state,
             bot,
             owner,
@@ -2534,7 +2533,7 @@ fn remember_trims_text_deduplicates_group_notes_and_blocks_flush_credentials() {
 
     // `plan_remember` (used by both `remember` and compaction silent flush)
     // refuses API keys.
-    let MemoryWrite::Nothing(secret_refusal) = crate::bot::memory::plan_remember(
+    let MemoryWrite::Nothing(secret_refusal) = neha_bot::memory::plan_remember(
         &state,
         bot,
         owner,
@@ -2639,7 +2638,7 @@ fn remember_trims_text_deduplicates_group_notes_and_blocks_flush_credentials() {
     );
     assert!(
         matches!(
-            crate::bot::memory::plan_memory_save(
+            neha_bot::memory::plan_memory_save(
                 &state,
                 bot,
                 owner,
@@ -2651,13 +2650,13 @@ fn remember_trims_text_deduplicates_group_notes_and_blocks_flush_credentials() {
                 &[_owner_rule],
                 Id::new(),
             ),
-            crate::bot::memory::MemorySaveWrite::Refused(_)
+            neha_bot::memory::MemorySaveWrite::Refused(_)
         ),
         "client memory_save must refuse a Note replacing a Rule"
     );
     assert!(
         matches!(
-            crate::bot::memory::plan_memory_save(
+            neha_bot::memory::plan_memory_save(
                 &state,
                 bot,
                 owner,
@@ -2669,7 +2668,7 @@ fn remember_trims_text_deduplicates_group_notes_and_blocks_flush_credentials() {
                 &[member_note],
                 Id::new(),
             ),
-            crate::bot::memory::MemorySaveWrite::Refused(_)
+            neha_bot::memory::MemorySaveWrite::Refused(_)
         ),
         "client memory_save must not fold and supersede another member's non-removable Group Note"
     );

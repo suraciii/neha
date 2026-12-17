@@ -1922,7 +1922,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         bot,
         owner,
         false,
-        crate::bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::None,
         None,
         None,
         None,
@@ -2813,7 +2813,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         bot,
         owner,
         false,
-        crate::bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::None,
         None,
         None,
         None,
@@ -3045,7 +3045,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         bot,
         owner,
         false,
-        crate::bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::None,
         None,
         None,
         None,
@@ -3161,7 +3161,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         bot,
         owner,
         false,
-        crate::bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::None,
         None,
         None,
         None,
@@ -5102,7 +5102,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         let request = crate::store::read::HistoryRequest::for_run(run_view, &state);
         let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &state);
         snapshot.messages.push(recorded.clone());
-        let history = crate::bot::run::history_messages_from_snapshot(
+        let history = neha_bot::run::history_messages_from_snapshot(
             &snapshot,
             &state,
             Some(user_message),
@@ -5151,7 +5151,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             runs: std::collections::HashMap::new(),
             consumed_messages: vec![user_message],
         };
-        let recovered = crate::bot::run::snapshot_message_text(&recovery, &steer_state, &steer);
+        let recovered = neha_bot::run::snapshot_message_text(&recovery, &steer_state, &steer);
         assert!(
             recovered.contains("latest state in an interactive app"),
             "{recovered}"
@@ -5177,7 +5177,7 @@ async fn a_send_carries_an_apps_state_with_its_message() {
             runs: std::collections::HashMap::new(),
             consumed_messages: Vec::new(),
         };
-        let later_text = crate::bot::run::snapshot_message_text(&later, &state, &recorded);
+        let later_text = neha_bot::run::snapshot_message_text(&later, &state, &recorded);
         assert!(
             !later_text.contains("latest state in an interactive app"),
             "{later_text}"
@@ -6304,7 +6304,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         bot,
         admin.id,
         false,
-        crate::bot::run::ScreenOffer::None,
+        neha_bot::run::ScreenOffer::None,
         None,
         None,
         None,

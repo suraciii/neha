@@ -4,7 +4,7 @@
 //! Bot targets, takes the Group and Bot locks in the order the queue expects,
 //! plans the Runs it starts, and records the Message and those Runs in one
 //! transaction. The Conversation rules live in [`crate::conversation`]; the
-//! Run placement lives in [`crate::bot::run::admission`].
+//! Run placement lives in [`neha_bot::run::admission`].
 //!
 //! A Bot handoff records one Bot Message that starts a Run for another Bot in
 //! the same Group. It keeps the token's two liveness checks, the Group and
@@ -22,9 +22,6 @@ use neha::record::{Author, EventDraft, EventKind, GroupBotSubscription, GroupRol
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
-use crate::bot::run::RunQueue;
-use crate::bot::run::admission::{self, NewRun};
-use crate::bot::runtime::SharedRuntime;
 use crate::commands::{
     CommandContext, GroupLocks, Outcome, append, append_confirming, ensure_bot_token_live,
     existing, existing_outcome, json_error, message_bot, recorded_outcome,
@@ -41,6 +38,9 @@ use crate::identity::Account;
 use crate::state::{QuestionView, RunStatus, RunView, State, StateAccess};
 use crate::store::read::HandoffBudgetRequest;
 use crate::store::{CommandRecord, ProjectedStore};
+use neha_bot::run::RunQueue;
+use neha_bot::run::admission::{self, NewRun};
+use neha_bot::runtime::SharedRuntime;
 
 /// Sends one User Message to its Chat or Group and starts the Runs it names.
 pub(crate) async fn message_send(
@@ -227,7 +227,7 @@ pub(crate) async fn message_send(
     // the automatic-wake budget of its ownership domain at commit time: even
     // a Group or Board Message that names no Bot, and one whose Run is still
     // queued, lifts the budget for the next turn.
-    crate::bot::process_events::clear_auto_wakes(
+    neha_bot::process_events::clear_auto_wakes(
         context.store,
         arguments.chat,
         intended_thread,
@@ -1059,7 +1059,7 @@ async fn plan_send(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            crate::bot::expiry::due_request(
+            neha_bot::expiry::due_request(
                 &state,
                 &context.expiry,
                 crate::state::waits::ExpirableWait::Question(question.question),
@@ -1151,7 +1151,7 @@ async fn plan_send(
         question_expiries
             .iter()
             .copied()
-            .map(crate::bot::expiry::expiry_draft),
+            .map(neha_bot::expiry::expiry_draft),
     );
     for (question, run, text) in &question_answers {
         drafts.push(

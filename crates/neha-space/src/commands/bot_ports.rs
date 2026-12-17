@@ -3,7 +3,7 @@
 //! Every concrete Space handle — the `CommandPlane`, the Model client, the
 //! Computer link table, the SSH pool, the quota seams, and the Run executor —
 //! stays in this layer. The Bot domain only sees the narrow traits in
-//! [`crate::bot::ports`].
+//! [`neha_bot::ports`].
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -19,17 +19,6 @@ use neha::time::Timestamp;
 use neha::usage::ProviderScope;
 use serde_json::Value;
 
-use crate::bot::error::BotError;
-use crate::bot::ports::{
-    BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
-    BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort, BotRunExecutor,
-    BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall, ResolvedRunModel,
-};
-use crate::bot::run::RunDeps;
-use crate::bot::run::auto_review::{
-    ResolvedReviewModel, ReviewModelSource, ReviewResolution, ReviewTarget,
-};
-use crate::bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use crate::commands::plane::CommandPlane;
 use crate::config::ApprovalsConfig;
 use crate::error::ApiError;
@@ -39,6 +28,17 @@ use crate::state::{
     BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateRef,
 };
 use crate::store::{ProjectedStore, RecordBackend};
+use neha_bot::error::BotError;
+use neha_bot::ports::{
+    BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
+    BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort, BotRunExecutor,
+    BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall, ResolvedRunModel,
+};
+use neha_bot::run::RunDeps;
+use neha_bot::run::auto_review::{
+    ResolvedReviewModel, ReviewModelSource, ReviewResolution, ReviewTarget,
+};
+use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 
 /// Maps one command-surface failure to the Bot domain's error.
 pub(crate) fn bot_error(error: ApiError) -> BotError {
@@ -163,7 +163,7 @@ impl BotProcessManager for SpaceProcessManager {
 
 /// The Space's concrete in-process process managers, keyed by Computer.
 ///
-/// Installed as [`ProcessSessions`](crate::bot::process_sessions::ProcessSessions)'s
+/// Installed as [`ProcessSessions`](neha_bot::process_sessions::ProcessSessions)'s
 /// factory and held on [`CommandPlane`] so app-side callers recover the
 /// concrete [`neha_computer::ProcessManager`] directly by Computer id without
 /// `dyn Any` downcasting.
@@ -755,7 +755,7 @@ impl QuotaSeams<'_> {
             .await
         {
             return Err(BotError::invalid_argument(
-                crate::bot::run::quota_refusal_text(refusal, in_group),
+                neha_bot::run::quota_refusal_text(refusal, in_group),
             ));
         }
         Ok(())
@@ -867,7 +867,7 @@ impl QuotaSeams<'_> {
             })
             .await
         {
-            return Some(crate::bot::run::quota_refusal_text(refusal, in_group));
+            return Some(neha_bot::run::quota_refusal_text(refusal, in_group));
         }
         None
     }
@@ -1249,11 +1249,11 @@ impl PlaneModel {
         }
         let thinking = match bot.thinking {
             Some(level) => {
-                crate::bot::run::check_thinking_capability(&model, level)?;
+                neha_bot::run::check_thinking_capability(&model, level)?;
                 Some(level)
             }
             None if model.thinks => {
-                crate::bot::run::selected_default_thinking(&model, default_thinking)
+                neha_bot::run::selected_default_thinking(&model, default_thinking)
             }
             None => None,
         };
@@ -1369,8 +1369,8 @@ impl BotRunExecutor for CommandPlane {
     fn finish_run<'a>(
         &'a self,
         deps: &'a RunDeps,
-        pending: crate::bot::run::PendingRun,
-    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+        pending: neha_bot::run::PendingRun,
+    ) -> BoxFuture<'a, Result<neha_bot::run::Finished, BotError>> {
         Box::pin(async move {
             crate::commands::runs::finish_run(self, deps, pending)
                 .await
@@ -1381,8 +1381,8 @@ impl BotRunExecutor for CommandPlane {
     fn finish_quiet_run<'a>(
         &'a self,
         deps: &'a RunDeps,
-        pending: crate::bot::run::PendingRun,
-    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+        pending: neha_bot::run::PendingRun,
+    ) -> BoxFuture<'a, Result<neha_bot::run::Finished, BotError>> {
         Box::pin(async move {
             crate::commands::runs::finish_quiet_run(self, deps, pending)
                 .await
@@ -1395,7 +1395,7 @@ impl BotRunExecutor for CommandPlane {
         deps: &'a RunDeps,
         run: &'a crate::state::RunView,
         recovered_at_takeover: bool,
-    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+    ) -> BoxFuture<'a, Result<neha_bot::run::Finished, BotError>> {
         Box::pin(async move {
             crate::commands::runs::resume_run(self, deps, run, recovered_at_takeover)
                 .await

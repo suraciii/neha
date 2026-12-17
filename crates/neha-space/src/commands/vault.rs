@@ -854,7 +854,7 @@ pub(super) async fn vault_submit(
                 "the run that asked for the credential is no longer waiting",
             ));
         }
-        crate::bot::expiry::due_request(
+        neha_bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
@@ -871,7 +871,7 @@ pub(super) async fn vault_submit(
             context.store,
             command_id,
             fingerprint,
-            vec![crate::bot::expiry::expiry_draft(due)],
+            vec![neha_bot::expiry::expiry_draft(due)],
             Some(result.clone()),
             None,
         )
@@ -1383,7 +1383,7 @@ pub(super) async fn vault_decline(
             ));
         }
 
-        crate::bot::expiry::due_request(
+        neha_bot::expiry::due_request(
             &state,
             &context.expiry,
             crate::state::waits::ExpirableWait::Credential(request.request),
@@ -1400,7 +1400,7 @@ pub(super) async fn vault_decline(
             context.store,
             command_id,
             fingerprint,
-            vec![crate::bot::expiry::expiry_draft(due)],
+            vec![neha_bot::expiry::expiry_draft(due)],
             Some(result.clone()),
             None,
         )
