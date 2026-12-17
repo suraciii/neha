@@ -466,12 +466,18 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
   await until(() => spawned.calls.length === 1, "the saved pairing started");
   await publishConnectFailure(spawned.children[0], "credential");
   assert.equal(controllerState(main, ACME, "credentialRejected"), true);
-  spawned.children[0].emit("close", 0, null);
-  await flush();
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({
+  // The old daemon is still alive when the User explicitly adds the Space
+  // again: the repair must stop it without cancelling its own request.
+  const connecting = main.ipc.get("desktop:local-computer-connect")({
     sender: acme.webContents,
   });
+  await until(
+    () => controllerState(main, ACME, "generation") === 1,
+    "the live daemon is asked to stop before the new pairing",
+  );
+  spawned.children[0].emit("close", 0, null);
+  const result = await connecting;
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.code, "ABCD2345");
   assert.equal(main.dialogs.length, 1, "the repair still needs the native consent dialog");

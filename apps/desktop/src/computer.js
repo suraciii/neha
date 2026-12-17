@@ -366,12 +366,18 @@ function setControllerStatus(controller, status) {
   ctx.refreshSpaceLists?.();
 }
 
-/** Stops one controller's daemon, watcher, pairing child, and pairing request. */
-function stopController(controller, { force = false } = {}) {
+/**
+ * Stops one controller's daemon, watcher, pairing child, and pairing request.
+ *
+ * `preservePairingRequest` is only for the explicit repair path, which stops
+ * an old daemon while its own consent request must stay live; Quit, Remove,
+ * and every other caller still cancel a waiting pairing.
+ */
+function stopController(controller, { force = false, preservePairingRequest = false } = {}) {
   controller.generation += 1;
   controller.restartRequested = false;
   cancelControllerRestart(controller);
-  if (controller.pairingRequest) {
+  if (controller.pairingRequest && !preservePairingRequest) {
     controller.pairingRequest.cancelled = true;
     controller.pairingRequest = null;
   }
@@ -1294,7 +1300,7 @@ async function connectLocalComputer(key) {
   // this path.
   cancelControllerRestart(controller);
   if (ctx.controllerDaemonLive(controller)) {
-    await ctx.stopController(controller, { force: true });
+    await ctx.stopController(controller, { force: true, preservePairingRequest: true });
     request.generation = controller.generation;
     if (!ctx.requestIsLive(request)) {
       if (controller.pairingRequest === request) controller.pairingRequest = null;
