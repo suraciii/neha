@@ -659,13 +659,14 @@ pub(crate) fn one_line(text: &str) -> String {
 
 /// Clips text to at most `maximum` characters, marking a cut with an ellipsis.
 pub(crate) fn clipped(text: &str, maximum: usize) -> String {
-    let mut result = String::new();
-    for character in text.chars().take(maximum.saturating_sub(1)) {
-        result.push(character);
+    if text.chars().count() <= maximum {
+        return text.to_owned();
     }
-    if text.chars().count() >= maximum {
-        result.push('…');
-    }
+    let mut result = text
+        .chars()
+        .take(maximum.saturating_sub(1))
+        .collect::<String>();
+    result.push('…');
     result
 }
 
@@ -1997,9 +1998,19 @@ mod tests {
         assert_eq!(folded.chars().count(), 120, "{folded}");
         assert!(folded.ends_with('…'), "{folded}");
         assert_eq!(clipped("short", 12), "short");
-        assert_eq!(clipped("0123456789", 10), "012345678…");
-        assert_eq!(clipped("012345678", 10), "012345678");
+        assert_eq!(clipped("0123456789", 10), "0123456789");
         assert_eq!(clipped("0123456789a", 10), "012345678…");
+        assert_eq!(clipped("abc", 1), "…");
         assert_eq!(one_line("a\nb\u{1b}c"), "a b c");
+    }
+
+    #[test]
+    fn clipping_keeps_a_summary_at_the_maximum_whole() {
+        let exact = "a".repeat(80);
+        assert_eq!(clipped(&exact, 80), exact);
+        let longer = "a".repeat(81);
+        let clipped_longer = clipped(&longer, 80);
+        assert_eq!(clipped_longer.chars().count(), 80);
+        assert_eq!(clipped_longer, format!("{}…", "a".repeat(79)));
     }
 }

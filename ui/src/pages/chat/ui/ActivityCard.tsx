@@ -29,6 +29,12 @@ import { createNarrowViewport } from "@/shared/lib/viewport";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
+import {
+  isFreeIntentSummary,
+  localizeResultHint,
+  localizeScreenActFallback,
+  normalizeFreeIntent,
+} from "../model/actionIntent";
 import { isComputerTool } from "../model/computer";
 import { planProgress, runFailure } from "../model/runs";
 import "./ActivityCard.css";
@@ -99,11 +105,19 @@ function markClass(status: ToolAction["status"]): string {
   return "unknown";
 }
 
-// How one plan entry stands, in the reader's language.
-function planStateOf(state: PlanState): string {
+// How one plan entry stands, in the reader's language. A frozen completion
+// weakens a leftover doing entry to the quiet "not updated" note, because the
+// Run is over and nothing is still working on it.
+function planStateOf(state: PlanState, completed = false): string {
   if (state === "done") return t("chat.activity.plan.done");
-  if (state === "doing") return t("chat.activity.plan.doing");
+  if (state === "doing") {
+    return completed ? t("chat.activity.plan.stale") : t("chat.activity.plan.doing");
+  }
   return t("chat.activity.plan.pending");
+}
+
+function planEntryClass(state: PlanState, completed = false): string {
+  return state === "doing" && completed ? "stale" : state;
 }
 
 // The event time of one action or Subagent node, when it carries a valid one.
@@ -150,8 +164,21 @@ function buildFlow(
   return mergeAdjacent(ordered);
 }
 
-// Consecutive succeeded actions of the same tool and server read as one row;
-// any other outcome, and every Subagent node, breaks the run.
+// What two actions must share to read as one row: the same tool, server,
+// Computer, and raw summary (the Space's or the client's deterministic
+// fallback). The raw summary keeps the key stable across interface languages.
+function mergeIdentity(action: ToolAction): string {
+  return JSON.stringify([
+    action.tool,
+    action.server ?? null,
+    (action as LocatedAction).computer ?? null,
+    actionSummary(action),
+  ]);
+}
+
+// Consecutive succeeded actions with the same identity read as one row; any
+// other outcome, another Computer or intent, and every Subagent node break
+// the run.
 function mergeAdjacent(entries: readonly FlowItem[]): FlowItem[] {
   const result: FlowItem[] = [];
   for (const entry of entries) {
@@ -161,14 +188,15 @@ function mergeAdjacent(entries: readonly FlowItem[]): FlowItem[] {
     }
     const action = entry.items[0];
     const last = result.at(-1);
+    const first = last?.kind === "action" ? last.items[0] : undefined;
     if (
       action &&
       action.status === "succeeded" &&
       last?.kind === "action" &&
       last.items.length > 0 &&
       last.items.every((known) => known.status === "succeeded") &&
-      last.items[0]?.tool === action.tool &&
-      (last.items[0]?.server ?? null) === (action.server ?? null)
+      first !== undefined &&
+      mergeIdentity(first) === mergeIdentity(action)
     ) {
       last.items.push(action);
     } else {
@@ -189,11 +217,19 @@ function actionSummary(action: ToolAction): string | null {
   return value ? value : null;
 }
 
+// The summary a surface displays: screen_act's deterministic English kind
+// chain is localized, while a model-authored phrase stays as written.
+function displaySummary(action: ToolAction): string | null {
+  const summary = actionSummary(action);
+  if (!summary) return null;
+  return localizeScreenActFallback(action.tool, summary, action.server != null) ?? summary;
+}
+
 // The human label of one action row: the tool's name and its intent phrase,
 // with no repetition when the phrase already names the tool.
 function actionLabel(action: ToolAction): string {
   const name = actionToolName(action);
-  const summary = actionSummary(action);
+  const summary = displaySummary(action);
   if (!summary) return name;
   if (summary === action.tool || summary === name) return name;
   if (action.server != null && summary.toLowerCase().includes(action.tool.toLowerCase())) {
@@ -202,9 +238,31 @@ function actionLabel(action: ToolAction): string {
   return `${name} · ${summary}`;
 }
 
-// A merged row names its first action's summary, or the tool when it has none.
-function mergedLabel(action: ToolAction): string {
-  return actionSummary(action) ?? actionToolName(action);
+// The target a tool-verb phrase carries for a structural summary (a path, a
+// command fallback, a screen kind chain, an MCP argument). An MCP summary that
+// already names its tool drops the repeated tool so the prefix stays once.
+function workingTarget(action: ToolAction): string | null {
+  const summary = displaySummary(action);
+  if (!summary) return null;
+  const name = actionToolName(action);
+  if (summary === action.tool || summary === name) return null;
+  if (action.server != null) {
+    const own = `${action.tool} · `;
+    if (summary.startsWith(own)) {
+      const rest = summary.slice(own.length).trim();
+      return rest === "" ? null : rest;
+    }
+    const separator = ` / ${action.tool}`;
+    const index = summary.indexOf(separator);
+    if (index >= 0) {
+      const server = summary.slice(0, index).trim();
+      const tail = summary.slice(index + separator.length).trim();
+      const rest = tail.startsWith("·") ? tail.slice(1).trim() : tail;
+      const parts = [server, rest].filter((part) => part !== "");
+      return parts.length === 0 ? null : parts.join(" · ");
+    }
+  }
+  return summary;
 }
 
 // The Space's merged template carries `×{count}`; a missing placeholder in a
@@ -293,7 +351,11 @@ export default function ActivityCard(props: ActivityCardProps) {
     const actions = props.activity.actions;
     const last = actions[actions.length - 1];
     if (!last) return null;
-    return actionSummary(last) ?? actionToolName(last);
+    const summary = actionSummary(last);
+    if (summary && isFreeIntentSummary(last.tool, last.server, summary)) {
+      return normalizeFreeIntent(summary);
+    }
+    return actionLabel(last);
   };
 
   const completedLabel = (): string => {
@@ -311,7 +373,18 @@ export default function ActivityCard(props: ActivityCardProps) {
       const running = lastRunningAction();
       if (running) {
         const summary = actionSummary(running);
-        if (summary) return t("chat.activity.workingIntent", { intent: summary });
+        if (summary) {
+          if (isFreeIntentSummary(running.tool, running.server, summary)) {
+            return t("chat.activity.workingIntent", { intent: normalizeFreeIntent(summary) });
+          }
+          const target = workingTarget(running);
+          if (target) {
+            return t("chat.activity.workingToolTarget", {
+              tool: actionToolName(running),
+              target,
+            });
+          }
+        }
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
       const doing = plan().find((entry) => entry.state === "doing");
@@ -405,12 +478,14 @@ export default function ActivityCard(props: ActivityCardProps) {
   const [earlierOpen, setEarlierOpen] = createSignal(false);
   const earlierCount = () => Math.max(0, flow().length - limit());
   const visibleEntries = () => (earlierOpen() ? flow() : flow().slice(-limit()));
-  // The visible rows changed (a new action, a status, a Subagent node), so an
-  // open earlier list folds back to the newest window.
+  // Only another Run folds the earlier list back; new actions keep what the
+  // reader opened on this Run.
+  let shownRun: string | undefined;
   createEffect(
-    () => `${props.activity.run}\u0000${flow().length}`,
-    () => {
-      setEarlierOpen(false);
+    () => props.activity.run,
+    (run) => {
+      if (shownRun !== undefined && run !== shownRun) setEarlierOpen(false);
+      shownRun = run;
     },
   );
 
@@ -495,11 +570,30 @@ export default function ActivityCard(props: ActivityCardProps) {
       const action = first();
       if (!action) return "";
       if (row.item.items.length > 1) {
-        return mergedText(mergedLabel(action), row.item.items.length);
+        return mergedText(actionLabel(action), row.item.items.length);
       }
       return actionLabel(action);
     };
-    const hint = () => first()?.resultHint?.trim() || null;
+    const hint = () => {
+      // A merged row names several actions, so one step's cue would misstate
+      // the group; only a single row carries its localized result cue.
+      if (row.item.items.length > 1) return null;
+      const action = first();
+      if (!action) return null;
+      const rawHint = action.resultHint?.trim() ?? "";
+      const displayHint = rawHint === "" ? null : localizeResultHint(rawHint);
+      if (displayHint === null) return null;
+      // A summary that already says what the cue says (for instance a shell
+      // summary `exit 3` and its `exit 3` result hint) must not repeat below it.
+      const rawSummary = actionSummary(action) ?? "";
+      const shownSummary = displaySummary(action) ?? rawSummary;
+      return shownSummary.includes(rawHint) ||
+        rawSummary.includes(rawHint) ||
+        shownSummary.includes(displayHint) ||
+        rawSummary.includes(displayHint)
+        ? null
+        : displayHint;
+    };
     const computer = () => {
       const action = first();
       return action ? actionComputer(action) : null;
@@ -557,7 +651,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
           >
             {body()}
-            <Icon name="chevron-right" size="sm" class="activity__row-chev" />
+            <Icon name="chevron-down" size="sm" class="activity__row-chev" />
           </button>
         )}
       </Show>
@@ -612,7 +706,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             onClick={(event) => open()(row.node.run, event.currentTarget)}
           >
             {body()}
-            <Icon name="chevron-right" size="sm" class="activity__row-chev" />
+            <Icon name="chevron-down" size="sm" class="activity__row-chev" />
           </button>
         )}
       </Show>
@@ -643,11 +737,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             onClick={() => props.onExpandChange?.(!props.expanded)}
           >
             <Summary />
-            <Icon
-              name={props.expanded ? "chevron-up" : "chevron-down"}
-              size="sm"
-              class="activity__chev"
-            />
+            <Icon name="chevron-down" size="sm" class="activity__chev" />
           </button>
         </Show>
       </div>
@@ -669,7 +759,12 @@ export default function ActivityCard(props: ActivityCardProps) {
             <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
               <For each={plan()}>
                 {(entry) => (
-                  <li class={`activity__plan-entry activity__plan-entry--${entry.state}`}>
+                  <li
+                    class={`activity__plan-entry activity__plan-entry--${planEntryClass(
+                      entry.state,
+                      props.activity.completed === true,
+                    )}`}
+                  >
                     <span class="activity__plan-mark" aria-hidden="true">
                       <Show
                         when={entry.state === "done"}
@@ -679,7 +774,9 @@ export default function ActivityCard(props: ActivityCardProps) {
                       </Show>
                     </span>
                     <span class="activity__plan-title">{entry.title}</span>
-                    <span class="activity__plan-state">{planStateOf(entry.state)}</span>
+                    <span class="activity__plan-state">
+                      {planStateOf(entry.state, props.activity.completed === true)}
+                    </span>
                   </li>
                 )}
               </For>

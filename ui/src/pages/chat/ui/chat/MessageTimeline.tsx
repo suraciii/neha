@@ -5,6 +5,7 @@ import {
   createSignal,
   For,
   Match,
+  onCleanup,
   Show,
   Switch,
   untrack,
@@ -308,7 +309,59 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
   const [ephemeralSubmitted, setEphemeralSubmitted] = createSignal<Record<string, boolean>>({});
   let streamEl: HTMLDivElement | undefined;
+  let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
+
+  // The control the reader last focused inside one of this timeline's
+  // Activity cards, kept by its Run. A frozen card moves from the live strip
+  // into the stream when its reply lands; it is rendered from the same
+  // snapshot, so the path to the same control restores the reader's focus.
+  let focusedActivity: { run: string; element: Element; path: number[] } | null = null;
+
+  function controlPath(article: Element, element: Element): number[] {
+    const path: number[] = [];
+    let node: Element | null = element;
+    while (node !== null && node !== article) {
+      const parent: Element | null = node.parentElement;
+      if (parent === null) break;
+      path.unshift(Array.prototype.indexOf.call(parent.children, node));
+      node = parent;
+    }
+    return path;
+  }
+
+  function controlAt(article: Element, path: readonly number[]): HTMLElement | null {
+    let node: Element | undefined = article;
+    for (const index of path) {
+      node = node?.children[index];
+      if (node === undefined) return null;
+    }
+    return node instanceof HTMLElement ? node : null;
+  }
+
+  function rememberActivityFocus(event: FocusEvent) {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+      focusedActivity = null;
+      return;
+    }
+    const article = target.closest("article.activity");
+    if (
+      !article ||
+      (!(streamEl?.contains(article) ?? false) && !(liveEl?.contains(article) ?? false))
+    ) {
+      focusedActivity = null;
+      return;
+    }
+    const run = article.getAttribute("data-run");
+    if (!run) return;
+    focusedActivity = { run, element: target, path: controlPath(article, target) };
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("focusin", rememberActivityFocus);
+    onCleanup(() => document.removeEventListener("focusin", rememberActivityFocus));
+  }
 
   createEffect(
     () => [openCredentialId(), props.credentials] as const,
@@ -580,18 +633,97 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     },
   );
 
+  // A completed snapshot stays in the live strip until its Bot reply lands.
+  // Once the reply is in the stream, the frozen card reads above that reply
+  // (process first, conclusion after it) instead of below it.
+  const heldAnchorId = createMemo(() => {
+    const held = heldActivity();
+    if (!held?.completed || expandedActivityRun() !== held.run) return null;
+    if (activities().some((entry) => entry.run === held.run)) return null;
+    const rows = timeline.rows();
+    const reply =
+      rows.find((row) => row.message.author.kind === "bot" && row.message.run === held.run) ??
+      rows.find(
+        (row) => row.message.author.kind === "bot" && row.message.run_summary?.run === held.run,
+      );
+    return reply?.message.id ?? null;
+  });
+
+  const anchoredHeld = createMemo(() => {
+    const held = heldActivity();
+    if (!held || status.failed() || expandedActivityRun() !== held.run || heldAnchorId() === null) {
+      return null;
+    }
+    return held;
+  });
+
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
     if (
       held !== null &&
       expandedActivityRun() === held.run &&
+      heldAnchorId() === null &&
       !current.some((entry) => entry.run === held.run)
     ) {
       return [...current, held];
     }
     return current;
   };
+
+  function anchoredArticle(run: string): HTMLElement | null {
+    if (!streamEl) return null;
+    for (const child of Array.from(streamEl.children)) {
+      if (
+        child instanceof HTMLElement &&
+        child.classList.contains("activity") &&
+        child.dataset.run === run
+      ) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  // When the frozen card moves from the live strip into the stream, put focus
+  // back on the same control of the moved card. If that control is gone (the
+  // card's content changed with the snapshot), the card's own head takes it so
+  // focus is never dropped to the page.
+  let anchoredRun: string | null = null;
+  createEffect(
+    () => anchoredHeld()?.run ?? null,
+    (run) => {
+      if (run === anchoredRun) return;
+      anchoredRun = run;
+      if (run === null) return;
+      queueMicrotask(() => {
+        if (anchoredHeld()?.run !== run) return;
+        const focused = focusedActivity;
+        if (!focused || focused.run !== run) return;
+        const active = document.activeElement;
+        if (
+          active !== null &&
+          active !== document.body &&
+          active !== focused.element &&
+          active.isConnected
+        ) {
+          // The reader moved focus elsewhere after the card last held it.
+          return;
+        }
+        const article = anchoredArticle(run);
+        if (!article) return;
+        const candidate = controlAt(article, focused.path);
+        const target =
+          (candidate && !candidate.hasAttribute("disabled") ? candidate : null) ??
+          article.querySelector<HTMLElement>("button.activity__head");
+        if (!target || target.hasAttribute("disabled")) return;
+        target.focus();
+        if (document.activeElement === target) {
+          focusedActivity = { run, element: target, path: controlPath(article, target) };
+        }
+      });
+    },
+  );
 
   function activityRow(activity: Accessor<RunActivity>, stopped = false) {
     const bot = () => (props.group ? identity.botOf(activity().bot ?? "") : props.bot);
@@ -793,6 +925,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               return !before || startsTimeGroup(before, message, locale());
             };
             const isBot = () => message.author.kind === "bot";
+            const anchorsHeld = () => heldAnchorId() === message.id;
             const createdBots = () =>
               isBot() && props.onCreatedBot ? message.run_summary?.created_bots : undefined;
             const isRoot = () => !message.thread_id || message.thread_id === message.id;
@@ -858,6 +991,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             return (
               <>
                 <For each={cardsBefore(index())}>{renderTimelineCard}</For>
+                <Show when={anchorsHeld() ? anchoredHeld() : null}>
+                  {(held) => activityRow(held)}
+                </Show>
                 <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
                   <Show when={newDay()}>
                     <div class="chat__day">
@@ -1305,7 +1441,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     <>
       <Stream />
       <Show when={props.conversationLoaded && !status.failed() && liveActivities().length > 0}>
-        <div class="chat__live">
+        <div class="chat__live" ref={(element) => (liveEl = element)}>
           <For each={liveActivities()} keyed={(entry) => entry.run}>
             {(entry) => activityRow(entry)}
           </For>

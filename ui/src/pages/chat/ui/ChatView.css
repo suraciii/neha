@@ -1107,6 +1107,12 @@
     margin-top: var(--gap-detail);
   }
 
+  /* A completed activity anchored above its own reply stays attached to that
+   turn, the mirror of an activity that follows a Bot row. */
+  .chat__stream > .activity + .chat-row--bot {
+    margin-top: var(--gap-detail);
+  }
+
   .chat-row--bot + .chat-row--bot,
   .chat-row--user + .chat-row--user {
     margin-top: var(--gap-detail);

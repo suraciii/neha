@@ -34,6 +34,44 @@
     white-space: nowrap;
   }
 
+  /* Keep the status/model/duration and the Token/cost pair as two groups so a
+     narrow screen wraps between them, never between a Token control and its
+     cost or a separator and its label. */
+  .run-details__meta-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .run-details__meta-group--lead {
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+
+  .run-details__meta-group--usage {
+    flex: none;
+  }
+
+  .run-details__meta-part {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .run-details__meta-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .run-details__cost {
+    flex: none;
+  }
+
   .run-details__dot {
     flex: none;
     color: var(--line-strong);
@@ -67,11 +105,38 @@
   .run-details__tokens-chev {
     flex: none;
     color: var(--ink-4);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .run-details__tokens[aria-expanded="true"] .run-details__tokens-chev {
+    transform: rotate(180deg);
   }
 
   .run-details__tokens--static {
     flex: none;
     color: var(--ink-4);
+  }
+
+  /* Token detail and Stop failures live below the PageHeader as a tray with
+     its own column, so the header's Back and Stop controls keep one height
+     whether the counters are open or closed. */
+  .run-details__head-tray {
+    flex: none;
+  }
+
+  .run-details__head-tray[data-open="true"],
+  .run-details__head-tray[data-error="true"] {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .run-details__head-tray-inner {
+    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+    margin: 0 auto;
+  }
+
+  .run-details__head-tray[data-open="true"] .run-details__head-tray-inner,
+  .run-details__head-tray[data-error="true"] .run-details__head-tray-inner {
+    padding: var(--sp-2) 0 var(--sp-3);
   }
 
   .run-details__usage {
@@ -93,6 +158,10 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
+  }
+
+  .run-details__head-tray .run-details__usage-title {
+    margin-top: 0;
   }
 
   .run-details__usage-rows {
@@ -146,6 +215,10 @@
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.6;
+  }
+
+  .run-details__head-tray .run-details__stop-error {
+    margin: 0;
   }
 
   .run-details__body {
@@ -597,6 +670,10 @@
       padding: 0 var(--sp-2);
     }
 
+    .run-details__head-tray {
+      background: var(--raised);
+    }
+
     .run-details__body {
       background: var(--raised);
     }
@@ -609,8 +686,35 @@
   @media (max-width: 560px) {
     .run-details__meta {
       flex-wrap: wrap;
-      row-gap: 2px;
+      row-gap: 0;
+      overflow: visible;
       white-space: normal;
+    }
+
+    .run-details__meta-group--lead {
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      row-gap: 2px;
+      overflow: visible;
+    }
+
+    .run-details__meta-sep {
+      display: none;
+    }
+
+    .run-details__meta-group--usage {
+      flex: 0 1 auto;
+    }
+
+    /* The transparent 44px touch box stays; the visible control aligns with
+       the meta lead instead of sitting indented like a pill. */
+    .run-details__tokens:not(.run-details__tokens--static) {
+      margin-left: calc(-1 * var(--sp-2));
+    }
+
+    .run-details__tokens:hover {
+      background: transparent;
+      color: var(--ink-3);
     }
 
     .run-details__toggle--action {

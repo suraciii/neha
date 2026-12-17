@@ -6126,7 +6126,7 @@ mod read_details {
     };
     use crate::store::{AppendRequest, ReasoningWrite, RunMetadataWrite};
     use neha::surface::{
-        CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceDirection,
+        CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceAction, TraceDirection,
     };
     use neha_loop::model::ReasoningCapture;
 
@@ -6585,6 +6585,80 @@ mod read_details {
             .await
             .unwrap();
         assert_eq!(detail["action"]["output"], json!(output));
+    }
+
+    #[tokio::test]
+    async fn trace_marks_in_progress_only_while_the_run_is_active() {
+        let details = Details::open().await;
+        let mut run = details.run.clone();
+        let mut in_flight = action(1, "shell", json!({"command": "sleep 5"}), "");
+        in_flight.finished = false;
+        in_flight.status = neha::record::ActionStatus::Unknown;
+        let mut ended_unknown = action(1, "shell", json!({"command": "disconnect"}), "partial");
+        ended_unknown.status = neha::record::ActionStatus::Unknown;
+        let finished = action(1, "shell", json!({"command": "true"}), "ok");
+        run.actions = vec![in_flight.clone(), ended_unknown.clone(), finished];
+        details.replace_run(&run);
+
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        let actions = trace["steps"][0]["actions"].as_array().unwrap();
+        assert_eq!(actions[0]["action"], json!(in_flight.id));
+        assert_eq!(actions[0]["status"], json!("unknown"));
+        assert_eq!(actions[0]["in_progress"], json!(true));
+        assert_eq!(actions[1]["action"], json!(ended_unknown.id));
+        assert_eq!(actions[1]["status"], json!("unknown"));
+        assert!(
+            actions[1].get("in_progress").is_none(),
+            "a finished Unknown action reports no in-progress field"
+        );
+        assert!(actions[2].get("in_progress").is_none());
+
+        for status in [
+            RunStatus::Succeeded,
+            RunStatus::Failed,
+            RunStatus::Cancelled,
+        ] {
+            let mut ended = run.clone();
+            ended.status = status;
+            details.replace_run(&ended);
+            let trace = details
+                .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+                .await
+                .unwrap();
+            let actions = trace["steps"][0]["actions"].as_array().unwrap();
+            assert!(
+                actions
+                    .iter()
+                    .all(|action| action.get("in_progress").is_none()),
+                "{status:?} reports no action as in progress"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_trace_action_without_in_progress_reads_as_none() {
+        let action: TraceAction = serde_json::from_value(json!({
+            "action": Id::new(),
+            "tool": "shell",
+            "status": "unknown",
+            "summary": "sleep 5",
+            "arguments": {"inlined": false, "bytes": 0},
+            "output": {"inlined": false, "bytes": 0},
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .unwrap();
+        assert_eq!(action.in_progress, None);
+        assert!(
+            serde_json::to_value(&action)
+                .unwrap()
+                .get("in_progress")
+                .is_none(),
+            "an absent in-progress field stays absent on the wire"
+        );
     }
 
     #[tokio::test]

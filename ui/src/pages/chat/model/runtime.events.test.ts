@@ -47,6 +47,7 @@ function runtime(
     if (name === "question_list") return [];
     if (name === "vault_list") return { entries: [], requests: [] };
     if (name === "run_show" && options.runShow) return options.runShow;
+    if (name === "run_stop") return {};
     throw new Error(`unexpected command ${name}`);
   });
   let handlers!: SubscriptionHandlers;
@@ -534,5 +535,89 @@ describe("the runtime's run_show restore", () => {
     );
     flush();
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
+  });
+});
+
+describe("the runtime's stopped row across sessions and Chats", () => {
+  const chat = {
+    id: "h1",
+    owner: "u1",
+    bot: "b1",
+    status: "working",
+    active_run: "r1",
+    plan: null,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+  } as unknown as Chat;
+  const otherChat = {
+    id: "h2",
+    owner: "u1",
+    bot: "b2",
+    status: "idle",
+    active_run: null,
+    plan: null,
+    full_access: false,
+    grants: [],
+    read_grants: [],
+  } as unknown as Chat;
+  const runShow = {
+    id: "r1",
+    chat: "h1",
+    bot: "b1",
+    acting: "u1",
+    command: "c1",
+    origin: "user",
+    quiet: false,
+    message: "m1",
+    delivered: true,
+    seq: "1",
+    status: "running",
+    reply: null,
+    usage: null,
+    usage_seq: "1",
+    error: null,
+    approval: null,
+    vault_request: null,
+    question: null,
+    cwd: null,
+    once_grant: null,
+    steps: [],
+    actions: [],
+    plan: [],
+  } as unknown as RunView;
+
+  async function stoppedRow() {
+    const fixture = runtime({
+      state: {
+        chats: [chat, otherChat],
+        activeChat: chat,
+        runs: { h1: { active: { r1: "running" }, last: null } },
+      },
+      runShow,
+    });
+    await fixture.value.selectChat(chat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    await fixture.value.stopRun();
+    await vi.waitFor(() => expect(fixture.value.stoppedActivity()?.run).toBe("r1"));
+    return fixture;
+  }
+
+  it("clears the stopped row when the session resets", async () => {
+    const { value } = await stoppedRow();
+    value.resetSession();
+    flush();
+    expect(value.stoppedActivity()).toBeNull();
+  });
+
+  it("clears the stopped row when another Chat opens", async () => {
+    const { value } = await stoppedRow();
+    await value.selectChat(otherChat);
+    flush();
+    expect(value.stoppedActivity()).toBeNull();
   });
 });

@@ -1059,12 +1059,14 @@ fn build_steps(
 
     let mut inline = InlinePage(INLINE_PAGE_BYTES);
     let mut result = Vec::new();
+    let run_active = run.status.is_active();
     for plan in &plans {
         let mut actions = Vec::new();
         for action in &plan.filtered[plan.start..plan.end] {
             actions.push(trace_action(
                 state,
                 action,
+                run_active,
                 serde_json::to_string(&action.arguments).map_err(json_error)?,
                 &mut inline,
             ));
@@ -1140,6 +1142,7 @@ struct StepPlan<'a> {
 fn trace_action(
     state: &State,
     action: &ActionView,
+    run_active: bool,
     arguments: String,
     inline: &mut InlinePage,
 ) -> TraceAction {
@@ -1150,6 +1153,7 @@ fn trace_action(
         tool: action.tool.clone(),
         server: action.server,
         status: action.status,
+        in_progress: (run_active && !action.finished).then_some(true),
         summary: charms.summary.unwrap_or_else(|| action.tool.clone()),
         result_hint: charms.result_hint,
         arguments: inline.text(&arguments),

@@ -36,6 +36,7 @@ import { createNarrowViewport } from "@/shared/lib/viewport";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
+import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
 import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {
@@ -106,10 +107,11 @@ function runStatusLabel(status: RunStatus): string {
   return t("runDetails.status.cancelled");
 }
 
-function actionStatusLabel(status: TraceAction["status"]): string {
-  if (status === "succeeded") return t("runDetails.status.succeeded");
-  if (status === "failed") return t("runDetails.status.failed");
-  if (status === "timed_out") return t("runDetails.status.timed_out");
+function actionStatusLabel(action: TraceAction): string {
+  if (action.in_progress === true) return t("runDetails.status.running");
+  if (action.status === "succeeded") return t("runDetails.status.succeeded");
+  if (action.status === "failed") return t("runDetails.status.failed");
+  if (action.status === "timed_out") return t("runDetails.status.timed_out");
   return t("runDetails.status.unknown");
 }
 
@@ -303,29 +305,38 @@ function actionHeadline(action: TraceAction): {
   const tool = toolDisplayName(action.tool, external);
   const raw = action.summary?.trim() ?? "";
   const summary = actionSummary(action.tool, raw, external).trim();
+  const displaySummary = localizeScreenActFallback(action.tool, summary, external) ?? summary;
   let lead: string | null = null;
   let body: string | null = null;
-  if (summary === "" || summary === tool || summary === action.tool) {
+  if (displaySummary === "" || displaySummary === tool || displaySummary === action.tool) {
     lead = tool;
   } else if (external) {
     // An MCP summary already names its server and tool; prefixing the tool
     // again would repeat the same call.
-    body = summary;
-  } else if (summary.startsWith(`${tool}:`) || summary.startsWith(`${tool}：`)) {
+    body = displaySummary;
+  } else if (displaySummary.startsWith(`${tool}:`) || displaySummary.startsWith(`${tool}：`)) {
     // A localized summary shape uses the catalog's colon (`终端命令：…`) while
     // an English or older one keeps ASCII `:`.
     lead = tool;
-    body = summary.slice(tool.length + 1).trim() || null;
-  } else if (summary === t("tool.summary.computer", { tool }) || summary.startsWith(`${tool} `)) {
-    body = summary;
+    body = displaySummary.slice(tool.length + 1).trim() || null;
+  } else if (
+    displaySummary === t("tool.summary.computer", { tool }) ||
+    displaySummary.startsWith(`${tool} `)
+  ) {
+    body = displaySummary;
   } else {
     lead = tool;
-    body = summary;
+    body = displaySummary;
   }
   const rawHint = action.result_hint?.trim() ?? "";
+  const displayHint = rawHint === "" ? null : localizeResultHint(rawHint);
   const hint =
-    rawHint !== "" && !summary.includes(rawHint) && !raw.includes(rawHint)
-      ? escapeControls(rawHint)
+    displayHint !== null &&
+    !displaySummary.includes(rawHint) &&
+    !raw.includes(rawHint) &&
+    !displaySummary.includes(displayHint) &&
+    !raw.includes(displayHint)
+      ? escapeControls(displayHint)
       : null;
   return { lead, body, hint };
 }
@@ -410,6 +421,7 @@ function ActionRow(props: ActionRowProps) {
   const truncated = () => detail()?.truncated ?? action().truncated;
   const omitted = () => detail()?.omitted_bytes ?? action().omitted_bytes;
   const statusClass = () => {
+    if (action().in_progress === true) return "";
     const status = action().status;
     return status === "failed" || status === "timed_out" ? "run-details__status--danger" : "";
   };
@@ -462,9 +474,7 @@ function ActionRow(props: ActionRowProps) {
             )}
           </Show>
         </span>
-        <span class={`run-details__status ${statusClass()}`}>
-          {actionStatusLabel(action().status)}
-        </span>
+        <span class={`run-details__status ${statusClass()}`}>{actionStatusLabel(action())}</span>
         <Icon name="chevron-down" size="sm" class="run-details__chev" />
       </button>
       <Show when={props.expanded}>
@@ -962,20 +972,21 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     } else if (thinkingLabel) {
       parts.push(thinkingLabel);
     }
-    parts.push(durationLabel(current.duration_ms));
+    if (current.duration_ms !== undefined && current.duration_ms !== null) {
+      parts.push(durationLabel(current.duration_ms));
+    }
     return parts;
   };
 
   const costLabel = (): string | null => {
     const current = run();
     if (!current) return null;
-    if (
-      current.cost_micro_usd !== undefined &&
-      (current.cost_micro_usd > 0 ||
-        (current.unpriced_calls ?? 0) > 0 ||
-        current.provider_scope !== undefined)
-    ) {
-      return formatRunCost(current.cost_micro_usd, current.unpriced_calls ?? 0);
+    const cost = current.cost_micro_usd;
+    if (cost === undefined) return null;
+    const unpriced = current.unpriced_calls ?? 0;
+    if (unpriced > 0 && cost === 0) return t("runDetails.cost.unpriced");
+    if (cost > 0 || unpriced > 0 || current.provider_scope !== undefined) {
+      return formatRunCost(cost, unpriced);
     }
     return null;
   };
@@ -1052,95 +1063,103 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           <Show when={run()}>
             {(current) => (
               <span class="run-details__meta">
-                <For each={metaLead()}>
-                  {(part, index) => (
-                    <>
-                      <Show when={index() > 0}>
-                        <span class="run-details__dot" aria-hidden="true">
-                          ·
-                        </span>
-                      </Show>
-                      <span>{part}</span>
-                    </>
-                  )}
-                </For>
+                <span class="run-details__meta-group run-details__meta-group--lead">
+                  <For each={metaLead()}>
+                    {(part, index) => (
+                      <span class="run-details__meta-part">
+                        <Show when={index() > 0}>
+                          <span class="run-details__dot" aria-hidden="true">
+                            ·
+                          </span>
+                        </Show>
+                        <span class="run-details__meta-text">{part}</span>
+                      </span>
+                    )}
+                  </For>
+                </span>
                 <Show when={metaLead().length > 0}>
-                  <span class="run-details__dot" aria-hidden="true">
+                  <span class="run-details__dot run-details__meta-sep" aria-hidden="true">
                     ·
                   </span>
                 </Show>
-                <Show
-                  when={usage()}
-                  fallback={
-                    <span class="run-details__tokens run-details__tokens--static">
-                      {tokenCount(current().total_tokens)}
-                    </span>
-                  }
-                >
-                  <button
-                    class="run-details__tokens"
-                    type="button"
-                    aria-expanded={usageOpen() ? "true" : "false"}
-                    aria-controls={usageId}
-                    title={t("runDetails.tokenBreakdown")}
-                    onClick={() => setUsageOpen((open) => !open)}
-                  >
-                    <span>{tokenCount(current().total_tokens)}</span>
-                    <Icon
-                      name={usageOpen() ? "chevron-up" : "chevron-down"}
-                      size="sm"
-                      class="run-details__tokens-chev"
-                    />
-                  </button>
-                </Show>
-                <Show when={costLabel()}>
-                  {(cost) => (
-                    <>
-                      <span class="run-details__dot" aria-hidden="true">
-                        ·
+                <span class="run-details__meta-group run-details__meta-group--usage">
+                  <Show
+                    when={usage()}
+                    fallback={
+                      <span class="run-details__tokens run-details__tokens--static">
+                        {tokenCount(current().total_tokens)}
                       </span>
-                      <span>{cost()}</span>
-                    </>
-                  )}
-                </Show>
+                    }
+                  >
+                    <button
+                      class="run-details__tokens"
+                      type="button"
+                      aria-expanded={usageOpen() ? "true" : "false"}
+                      aria-controls={usageId}
+                      title={t("runDetails.tokenBreakdown")}
+                      onClick={() => setUsageOpen((open) => !open)}
+                    >
+                      <span>{tokenCount(current().total_tokens)}</span>
+                      <Icon name="chevron-down" size="sm" class="run-details__tokens-chev" />
+                    </button>
+                  </Show>
+                  <Show when={costLabel()}>
+                    {(cost) => (
+                      <>
+                        <span class="run-details__dot" aria-hidden="true">
+                          ·
+                        </span>
+                        <span class="run-details__cost">{cost()}</span>
+                      </>
+                    )}
+                  </Show>
+                </span>
               </span>
             )}
           </Show>
         }
+      />
+
+      <div
+        class="run-details__head-tray"
+        data-open={usage() && usageOpen() ? "true" : undefined}
+        data-error={stopError() ? "true" : undefined}
       >
-        <Show when={usage()}>
-          {(current) => (
-            <div
-              class="run-details__usage"
-              id={usageId}
-              data-open={usageOpen() ? "true" : undefined}
-            >
-              <Show when={usageOpen()}>
-                <h2 class="run-details__usage-title">{t("runDetails.tokenBreakdown")}</h2>
-                <dl class="run-details__usage-rows">
-                  <For each={USAGE_COUNTERS}>
-                    {(counter) => (
-                      <div
-                        class="run-details__usage-row"
-                        data-counter={counter}
-                        data-zero={current()[counter] === 0 ? "true" : undefined}
-                      >
-                        <dt>{t(USAGE_LABELS[counter])}</dt>
-                        <dd>{tokenCount(current()[counter])}</dd>
-                      </div>
-                    )}
-                  </For>
-                </dl>
-              </Show>
-            </div>
-          )}
-        </Show>
-        <Show when={stopError()}>
-          <p class="run-details__stop-error" role="alert">
-            {t("runDetails.stopFailed")}
-          </p>
-        </Show>
-      </PageHeader>
+        <div class="run-details__head-tray-inner">
+          <Show when={usage()}>
+            {(current) => (
+              <div
+                class="run-details__usage"
+                id={usageId}
+                data-open={usageOpen() ? "true" : undefined}
+              >
+                <Show when={usageOpen()}>
+                  <h2 class="run-details__usage-title">{t("runDetails.tokenBreakdown")}</h2>
+                  <dl class="run-details__usage-rows">
+                    <For each={USAGE_COUNTERS}>
+                      {(counter) => (
+                        <div
+                          class="run-details__usage-row"
+                          data-counter={counter}
+                          data-zero={current()[counter] === 0 ? "true" : undefined}
+                        >
+                          <dt>{t(USAGE_LABELS[counter])}</dt>
+                          <dd>{tokenCount(current()[counter])}</dd>
+                        </div>
+                      )}
+                    </For>
+                  </dl>
+                </Show>
+              </div>
+            )}
+          </Show>
+          <Show when={stopError()}>
+            <p class="run-details__stop-error" role="alert">
+              {t("runDetails.stopFailed")}
+            </p>
+          </Show>
+        </div>
+      </div>
 
       <div class="run-details__body" ref={body}>
         <div class="run-details__column">

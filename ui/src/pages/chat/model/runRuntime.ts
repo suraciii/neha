@@ -288,6 +288,14 @@ export function createRunRuntime(deps: RunDeps) {
     usage: Usage | null = null,
   ) {
     settledRuns.add(run);
+    // Another Run that finished on its own retires the stopped row an earlier
+    // Run left behind: the reader is now at the newer end (or its reply). A
+    // stopped Run's own end, and a Stop that lands while its queued successor
+    // is followed, keep theirs.
+    const stopped = deps.stoppedActivity();
+    if (!outcome.stopped && stopped !== null && stopped.run !== run) {
+      deps.setStoppedActivity(null);
+    }
     const wasFollowing = isFollowing(run);
     if (wasFollowing) {
       followed = null;
