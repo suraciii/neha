@@ -2364,7 +2364,8 @@ mod version_tests {
         guard_write_frame_for_version, mcp_frame_reaches, permission_request_reaches,
         process_frame_reaches, screen_declaration, screen_geometry_reaches, serialize_host_frame,
         strip_unsupported_secret_files, supported_channel_version,
-        version_accepts_recorded_geometry,    };
+        version_accepts_recorded_geometry,
+    };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
         CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent,

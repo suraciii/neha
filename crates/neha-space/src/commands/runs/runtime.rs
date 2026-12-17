@@ -70,7 +70,7 @@ pub(crate) fn computer_mcp_denial(
     acting: Id,
     run: Id,
     target: Id,
-    links: &dyn crate::bot::ports::BotLinksPort,
+    links: &dyn neha_bot::ports::BotLinksPort,
 ) -> Option<String> {
     let state = match state.read() {
         Ok(state) => state,
@@ -82,7 +82,7 @@ pub(crate) fn computer_mcp_denial(
     let Some(bot) = state.bots.get(&run.bot) else {
         return Some("the Bot is gone".to_owned());
     };
-    crate::bot::computer_access::computer_mcp_refusal(&state, run, bot, acting, target, links)
+    neha_bot::computer_access::computer_mcp_refusal(&state, run, bot, acting, target, links)
 }
 
 /// Converts one Computer MCP result into the action result and one inline
@@ -491,7 +491,7 @@ impl RedactingRuntime<'_> {
     pub(crate) async fn computer_mcp_call(
         &self,
         _action: Id,
-        tool: &crate::bot::run::ExposedMcpTool,
+        tool: &neha_bot::run::ExposedMcpTool,
         arguments: &serde_json::Value,
     ) -> ActionResult {
         let Some(source) = &tool.computer else {
@@ -5842,8 +5842,8 @@ mod tests {
         entry
     }
 
-    fn mcp_test_tool(computer: Id, tool: &str) -> crate::bot::run::ExposedMcpTool {
-        crate::bot::run::ExposedMcpTool {
+    fn mcp_test_tool(computer: Id, tool: &str) -> neha_bot::run::ExposedMcpTool {
+        neha_bot::run::ExposedMcpTool {
             model_name: String::new(),
             server: neha::computer::computer_mcp_server_id(computer, "fake"),
             server_name: "computer:fake".to_owned(),
@@ -5853,7 +5853,7 @@ mod tests {
             ui_resource: None,
             read_only_hint: Some(true),
             destructive_hint: false,
-            computer: Some(crate::bot::run::ComputerMcpSource {
+            computer: Some(neha_bot::run::ComputerMcpSource {
                 computer,
                 server: "fake".to_owned(),
             }),
@@ -6008,7 +6008,7 @@ mod tests {
     fn computer_mcp_results_and_failures_are_bounded_like_success_text() {
         use neha_computer::channel::{McpContentBlock, McpToolResult};
 
-        let scrubber = crate::bot::run::redaction::Scrubbed::new(
+        let scrubber = neha_bot::run::redaction::Scrubbed::new(
             Some("run-token-123"),
             &["vault-secret-456".to_owned()],
         );
@@ -6052,7 +6052,7 @@ mod tests {
             "z".repeat(100)
         );
         let scrubber =
-            crate::bot::run::redaction::Scrubbed::new(Some("run-token-123"), &[secret.to_owned()]);
+            neha_bot::run::redaction::Scrubbed::new(Some("run-token-123"), &[secret.to_owned()]);
         let (result, _) = super::computer_mcp_action_result(
             McpToolResult {
                 content: vec![McpContentBlock::Text { text }],

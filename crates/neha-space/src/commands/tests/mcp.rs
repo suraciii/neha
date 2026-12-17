@@ -7059,7 +7059,6 @@ async fn a_live_deployment_snapshot_controls_custom_mcp_urls() {
     server_task.abort();
 }
 
-
 /// Records a Local Computer, its owner's Bot, a Chat, and a Run on it.
 async fn computer_mcp_fixture(kind: &str) -> (TestSpace, Id, Id, Id, Id, Id) {
     let owner = account(true).id;
@@ -7125,8 +7124,8 @@ async fn computer_mcp_space_for(owner: Id, kind: &str) -> (TestSpace, Id, Id, Id
 
 #[tokio::test]
 async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
-    use crate::bot::run::{ComputerMcpSource, McpCatalog};
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLinks, ScreenDeclaration};
+    use neha_bot::run::{ComputerMcpSource, McpCatalog};
     use neha_computer::channel::{
         COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
     };
@@ -7617,7 +7616,7 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
         display_width: picture.display_width,
         display_height: picture.display_height,
     };
-    let scrubber = crate::bot::run::redaction::Scrubbed::new(
+    let scrubber = neha_bot::run::redaction::Scrubbed::new(
         Some("run-token-123"),
         &["vault-secret-456".to_owned()],
     );
@@ -7671,8 +7670,8 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
 
 #[tokio::test]
 async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
-    use crate::bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
     use neha_computer::channel::COMPUTER_MCP_VERSION;
     use neha_loop::Recorder as _;
 
@@ -7857,15 +7856,15 @@ struct ComputerMcpApproval {
     computer: Id,
     server: Id,
     call: LoopCall,
-    catalog: crate::bot::run::McpCatalog,
-    read_only_catalog: crate::bot::run::McpCatalog,
+    catalog: neha_bot::run::McpCatalog,
+    read_only_catalog: neha_bot::run::McpCatalog,
     _link: Arc<crate::computer_link::ComputerLink>,
     _incoming: tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>,
 }
 
 async fn computer_mcp_approval_fixture() -> ComputerMcpApproval {
-    use crate::bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
     use neha_computer::channel::COMPUTER_MCP_VERSION;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;

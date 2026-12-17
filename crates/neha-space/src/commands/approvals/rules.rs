@@ -411,7 +411,8 @@ async fn discover_unnamed_tool(
         .mcp
         .by_name
         .values()
-        .any(|exposed| exposed.tool == rule.tool);    if !known {
+        .any(|exposed| exposed.tool == rule.tool);
+    if !known {
         return Err(ApiError::invalid_argument(format!(
             "there is no tool named {}",
             rule.tool

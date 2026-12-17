@@ -25,7 +25,8 @@ pub use neha::computer::{
     PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
     PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal, ReadIsolationReport,
     SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,};
+    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
+};
 
 /// Whether a cursor is at its default zero, so a frame omits it.
 ///
@@ -593,7 +594,8 @@ impl HostFrame {
             | Self::SetScreenGeometry { id, .. }
             | Self::PermissionRequest { id, .. }
             | Self::McpList { id, .. }
-            | Self::McpCall { id, .. } => Some(*id),            Self::Welcome
+            | Self::McpCall { id, .. } => Some(*id),
+            Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
             | Self::ProcessStopRun { .. }
@@ -839,7 +841,8 @@ pub enum DeviceFrame {
         /// daemon carries none and the Space treats its machine as having no
         /// Computer MCP servers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        mcp_servers: Vec<McpServerInfo>,    },
+        mcp_servers: Vec<McpServerInfo>,
+    },
     /// Replaces this channel's permission observations after a query.
     Permissions {
         /// The complete current list, including an empty list.
@@ -1100,7 +1103,8 @@ mod tests {
         PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
         PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION,
         SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason,
-        WireAction, WirePicture,    };
+        WireAction, WirePicture,
+    };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
 
@@ -2539,8 +2543,8 @@ mod working_dir_fallback_tests {
     use serde_json::json;
 
     use super::{
-        AccessFrame, CHANNEL_VERSION, DeviceFrame, HostFrame, McpContentBlock, McpServerInfo,
-        McpServerState, McpToolInfo, PlatformOs, WireAction, WirePicture,
+        AccessFrame, AppControlDriver, CHANNEL_VERSION, DeviceFrame, HostFrame, McpContentBlock,
+        McpServerInfo, McpServerState, McpToolInfo, PlatformOs, WireAction, WirePicture,
     };
 
     #[test]
@@ -2831,6 +2835,7 @@ mod working_dir_fallback_tests {
             permissions: vec![],
             origin: None,
             connection: None,
+            app_control_driver: AppControlDriver::None,
             mcp_servers: vec![McpServerInfo {
                 name: "chrome-devtools".to_owned(),
                 state: McpServerState::Idle,

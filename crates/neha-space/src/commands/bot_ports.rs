@@ -475,11 +475,11 @@ impl BotLinksPort for CommandPlane {
     }
 
     fn mcp_servers(&self, computer: Id) -> Vec<neha::computer::McpServerInfo> {
-        self.plane.links.mcp_servers(computer)
+        self.links.mcp_servers(computer)
     }
 
     fn offers_computer_mcp(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
-        self.plane.links.offers_computer_mcp(computer, acting)
+        self.links.offers_computer_mcp(computer, acting)
     }
 
     fn mcp_list<'a>(
@@ -487,7 +487,7 @@ impl BotLinksPort for CommandPlane {
         computer: Id,
         server: &'a str,
     ) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
-        mcp_list_links(&self.plane.links, computer, server)
+        mcp_list_links(&self.links, computer, server)
     }
 
     fn mcp_call<'a>(
@@ -498,7 +498,7 @@ impl BotLinksPort for CommandPlane {
         tool: &'a str,
         arguments: &'a serde_json::Value,
     ) -> BoxFuture<'a, Result<neha::computer::McpToolResult, String>> {
-        mcp_call_links(&self.plane.links, computer, bot, server, tool, arguments)
+        mcp_call_links(&self.links, computer, bot, server, tool, arguments)
     }
 }
 

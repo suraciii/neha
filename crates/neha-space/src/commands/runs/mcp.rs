@@ -1318,7 +1318,7 @@ pub(crate) async fn discover_tools(
 /// blocks the Run or the other servers' tools.
 pub(crate) async fn discover_computer_mcp(
     state: crate::state::StateRef<'_>,
-    links: Option<&dyn crate::bot::ports::BotLinksPort>,
+    links: Option<&dyn neha_bot::ports::BotLinksPort>,
     bot: Id,
     acting: Id,
     run: Option<Id>,
@@ -1335,7 +1335,7 @@ pub(crate) async fn discover_computer_mcp(
         };
         let run_view = run.and_then(|id| state.runs.get(&id));
         let home = match run_view {
-            Some(run_view) => crate::bot::computer_access::home_computer(run_view, bot_view),
+            Some(run_view) => neha_bot::computer_access::home_computer(run_view, bot_view),
             None => bot_view.computer,
         };
         if run_view.is_some_and(|run_view| !state.attended_for_management(run_view)) {
