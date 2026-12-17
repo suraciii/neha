@@ -26,6 +26,7 @@ import {
   isBuiltinBrowseEntry,
   matchesBrowseFilter,
 } from "../model/browseFilter";
+import { directoryVerification, directoryVerificationKey } from "../model/directory";
 import { categoryLabel, packageDescription, packageName } from "../model/text";
 import "./PluginBrowseView.css";
 
@@ -227,17 +228,8 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
     void props.onDirectorySearch(directoryQuery().trim()).catch(() => undefined);
   }
 
-  function verificationTone(entry: DirectoryEntryView): "first-party" | "official" | "community" {
-    if (entry.first_party) return "first-party";
-    return entry.official ? "official" : "community";
-  }
-
-  function verificationLabel(entry: DirectoryEntryView): string {
-    if (entry.first_party) return t("plugins.directory.verified");
-    return entry.official ? t("plugins.directory.official") : t("plugins.directory.community");
-  }
-
   function directoryRow(entry: DirectoryEntryView) {
+    const verification = directoryVerification(entry);
     const glyph = (
       <span class="browse__glyph" aria-hidden="true">
         <Icon name={entry.first_party ? "shield" : "globe"} />
@@ -251,11 +243,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         </Show>
         <Badge
           class="browse__verification"
-          data-directory-badge={verificationTone(entry)}
+          data-directory-badge={verification}
           tone={entry.first_party ? "success" : entry.official ? "subtle" : "neutral"}
           icon={entry.first_party ? "shield" : "globe"}
         >
-          {verificationLabel(entry)}
+          {t(directoryVerificationKey(entry))}
         </Badge>
       </span>
     );
@@ -264,7 +256,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         class="browse__item browse__item--directory"
         data-directory-entry={entry.mcp_url}
         data-directory-name={entry.name}
-        data-directory-verification={verificationTone(entry)}
+        data-directory-verification={verification}
       >
         <Show
           when={props.isAdmin}

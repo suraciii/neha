@@ -117,7 +117,7 @@ pub(super) enum OperatorCommand {
         #[command(subcommand)]
         command: OperatorPluginsCommand,
     },
-    /// Manage Deployment-wide official MCP OAuth clients (Connectors).
+    /// Manage Deployment-wide official OAuth clients for MCP plugins.
     #[command(name = "oauth-client")]
     OAuthClient {
         #[command(subcommand)]
@@ -330,7 +330,7 @@ pub(super) struct OperatorPluginSetFlags {
     /// Add one external plugin index URL (repeat for more).
     #[arg(long = "add-index", value_name = "URL")]
     pub(super) add_indexes: Vec<String>,
-    /// Mark indexes added in this command as trusted official Connectors catalogs.
+    /// Mark indexes added in this command as trusted official MCP plugin catalogs.
     #[arg(long)]
     pub(super) trusted: bool,
     /// Label for indexes added in this command.
@@ -1560,10 +1560,24 @@ impl From<OperatorPluginSetFlags> for PluginSettingsUpdate {
     }
 }
 
-/// Whether two plugin index URLs name the same index, ignoring a trailing
-/// slash. The Deployment normalizes index URLs when it stores them.
+/// The comparison key of one configured plugin index URL, or `None` when the
+/// text is not an index base.
+///
+/// The Deployment stores index bases through this parser, so matching by its
+/// key accepts a trailing slash or `/index.json` spelling and never treats two
+/// spellings of one index as two indexes.
+fn plugin_index_key(raw: &str) -> Option<String> {
+    neha::config::parse_base(raw)
+        .ok()
+        .map(|base| neha::config::base_key(&base))
+}
+
+/// Whether two plugin index URLs name the same index.
 fn same_index_url(left: &str, right: &str) -> bool {
-    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
+    match (plugin_index_key(left), plugin_index_key(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/'),
+    }
 }
 
 /// Applies one `plugins set` invocation to the effective settings. Only the
@@ -1607,15 +1621,16 @@ fn apply_plugin_settings_update(
                 .any(|raw| same_index_url(&index.base, raw))
         });
     }
-    let label = update
-        .label
-        .map(|label| label.trim().to_owned())
-        .filter(|label| !label.is_empty());
+    // A supplied label is an explicit set or clear; an omitted label keeps
+    // the stored one.
+    let label = update.label.map(|label| label.trim().to_owned());
     for raw in update.add_indexes {
         let url = raw.trim();
         if url.is_empty() {
             bail!("a plugin index URL is not empty");
         }
+        let base = neha::config::parse_base(url)
+            .map_err(|reason| anyhow::anyhow!("plugin index URL {url:?} {reason}"))?;
         if let Some(index) = settings
             .indexes
             .iter_mut()
@@ -1624,13 +1639,13 @@ fn apply_plugin_settings_update(
             if update.trusted {
                 index.trusted = true;
             }
-            if let Some(label) = label.clone() {
-                index.label = Some(label);
+            if let Some(label) = &label {
+                index.label = (!label.is_empty()).then(|| label.clone());
             }
         } else {
             settings.indexes.push(AdminPluginIndex {
-                base: url.to_owned(),
-                label: label.clone(),
+                base,
+                label: label.clone().filter(|label| !label.is_empty()),
                 trusted: update.trusted,
             });
         }
@@ -1677,7 +1692,14 @@ fn apply_plugin_settings_update(
     }
     if let Some(url) = update.public_directory_url {
         let url = url.trim();
-        settings.public_directory_url = (!url.is_empty()).then(|| url.to_owned());
+        settings.public_directory_url = if url.is_empty() {
+            None
+        } else {
+            Some(
+                neha::config::parse_base(url)
+                    .map_err(|reason| anyhow::anyhow!("public directory URL {url:?} {reason}"))?,
+            )
+        };
     }
     if let Some(allow) = update.allow_custom_mcp_urls {
         settings.allow_custom_mcp_urls = allow;
@@ -1833,10 +1855,8 @@ async fn operator_plugins(command: OperatorPluginsCommand) -> Result<()> {
 /// trailing slash does not matter.
 fn normalized_client_url(url: &str) -> String {
     let trimmed = url.trim();
-    match reqwest::Url::parse(trimmed) {
-        Ok(parsed) => parsed.as_str().trim_end_matches('/').to_owned(),
-        Err(_) => trimmed.trim_end_matches('/').to_owned(),
-    }
+    neha::config::normalize_oauth_client_url(trimmed)
+        .unwrap_or_else(|| trimmed.trim_end_matches('/').to_owned())
 }
 
 /// Finds the existing OAuth client one `oauth-client set` updates, matching an
@@ -2222,7 +2242,7 @@ fn instant(microseconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser as _;
+    use clap::{CommandFactory as _, Parser as _};
 
     use serde_json::json;
 
@@ -3073,7 +3093,7 @@ mod tests {
             show_builtins: vec!["linear".to_owned()],
             hide_builtins: vec!["excalidraw".to_owned()],
             remove_indexes: vec!["https://community.example.com/index.json/".to_owned()],
-            add_indexes: vec!["https://new.example.com/index.json".to_owned()],
+            add_indexes: vec!["https://new.example.com/neha/".to_owned()],
             label: Some("Internal".to_owned()),
             trusted: true,
             add_sources: vec!["https://git.internal.example/".to_owned()],
@@ -3093,10 +3113,7 @@ mod tests {
         );
         assert_eq!(updated.indexes[0].label.as_deref(), Some("Official"));
         assert!(updated.indexes[0].trusted);
-        assert_eq!(
-            updated.indexes[1].base,
-            "https://new.example.com/index.json"
-        );
+        assert_eq!(updated.indexes[1].base, "https://new.example.com/neha");
         assert_eq!(updated.indexes[1].label.as_deref(), Some("Internal"));
         assert!(updated.indexes[1].trusted);
         assert_eq!(updated.sources, ["https://git.internal.example/"]);
@@ -3138,6 +3155,104 @@ mod tests {
             ..PluginSettingsUpdate::default()
         };
         assert!(apply_plugin_settings_update(&effective, update).is_err());
+
+        // An explicitly empty --label clears the stored label without
+        // disturbing the index's trust or base.
+        let update = PluginSettingsUpdate {
+            add_indexes: vec!["https://plugins.example.com/index.json/".to_owned()],
+            label: Some(String::new()),
+            ..PluginSettingsUpdate::default()
+        };
+        let cleared = apply_plugin_settings_update(&effective, update).unwrap();
+        assert_eq!(cleared.indexes.len(), 2);
+        assert_eq!(
+            cleared.indexes[0].label, None,
+            "--label \"\" clears the index label"
+        );
+        assert_eq!(
+            cleared.indexes[0].base,
+            "https://plugins.example.com/index.json"
+        );
+        assert!(cleared.indexes[0].trusted);
+    }
+
+    #[test]
+    fn operator_help_names_official_oauth_clients_for_mcp_plugins() {
+        let mut cli = Cli::command();
+        let operator = cli
+            .find_subcommand_mut("operator")
+            .expect("an operator command");
+        let help = operator
+            .render_long_help()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            help.contains("official OAuth clients for MCP plugins"),
+            "{help}"
+        );
+        assert!(!help.contains("Connectors"), "{help}");
+        let plugins = operator
+            .find_subcommand_mut("plugins")
+            .expect("an operator plugins command");
+        let set = plugins
+            .find_subcommand_mut("set")
+            .expect("an operator plugins set command");
+        let help = set
+            .render_long_help()
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            help.contains("trusted official MCP plugin catalogs"),
+            "{help}"
+        );
+        assert!(!help.contains("Connectors"), "{help}");
+    }
+
+    #[test]
+    fn an_index_base_written_with_index_json_is_stored_as_its_directory() {
+        let effective = plugin_settings_fixture();
+
+        let update = PluginSettingsUpdate {
+            add_indexes: vec!["https://plugins.example.com/neha/index.json".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        let added = apply_plugin_settings_update(&effective, update).unwrap();
+        assert_eq!(added.indexes.len(), 3);
+        assert_eq!(
+            added.indexes[2].base, "https://plugins.example.com/neha",
+            "the stored base names the directory once, so fetch appends /index.json once"
+        );
+        assert!(
+            added
+                .indexes
+                .iter()
+                .all(|index| !index.base.contains("/index.json/index.json"))
+        );
+
+        // Another spelling of the same directory updates it instead of adding
+        // a second copy.
+        let update = PluginSettingsUpdate {
+            add_indexes: vec!["https://plugins.example.com/neha/".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        let again = apply_plugin_settings_update(&added, update).unwrap();
+        assert_eq!(again.indexes.len(), 3);
+
+        // A removal matches an older stored base written with /index.json.
+        let update = PluginSettingsUpdate {
+            remove_indexes: vec!["https://plugins.example.com/index.json/".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        let removed = apply_plugin_settings_update(&effective, update).unwrap();
+        assert_eq!(removed.indexes.len(), 1);
+        assert_eq!(
+            removed.indexes[0].base,
+            "https://community.example.com/index.json"
+        );
     }
 
     #[test]

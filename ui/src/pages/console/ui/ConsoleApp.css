@@ -913,7 +913,7 @@
     background: var(--ink-hover-soft);
   }
 
-  /* Plugins administration: catalog, discovery policy, and Connectors. */
+  /* Plugins administration: catalog, discovery policy, and official OAuth clients. */
 
   .host__plugins-lead {
     display: grid;

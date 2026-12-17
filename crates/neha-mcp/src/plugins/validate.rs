@@ -28,13 +28,13 @@ pub const MAX_PACKAGE_ASSET_BYTES: u64 = 256 * 1024;
 /// The most bytes a homepage may carry to be shown as the page's link.
 pub const MAX_HOMEPAGE_BYTES: usize = 2048;
 
-/// Whether the text is a homepage address: an HTTP or HTTPS URL with a host,
-/// at most [`MAX_HOMEPAGE_BYTES`] bytes, with no whitespace, control character,
-/// or user information.
+/// Whether the text is a homepage address: an HTTPS URL with a host, or an
+/// HTTP URL on a loopback host, at most [`MAX_HOMEPAGE_BYTES`] bytes, with no
+/// whitespace, control character, or user information.
 ///
 /// A page shows its homepage as a link, so `javascript:` or `data:` text, a
-/// credential-bearing URL, or an address without a host is refused rather than
-/// stored as a destination.
+/// credential-bearing URL, plain HTTP away from this machine, or an address
+/// without a host is refused rather than stored as a destination.
 #[must_use]
 pub fn safe_homepage(text: &str) -> bool {
     if text.len() > MAX_HOMEPAGE_BYTES
@@ -47,10 +47,12 @@ pub fn safe_homepage(text: &str) -> bool {
     let Ok(address) = reqwest::Url::parse(text) else {
         return false;
     };
-    matches!(address.scheme(), "http" | "https")
-        && address.has_host()
-        && address.username().is_empty()
-        && address.password().is_none()
+    let transport = match address.scheme() {
+        "https" => address.has_host(),
+        "http" => crate::net::url_is_loopback(&address),
+        _ => false,
+    };
+    transport && address.has_host() && address.username().is_empty() && address.password().is_none()
 }
 /// The Agent Plugins version this Space synthesizes and reads by default.
 pub const PLUGIN_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -345,6 +347,12 @@ impl ManifestSource {
 /// Returns [`PluginError::Manifest`] for a `plugin.json` that does not conform.
 pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginError> {
     let (mut manifest, source, mut skipped) = read_manifest(files)?;
+    // A host manifest may name its MCP configuration in the root `.mcp.json`
+    // real Claude and Cursor plugins use, read only when no standard `mcp.json`
+    // is present. A root `plugin.json` still requires the standard file.
+    let host_mcp = matches!(source, ManifestSource::Host(_))
+        && !files.contains_key("mcp.json")
+        && files.contains_key(".mcp.json");
     match source {
         ManifestSource::AgentPlugins(_) => {
             // The Agent Plugins manifest wins; a host manifest beside it is
@@ -359,17 +367,24 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
             }
         }
         ManifestSource::Host(path) => {
-            report_host_only_files(files, path, &mut skipped);
+            report_host_only_files(files, path, host_mcp, &mut skipped);
         }
     }
     // The page shows a homepage as its link destination, so it keeps one only
-    // whole: an address longer than the page bounds is reported and left out
-    // rather than clipped into a destination the package never declared.
+    // whole and only when it is a safe destination: an address longer than the
+    // page bounds, or one that is not HTTPS or loopback HTTP, is reported and
+    // left out rather than clipped or linked as the package never declared.
     if let Some(homepage) = manifest.homepage.take() {
         if homepage.len() > MAX_HOMEPAGE_BYTES {
             skipped.push(format!(
                 "{}: the `homepage` field is longer than {MAX_HOMEPAGE_BYTES} bytes, so the page \
                  does not link it",
+                source.path()
+            ));
+        } else if !safe_homepage(&homepage) {
+            skipped.push(format!(
+                "{}: the `homepage` field is not an https address, or an http address on a \
+                 loopback host, with no user information, so the page does not link it",
                 source.path()
             ));
         } else {
@@ -378,12 +393,16 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
     }
     let client = read_client_extension(files, &mut skipped);
     let skills = read_skills(files, &mut skipped);
-    let mut servers = mcp::read_servers(
-        files,
-        &manifest.name,
-        source.expected_mcp_schema(),
-        &mut skipped,
-    );
+    let mut servers = if host_mcp {
+        mcp::read_host_servers(files, &manifest.name, &mut skipped)
+    } else {
+        mcp::read_servers(
+            files,
+            &manifest.name,
+            source.expected_mcp_schema(),
+            &mut skipped,
+        )
+    };
     for server in &mut servers {
         server.auth_required = client.auth_required_servers.contains(&server.key);
     }
@@ -595,10 +614,11 @@ fn read_engines(
 /// Returns the image type a package asset's path and bytes agree on.
 ///
 /// The extension and the leading bytes must name the same type, so a file
-/// renamed to an image extension is not rendered as one.
+/// renamed to an image extension is not rendered as one. An SVG asset passes
+/// the same strict whitelist as every other icon this Space shows.
 fn asset_media_type(path: &str, bytes: &[u8]) -> Option<AssetMediaType> {
     let declared = asset_media_type_of(path)?;
-    (detect_image(bytes) == Some(declared)).then_some(declared)
+    (safe_icon(bytes) == Some(declared)).then_some(declared)
 }
 
 /// Returns the image type a package asset path's extension names, when it
@@ -619,103 +639,26 @@ pub fn asset_media_type_of(path: &str) -> Option<AssetMediaType> {
 }
 
 /// Returns the image type of untrusted icon bytes, refusing an SVG that can
-/// script or embed content.
+/// script, embed, or fetch content.
 ///
-/// A raster image is recognized by its leading bytes. An SVG must be a UTF-8
-/// document whose root element is `svg` and must not carry a `<script`, a
-/// `<foreignObject`, an `on*=` event attribute, a `javascript:` URL, or a
-/// nested `data:` reference. A caller that knows the declared type compares the
-/// answer to it. No size cap is enforced here: the caller bounds the bytes it
-/// reads.
-///
-/// A package's own archive keeps the loader's reading, which recognizes an SVG
-/// by its root element alone; this stricter check is for bytes from an index or
-/// another remote source.
+/// A raster image is recognized by its leading bytes. An SVG must be a
+/// well-formed XML 1.0 document whose root element is `svg` and whose elements
+/// and attribute values stay inside the static vector whitelist: no doctype,
+/// entity declaration, CDATA, processing
+/// instruction beyond an optional XML declaration, prefixed or non-default
+/// namespace, event attribute, URL scheme, external reference, or non-local
+/// `url(...)`. A caller that knows the declared type compares the answer to
+/// it. No size cap is enforced here: the caller bounds the bytes it reads.
 #[must_use]
 pub fn safe_icon(bytes: &[u8]) -> Option<AssetMediaType> {
-    let media_type = detect_image(bytes)?;
-    if media_type == AssetMediaType::Svg && !safe_svg(bytes) {
-        return None;
+    if let Some(media_type) = detect_image(bytes) {
+        return Some(media_type);
     }
-
-    Some(media_type)
+    super::svg::safe_svg(bytes).then_some(AssetMediaType::Svg)
 }
 
-/// Whether the bytes are an SVG document with no active or embedded content.
-fn safe_svg(bytes: &[u8]) -> bool {
-    if !looks_like_svg(bytes) {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    // The markup is ASCII, and folding case only ASCII keeps every byte
-    // position the same, so the checks below read the same characters.
-    let lower = text.to_ascii_lowercase();
-    !lower.contains("<script")
-        && !lower.contains("<foreignobject")
-        && !contains_url_scheme(&lower, "javascript:")
-        && !contains_url_scheme(&lower, "data:")
-        && !has_event_attribute(&lower)
-}
-
-/// Whether the text carries a URL scheme in a value position.
-///
-/// The scheme is refused after a delimiter a URL starts after — a quote, a
-/// parenthesis, whitespace, or an equals sign — so a word that merely ends in
-/// the same letters (`metadata:`) is not one.
-fn contains_url_scheme(text: &str, scheme: &str) -> bool {
-    let bytes = text.as_bytes();
-    let scheme = scheme.as_bytes();
-    bytes
-        .windows(scheme.len())
-        .enumerate()
-        .any(|(start, window)| {
-            window == scheme
-                && (start == 0
-                    || matches!(
-                        bytes[start - 1],
-                        b'"' | b'\'' | b'(' | b'=' | b' ' | b'\t' | b'\r' | b'\n'
-                    ))
-        })
-}
-
-/// Whether the markup carries an `on*=` event attribute.
-///
-/// The attribute name begins at a boundary an XML attribute begins at, so a
-/// word such as `version=` does not read as one.
-fn has_event_attribute(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let boundary =
-        |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b'<' | b'/' | b'"' | b'\'');
-    let mut index = 0;
-    while index + 2 < bytes.len() {
-        if bytes[index] == b'o'
-            && bytes[index + 1] == b'n'
-            && (index == 0 || boundary(bytes[index - 1]))
-        {
-            let mut cursor = index + 2;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
-                cursor += 1;
-            }
-            if cursor > index + 2 {
-                let mut look = cursor;
-                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
-                    look += 1;
-                }
-                if look < bytes.len() && bytes[look] == b'=' {
-                    return true;
-                }
-            }
-        }
-        index += 1;
-    }
-
-    false
-}
-
-/// Recognizes the image types a package asset may carry from their leading
-/// bytes.
+/// Recognizes the raster image types a package asset may carry from their
+/// leading bytes.
 fn detect_image(bytes: &[u8]) -> Option<AssetMediaType> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(AssetMediaType::Png)
@@ -723,61 +666,9 @@ fn detect_image(bytes: &[u8]) -> Option<AssetMediaType> {
         Some(AssetMediaType::Jpeg)
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Some(AssetMediaType::Webp)
-    } else if looks_like_svg(bytes) {
-        Some(AssetMediaType::Svg)
     } else {
         None
     }
-}
-
-/// Whether the bytes are a text document whose root element is `svg`.
-///
-/// An XML declaration, a doctype, and comments may precede the root element, so
-/// they are skipped before the element name is read. A document that only
-/// mentions an `svg` element elsewhere is not an SVG. The client renders an SVG
-/// as an image, never as a document, so its content is not otherwise inspected.
-fn looks_like_svg(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        if let Some(after) = rest.strip_prefix("<?") {
-            let Some((_, tail)) = after.split_once("?>") else {
-                return false;
-            };
-            rest = tail.trim_start();
-        } else if let Some(after) = rest.strip_prefix("<!--") {
-            let Some((_, tail)) = after.split_once("-->") else {
-                return false;
-            };
-            rest = tail.trim_start();
-        } else if rest.starts_with("<!") {
-            // A doctype or another declaration: skip to the `>` that ends it.
-            let Some(end) = rest.find('>') else {
-                return false;
-            };
-            rest = rest[end + 1..].trim_start();
-        } else {
-            break;
-        }
-    }
-    let Some(element) = rest.strip_prefix('<') else {
-        return false;
-    };
-    // The element name ends at the first character an XML name cannot hold,
-    // and only a closing name boundary makes the element `svg`: `<svg.other>`
-    // names another element.
-    let name_end = element
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '_')))
-        .unwrap_or(element.len());
-    let (name, tail) = element.split_at(name_end);
-    let boundary = tail
-        .chars()
-        .next()
-        .is_some_and(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n' | '>' | '/'));
-
-    name == "svg" && boundary
 }
 
 /// Reads the package manifest.
@@ -1036,10 +927,15 @@ fn check_keywords(fields: &serde_json::Map<String, serde_json::Value>) -> Result
 fn report_host_only_files(
     files: &BTreeMap<String, Vec<u8>>,
     manifest: &str,
+    host_mcp: bool,
     skipped: &mut Vec<String>,
 ) {
     for path in files.keys() {
-        if path == manifest || path == "mcp.json" || path.starts_with("skills/") {
+        if path == manifest
+            || path == "mcp.json"
+            || (host_mcp && path == ".mcp.json")
+            || path.starts_with("skills/")
+        {
             continue;
         }
         skipped.push(format!(

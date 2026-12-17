@@ -9,7 +9,7 @@ use super::{
     CachedIndex, INDEX_CACHE_TTL, IndexDocument, IndexIcon, IndexPayload, InlineMcpServer,
     InstalledPackage, MAX_BROWSE_PACKAGES, MAX_ICON_BYTES, MAX_ICON_FETCHES, MAX_ICON_TOTAL_BYTES,
     MAX_INDEX_PACKAGES, PackageIndexCache, base_key, base_parts, browse, fetch_index, parse_base,
-    parse_document, resolve_archive,
+    parse_document, resolve_archive, resolve_icons_within,
 };
 
 /// A digest an index may name.
@@ -1641,5 +1641,253 @@ async fn relative_icon_fetches_are_bounded_in_count_and_bytes() {
         .count();
     assert_eq!(with_icon, expected);
     assert_eq!(log.lock().unwrap().len(), expected);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_base_written_as_its_index_document_reads_the_same_document() {
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    let document = document_v2(vec![mcp_entry("drawio")]);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let app = Router::new()
+        .route(
+            "/team/index.json",
+            get(move || {
+                let document = document.clone();
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().unwrap().push("/team/index.json".to_owned());
+                    document
+                }
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, "wrong path") });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let bases = [
+        format!("http://{address}/team"),
+        format!("http://{address}/team/index.json"),
+        format!("http://{address}/team/index.json/"),
+        format!("http://{address}/team///index.json"),
+    ];
+    for base in &bases {
+        let document = fetch_index(base, crate::SecurityPolicy::default())
+            .await
+            .unwrap_or_else(|error| panic!("{base}: {error}"));
+        assert_eq!(document.packages.len(), 1, "{base}");
+        assert_eq!(
+            resolve_archive(base, "pkg.tar.gz").unwrap().as_str(),
+            format!("http://{address}/team/pkg.tar.gz"),
+            "{base}"
+        );
+    }
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["/team/index.json".to_owned(); bases.len()],
+        "the document is requested once per base, never under index.json/"
+    );
+    task.abort();
+}
+
+#[test]
+fn optional_metadata_fields_may_be_null() {
+    let entry = json!({
+        "name": "drawio",
+        "version": null,
+        "description": null,
+        "category": null,
+        "keywords": null,
+        "homepage": null,
+        "icon": null,
+        "mcp": {"url": "https://mcp.draw.io/mcp", "headers": null, "auth_required": null},
+    });
+    let document = parse_v2(vec![entry]).unwrap();
+    let package = &document.packages[0];
+    assert_eq!(package.version, None);
+    assert_eq!(package.description, None);
+    assert_eq!(package.category, None);
+    assert!(package.keywords.is_empty());
+    assert_eq!(package.homepage, None);
+    assert_eq!(package.icon, None);
+    assert_eq!(
+        package.payload,
+        IndexPayload::Mcp(InlineMcpServer {
+            url: "https://mcp.draw.io/mcp".to_owned(),
+            headers: std::collections::BTreeMap::new(),
+            auth_required: false,
+        })
+    );
+
+    // A required payload field still refuses null.
+    let mut entry = mcp_entry("drawio");
+    entry["mcp"]["url"] = serde_json::Value::Null;
+    assert!(parse_v2(vec![entry]).is_err(), "`mcp.url` null");
+    let mut entry = archive_entry("reports");
+    entry["archive"] = serde_json::Value::Null;
+    assert!(parse_v2(vec![entry]).is_err(), "`archive` null");
+    let mut entry = archive_entry("reports");
+    entry["sha256"] = serde_json::Value::Null;
+    assert!(parse_v2(vec![entry]).is_err(), "`sha256` null");
+}
+
+#[test]
+fn inline_mcp_entries_must_be_synthesizable_and_use_record_urls() {
+    let long = "a".repeat(29);
+    let error = parse_v2(vec![mcp_entry(&long)]).unwrap_err();
+    assert!(error.contains(&long), "{error}");
+    assert!(error.contains("too long"), "{error}");
+
+    for name in ["draw io", "-drawio", "draw--io"] {
+        let error = parse_v2(vec![mcp_entry(name)]).unwrap_err();
+        assert!(
+            error.contains("inline MCP package") && error.contains("name"),
+            "{name}: {error}"
+        );
+    }
+    for name in ["Draw.IO", " drawio ", "DrawIO"] {
+        let error = parse_v2(vec![mcp_entry(name)]).unwrap_err();
+        assert!(
+            error.contains("inline MCP package") && error.contains("written as"),
+            "{name}: {error}"
+        );
+    }
+
+    // A normalized name, including one with a period, still parses.
+    assert!(parse_v2(vec![mcp_entry("draw.io")]).is_ok());
+
+    // A URL the package rule accepts but the record rule refuses is refused.
+    let mut entry = mcp_entry("drawio");
+    entry["mcp"]["url"] = json!("HTTPS://mcp.draw.io/mcp");
+    let error = parse_v2(vec![entry]).unwrap_err();
+    assert!(error.contains("drawio"), "{error}");
+    assert!(error.contains("`url`"), "{error}");
+
+    // Archive entries keep the 64-byte package name rule.
+    assert!(parse_v2(vec![archive_entry(&"a".repeat(60))]).is_ok());
+}
+
+#[tokio::test]
+async fn slow_icons_are_skipped_without_failing_the_index() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::Path;
+    use axum::http::{StatusCode, header};
+    use axum::response::Response;
+    use axum::routing::get;
+
+    let requested = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requested);
+    let started = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&started);
+    let app = Router::new().route(
+        "/icons/{name}",
+        get(move |Path(name): Path<String>| {
+            let seen = Arc::clone(&seen);
+            let counter = Arc::clone(&counter);
+            async move {
+                seen.lock().unwrap().push(name.clone());
+                counter.fetch_add(1, Ordering::SeqCst);
+                if name.starts_with("slow") {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .body(Body::from(PNG.to_vec()))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{address}");
+    let entry = |name: &str| {
+        let mut entry = mcp_entry(name);
+        entry["icon"] = json!(format!("icons/{name}.png"));
+        entry
+    };
+
+    // One slow icon is bounded by the per-icon timeout while the fast icons
+    // in the same chunk still resolve.
+    let mut document = parse_v2(vec![
+        entry("fast0"),
+        entry("fast1"),
+        entry("slow0"),
+        entry("fast2"),
+    ])
+    .unwrap();
+    resolve_icons_within(
+        &base,
+        &mut document,
+        crate::SecurityPolicy::default(),
+        Duration::from_millis(250),
+        Duration::from_millis(600),
+    )
+    .await;
+    let icon = |name: &str| {
+        document
+            .packages
+            .iter()
+            .find(|package| package.name == name)
+            .unwrap()
+            .icon
+            .clone()
+    };
+    assert!(icon("fast0").is_some());
+    assert!(icon("fast1").is_some());
+    assert!(icon("fast2").is_some());
+    assert_eq!(icon("slow0"), None, "a slow icon loses only its icon");
+
+    // A stage of slow icons is bounded by the stage budget: requests stop
+    // once the budget is spent and the document still has every package.
+    requested.lock().unwrap().clear();
+    let mut document = parse_v2(
+        (0..16)
+            .map(|index| entry(&format!("slow{index}")))
+            .collect(),
+    )
+    .unwrap();
+    let began = Instant::now();
+    resolve_icons_within(
+        &base,
+        &mut document,
+        crate::SecurityPolicy::default(),
+        Duration::from_millis(120),
+        Duration::from_millis(300),
+    )
+    .await;
+    let elapsed = began.elapsed();
+    assert_eq!(document.packages.len(), 16);
+    assert!(
+        document
+            .packages
+            .iter()
+            .all(|package| package.icon.is_none())
+    );
+    let requests = requested.lock().unwrap().len();
+    assert!(
+        (4..16).contains(&requests),
+        "the budget stops requesting icons: {requests} requested"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "the icon stage is bounded: {elapsed:?}"
+    );
     task.abort();
 }

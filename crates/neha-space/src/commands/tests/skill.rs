@@ -585,3 +585,92 @@ async fn skill_remove_refuses_a_package_owned_skill() {
     );
     assert!(space.plane.state.read().unwrap().skill(skill).is_some());
 }
+
+#[tokio::test]
+async fn removing_a_standalone_skill_removes_the_rules_that_name_it() {
+    let (space, owner, bot, _computer) = space_with_bot().await;
+    let skill = recorded_skill(
+        &space,
+        owner.id,
+        SkillLibrary::Bot,
+        Some(bot),
+        None,
+        ("collect.sh", "printf collected"),
+    )
+    .await;
+    let rule = Id::new();
+    let other_rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "skill-rules",
+            vec![
+                EventDraft::new(
+                    EventKind::BotSkillEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": bot, "skill": skill}),
+                ),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "rule": rule,
+                        "bot": bot,
+                        "user": owner.id,
+                        "effect": "allow",
+                        "tool": neha_loop::tools::RUN_SKILL_SCRIPT,
+                        "skill": skill,
+                        "script": "collect.sh",
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "rule": other_rule,
+                        "bot": bot,
+                        "user": owner.id,
+                        "effect": "allow",
+                        "tool": "shell",
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let context = space.context();
+
+    let removed = super::super::skill_remove(
+        &context,
+        &owner,
+        Id::new(),
+        "remove-skill-rules".to_owned(),
+        skill,
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.result["skill"], json!(skill));
+
+    let kinds: Vec<EventKind> = removed.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [EventKind::RuleRemoved, EventKind::SkillRemoved],
+        "the rule naming the skill leaves in the same append as the skill"
+    );
+    let rule_removed = &removed.events[0];
+    assert_eq!(rule_removed.data["rule"], json!(rule));
+    assert_eq!(rule_removed.data["bot"], json!(bot));
+    assert_eq!(rule_removed.data["user"], json!(owner.id));
+    assert_eq!(removed.events[1].data["skill"], json!(skill));
+
+    let state = space.plane.state.read().unwrap();
+    assert!(state.skill(skill).is_none());
+    assert!(!state.bots[&bot].skills.contains(&skill));
+    assert_eq!(
+        state.rules.iter().map(|rule| rule.rule).collect::<Vec<_>>(),
+        vec![other_rule],
+        "a rule not naming the skill stays"
+    );
+}

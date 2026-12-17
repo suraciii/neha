@@ -87,8 +87,14 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the idle reaper waits between checks.
 const REAP_INTERVAL: Duration = Duration::from_secs(10);
-/// The MCP protocol revision this client speaks.
+/// The MCP protocol revision this client offers in its handshake.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+/// The MCP protocol revisions this client accepts from a server's handshake.
+///
+/// The client offers [`MCP_PROTOCOL_VERSION`]; a server may answer with an
+/// older revision of the compatibility window or with a newer one it supports.
+/// The window is the same three revisions the Space's own MCP clients speak.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// The environment variable names a server inherits from this machine.
 ///
@@ -1630,7 +1636,7 @@ async fn handshake(
         .ok_or_else(|| {
             RpcFailure::Protocol("the MCP server's handshake named no protocol version".to_owned())
         })?;
-    if negotiated != MCP_PROTOCOL_VERSION {
+    if !SUPPORTED_PROTOCOL_VERSIONS.contains(&negotiated) {
         return Err(RpcFailure::Protocol(format!(
             "the MCP server speaks MCP protocol {negotiated:?}, which this Computer does not"
         )));
@@ -2369,7 +2375,7 @@ for line in sys.stdin:
         continue
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": os.environ.get("FAKE_PROTOCOL_VERSION", "2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "fake", "version": "0.1"},
         }})
@@ -2554,6 +2560,44 @@ for line in sys.stdin:
             );
             host.shutdown().await;
             assert_eq!(host.servers()[0].state, McpServerState::Idle);
+        }
+
+        #[tokio::test]
+        async fn the_handshake_accepts_the_shared_three_version_window() {
+            assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&MCP_PROTOCOL_VERSION));
+            for version in SUPPORTED_PROTOCOL_VERSIONS {
+                let directory = tempfile::tempdir().unwrap();
+                let script = write_script(directory.path());
+                let mut config = fake_config(directory.path(), &script);
+                config
+                    .servers
+                    .get_mut("fake")
+                    .unwrap()
+                    .env
+                    .insert("FAKE_PROTOCOL_VERSION".to_owned(), version.to_owned());
+                let host = McpHost::from_config(directory.path(), config);
+                let tools = host
+                    .list_tools("fake")
+                    .await
+                    .unwrap_or_else(|error| panic!("{version}: {error}"));
+                assert_eq!(tools.len(), 4, "{version}");
+                host.shutdown().await;
+            }
+
+            let directory = tempfile::tempdir().unwrap();
+            let script = write_script(directory.path());
+            let mut config = fake_config(directory.path(), &script);
+            config
+                .servers
+                .get_mut("fake")
+                .unwrap()
+                .env
+                .insert("FAKE_PROTOCOL_VERSION".to_owned(), "1999-01-01".to_owned());
+            let host = McpHost::from_config(directory.path(), config);
+            let error = host.list_tools("fake").await.unwrap_err();
+            assert!(error.contains("MCP protocol"), "{error}");
+            assert!(error.contains("which this Computer does not"), "{error}");
+            host.shutdown().await;
         }
 
         #[tokio::test]

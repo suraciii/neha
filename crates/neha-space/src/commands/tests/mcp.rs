@@ -6245,6 +6245,68 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     );
 }
 
+/// A Deployment seam whose Control Plane cannot answer plugin settings.
+struct UnreadableDeploymentPlugins;
+
+impl crate::seam::DeploymentPlugins for UnreadableDeploymentPlugins {
+    fn snapshot<'a>(
+        &'a self,
+    ) -> crate::seam::BoxFuture<'a, Result<crate::seam::DeploymentPluginSnapshot, String>> {
+        Box::pin(async { Err("the control plane is unavailable".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn unreadable_deployment_plugins_drop_app_context_without_rejecting_send() {
+    use neha::record::AppContextEntry;
+    use neha::surface::MessageSend;
+
+    let mut space = TestSpace::open().await;
+    let owner = account(true);
+    ensure_user(&space, &owner).await;
+    space.set_deployment_plugins(std::sync::Arc::new(UnreadableDeploymentPlugins));
+    let server = space
+        .connect_server(owner.id, "docs", "https://docs.example/mcp")
+        .await;
+    let (chat, card) = app_card_chat(&space, &owner, server).await;
+    let context = space.context();
+
+    // The unreadable Deployment snapshot only costs the entries' scrubbing:
+    // the send still records its Message with no app context instead of 500.
+    let outcome = crate::dispatch::send::message_send(
+        &context,
+        &owner,
+        Id::new(),
+        Id::new(),
+        "unreadable-deployment".to_owned(),
+        MessageSend {
+            chat,
+            text: "hi".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![AppContextEntry {
+                message: card,
+                text: "state".to_owned(),
+            }],
+        },
+    )
+    .await
+    .expect("an unreadable Deployment snapshot must not reject message_send");
+    let message: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
+    let mut replay = State::default();
+    space.plane.store.replay(&mut replay).await.unwrap();
+    let recorded = replay.message(message, chat).unwrap();
+    assert!(
+        recorded.app_context.is_empty(),
+        "an unreadable Deployment snapshot drops the app context"
+    );
+}
+
 #[tokio::test]
 async fn a_run_offers_only_the_tools_the_model_may_see() {
     let space = TestSpace::open().await;
@@ -6987,6 +7049,128 @@ async fn a_deployment_that_forbids_custom_mcp_urls_still_attaches_existing_serve
         "a refused add makes no outbound request"
     );
     assert_eq!(space.plane.state.read().unwrap().mcps.len(), 1);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_member_cannot_probe_another_members_private_server_without_custom_urls() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let owner = account(false);
+    let member = account(false);
+    let (url, log, server_task) = fake_mcp_server().await;
+    let private_server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "private-server",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(owner.id),
+                json!({
+                    "server": private_server,
+                    "name": "private-docs",
+                    "url": url,
+                    "scope": "user",
+                    "user": owner.id,
+                    "by": owner.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let shared = space.connect_server(admin.id, "shared", &url).await;
+    space.set_plugins_config(PluginsConfig {
+        allow_custom_mcp_urls: false,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let request = |name: &str,
+                   scope: neha::record::McpScope,
+                   credential: Option<&str>,
+                   probe_only: bool| neha::surface::McpAdd {
+        name: name.to_owned(),
+        url: url.clone(),
+        scope,
+        credential: credential.map(str::to_owned),
+        probe_only,
+    };
+
+    // Guessing another member's private server name and exact address grants
+    // no exemption: the probe is refused before any outbound request, and the
+    // non-probe write path answers the same refusal rather than revealing the
+    // server through a different error.
+    for (fingerprint, probe_only) in [("guess-probe", true), ("guess-add", false)] {
+        let error = refused(
+            super::super::mcp_add(
+                &context,
+                &member,
+                Id::new(),
+                fingerprint.to_owned(),
+                request(
+                    "private-docs",
+                    neha::record::McpScope::User,
+                    (!probe_only).then_some("member-token"),
+                    probe_only,
+                ),
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden, "{fingerprint}: {error}");
+    }
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a refused probe of another member's private server makes no outbound request"
+    );
+
+    // The owner's own probe of that private server still passes.
+    let own = super::super::mcp_add(
+        &context,
+        &owner,
+        Id::new(),
+        "owner-probe".to_owned(),
+        request("private-docs", neha::record::McpScope::User, None, true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(own.result["connected"], json!(true));
+    assert!(
+        !log.lock().unwrap().is_empty(),
+        "the owner probed the server"
+    );
+
+    // A Space server stays usable by any member: connecting a personal
+    // credential to it is not adding a custom URL.
+    let attached = super::super::mcp_add(
+        &context,
+        &member,
+        Id::new(),
+        "member-attach-shared".to_owned(),
+        request(
+            "shared",
+            neha::record::McpScope::User,
+            Some("member-token"),
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.result["server"], json!(shared));
+    assert_eq!(attached.result["scope"], json!("space"));
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(shared, Some(member.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member-token")
+    );
+    let state = space.plane.state.read().unwrap();
+    assert_eq!(state.mcps.len(), 2);
+    assert_eq!(state.mcp(private_server).unwrap().user, Some(owner.id));
+    drop(state);
     server_task.abort();
 }
 

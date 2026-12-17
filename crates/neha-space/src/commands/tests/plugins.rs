@@ -4590,6 +4590,79 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
 }
 
 #[tokio::test]
+async fn index_spellings_equivalent_to_the_configured_base_are_allowed() {
+    let archive = index_package();
+    let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
+    let mut space = TestSpace::open().await;
+    space.set_plugins_config(PluginsConfig {
+        sources: Vec::new(),
+        builtin_index: false,
+        indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+
+    // A trailing slash and an explicit `/index.json` name the configured
+    // index; the preview and install use the configured base spelling for the
+    // source identity and fetch.
+    let trailing = format!("{}/", server.base);
+    let explicit = format!("{}/index.json", server.base);
+    let preview = super::super::plugin_preview_index(
+        &context,
+        &admin,
+        trailing.clone(),
+        "reports".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.result["name"], json!("reports"));
+    let installed = super::super::plugin_install_index(
+        &context,
+        &admin,
+        Id::new(),
+        "install-trailing-index".to_owned(),
+        trailing,
+        "reports".to_owned(),
+        preview.result["digest"].as_str().unwrap().to_owned(),
+        format!("{}/packages/reports-1.2.0.tar.gz", server.base),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(installed.result["name"], json!("reports"));
+    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
+    let installation = page
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::PluginInstalled)
+        .unwrap();
+    assert_eq!(
+        installation.data["source_identity"],
+        json!(crate::plugins::index_source_identity(&server.base)),
+        "the installed identity names the configured base, not the caller's spelling"
+    );
+    let explicit_preview =
+        super::super::plugin_preview_index(&context, &admin, explicit, "reports".to_owned())
+            .await
+            .unwrap();
+    assert_eq!(explicit_preview.result["name"], json!("reports"));
+    assert_eq!(explicit_preview.result["digest"], preview.result["digest"]);
+
+    // A valid base that is not configured stays refused.
+    let error = refused(
+        super::super::plugin_preview_index(
+            &context,
+            &admin,
+            format!("{}/other/", server.base),
+            "reports".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+}
+
+#[tokio::test]
 async fn an_index_update_refuses_a_stale_installed_digest() {
     let archive = index_package();
     let server = index_fixture(archive.clone(), index_sha256(&archive)).await;
@@ -6431,7 +6504,7 @@ async fn mock_mcp(version: &str, icon: bool, auth: bool) -> MockMcp {
     let served = state.clone();
     let origin = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
     let origin_for_prm = origin.clone();
-    let mcp = post(move |body: Bytes| {
+    let mcp_route = post(move |body: Bytes| {
         let served = served.clone();
         async move {
             let json = |value: Value| {
@@ -6526,7 +6599,8 @@ async fn mock_mcp(version: &str, icon: bool, auth: bool) -> MockMcp {
         }
     });
     let app = Router::new()
-        .route("/mcp", mcp)
+        .route("/mcp", mcp_route.clone())
+        .route("/mcp/", mcp_route)
         .route("/icon.png", icon_route)
         .route("/.well-known/oauth-protected-resource/mcp", prm)
         .fallback(|| async { StatusCode::NOT_FOUND });
@@ -6756,6 +6830,261 @@ async fn the_admin_previews_and_installs_a_url_as_a_synthesized_plugin() {
     assert_eq!(state.plugins.len(), 1);
     assert_eq!(state.plugins[0].version.as_deref(), Some("2.0.0"));
     assert_eq!(state.mcps.len(), 1);
+}
+
+#[tokio::test]
+async fn reinstalling_an_equivalent_url_keeps_credentials_bindings_and_rules() {
+    let mock = mock_mcp("1.3.0", false, false).await;
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+
+    // Two spellings of one endpoint (a trailing slash) name the same endpoint
+    // for component matching, but the probe and package keep the caller's
+    // exact URL because an OAuth resource identifier is compared verbatim.
+    let canonical = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&mock.url, false))
+            .await
+            .unwrap(),
+    );
+    let author = mock.url.strip_prefix("http://").unwrap();
+    let equivalent_url = format!("http://{author}/");
+    let equivalent = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&equivalent_url, false))
+            .await
+            .unwrap(),
+    );
+    assert_ne!(equivalent.package.digest, canonical.package.digest);
+    assert_eq!(equivalent.plugin.url, equivalent_url);
+    assert_eq!(equivalent.package.source, equivalent_url);
+    assert_eq!(
+        equivalent.package.servers[0].url.as_deref(),
+        Some(equivalent_url.as_str())
+    );
+
+    // Installing through the equivalent spelling records that spelling.
+    let installed = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "install-url-equivalent".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: equivalent.plugin.clone(),
+            expected_digest: equivalent.package.digest.clone(),
+            expected_installed_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let server: Id =
+        serde_json::from_value(installed.result["servers"][0]["server"].clone()).unwrap();
+    assert_eq!(installed.result["source"], json!(equivalent_url));
+    assert_eq!(installed.result["servers"][0]["url"], json!(equivalent_url));
+
+    // Give the server a credential, a Bot binding, and an Approval Rule; then
+    // rewrite its recorded URL to an older, non-canonical spelling.
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, None, "space-token")
+        .await
+        .unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bind-and-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "computer": computer,
+                        "owner": admin.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "bot": bot,
+                        "owner": admin.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(admin.id),
+                    json!({"bot": bot, "server": server}),
+                ),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(admin.id),
+                    json!({
+                        "rule": rule,
+                        "bot": bot,
+                        "user": admin.id,
+                        "effect": "allow",
+                        "tool": "export",
+                        "server": server,
+                    }),
+                )
+                .acting(admin.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let raw_url = format!("{}/", mock.url);
+    space
+        .record(
+            Id::new(),
+            "rewrite-url-raw-spelling",
+            vec![EventDraft::new(
+                EventKind::McpServerUpdated,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "url": raw_url,
+                    "credential": false,
+                    "by": admin.id,
+                    "scope": "space",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        space.plane.state.read().unwrap().mcp(server).unwrap().url,
+        Some(raw_url)
+    );
+
+    // A newer package installed through an equivalent spelling matches the old
+    // server by normalized URL: its identity, credential, Bot binding, and
+    // Rule survive, and the recorded endpoint takes the caller's spelling.
+    mock.set_version("1.4.0");
+    let updated = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&equivalent_url, false))
+            .await
+            .unwrap(),
+    );
+    assert_ne!(updated.package.digest, installed.result["digest"]);
+    let again = super::super::plugin_install_url(
+        &context,
+        &admin,
+        Id::new(),
+        "reinstall-url-equivalent".to_owned(),
+        neha::plugin::UrlInstallRequest {
+            plugin: updated.plugin,
+            expected_digest: updated.package.digest,
+            expected_installed_digest: Some(
+                installed.result["digest"].as_str().unwrap().to_owned(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.result["plugin"], json!(plugin));
+    assert_eq!(again.result["servers"][0]["server"], json!(server));
+    {
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(state.plugins.len(), 1);
+        assert_eq!(state.mcps.len(), 1);
+        assert_eq!(
+            state.mcp(server).unwrap().url.as_deref(),
+            Some(equivalent_url.as_str())
+        );
+        assert_eq!(state.bots[&bot].mcps, vec![server]);
+        assert!(
+            state.rules.iter().any(|known| known.rule == rule),
+            "the rule naming the reused server stays"
+        );
+    }
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("space-token"),
+        "the credential stays on the reused server"
+    );
+}
+
+#[tokio::test]
+async fn a_root_mcp_url_with_a_trailing_slash_keeps_its_oauth_resource_identity() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{StatusCode, header::CONTENT_TYPE};
+    use axum::response::Response;
+    use axum::routing::{get, post};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let root = format!("http://{address}/");
+    let origin = format!("http://{address}");
+    let prm_origin = origin.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            post(|| async {
+                Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(move || {
+                let origin = prm_origin.clone();
+                async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({
+                                "resource": format!("{origin}/"),
+                                "authorization_servers": ["https://auth.example.com"],
+                                "resource_name": "Root service",
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        )
+        .fallback(|| async { StatusCode::NOT_FOUND });
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let space = TestSpace::open().await;
+    let context = space.context();
+    let admin = account(true);
+    let preview = preview_view(
+        super::super::plugin_preview_url(&context, &admin, url_request(&root, false))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(preview.plugin.url, root);
+    assert_eq!(preview.package.source, root);
+    assert_eq!(
+        preview.package.servers[0].url.as_deref(),
+        Some(root.as_str())
+    );
+    assert!(preview.plugin.auth_required);
+    assert_eq!(preview.resource_name.as_deref(), Some("Root service"));
+
+    task.abort();
 }
 
 #[tokio::test]

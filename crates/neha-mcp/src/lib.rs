@@ -4,6 +4,7 @@
 
 pub mod auth_state;
 pub mod discovery;
+mod host_suffix;
 pub mod local;
 pub mod mcp;
 pub mod net;

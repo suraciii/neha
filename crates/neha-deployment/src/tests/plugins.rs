@@ -221,12 +221,12 @@ async fn plugin_settings_override_snapshots_live_and_resets_preserving_oauth_ove
         PluginsConfig {
             sources: vec!["https://git.example.com/".to_owned()],
             indexes: vec![
-                "https://plugins.example.com/index.json".to_owned(),
-                "https://community.example.com/index.json".to_owned(),
+                "https://plugins.example.com".to_owned(),
+                "https://community.example.com".to_owned(),
             ],
             builtin_index: false,
             hidden_builtins: vec!["linear".to_owned()],
-            trusted_indexes: vec!["https://plugins.example.com/index.json".to_owned()],
+            trusted_indexes: vec!["https://plugins.example.com".to_owned()],
             public_directory_kind: Some(PublicDirectoryKind::McpRegistry),
             public_directory_url: Some("https://registry.example.com".to_owned()),
             allow_custom_mcp_urls: true,
@@ -347,7 +347,7 @@ async fn plugin_settings_override_snapshots_live_and_resets_preserving_oauth_ove
         snapshot.plugins,
         PluginsConfig {
             sources: Vec::new(),
-            indexes: vec!["https://plugins.example.com/index.json".to_owned()],
+            indexes: vec!["https://plugins.example.com".to_owned()],
             builtin_index: false,
             hidden_builtins: vec!["notion".to_owned()],
             trusted_indexes: Vec::new(),
@@ -1313,4 +1313,100 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
     neha_space::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn hosted_plugin_settings_refuse_local_sources_and_name_the_effective_source() {
+    let Seeded {
+        _directory,
+        mut hosting,
+        operator,
+    } = seeded(example_seed()).await;
+    let initial = hosting.cp.plugin_sources().await.expect("plugin sources");
+    assert_eq!(initial.plugins, "config");
+    assert_eq!(initial.oauth_clients, "config");
+
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.policy.security.allow_stdio_mcp = false;
+    });
+    let cp = &hosting.cp;
+    let refused = cp
+        .update_plugin_settings(
+            &operator,
+            AdminPluginSettings {
+                builtin_index: true,
+                hidden_builtins: Vec::new(),
+                indexes: Vec::new(),
+                sources: vec!["/srv/neha-plugins/".to_owned()],
+                public_directory_kind: None,
+                public_directory_url: None,
+                allow_custom_mcp_urls: true,
+            },
+        )
+        .await
+        .expect_err("a hosted deployment refuses a local source prefix");
+    assert!(
+        matches!(
+            &refused,
+            neha_host::HostingError::Message(message) if message.contains("local directory path")
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        cp.plugin_settings(&operator)
+            .await
+            .expect("the settings")
+            .source,
+        "config",
+        "a refused update writes nothing"
+    );
+
+    let updated = cp
+        .update_plugin_settings(
+            &operator,
+            AdminPluginSettings {
+                builtin_index: true,
+                hidden_builtins: Vec::new(),
+                indexes: vec![AdminPluginIndex {
+                    base: "https://plugins.example.com/neha/index.json".to_owned(),
+                    label: None,
+                    trusted: false,
+                }],
+                sources: vec!["https://github.com/acme/".to_owned()],
+                public_directory_kind: None,
+                public_directory_url: None,
+                allow_custom_mcp_urls: true,
+            },
+        )
+        .await
+        .expect("a repository source prefix");
+    assert_eq!(updated.source, "console");
+    assert_eq!(
+        updated.effective.indexes[0].base, "https://plugins.example.com/neha",
+        "a saved index base names its directory once"
+    );
+    let sources = cp.plugin_sources().await.expect("the plugin sources");
+    assert_eq!(sources.plugins, "console");
+    assert_eq!(sources.oauth_clients, "config");
+
+    cp.add_oauth_client(
+        &operator,
+        AdminMcpOAuthClientInput {
+            client_secret: Some("secret".to_owned()),
+            auth_method: "client_secret_basic".to_owned(),
+            ..oauth_input(
+                "https://mcp.calendar.example.com/mcp",
+                "client_secret_basic",
+            )
+        },
+    )
+    .await
+    .expect("an added client");
+    assert_eq!(
+        cp.plugin_sources()
+            .await
+            .expect("the plugin sources")
+            .oauth_clients,
+        "console"
+    );
 }

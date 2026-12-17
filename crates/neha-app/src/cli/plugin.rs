@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::plugin::{
-    IndexEntryView, PackageBrowseView, PackageIndexView, UrlInstallRequest, UrlPluginInput,
-    UrlPreviewRequest, UrlPreviewView,
+    DirectoryEntryView, DirectorySearchView, IndexEntryView, PackageBrowseView, PackageIndexView,
+    UrlInstallRequest, UrlPluginInput, UrlPreviewRequest, UrlPreviewView,
 };
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
@@ -74,6 +74,22 @@ pub(super) enum PluginCommand {
         #[arg(long)]
         refresh: bool,
     },
+    /// Search the Deployment's enabled public MCP directory on demand.
+    ///
+    /// The search asks the public directory the Operator enabled for the
+    /// Deployment; it is off unless `[plugins] public_directory_kind` names
+    /// one. Every signed-in member may search, and only the Admin may preview
+    /// or install a result. Results are bounded; the answer states when some
+    /// entries were left out.
+    ///
+    /// To preview or install a result while custom MCP URLs are disabled,
+    /// pass its address with `plugin preview-url` or `plugin install-url` and
+    /// `--from-public-directory`: the Space still verifies the directory lists
+    /// that address and its fixed headers.
+    Search {
+        /// What to search for; at least three characters.
+        query: String,
+    },
     /// Install a package an index offers, showing what it brings first.
     ///
     /// The command reads the package's preview, prints it as `plugin show`
@@ -100,13 +116,23 @@ pub(super) enum PluginCommand {
     /// and public tools, then synthesizes the exact package an install would
     /// add. Nothing is recorded. Only the Admin may preview, and the
     /// Deployment's custom MCP URL policy refuses a manual URL when the
-    /// Operator disables it.
+    /// Operator disables it. Pass `--from-public-directory` for an address
+    /// from `plugin search`; the Space still verifies the directory lists it.
     PreviewUrl {
         /// The Streamable HTTP MCP endpoint to read.
         url: String,
         /// The plugin name to use instead of the discovered one.
         #[arg(long)]
         name: Option<String>,
+        /// Treat the URL as a public directory result.
+        #[arg(long)]
+        from_public_directory: bool,
+        /// A fixed header from the directory result, as `Name: value` (repeatable).
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// The directory search query that returned the entry.
+        #[arg(long, value_name = "QUERY")]
+        directory_query: Option<String>,
     },
     /// Install one inline MCP server URL, showing what it brings first.
     ///
@@ -117,13 +143,24 @@ pub(super) enum PluginCommand {
     ///
     /// A terminal is asked to confirm; `--yes` is the explicit answer for a
     /// script. Only the Admin may install, and the Deployment's custom MCP URL
-    /// policy refuses a manual URL when the Operator disables it.
+    /// policy refuses a manual URL when the Operator disables it. Pass
+    /// `--from-public-directory` for an address from `plugin search`; the Space
+    /// still verifies the directory lists it.
     InstallUrl {
         /// The Streamable HTTP MCP endpoint to install.
         url: String,
         /// The plugin name to use instead of the discovered one.
         #[arg(long)]
         name: Option<String>,
+        /// Treat the URL as a public directory result.
+        #[arg(long)]
+        from_public_directory: bool,
+        /// A fixed header from the directory result, as `Name: value` (repeatable).
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// The directory search query that returned the entry.
+        #[arg(long, value_name = "QUERY")]
+        directory_query: Option<String>,
         /// Install without asking for confirmation.
         #[arg(long)]
         yes: bool,
@@ -217,6 +254,14 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
                 println!("{line}");
             }
         }
+        PluginCommand::Search { query } => {
+            let view: DirectorySearchView =
+                client::command_typed(&credential, CommandCall::PublicDirectorySearch { query })
+                    .await?;
+            for line in search_lines(&view) {
+                println!("{line}");
+            }
+        }
         PluginCommand::InstallIndex { index, name } => {
             // Mirror `plugin install`: preview first, print what the package
             // brings, then install the exact digest and source the preview
@@ -253,17 +298,58 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             );
             print_cleanup(result.cleanup.as_deref(), CleanupStyle::Detail);
         }
-        PluginCommand::PreviewUrl { url, name } => {
-            let preview: UrlPreviewView =
-                client::command_typed(&credential, url_preview_call(url, name)).await?;
+        PluginCommand::PreviewUrl {
+            url,
+            name,
+            from_public_directory,
+            headers,
+            directory_query,
+        } => {
+            let mut headers = parse_url_headers(&headers)?;
+            let mut directory_query = directory_query;
+            if from_public_directory && headers.is_empty() {
+                (headers, directory_query) = directory_headers_for_url(
+                    &credential,
+                    &url,
+                    name.as_deref(),
+                    directory_query.as_deref(),
+                )
+                .await?;
+            }
+            let preview: UrlPreviewView = client::command_typed(
+                &credential,
+                url_preview_call(url, name, from_public_directory, headers, directory_query),
+            )
+            .await?;
             print!("{}", url_preview_report(&preview));
         }
-        PluginCommand::InstallUrl { url, name, yes } => {
+        PluginCommand::InstallUrl {
+            url,
+            name,
+            from_public_directory,
+            headers,
+            directory_query,
+            yes,
+        } => {
             // Mirror `plugin install-index`: read the preview, print what the
             // package brings, ask the operator to confirm, then install the
             // exact inputs and digest the preview stated.
-            let preview: UrlPreviewView =
-                client::command_typed(&credential, url_preview_call(url, name)).await?;
+            let mut headers = parse_url_headers(&headers)?;
+            let mut directory_query = directory_query;
+            if from_public_directory && headers.is_empty() {
+                (headers, directory_query) = directory_headers_for_url(
+                    &credential,
+                    &url,
+                    name.as_deref(),
+                    directory_query.as_deref(),
+                )
+                .await?;
+            }
+            let preview: UrlPreviewView = client::command_typed(
+                &credential,
+                url_preview_call(url, name, from_public_directory, headers, directory_query),
+            )
+            .await?;
             println!("Will install:");
             print!("{}", url_preview_report(&preview));
             let stdin = std::io::stdin();
@@ -568,6 +654,64 @@ fn index_state_label(index: &PackageIndexView) -> String {
     }
 }
 
+/// One line per public directory entry, with the directory's verification
+/// label and the MCP address to preview or install.
+///
+/// Every field the directory supplies is escaped: a name, description, or
+/// address may hold a newline or a terminal escape, and each row stays one
+/// line the reader's terminal cannot rewrite.
+fn search_lines(view: &DirectorySearchView) -> Vec<String> {
+    if view.entries.is_empty() {
+        return vec!["The public directory returned no matches.".to_owned()];
+    }
+    let mut lines: Vec<String> = vec![format!(
+        "Directory query: {}",
+        escape_text(view.query.trim())
+    )];
+    lines.extend(view.entries.iter().map(directory_entry_row));
+    if view.truncated {
+        lines.push("Some directory results are omitted.".to_owned());
+    }
+    lines
+}
+
+/// The way one public directory entry states its name, verification, address,
+/// sign-in requirement, and purpose.
+fn directory_entry_row(entry: &DirectoryEntryView) -> String {
+    let verification = if entry.first_party {
+        "official domain verified"
+    } else if entry.official {
+        "official publisher"
+    } else {
+        "community registry"
+    };
+    let mut row = format!(
+        "{}  {}  {}",
+        escape_text(&entry.name),
+        entry
+            .version
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), escape_text),
+        verification
+    );
+    if entry.auth_required {
+        row.push_str("  sign-in required");
+    }
+    row.push_str("  ");
+    row.push_str(&escape_text(&entry.mcp_url));
+    if !entry.headers.is_empty() {
+        let mut names: Vec<&str> = entry.headers.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        row.push_str("  headers: ");
+        row.push_str(&escape_text(&names.join(", ")));
+    }
+    if let Some(description) = entry.description.as_deref() {
+        row.push_str("  ");
+        row.push_str(&escape_text(description));
+    }
+    row
+}
+
 /// The way one offered package states its name, version, status, and purpose.
 fn browse_package_row(entry: &IndexEntryView) -> String {
     let mut row = format!(
@@ -647,19 +791,110 @@ fn installed_update_digest(
         .map(|package| package.digest.clone())
 }
 
+/// The queries one CLI provenance lookup tries, matching the Space's own
+/// `provenance_queries` order: the search hint, the endpoint's host, and the
+/// plugin name, each long enough for a directory search and deduplicated.
+fn directory_lookup_queries(hint: Option<&str>, url: &str, name: Option<&str>) -> Vec<String> {
+    let host = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|address| address.host_str().map(str::to_owned));
+    let mut queries = Vec::new();
+    for candidate in [hint, host.as_deref(), name].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.chars().count() < 3 {
+            continue;
+        }
+        if queries
+            .iter()
+            .any(|known: &String| known.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        queries.push(trimmed.to_owned());
+        if queries.len() == 3 {
+            break;
+        }
+    }
+    queries
+}
+
+/// Resolves the fixed headers of the directory entry a URL names.
+///
+/// The Space only accepts a directory claim when the address and its fixed
+/// headers exactly match the directory's answer. The CLI reads those public
+/// headers from the directory instead of asking the reader to retype values
+/// that `plugin search` deliberately does not print. An explicit `--header`
+/// overrides this lookup; `--directory-query` supplies the search hint when
+/// the host/name do not find the entry.
+async fn directory_headers_for_url(
+    credential: &Credential,
+    url: &str,
+    name: Option<&str>,
+    hint: Option<&str>,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let wanted = neha::config::normalize_oauth_client_url(url);
+    for query in directory_lookup_queries(hint, url, name) {
+        let view: DirectorySearchView = client::command_typed(
+            credential,
+            CommandCall::PublicDirectorySearch {
+                query: query.clone(),
+            },
+        )
+        .await?;
+        if let Some(entry) = view.entries.iter().find(|entry| {
+            let known = neha::config::normalize_oauth_client_url(&entry.mcp_url);
+            known.is_some() && known == wanted
+        }) {
+            return Ok((entry.headers.clone(), Some(query)));
+        }
+    }
+    Ok((
+        BTreeMap::new(),
+        hint.map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    ))
+}
+
 /// The preview call `plugin preview-url` and `plugin install-url` send.
-fn url_preview_call(url: String, name: Option<String>) -> CommandCall {
+fn url_preview_call(
+    url: String,
+    name: Option<String>,
+    from_public_directory: bool,
+    headers: BTreeMap<String, String>,
+    directory_query: Option<String>,
+) -> CommandCall {
     CommandCall::PluginPreviewUrl(UrlPreviewRequest {
         url,
         name,
         version: None,
         description: None,
         homepage: None,
-        headers: BTreeMap::new(),
+        headers,
         auth_required: None,
-        from_public_directory: false,
-        directory_query: None,
+        from_public_directory,
+        directory_query,
     })
+}
+
+/// Parses repeatable `--header 'Name: value'` directory provenance headers.
+fn parse_url_headers(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut headers = BTreeMap::new();
+    for line in raw {
+        let Some((name, value)) = line.split_once(':') else {
+            bail!("a directory header must be written as `Name: value`");
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || name.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            bail!("a directory header name must be a non-empty HTTP header name");
+        }
+        if value.chars().any(char::is_control) {
+            bail!("a directory header value cannot carry control characters");
+        }
+        headers.insert(name.to_owned(), value.to_owned());
+    }
+    Ok(headers)
 }
 
 /// The pinned install call one URL install makes after its preview.
@@ -796,7 +1031,7 @@ mod tests {
 
     use clap::{CommandFactory as _, Parser as _};
     use neha::id::Id;
-    use neha::plugin::{DirectorySearchView, UrlPluginInput, UrlPreviewView};
+    use neha::plugin::{DirectoryEntryView, DirectorySearchView, UrlPluginInput, UrlPreviewView};
     use neha::plugin::{IndexEntryView, PackageBrowseView, PackageIndexView};
     use neha::surface::CommandCall;
     use neha_space::commands::responses::{
@@ -808,9 +1043,9 @@ mod tests {
 
     use super::super::Cli;
     use super::{
-        PluginCommand, browse_lines, confirm_url_install, install_delta, install_index_call,
-        installed_update_digest, package_report, plugin_rows, url_install_call, url_preview_call,
-        url_preview_report,
+        PluginCommand, browse_lines, confirm_url_install, directory_lookup_queries, install_delta,
+        install_index_call, installed_update_digest, package_report, parse_url_headers,
+        plugin_rows, search_lines, url_install_call, url_preview_call, url_preview_report,
     };
     use crate::cli::Top;
 
@@ -983,13 +1218,20 @@ mod tests {
         ])
         .unwrap();
         let Top::Plugin {
-            command: PluginCommand::PreviewUrl { url, name },
+            command:
+                PluginCommand::PreviewUrl {
+                    url,
+                    name,
+                    from_public_directory,
+                    ..
+                },
         } = parsed.command
         else {
             panic!("expected plugin preview-url");
         };
         assert_eq!(url, "https://mcp.example.com/mcp");
         assert_eq!(name.as_deref(), Some("reports"));
+        assert!(!from_public_directory);
 
         let parsed = Cli::try_parse_from([
             "neha",
@@ -1000,14 +1242,74 @@ mod tests {
         ])
         .unwrap();
         let Top::Plugin {
-            command: PluginCommand::InstallUrl { url, name, yes },
+            command:
+                PluginCommand::InstallUrl {
+                    url,
+                    name,
+                    from_public_directory,
+                    yes,
+                    ..
+                },
         } = parsed.command
         else {
             panic!("expected plugin install-url");
         };
         assert_eq!(url, "https://mcp.example.com/mcp");
         assert_eq!(name, None);
+        assert!(!from_public_directory);
         assert!(yes);
+
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "preview-url",
+            "https://mcp.example.com/mcp",
+            "--from-public-directory",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command:
+                PluginCommand::PreviewUrl {
+                    from_public_directory,
+                    ..
+                },
+        } = parsed.command
+        else {
+            panic!("expected plugin preview-url");
+        };
+        assert!(from_public_directory);
+
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "install-url",
+            "https://mcp.example.com/mcp",
+            "--from-public-directory",
+            "--yes",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command:
+                PluginCommand::InstallUrl {
+                    from_public_directory,
+                    yes,
+                    ..
+                },
+        } = parsed.command
+        else {
+            panic!("expected plugin install-url");
+        };
+        assert!(from_public_directory);
+        assert!(yes);
+
+        let parsed = Cli::try_parse_from(["neha", "plugin", "search", "diagrams"]).unwrap();
+        let Top::Plugin {
+            command: PluginCommand::Search { query },
+        } = parsed.command
+        else {
+            panic!("expected plugin search");
+        };
+        assert_eq!(query, "diagrams");
 
         let parsed =
             Cli::try_parse_from(["neha", "plugin", "preview-url", "https://mcp.example.com"])
@@ -1033,6 +1335,15 @@ mod tests {
                 ][..],
             ),
             (
+                "search",
+                &[
+                    "public MCP directory",
+                    "at least three characters",
+                    "only the Admin",
+                    "--from-public-directory",
+                ][..],
+            ),
+            (
                 "install-index",
                 &[
                     "preview",
@@ -1047,6 +1358,7 @@ mod tests {
                 &[
                     "MCP server URL",
                     "--name",
+                    "--from-public-directory",
                     "custom MCP URL policy",
                     "Only the Admin",
                 ][..],
@@ -1056,6 +1368,7 @@ mod tests {
                 &[
                     "MCP server URL",
                     "--name",
+                    "--from-public-directory",
                     "--yes",
                     "custom MCP URL policy",
                     "Only the Admin",
@@ -1626,6 +1939,9 @@ mod tests {
         let call = url_preview_call(
             "https://mcp.example.com/mcp".to_owned(),
             Some("drawio".to_owned()),
+            false,
+            BTreeMap::new(),
+            None,
         );
         assert_eq!(
             serde_json::to_value(&call).unwrap(),
@@ -1637,6 +1953,161 @@ mod tests {
                     "from_public_directory": false,
                 }
             })
+        );
+
+        let directory = url_preview_call(
+            "https://mcp.example.com/mcp".to_owned(),
+            None,
+            true,
+            BTreeMap::from([("X-Tenant".to_owned(), "tenant".to_owned())]),
+            Some("diagrams".to_owned()),
+        );
+        assert_eq!(
+            serde_json::to_value(&directory).unwrap(),
+            json!({
+                "name": "plugin_preview_url",
+                "args": {
+                    "url": "https://mcp.example.com/mcp",
+                    "headers": {"X-Tenant": "tenant"},
+                    "from_public_directory": true,
+                    "directory_query": "diagrams",
+                }
+            }),
+            "a directory result keeps its headers and query for the server to verify"
+        );
+    }
+
+    #[test]
+    fn a_directory_url_accepts_fixed_headers_and_a_query_hint() {
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "preview-url",
+            "https://mcp.example.com/mcp",
+            "--from-public-directory",
+            "--header",
+            "X-Tenant: public-tenant",
+            "--header",
+            "X-Region: eu",
+            "--directory-query",
+            "draw",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command:
+                PluginCommand::PreviewUrl {
+                    headers,
+                    directory_query,
+                    ..
+                },
+        } = parsed.command
+        else {
+            panic!("expected plugin preview-url");
+        };
+        assert_eq!(
+            parse_url_headers(&headers).unwrap(),
+            BTreeMap::from([
+                ("X-Region".to_owned(), "eu".to_owned()),
+                ("X-Tenant".to_owned(), "public-tenant".to_owned()),
+            ])
+        );
+        assert_eq!(directory_query.as_deref(), Some("draw"));
+        assert!(parse_url_headers(&["missing-colon".to_owned()]).is_err());
+        assert!(parse_url_headers(&[": value".to_owned()]).is_err());
+
+        assert_eq!(
+            directory_lookup_queries(
+                Some("  draw  "),
+                "https://mcp.drawio.example/mcp",
+                Some("drawio")
+            ),
+            vec![
+                "draw".to_owned(),
+                "mcp.drawio.example".to_owned(),
+                "drawio".to_owned()
+            ]
+        );
+        assert_eq!(
+            directory_lookup_queries(Some("draw"), "https://mcp.drawio.example/mcp", Some("draw")),
+            vec!["draw".to_owned(), "mcp.drawio.example".to_owned()]
+        );
+    }
+
+    #[test]
+    fn search_lines_state_each_entry_and_stay_one_line() {
+        let view = DirectorySearchView {
+            query: "diagrams".to_owned(),
+            entries: vec![
+                DirectoryEntryView {
+                    name: "drawio".to_owned(),
+                    version: Some("1.3.0".to_owned()),
+                    description: Some("Create diagrams.".to_owned()),
+                    homepage: Some("https://drawio.example/".to_owned()),
+                    mcp_url: "https://mcp.drawio.example/mcp".to_owned(),
+                    headers: BTreeMap::from([("X-Tenant".to_owned(), "tenant".to_owned())]),
+                    auth_required: true,
+                    first_party: true,
+                    official: false,
+                },
+                DirectoryEntryView {
+                    name: "issues\n\u{1b}[31m".to_owned(),
+                    version: None,
+                    description: None,
+                    homepage: None,
+                    mcp_url: "https://mcp.issues.example/mcp".to_owned(),
+                    headers: BTreeMap::new(),
+                    auth_required: false,
+                    first_party: false,
+                    official: true,
+                },
+                DirectoryEntryView {
+                    name: "community".to_owned(),
+                    version: None,
+                    description: Some("From a community registry.".to_owned()),
+                    homepage: None,
+                    mcp_url: "https://mcp.community.example/mcp".to_owned(),
+                    headers: BTreeMap::new(),
+                    auth_required: false,
+                    first_party: false,
+                    official: false,
+                },
+            ],
+            truncated: true,
+        };
+        let lines = search_lines(&view);
+        assert_eq!(
+            lines,
+            vec![
+                "Directory query: diagrams".to_owned(),
+                "drawio  1.3.0  official domain verified  sign-in required  \
+                 https://mcp.drawio.example/mcp  headers: X-Tenant  Create diagrams."
+                    .to_owned(),
+                "issues\\n\\u{001b}[31m  -  official publisher  \
+                 https://mcp.issues.example/mcp"
+                    .to_owned(),
+                "community  -  community registry  https://mcp.community.example/mcp  \
+                 From a community registry."
+                    .to_owned(),
+                "Some directory results are omitted.".to_owned(),
+            ]
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains('\n')),
+            "each row stays one line: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("tenant")),
+            "a header value never enters a search row: {lines:?}"
+        );
+
+        let empty = DirectorySearchView {
+            query: "nothing".to_owned(),
+            entries: Vec::new(),
+            truncated: false,
+        };
+        assert_eq!(
+            search_lines(&empty),
+            vec!["The public directory returned no matches.".to_owned()]
         );
     }
 
@@ -1710,6 +2181,18 @@ mod tests {
         let reinstall = url_install_call(&view, &[newer]);
         let (_, _, _, _, installed) = install_args(&reinstall);
         assert_eq!(installed, None);
+    }
+
+    #[test]
+    fn a_directory_url_install_keeps_the_provenance_flag_in_the_plugin_input() {
+        let mut view = url_preview("drawio", "https://mcp.example.com/mcp");
+        view.plugin.from_public_directory = true;
+        let call = url_install_call(&view, &[]);
+        let CommandCall::PluginInstallUrl(request) = call else {
+            panic!("a URL install is sent as PluginInstallUrl");
+        };
+        assert!(request.plugin.from_public_directory);
+        assert_eq!(request.plugin.url, "https://mcp.example.com/mcp");
     }
 
     #[test]

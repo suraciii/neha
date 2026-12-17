@@ -426,6 +426,7 @@ pub(super) async fn mcp_oauth_info(
         issuer: info.issuer,
         redirect_uri: info.redirect_uri,
         registration_supported: info.registration_supported,
+        client_id_metadata_document_supported: info.client_id_metadata_document_supported,
         scopes_supported: info.scopes_supported,
         oauth_client,
         sign_in_ready,

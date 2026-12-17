@@ -446,7 +446,11 @@ pub(super) async fn skill_remove(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let view = {
+    // A removal deletes approval rules naming the skill in the same append, so
+    // serialize with rule changes using the same `library` -> `approvals` order
+    // as package and Bot deletion.
+    let _decisions = context.locks.approvals().await;
+    let (view, rule_drafts) = {
         let state = context
             .state
             .read()
@@ -474,7 +478,22 @@ pub(super) async fn skill_remove(
                 "only the Admin removes from the Space's library, and a Bot's owner from that Bot's",
             ));
         }
-        view
+        // A script rule names the skill it approves; once the skill is gone
+        // the rule can never match, so it leaves in the same append.
+        let rule_drafts = state
+            .rules
+            .iter()
+            .filter(|rule| rule.skill == Some(skill))
+            .map(|rule| {
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(account.id),
+                    json!({"rule": rule.rule, "bot": rule.bot, "user": account.id}),
+                )
+                .acting(account.id)
+            })
+            .collect::<Vec<_>>();
+        (view, rule_drafts)
     };
     let result = json!({ "skill": skill, "name": view.name });
     let draft = EventDraft::new(
@@ -487,11 +506,14 @@ pub(super) async fn skill_remove(
             "library": view.library,
         }),
     );
+    let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
+    drafts.extend(rule_drafts);
+    drafts.push(draft);
     let appended = append(
         context.store,
         command_id,
         fingerprint,
-        vec![draft],
+        drafts,
         Some(result.clone()),
         None,
     )

@@ -97,7 +97,9 @@ target/debug/neha mcp oauth clear <server>
 and `--send-resource true|false`. An omitted method uses
 `client_secret_basic` when a secret is supplied and `none` otherwise, and
 `send_resource` defaults to true. A confidential method requires a non-empty
-secret from `NEHA_MCP_OAUTH_SECRET`; `none` refuses one. The same options are
+secret from `NEHA_MCP_OAUTH_SECRET`; an explicit `--auth-method none`
+configures a public client without reading `NEHA_MCP_OAUTH_SECRET` or
+prompting for a secret, and `none` refuses a supplied one. The same options are
 in the OAuth client settings for an HTTP server in the Plugins page, and
 `mcp oauth show` reports the chosen method and resource switch.
 
@@ -165,6 +167,10 @@ A Local Space serves the browser callback on a loopback address, so its sign-in
 works without configuration. A Space served from a public HTTPS address needs a
 preconfigured client whose Redirect URI the provider accepts, unless its
 authorization server accepts a Client ID Metadata Document.
+A command-line sign-in returns the browser to its own loopback callback, so a
+server that only accepts a Client ID Metadata Document needs a configured
+client for `neha mcp add`, or a sign-in from the browser client on a public
+HTTPS Space.
 
 ## Client ID Metadata Documents
 
@@ -186,9 +192,11 @@ as `client_uri`, `Neha` as `client_name`, exactly the issuer-keyed callback
 `https://<origin>/api/mcp/signin/{issuer_key}/callback` as `redirect_uris`, and
 `token_endpoint_auth_method: "none"` with the authorization-code and refresh
 grants. It is built from the request origin the rest of the Space uses, carries
-no per-flow state, secret, or query string, and is refused on an HTTP, loopback,
-or private origin: the authorization server could not fetch it there, so such a
-Space keeps the existing requirement for a configured client.
+no per-flow state, secret, or query string, and is refused on an HTTP or
+non-public origin (loopback, private or special-use address ranges, single-label
+hosts, and `.local`, `.internal`, or `.localhost` names): the authorization
+server could not fetch it there, so such a Space keeps the existing requirement
+for a configured client.
 
 PKCE S256 and the RFC 8707 `resource` behave as in any other sign-in. The stored
 credential records the metadata document URL as its `client_id` with no client
@@ -198,13 +206,16 @@ that expires or is refused renews without a registered client or secret.
 ## Protected resource metadata
 
 Discovery reads the RFC 9728 document for the MCP server at
-`/.well-known/oauth-protected-resource{path}`. When that path-scoped document
-is unavailable or does not describe the server, and the `401` challenge named no
-`resource_metadata` URL, discovery falls back to the origin-root
-`/.well-known/oauth-protected-resource`. Both addresses are fetched without
-following redirects under the deployment's outbound policy and must name the
-server as their `resource`. A metadata URL the challenge names is authoritative:
-discovery fetches only that address and never falls back.
+`/.well-known/oauth-protected-resource{path}`. When that path-scoped address
+answers `404 Not Found` and the `401` challenge named no `resource_metadata`
+URL, discovery falls back to the origin-root
+`/.well-known/oauth-protected-resource`. Any other failure at the path-scoped
+address — a timeout, a policy refusal, another status, or a document that does
+not describe the server — ends discovery with its own error rather than trying
+the root. Both addresses are fetched without following redirects under the
+deployment's outbound policy and must name the server as their `resource`. A
+metadata URL the challenge names is authoritative: discovery fetches only that
+address and never falls back.
 
 ## Plugin servers
 

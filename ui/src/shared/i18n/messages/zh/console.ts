@@ -426,7 +426,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.updateFailed": "无法保存模型。",
   "console.admin.plugins.title": "插件",
   "console.admin.plugins.hint":
-    "选择 Space 可以浏览和安装插件的目录，并管理连接器登录所用的 OAuth 客户端。",
+    "选择 Space 可以浏览和安装 MCP 插件的目录，并管理 MCP 插件登录所用的官方 OAuth 客户端。",
   "console.admin.plugins.loadError": "无法加载插件设置。",
   "console.admin.plugins.on": "开启",
   "console.admin.plugins.off": "关闭",
@@ -455,7 +455,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.plugins.indexes.hint": "Space 可以浏览这些索引地址以获取更多插件。",
   "console.admin.plugins.indexes.empty": "还没有额外插件索引。",
   "console.admin.plugins.indexes.url": "索引 URL",
-  "console.admin.plugins.indexes.url.placeholder": "https://plugins.example.com/index.json",
+  "console.admin.plugins.indexes.url.placeholder": "https://plugins.example.com/neha",
   "console.admin.plugins.indexes.label": "名称（可选）",
   "console.admin.plugins.indexes.label.placeholder": "团队目录",
   "console.admin.plugins.indexes.trusted": "受信任索引",
@@ -484,9 +484,9 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.plugins.discovery.custom.title": "允许自定义 MCP URL",
   "console.admin.plugins.discovery.custom.hint":
     "Space 管理员可以连接已配置目录之外的 MCP 服务器地址。",
-  "console.admin.plugins.oauth.title": "OAuth 客户端（连接器）",
+  "console.admin.plugins.oauth.title": "官方 OAuth 客户端",
   "console.admin.plugins.oauth.hint":
-    "Space 可用于登录 MCP 服务器和内置连接器的客户端。已保存的密钥不会显示。",
+    "Space 可用于登录 MCP 服务器和内置 MCP 插件的客户端。已保存的密钥不会显示。",
   "console.admin.plugins.oauth.empty": "还没有配置 OAuth 客户端。",
   "console.admin.plugins.oauth.clientId": "客户端 ID",
   "console.admin.plugins.oauth.authMethod": "令牌认证方式",

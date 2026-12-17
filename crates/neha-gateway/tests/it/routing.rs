@@ -1505,6 +1505,75 @@ async fn single_origin_shell_falls_back_to_the_host_until_the_default_has_an_own
     gateway.shutdown().await;
 }
 
+/// The OAuth client metadata document is a Space protocol path, so a cold
+/// default Space is woken and answers it instead of the Host root returning
+/// 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_origin_cold_default_serves_the_space_oauth_client_metadata() {
+    let host_hits = Arc::new(AtomicUsize::new(0));
+    let host_state = Arc::clone(&host_hits);
+    let host = server(Router::new().fallback(move || {
+        let state = Arc::clone(&host_state);
+        async move {
+            state.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::NOT_FOUND, "host 404")
+        }
+    }))
+    .await;
+    let metadata_path = "/.well-known/neha-oauth-client/0123456789abcdef.json";
+    let space_requests = Arc::new(Mutex::new(Vec::new()));
+    let space_state = Arc::clone(&space_requests);
+    let space = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&space_state);
+        async move {
+            let path = request.uri().path().to_owned();
+            if path.ends_with("/wake") {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            state.lock().unwrap().push(path);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"client_name":"Neha"}"#))
+                .unwrap()
+        }
+    }))
+    .await;
+    let id = SPACE.parse().unwrap();
+    let initial = snapshot_at(
+        "default",
+        vec![node(space.addr, false)],
+        vec![placement(id, None)],
+    );
+    let (gateway, _directory, _roots) = single_space_gateway(vec![host], initial).await;
+    let response = reqwest::Client::new()
+        .get(format!(
+            "http://{gateway}{metadata_path}",
+            gateway = gateway.addr
+        ))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    assert_eq!(response.text().await.unwrap(), r#"{"client_name":"Neha"}"#);
+    assert_eq!(
+        *space_requests.lock().unwrap(),
+        vec![metadata_path.to_owned()],
+        "the accessed default Space serves the metadata document"
+    );
+    assert_eq!(
+        host_hits.load(Ordering::SeqCst),
+        0,
+        "the Host root never receives the metadata request"
+    );
+    gateway.shutdown().await;
+}
+
 /// A directory whose first membership refresh blocks until the test releases it.
 struct GatedDirectory {
     placement: SpacePlacement,

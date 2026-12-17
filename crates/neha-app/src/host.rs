@@ -816,6 +816,7 @@ pub async fn sessions(credential: &HostCredential) -> Result<Vec<SessionView>> {
 
 /// Revokes one Session belonging to the signed-in Account.
 pub async fn revoke_session(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let response = client()
         .delete(format!("{}/api/host/sessions/{id}", credential.url))
         .bearer_auth(&credential.token)
@@ -848,6 +849,8 @@ pub async fn identities(credential: &HostCredential) -> Result<LinkedIdentities>
 
 /// Unlinks one external identity from the signed-in Account.
 pub async fn unlink_identity(credential: &HostCredential, identity: &Id) -> Result<()> {
+    let identity = identity.to_string();
+    let identity = path_segment(&identity)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!("{}/api/host/identities/{identity}", credential.url))
@@ -911,6 +914,7 @@ pub async fn remove_authenticator(credential: &HostCredential, code: &str) -> Re
 
 /// Resets another Account's Authenticator under Operator authority.
 pub async fn reset_authenticator(credential: &HostCredential, account_id: &str) -> Result<()> {
+    let account_id = path_segment(account_id)?;
     let response = client()
         .post(format!(
             "{}/api/host/admin/accounts/{account_id}/reset-authenticator",
@@ -1025,6 +1029,7 @@ pub async fn connect_pair_state(
     credential: &HostCredential,
     nonce: &str,
 ) -> Result<ConnectPairState> {
+    let nonce = path_segment(nonce)?;
     let response = client()
         .get(format!(
             "{}/api/host/connect/pair/{}",
@@ -1079,6 +1084,7 @@ pub async fn set_account_disabled(
     id: &str,
     disabled: bool,
 ) -> Result<AdminAccountView> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/admin/accounts/{id}", credential.url))
@@ -1119,6 +1125,7 @@ pub async fn set_space_disabled(
     id: &str,
     disabled: bool,
 ) -> Result<AdminSpaceView> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/admin/spaces/{id}", credential.url))
@@ -1138,6 +1145,7 @@ pub async fn set_space_disabled(
 
 /// Restores a deleted Space within seven days; its old credentials stay invalid.
 pub async fn restore_deleted_space(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
@@ -1271,6 +1279,7 @@ pub async fn admin_add_provider(
 
 /// Removes one Deployment hosted Provider (Operator only).
 pub async fn admin_delete_provider(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!("{}/api/host/admin/providers/{id}", credential.url))
@@ -1306,6 +1315,7 @@ pub async fn admin_update_model(
     id: &str,
     patch: &Value,
 ) -> Result<AdminModelUpdatedResponse> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/admin/models/{id}", credential.url))
@@ -1466,6 +1476,7 @@ pub async fn admin_update_oauth_client(
     id: &str,
     input: &AdminMcpOAuthClientInput,
 ) -> Result<AdminMcpOAuthClientView> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!(
@@ -1488,6 +1499,7 @@ pub async fn admin_update_oauth_client(
 
 /// Removes one Deployment-wide MCP OAuth client (Operator only).
 pub async fn admin_delete_oauth_client(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!(
@@ -1533,6 +1545,7 @@ pub async fn admin_credit_detail(
     credential: &HostCredential,
     space_id: &str,
 ) -> Result<AdminSpaceCreditDetail> {
+    let space_id = path_segment(space_id)?;
     let response = client()
         .get(format!(
             "{}/api/host/admin/credits/{space_id}",
@@ -1557,6 +1570,7 @@ pub async fn admin_grant_credit(
     amount_usd: &str,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
+    let space_id = path_segment(space_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
@@ -1584,6 +1598,7 @@ pub async fn admin_revoke_credit(
     amount_usd: &str,
     note: Option<&str>,
 ) -> Result<AdminCreditAdjustmentResponse> {
+    let space_id = path_segment(space_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
@@ -1610,6 +1625,7 @@ pub async fn admin_set_credit_suspended(
     space_id: &str,
     suspended: bool,
 ) -> Result<AdminCreditAdjustmentResponse> {
+    let space_id = path_segment(space_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!(
@@ -1702,6 +1718,7 @@ pub async fn invitations(credential: &HostCredential) -> Result<Vec<HostInvitati
 
 /// Revokes one unused Account invitation.
 pub async fn revoke(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .delete(format!("{}/api/host/invitations/{id}", credential.url))
@@ -1840,6 +1857,7 @@ pub async fn create(
 
 /// Renames one Space; its address stays.
 pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/spaces/{id}", credential.url))
@@ -1856,6 +1874,7 @@ pub async fn rename(credential: &HostCredential, id: &str, name: &str) -> Result
 
 /// Deletes one Space its Owner owns, reserving its address until release.
 pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> Result<()> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!("{}/api/host/spaces/{id}/delete", credential.url))
@@ -1873,6 +1892,7 @@ pub async fn delete_space(credential: &HostCredential, id: &str, name: &str) -> 
 /// Leaves one joined Space without ending the deployment Session.
 /// Reads what the signed-in Member's own Leave would dispose.
 pub async fn leave_impact(credential: &HostCredential, id: &str) -> Result<DepartureImpact> {
+    let id = path_segment(id)?;
     impact(credential, &format!("/api/host/spaces/{id}/leave-impact")).await
 }
 
@@ -1892,6 +1912,7 @@ async fn impact(credential: &HostCredential, path: &str) -> Result<DepartureImpa
 }
 
 pub async fn leave_space(credential: &HostCredential, id: &str) -> Result<bool> {
+    let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!("{}/api/host/spaces/{id}/leave", credential.url))
@@ -2578,6 +2599,110 @@ mod tests {
         assert_eq!(calls[6].4, serde_json::Value::Null);
         server.abort();
     }
+
+    #[test]
+    fn path_segments_refuse_route_changing_identifiers() {
+        for good in [
+            "client-1",
+            "config:0",
+            "01890a5d-ac96-774b-bcce-b302099a805c",
+        ] {
+            assert_eq!(path_segment(good).unwrap(), good);
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../providers/foo",
+            "a/b",
+            "a\\b",
+            "a?b=1",
+            "a#fragment",
+            "a%2fb",
+            "a\tb",
+            "a\nb",
+            "a b",
+        ] {
+            assert!(path_segment(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_identifier_that_is_not_one_path_segment_sends_no_request() {
+        use std::sync::{Arc, Mutex};
+
+        let calls = Arc::new(Mutex::new(0_usize));
+        let recorder = calls.clone();
+        let app = axum::Router::new().fallback(move || {
+            let recorder = recorder.clone();
+            async move {
+                *recorder.lock().unwrap() += 1;
+                (
+                    reqwest::StatusCode::OK,
+                    axum::Json(json!({"id": "client-1"})),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url: format!("http://{address}"),
+            token: "root-token".to_owned(),
+            account: serde_json::from_value(json!({
+                "id": "01890a5d-ac96-774b-bcce-b302099a8060",
+                "email": "owner@example.com",
+                "email_verified": true,
+                "display_name": "Owner",
+                "is_operator": true,
+                "space_quota": 1,
+            }))
+            .expect("an Account"),
+            space_id: None,
+            spaces: Vec::new(),
+        };
+        let input = AdminMcpOAuthClientInput {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            label: None,
+            client_id: "client-123".to_owned(),
+            client_secret: None,
+            auth_method: "none".to_owned(),
+            scopes: None,
+            send_resource: true,
+        };
+        for bad in ["../providers/foo", "a/b", ".."] {
+            assert!(
+                admin_update_oauth_client(&credential, bad, &input)
+                    .await
+                    .is_err(),
+                "update with {bad:?} must fail before a request"
+            );
+            assert!(
+                admin_delete_oauth_client(&credential, bad).await.is_err(),
+                "delete with {bad:?} must fail before a request"
+            );
+        }
+        // The remaining dynamic route identifiers share the same check.
+        assert!(
+            set_account_disabled(&credential, "../providers/foo", true)
+                .await
+                .is_err()
+        );
+        assert!(admin_credit_detail(&credential, "..").await.is_err());
+        assert!(leave_impact(&credential, "a/b").await.is_err());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            0,
+            "a refused identifier never reaches the deployment"
+        );
+        server.abort();
+    }
 }
 
 /// Lists the selected Space's Members through its Settings directory.
@@ -2646,6 +2771,7 @@ pub async fn revoke_space_invitation_by_id(
     credential: &Credential,
     invitation_id: &str,
 ) -> Result<()> {
+    let invitation_id = path_segment(invitation_id)?;
     let response = client()
         .post(format!(
             "{}/api/space/invitations/{invitation_id}/revoke",
@@ -2666,6 +2792,7 @@ pub async fn space_remove_impact(
     credential: &Credential,
     local_user_id: &str,
 ) -> Result<DepartureImpact> {
+    let local_user_id = path_segment(local_user_id)?;
     let response = client()
         .get(format!(
             "{}/api/space/members/{local_user_id}/remove-impact",
@@ -2685,6 +2812,7 @@ pub async fn space_remove_impact(
 
 /// Removes one Member from the selected Space.
 pub async fn space_remove_member(credential: &Credential, local_user_id: &str) -> Result<bool> {
+    let local_user_id = path_segment(local_user_id)?;
     let response = client()
         .post(format!(
             "{}/api/space/members/{local_user_id}/remove",
@@ -2907,6 +3035,7 @@ pub async fn accept_received_space_invitation(
     invitation_id: &str,
     display_name: Option<&str>,
 ) -> Result<ReceivedSpaceInvitationAccepted> {
+    let invitation_id = path_segment(invitation_id)?;
     let origin = origin(&credential.url)?;
     let body = match display_name {
         Some(display_name) => serde_json::json!({"display_name": display_name}),
@@ -2936,6 +3065,7 @@ pub async fn decline_received_space_invitation(
     credential: &HostCredential,
     invitation_id: &str,
 ) -> Result<()> {
+    let invitation_id = path_segment(invitation_id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .post(format!(
@@ -3104,6 +3234,27 @@ impl HostClient {
 
 fn client() -> HostClient {
     HostClient
+}
+
+/// Returns one caller-supplied identifier when it is exactly one URL path
+/// segment.
+///
+/// An identifier is interpolated into a route path, so a value holding a
+/// separator, a parent component, a query, a fragment, an escape, whitespace,
+/// or a control character could reach a different route than the caller named.
+/// Every such value is refused before a request is built.
+fn path_segment(segment: &str) -> Result<&str> {
+    if segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || segment.contains(['/', '\\', '?', '#', '%'])
+        || segment
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        bail!("the identifier {segment:?} is not one URL path segment");
+    }
+    Ok(segment)
 }
 
 fn origin(url: &str) -> Result<String> {

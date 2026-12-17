@@ -784,3 +784,176 @@ fn a_directory_offer_matches_exact_urls_and_headers() {
         &other
     ));
 }
+
+#[test]
+fn shared_and_public_suffixes_are_never_first_party_publisher_domains() {
+    for (url, domain) in [
+        ("https://mcp.example.co.uk/mcp", "co.uk"),
+        ("https://x.workers.dev/mcp", "workers.dev"),
+        ("https://svc.run.app/mcp", "run.app"),
+        ("https://app.up.railway.app/mcp", "up.railway.app"),
+        ("https://x.pages.dev/mcp", "pages.dev"),
+        ("https://x.vercel.app/mcp", "vercel.app"),
+        ("https://x.netlify.app/mcp", "netlify.app"),
+        ("https://x.github.io/mcp", "github.io"),
+        ("https://x.on.aws/mcp", "on.aws"),
+        ("https://x.hf.space/mcp", "hf.space"),
+        (
+            "https://x.azurecontainerapps.io/mcp",
+            "azurecontainerapps.io",
+        ),
+        ("https://x.ondigitalocean.app/mcp", "ondigitalocean.app"),
+        ("https://x.edu.cn/mcp", "edu.cn"),
+        ("https://x.or.jp/mcp", "or.jp"),
+        ("https://x.net.uk/mcp", "net.uk"),
+        ("https://x.edu.au/mcp", "edu.au"),
+        ("https://mcp.localhost/mcp", "mcp.localhost"),
+        ("https://mcp.localhost/mcp", "localhost"),
+        ("https://router.internal/mcp", "router.internal"),
+    ] {
+        assert!(
+            !is_first_party_catalog_host(url, domain),
+            "{url} vs {domain}"
+        );
+    }
+    // A publisher domain below a shared suffix stays first-party.
+    for (url, domain) in [
+        ("https://mcp.example.co.uk/mcp", "example.co.uk"),
+        ("https://mcp.foo.workers.dev/mcp", "foo.workers.dev"),
+        ("https://mcp.svc.run.app/mcp", "svc.run.app"),
+        ("https://mcp.app.up.railway.app/mcp", "app.up.railway.app"),
+    ] {
+        assert!(
+            is_first_party_catalog_host(url, domain),
+            "{url} vs {domain}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_namespaces_use_the_shared_suffix_and_community_rules() {
+    let official = json!({
+        "io.modelcontextprotocol.registry/official": {"status": "active", "isLatest": true}
+    });
+    let payload = json!({
+        "servers": [
+            {
+                "server": {
+                    "name": "io.github/tool",
+                    "remotes": [{"type": "streamable-http", "url": "https://github.io/mcp"}]
+                },
+                "_meta": official
+            },
+            {
+                "server": {
+                    "name": "uk.co.example/tool",
+                    "remotes": [{"type": "streamable-http", "url": "https://mcp.example.co.uk/mcp"}]
+                },
+                "_meta": official
+            },
+            {
+                "server": {
+                    "name": "uk.co/tool",
+                    "remotes": [{"type": "streamable-http", "url": "https://mcp.co.uk/mcp"}]
+                },
+                "_meta": official
+            },
+            {
+                "server": {
+                    "name": "app.railway.up/tool",
+                    "remotes": [{"type": "streamable-http", "url": "https://mcp.up.railway.app/mcp"}]
+                },
+                "_meta": official
+            },
+            {
+                "server": {
+                    "name": "com.example/multi",
+                    "remotes": [
+                        {
+                            "type": "streamable-http",
+                            "url": "https://mcp.example.com/one",
+                            "headers": [{"name": "Authorization", "value": "Bearer x", "isSecret": true}]
+                        },
+                        {
+                            "type": "streamable-http",
+                            "url": "https://mcp.example.com/two",
+                            "headers": [
+                                {"name": "X-Optional", "isRequired": false},
+                                {"name": "X-Version", "value": "2026-01-01", "isRequired": true},
+                                {"name": "X-Null", "value": null}
+                            ]
+                        }
+                    ]
+                },
+                "_meta": official
+            },
+            {
+                "server": {
+                    "name": "com.example/required-missing",
+                    "remotes": [
+                        {
+                            "type": "streamable-http",
+                            "url": "https://mcp.example.com/a",
+                            "headers": [{"name": "X-Needed", "isRequired": true}]
+                        },
+                        {"type": "streamable-http", "url": "https://mcp.example.com/b"}
+                    ]
+                },
+                "_meta": official
+            }
+        ]
+    });
+    let server = serve(move |_method, _path, _query| json(StatusCode::OK, payload.clone())).await;
+
+    let entries = search(
+        PublicDirectoryKind::McpRegistry,
+        &server.base,
+        "example",
+        &SecurityPolicy::default(),
+    )
+    .await
+    .unwrap();
+
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "io.github/tool",
+            "uk.co.example/tool",
+            "uk.co/tool",
+            "app.railway.up/tool",
+            "com.example/multi",
+            "com.example/required-missing"
+        ]
+    );
+
+    // `io.github` without a sub-namespace is still the community namespace.
+    assert!(!entries[0].official);
+    assert!(!entries[0].first_party);
+
+    // A reverse-DNS namespace whose domain is a country-code registry is
+    // official (not io.github) but not first-party.
+    assert!(entries[1].official);
+    assert!(entries[1].first_party);
+    assert!(entries[2].official);
+    assert!(!entries[2].first_party);
+    assert!(entries[3].official);
+    assert!(!entries[3].first_party);
+
+    // A remote with a secret header is skipped in favour of a later usable
+    // remote; an optional header with no value is skipped while the required
+    // one is configured.
+    let multi = &entries[4];
+    assert_eq!(multi.mcp_url, "https://mcp.example.com/two");
+    assert_eq!(
+        multi.headers,
+        BTreeMap::from([("X-Version".to_owned(), "2026-01-01".to_owned())])
+    );
+    assert!(multi.first_party);
+    assert!(!multi.auth_required);
+
+    // A required header with no value makes that remote unusable; the next
+    // streamable-http remote still answers the entry.
+    assert_eq!(entries[5].mcp_url, "https://mcp.example.com/b");
+    assert!(entries[5].headers.is_empty());
+}

@@ -9,13 +9,15 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::{
-    DiscoveryError, MAX_ICON_BYTES, MAX_TOOL_DESCRIPTION_CHARS, MAX_TOOLS, default_name_for_host,
-    discovery_client, fetch_first_icon, homepage_for, parse_homepage, read_details_within,
-    read_homepage, registrable_domain,
+    DiscoveryError, FetchFailure, MAX_ICON_BYTES, MAX_NAME_BYTES, MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOLS, default_name_for_host, discovery_client, discovery_public_client, fetch,
+    fetch_first_icon, homepage_for, homepage_redirect_allowed, parse_homepage, parse_server_card,
+    public_resolution_allowed, read_details_within, read_homepage, registrable_domain,
+    resolve_icon_url, sanitize_plugin_name,
 };
 use crate::SecurityPolicy;
 use crate::mcp::PROTOCOL_VERSION;
-use crate::plugins::AssetMediaType;
+use crate::plugins::{AssetMediaType, normalize_plugin_name};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nicon-bytes";
 const JPEG: &[u8] = b"\xff\xd8\xfficon-bytes";
@@ -140,12 +142,12 @@ fn mcp_message(body: &Bytes) -> Value {
     serde_json::from_slice(body).expect("the MCP request is JSON")
 }
 
-/// Whether the name obeys both the plugin name rule and the MCP server name
-/// rule: 1 to 32 lowercase ASCII letters, digits, or `-`, starting and ending
-/// with a letter or digit, with no `--`.
+/// Whether the name obeys the synthesized plugin rule: 1 to [`MAX_NAME_BYTES`]
+/// lowercase ASCII letters, digits, or `-`, starting and ending with a letter
+/// or digit, with no `--`, and accepted by the synthesized name normalization.
 fn valid_plugin_name(name: &str) -> bool {
     let bytes = name.as_bytes();
-    (1..=32).contains(&bytes.len())
+    (1..=MAX_NAME_BYTES).contains(&bytes.len())
         && bytes
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
@@ -153,6 +155,7 @@ fn valid_plugin_name(name: &str) -> bool {
         && bytes[bytes.len() - 1].is_ascii_alphanumeric()
         && !name.contains("--")
         && neha::record::McpServerAdded::valid_name(name)
+        && normalize_plugin_name(name).is_ok()
 }
 
 #[tokio::test]
@@ -543,9 +546,52 @@ fn registrable_domains_and_fallback_names_are_derived_without_network() {
         registrable_domain("tldraw-mcp-app.tldraw.workers.dev").as_deref(),
         Some("tldraw.workers.dev")
     );
+    assert_eq!(
+        registrable_domain("svc-abc123.run.app").as_deref(),
+        Some("svc-abc123.run.app")
+    );
+    assert_eq!(
+        registrable_domain("myapp.up.railway.app").as_deref(),
+        Some("myapp.up.railway.app")
+    );
+    assert_eq!(
+        registrable_domain("mcp.example.on.aws").as_deref(),
+        Some("example.on.aws")
+    );
+    assert_eq!(
+        registrable_domain("space.hf.space").as_deref(),
+        Some("space.hf.space")
+    );
+    assert_eq!(
+        registrable_domain("api.azurecontainerapps.io").as_deref(),
+        Some("api.azurecontainerapps.io")
+    );
+    assert_eq!(
+        registrable_domain("app.ondigitalocean.app").as_deref(),
+        Some("app.ondigitalocean.app")
+    );
+    assert_eq!(
+        registrable_domain("a.b.edu.cn").as_deref(),
+        Some("b.edu.cn")
+    );
+    assert_eq!(registrable_domain("x.or.jp").as_deref(), Some("x.or.jp"));
+    assert_eq!(registrable_domain("x.net.uk").as_deref(), Some("x.net.uk"));
+    assert_eq!(registrable_domain("x.edu.au").as_deref(), Some("x.edu.au"));
     assert_eq!(registrable_domain("127.0.0.1"), None);
     assert_eq!(registrable_domain("localhost"), None);
     assert_eq!(registrable_domain("co.uk"), None);
+    assert_eq!(registrable_domain("workers.dev"), None);
+    assert_eq!(registrable_domain("run.app"), None);
+    assert_eq!(registrable_domain("up.railway.app"), None);
+    assert_eq!(registrable_domain("pages.dev"), None);
+    assert_eq!(registrable_domain("vercel.app"), None);
+    assert_eq!(registrable_domain("netlify.app"), None);
+    assert_eq!(registrable_domain("github.io"), None);
+    assert_eq!(registrable_domain("on.aws"), None);
+    assert_eq!(registrable_domain("foo.localhost"), None);
+    assert_eq!(registrable_domain("a.foo.localhost"), None);
+    assert_eq!(registrable_domain("printer.local"), None);
+    assert_eq!(registrable_domain("db.internal"), None);
 
     let endpoint = reqwest::Url::parse("https://mcp.draw.io/mcp").unwrap();
     assert_eq!(
@@ -619,7 +665,8 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes) in cases {
         *current.lock().unwrap() = bytes;
-        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security).await;
+        let icon =
+            fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false).await;
         assert!(icon.is_none(), "{name} was accepted as an icon");
     }
 
@@ -636,7 +683,7 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes, expected) in accepted {
         *current.lock().unwrap() = bytes.clone();
-        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security)
+        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false)
             .await
             .unwrap_or_else(|| panic!("{name} is a valid icon"));
         assert_eq!(icon.media_type, expected, "{name}");
@@ -793,5 +840,538 @@ async fn probe_requests_never_follow_redirects() {
             .filter(|(method, path)| method == "POST" && path == "/mcp")
             .count(),
         1
+    );
+}
+
+#[test]
+fn a_public_documents_icons_never_reach_loopback_or_private_addresses() {
+    // Even when the deployment allows private endpoints (Local or single-Space),
+    // a document that is not itself on loopback may not point an icon at the
+    // host's loopback services, cloud metadata, or a private network.
+    let security = SecurityPolicy {
+        allow_private_endpoints: true,
+        ..SecurityPolicy::default()
+    };
+    assert!(security.allow_private_endpoints);
+    let bases = [
+        reqwest::Url::parse("https://mcp.example.com/mcp").unwrap(),
+        reqwest::Url::parse("https://example.com/").unwrap(),
+        reqwest::Url::parse("https://public.example/.well-known/mcp/server-card.json").unwrap(),
+    ];
+    for base in &bases {
+        for src in [
+            "http://127.0.0.1:8080/x",
+            "http://localhost:11434/api/tags",
+            "https://127.0.0.1/x",
+            "https://169.254.169.254/x",
+            "https://10.0.0.5/x",
+            "https://192.168.1.10/x",
+            "https://[::1]/x",
+            "https://intranet/x",
+            "https://metadata.google.internal/x",
+            "https://router.local/x",
+            "https://example.com:8443/x",
+            "http://example.com/x",
+            "//127.0.0.1/x",
+            "data:image/svg+xml,<svg/>",
+        ] {
+            assert_eq!(resolve_icon_url(src, base), None, "{src} from {base}");
+        }
+        // A public HTTPS icon on the default port stays available.
+        assert_eq!(
+            resolve_icon_url("https://cdn.example.com/icon.png", base)
+                .map(|url| url.to_string())
+                .as_deref(),
+            Some("https://cdn.example.com/icon.png"),
+            "{base}"
+        );
+    }
+    let endpoint = reqwest::Url::parse("https://mcp.example.com/mcp").unwrap();
+    assert_eq!(
+        resolve_icon_url("icon.png", &endpoint)
+            .map(|url| url.to_string())
+            .as_deref(),
+        Some("https://mcp.example.com/icon.png"),
+        "a relative icon keeps the public document's own host"
+    );
+}
+
+#[tokio::test]
+async fn a_public_card_or_homepage_never_requests_a_private_icon() {
+    let icon_server = serve(|_method, _path, _body, _base| {
+        bytes_response(StatusCode::OK, "image/png", PNG.to_vec())
+    })
+    .await;
+    let security = SecurityPolicy {
+        allow_private_endpoints: true,
+        ..SecurityPolicy::default()
+    };
+    let client = discovery_client(&security, Duration::from_millis(500)).unwrap();
+
+    let card_url =
+        reqwest::Url::parse("https://public.example/.well-known/mcp/server-card.json").unwrap();
+    let card = json!({
+        "name": "Public",
+        "icons": [
+            {"src": format!("{}/icon.png", icon_server.base)},
+            {"src": "http://127.0.0.1:9/x"},
+            {"src": "https://127.0.0.1/x"},
+            {"src": "https://169.254.169.254/x"},
+            {"src": "http://localhost:11434/api/tags"}
+        ]
+    });
+    let enrichment = parse_server_card(card.as_object().unwrap(), &card_url);
+    assert!(
+        enrichment.icon_urls.is_empty(),
+        "no rejected icon survives resolution: {:?}",
+        enrichment.icon_urls
+    );
+    assert!(
+        fetch_first_icon(&client, &enrichment.icon_urls, &security, false)
+            .await
+            .is_none()
+    );
+
+    let homepage = parse_homepage(
+        &format!(
+            r#"<html><head><link rel="icon" href="{}/icon.png"><link rel="apple-touch-icon" href="https://127.0.0.1/x"></head></html>"#,
+            icon_server.base
+        ),
+        &reqwest::Url::parse("https://public.example/").unwrap(),
+    );
+    assert!(
+        homepage.icon_urls.is_empty(),
+        "no rejected homepage icon survives resolution: {:?}",
+        homepage.icon_urls
+    );
+    assert!(
+        fetch_first_icon(&client, &homepage.icon_urls, &security, true)
+            .await
+            .is_none()
+    );
+    assert!(
+        icon_server.log.lock().unwrap().is_empty(),
+        "the rejected icons made no outbound request"
+    );
+}
+
+#[test]
+fn a_loopback_documents_own_icons_still_resolve() {
+    let base = reqwest::Url::parse("http://127.0.0.1:8080/mcp").unwrap();
+    assert_eq!(
+        resolve_icon_url("http://127.0.0.1:8080/icon.png", &base)
+            .map(|url| url.to_string())
+            .as_deref(),
+        Some("http://127.0.0.1:8080/icon.png")
+    );
+    assert_eq!(
+        resolve_icon_url("/icon.png", &base)
+            .map(|url| url.to_string())
+            .as_deref(),
+        Some("http://127.0.0.1:8080/icon.png")
+    );
+    let localhost = reqwest::Url::parse("http://localhost:9000/mcp").unwrap();
+    assert!(resolve_icon_url("http://localhost:9000/icon.png", &localhost).is_some());
+    let secure = reqwest::Url::parse("https://127.0.0.1:8443/mcp").unwrap();
+    assert!(resolve_icon_url("https://127.0.0.1:8443/icon.png", &secure).is_some());
+    // An HTTPS document never downgrades to HTTP, even on loopback.
+    assert!(resolve_icon_url("http://127.0.0.1:8443/icon.png", &secure).is_none());
+}
+
+#[test]
+fn homepage_redirects_never_downgrade_or_reach_loopback_from_a_public_site() {
+    let parse = |url: &str| reqwest::Url::parse(url).unwrap();
+    assert!(homepage_redirect_allowed(
+        &parse("https://www.example.com/page"),
+        "https",
+        "example.com"
+    ));
+    assert!(!homepage_redirect_allowed(
+        &parse("http://www.example.com/page"),
+        "https",
+        "example.com"
+    ));
+    assert!(!homepage_redirect_allowed(
+        &parse("https://127.0.0.1/page"),
+        "https",
+        "example.com"
+    ));
+    assert!(!homepage_redirect_allowed(
+        &parse("http://127.0.0.1:8080/page"),
+        "https",
+        "example.com"
+    ));
+    assert!(!homepage_redirect_allowed(
+        &parse("https://example.com:8443/page"),
+        "https",
+        "example.com"
+    ));
+    assert!(!homepage_redirect_allowed(
+        &parse("https://evil.example/page"),
+        "https",
+        "example.com"
+    ));
+    // A loopback test page keeps its own local redirects and port.
+    assert!(homepage_redirect_allowed(
+        &parse("http://127.0.0.1:8080/final"),
+        "http",
+        "127.0.0.1"
+    ));
+    assert!(homepage_redirect_allowed(
+        &parse("http://localhost:9000/final"),
+        "http",
+        "localhost"
+    ));
+}
+
+#[test]
+fn long_names_titles_and_domains_fit_the_synthesized_plugin_name() {
+    assert_eq!(MAX_NAME_BYTES, 28);
+    for length in 29..=60 {
+        for raw in [
+            "a".repeat(length),
+            format!("{}-{}", "a".repeat(length - 3), "b".repeat(2)),
+            format!("{}--{}", "A".repeat(length - 4), "b".repeat(3)),
+        ] {
+            let name = sanitize_plugin_name(&raw).expect("a long name still leaves letters");
+            assert!(name.len() <= MAX_NAME_BYTES, "{raw} -> {name}");
+            assert!(valid_plugin_name(&name), "{raw} -> {name}");
+            assert!(normalize_plugin_name(&name).is_ok(), "{raw} -> {name}");
+        }
+        let title = super::clean_display(&"T".repeat(length), super::MAX_TITLE_CHARS).unwrap();
+        let name = sanitize_plugin_name(&title).unwrap();
+        assert!(valid_plugin_name(&name), "{title} -> {name}");
+        assert!(normalize_plugin_name(&name).is_ok(), "{title} -> {name}");
+        let domain = format!("{}.example.com", "d".repeat(length));
+        let name = default_name_for_host(&domain);
+        assert!(valid_plugin_name(&name), "{domain} -> {name}");
+        assert!(normalize_plugin_name(&name).is_ok(), "{domain} -> {name}");
+        let long_label = format!("mcp.{}.example.co.uk", "s".repeat(length));
+        let name = default_name_for_host(&long_label);
+        assert!(valid_plugin_name(&name), "{long_label} -> {name}");
+        assert!(
+            normalize_plugin_name(&name).is_ok(),
+            "{long_label} -> {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_long_server_or_card_name_is_probed_into_a_synthesizable_plugin_name() {
+    let server = serve(|method, path, body, _base| match (method.as_str(), path) {
+        ("POST", path) if path.ends_with("/mcp") => {
+            let message = mcp_message(body);
+            match message["method"].as_str() {
+                Some("initialize") => {
+                    let info = path
+                        .strip_prefix("/name/")
+                        .and_then(|rest| rest.strip_suffix("/mcp"))
+                        .and_then(|length| length.parse::<usize>().ok())
+                        .map_or_else(|| json!({}), |length| json!({"name": "a".repeat(length)}));
+                    rpc_initialize(&message["id"], info, false)
+                }
+                Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                _ => not_found(),
+            }
+        }
+        ("GET", "/.well-known/mcp/server-card.json") => json(
+            StatusCode::OK,
+            json!({"name": format!("Card {}", "T".repeat(55))}),
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    // Every serverInfo.name length from 29 to 60 characters is clipped into a
+    // name the synthesized package accepts.
+    for length in 29..=60 {
+        let url = format!("{}/name/{length}/mcp", server.base);
+        let details = read_details_within(&url, &SecurityPolicy::default(), Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(
+            details.name.len() <= MAX_NAME_BYTES,
+            "{length}-character server name became {}",
+            details.name
+        );
+        assert_eq!(
+            normalize_plugin_name(&details.name).unwrap(),
+            details.name,
+            "{length}-character server name"
+        );
+        let spec = crate::plugins::InlineMcpPluginSpec {
+            name: details.name.clone(),
+            version: None,
+            description: details.description.clone(),
+            homepage: None,
+            url,
+            headers: std::collections::BTreeMap::new(),
+            auth_required: false,
+            icon: None,
+        };
+        assert!(
+            crate::plugins::synthesize_mcp_plugin(&spec).is_ok(),
+            "{length}-character server name synthesizes from {}",
+            details.name
+        );
+    }
+
+    // The server card names a long title when the handshake names nothing.
+    let card_url = format!("{}/card/mcp", server.base);
+    let details = read_details_within(
+        &card_url,
+        &SecurityPolicy::default(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert!(details.name.len() <= MAX_NAME_BYTES, "{}", details.name);
+    assert_eq!(
+        normalize_plugin_name(&details.name).unwrap(),
+        details.name,
+        "card name"
+    );
+    let spec = crate::plugins::InlineMcpPluginSpec {
+        name: details.name.clone(),
+        version: None,
+        description: details.description.clone(),
+        homepage: None,
+        url: card_url,
+        headers: std::collections::BTreeMap::new(),
+        auth_required: false,
+        icon: None,
+    };
+    assert!(
+        crate::plugins::synthesize_mcp_plugin(&spec).is_ok(),
+        "card name synthesizes from {}",
+        details.name
+    );
+}
+
+#[tokio::test]
+async fn protected_resource_falls_back_to_the_root_after_a_404() {
+    let server = serve(|_method, path, _body, base| match path {
+        "/mcp" => empty(StatusCode::UNAUTHORIZED),
+        "/.well-known/oauth-protected-resource/mcp" => not_found(),
+        "/.well-known/oauth-protected-resource" => json(
+            StatusCode::OK,
+            json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": ["https://auth.example.com"],
+                "resource_name": "Root Notion",
+            }),
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    let details = read_details_within(
+        &format!("{}/mcp", server.base),
+        &SecurityPolicy::default(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+
+    assert!(details.auth_required);
+    assert_eq!(details.resource_name.as_deref(), Some("Root Notion"));
+    let log = server.log.lock().unwrap().clone();
+    let paths: Vec<&str> = log
+        .iter()
+        .filter(|(_, path)| path.contains("oauth-protected-resource"))
+        .map(|(_, path)| path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn protected_resource_errors_do_not_fall_back_to_the_root() {
+    let server = serve(|_method, path, _body, base| match path {
+        "/mcp" | "/mismatch/mcp" | "/invalid/mcp" => empty(StatusCode::UNAUTHORIZED),
+        "/.well-known/oauth-protected-resource/mcp" => empty(StatusCode::INTERNAL_SERVER_ERROR),
+        "/.well-known/oauth-protected-resource/mismatch/mcp" => json(
+            StatusCode::OK,
+            json!({
+                "resource": format!("{base}/somewhere-else"),
+                "authorization_servers": ["https://auth.example.com"],
+                "resource_name": "Wrong Resource",
+            }),
+        ),
+        "/.well-known/oauth-protected-resource/invalid/mcp" => {
+            bytes_response(StatusCode::OK, "application/json", b"not json".to_vec())
+        }
+        "/.well-known/oauth-protected-resource" => json(
+            StatusCode::OK,
+            json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": ["https://auth.example.com"],
+                "resource_name": "Should Not Be Read",
+            }),
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    for path in ["/mcp", "/mismatch/mcp", "/invalid/mcp"] {
+        let details = read_details_within(
+            &format!("{}{path}", server.base),
+            &SecurityPolicy::default(),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+        assert!(details.auth_required, "{path}");
+        assert_eq!(details.resource_name, None, "{path}");
+        assert_eq!(details.resource_documentation, None, "{path}");
+    }
+    let log = server.log.lock().unwrap().clone();
+    assert!(
+        log.iter()
+            .all(|(_, path)| path != "/.well-known/oauth-protected-resource"),
+        "a non-404 path answer never retried the root document: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_root_endpoint_url_keeps_its_written_spelling_for_the_resource_check() {
+    let server = serve(|_method, path, _body, base| match path {
+        "/" => empty(StatusCode::UNAUTHORIZED),
+        "/.well-known/oauth-protected-resource" => json(
+            StatusCode::OK,
+            json!({
+                // The resource is the origin root without a trailing slash,
+                // the way the caller wrote the endpoint.
+                "resource": base,
+                "authorization_servers": ["https://auth.example.com"],
+                "resource_name": "Root MCP",
+            }),
+        ),
+        _ => not_found(),
+    })
+    .await;
+
+    let details = read_details_within(
+        &server.base,
+        &SecurityPolicy::default(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+
+    assert!(details.auth_required);
+    assert_eq!(details.resource_name.as_deref(), Some("Root MCP"));
+    let log = server.log.lock().unwrap().clone();
+    let metadata: Vec<&String> = log
+        .iter()
+        .filter(|(_, path)| path.contains("oauth-protected-resource"))
+        .map(|(_, path)| path)
+        .collect();
+    assert_eq!(
+        metadata,
+        ["/.well-known/oauth-protected-resource"],
+        "a root endpoint has one metadata address: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_slow_tool_listing_is_bounded_by_the_probe_stage_timeout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let pages = Arc::new(AtomicUsize::new(0));
+    let app_pages = Arc::clone(&pages);
+    let app = Router::new().fallback(move |method: Method, _uri: Uri, body: Bytes| {
+        let pages = Arc::clone(&app_pages);
+        async move {
+            let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            match (method.as_str(), message["method"].as_str()) {
+                ("POST", Some("initialize")) => json(
+                    StatusCode::OK,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {
+                            "protocolVersion": PROTOCOL_VERSION,
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "slow-tools"},
+                        },
+                    }),
+                ),
+                ("POST", Some("notifications/initialized")) => empty(StatusCode::ACCEPTED),
+                ("POST", Some("tools/list")) => {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    let page = pages.fetch_add(1, Ordering::SeqCst);
+                    json(
+                        StatusCode::OK,
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {"tools": [], "nextCursor": format!("page-{page}")},
+                        }),
+                    )
+                }
+                _ => not_found(),
+            }
+        }
+    });
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let started = Instant::now();
+    let details = read_details_within(
+        &format!("http://{address}/mcp"),
+        &SecurityPolicy::default(),
+        Duration::from_millis(120),
+    )
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "the whole open+tools stage is bounded once: waited {elapsed:?}"
+    );
+    assert_eq!(
+        details.name, "slow-tools",
+        "the handshake already read survives the stage timeout"
+    );
+    assert!(details.tools.is_empty());
+    assert!(
+        pages.load(Ordering::SeqCst) < 16,
+        "the stage timeout stops the pagination before its page cap"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_public_document_cannot_resolve_a_loopback_hostname_even_with_private_endpoints_allowed()
+{
+    let security = SecurityPolicy {
+        allow_private_endpoints: true,
+        ..SecurityPolicy::default()
+    };
+    let address = reqwest::Url::parse("https://localhost/icon.png").unwrap();
+    assert!(!public_resolution_allowed(&address).await);
+
+    // The public-only resolver pins the answer at connection time; the same
+    // hostname is refused even without the pre-flight check.
+    let client = discovery_public_client(&security, Duration::from_secs(2)).unwrap();
+    let failure = fetch(&client, &address, 1024, &security, false).await;
+    assert!(
+        matches!(failure, Err(FetchFailure::Policy)),
+        "the public resolver refuses a loopback hostname"
+    );
+    let failure = fetch(&client, &address, 1024, &security, true).await;
+    assert!(
+        matches!(failure, Err(FetchFailure::Policy)),
+        "the derived-fetch pre-flight refuses it too"
     );
 }

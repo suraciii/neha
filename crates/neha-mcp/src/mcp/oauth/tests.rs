@@ -18,8 +18,9 @@ use neha::record::OAuthTokenAuthMethod;
 
 use super::{
     MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthClientSource, OAuthError,
-    RegistrationCache, advertises_client_metadata_documents, client_metadata_document_url,
-    issuer_key, public_https_origin,
+    ProtectedResourceFailure, RegistrationCache, advertises_client_metadata_documents,
+    client_metadata_document_url, host_is_public, issuer_key, protected_resource_metadata_urls,
+    protected_resource_with_root_fallback, public_https_origin,
 };
 
 /// The redirect base every test signs in with.
@@ -136,6 +137,9 @@ struct Fake {
     challenged_metadata_available: bool,
     /// Whether the path-scoped metadata address is served.
     path_metadata_available: bool,
+    /// The HTTP status the path-scoped metadata address answers with, when it
+    /// is not the found-or-404 split.
+    path_metadata_status: Option<StatusCode>,
     /// Whether the origin-root metadata address is served.
     root_metadata_available: bool,
     /// The `resource` the path-scoped metadata names, when it differs.
@@ -174,6 +178,7 @@ impl Fake {
             root_metadata: AtomicUsize::new(0),
             challenged_metadata_available: true,
             path_metadata_available: true,
+            path_metadata_status: None,
             root_metadata_available: true,
             path_resource: None,
             root_resource: None,
@@ -288,6 +293,9 @@ async fn challenged_metadata(State(fake): State<Arc<Fake>>) -> Response {
 /// The protected resource metadata the RFC 9728 well-known URL names.
 async fn well_known_metadata(State(fake): State<Arc<Fake>>) -> Response {
     fake.well_known_metadata.fetch_add(1, Ordering::SeqCst);
+    if let Some(status) = fake.path_metadata_status {
+        return status_answer(status);
+    }
     if !fake.path_metadata_available {
         return status_answer(StatusCode::NOT_FOUND);
     }
@@ -1009,15 +1017,15 @@ async fn a_missing_path_scoped_metadata_falls_back_to_the_origin_root() {
 }
 
 #[tokio::test]
-async fn path_metadata_naming_another_resource_falls_back_to_the_origin_root() {
+async fn a_path_scoped_metadata_server_error_does_not_fall_back_to_the_origin_root() {
     let (base, fake) = serve(|base| {
         let mut fake = Fake::new(base);
         fake.resource = format!("{base}/nochallenge");
-        fake.path_resource = Some(format!("{base}/other"));
+        fake.path_metadata_status = Some(StatusCode::INTERNAL_SERVER_ERROR);
         fake
     })
     .await;
-    let plan = OAuthClient::new()
+    let error = OAuthClient::new()
         .begin(
             &format!("{base}/nochallenge"),
             REDIRECT_BASE,
@@ -1025,11 +1033,241 @@ async fn path_metadata_naming_another_resource_falls_back_to_the_origin_root() {
             &OAuthClientChoice::dynamic(),
         )
         .await
-        .unwrap();
+        .unwrap_err();
 
-    assert_eq!(plan.resource, format!("{base}/nochallenge"));
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
+    assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fake.root_metadata.load(Ordering::SeqCst),
+        0,
+        "a server error at the path-scoped address is not a 404"
+    );
+}
+
+#[tokio::test]
+async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
+    // An anonymous handshake does not turn a metadata server error into "no
+    // authorization server": the original error kind and message survive.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/no401");
+        fake.path_metadata_status = Some(StatusCode::INTERNAL_SERVER_ERROR);
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/no401"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
+
+    // A missing document at both addresses is still an anonymous server with
+    // no authorization advertisement.
+    let (base, _fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/no401");
+        fake.path_metadata_available = false;
+        fake.root_metadata_available = false;
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/no401"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the MCP server advertises no authorization server"
+    );
+}
+
+#[tokio::test]
+async fn path_metadata_naming_another_resource_does_not_fall_back_to_the_origin_root() {
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_resource = Some(format!("{base}/other"));
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/nochallenge"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(error.to_string().contains("another resource"), "{error}");
+    assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fake.root_metadata.load(Ordering::SeqCst),
+        0,
+        "a document for another resource is not a 404"
+    );
+}
+
+#[tokio::test]
+async fn the_origin_root_is_tried_only_after_a_definite_not_found() {
+    let resource = reqwest::Url::parse("https://mcp.example.com/mcp").unwrap();
+    let addresses = protected_resource_metadata_urls(&resource).unwrap();
+    assert_eq!(addresses.len(), 2);
+    const ROOT: &str = "/.well-known/oauth-protected-resource";
+    fn root_document() -> Value {
+        json!({
+            "resource": "https://mcp.example.com/mcp",
+            "authorization_servers": ["https://auth.example.com"],
+        })
+    }
+
+    // A published path-scoped document needs no root request.
+    let root_requests = AtomicUsize::new(0);
+    let document = protected_resource_with_root_fallback(&addresses, |address| {
+        let root = address.path() == ROOT;
+        let root_requests = &root_requests;
+        async move {
+            if root {
+                root_requests.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(root_document())
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(document["resource"], "https://mcp.example.com/mcp");
+    assert_eq!(
+        root_requests.load(Ordering::SeqCst),
+        0,
+        "a published path-scoped document needs no root request"
+    );
+
+    // A definite 404 tries the origin root once and returns its document.
+    let root_requests = AtomicUsize::new(0);
+    let document = protected_resource_with_root_fallback(&addresses, |address| {
+        let root = address.path() == ROOT;
+        let root_requests = &root_requests;
+        async move {
+            if root {
+                root_requests.fetch_add(1, Ordering::SeqCst);
+                Ok(root_document())
+            } else {
+                Err(ProtectedResourceFailure::NotFound(OAuthError::Protocol(
+                    "the protected resource metadata answered with HTTP 404".to_owned(),
+                )))
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(document["resource"], "https://mcp.example.com/mcp");
+    assert_eq!(root_requests.load(Ordering::SeqCst), 1);
+
+    // Every other failure keeps its own error and never asks the origin root.
+    for expected in [
+        OAuthError::Protocol("the protected resource metadata answered with HTTP 500".to_owned()),
+        OAuthError::Unreachable(
+            "the protected resource metadata did not answer in time".to_owned(),
+        ),
+        OAuthError::Unreachable(
+            "the protected resource metadata address is not allowed by the deployment's outbound \
+             policy"
+                .to_owned(),
+        ),
+        OAuthError::Protocol("the protected resource metadata names another resource".to_owned()),
+    ] {
+        let root_requests = AtomicUsize::new(0);
+        let failure = ProtectedResourceFailure::Failed(expected.clone());
+        let error = match protected_resource_with_root_fallback(&addresses, |address| {
+            let root = address.path() == ROOT;
+            let root_requests = &root_requests;
+            let failure = failure.clone();
+            async move {
+                if root {
+                    root_requests.fetch_add(1, Ordering::SeqCst);
+                    Ok(root_document())
+                } else {
+                    Err(failure)
+                }
+            }
+        })
+        .await
+        {
+            Ok(_) => panic!("the path-scoped failure must not be replaced by the root document"),
+            Err(failure) => failure.into_error(),
+        };
+        assert_eq!(error, expected);
+        assert_eq!(
+            root_requests.load(Ordering::SeqCst),
+            0,
+            "{expected} must not fall back"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_advertised_origin_root_is_tried_only_after_a_404() {
+    // A 404 at the path-scoped address falls back to the root document.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_metadata_available = false;
+        fake
+    })
+    .await;
+    assert!(
+        OAuthClient::new()
+            .advertises_authorization(&format!("{base}/nochallenge"), &headers())
+            .await
+    );
     assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
     assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
+
+    // A server error is not a 404: no root request, no advertisement.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_metadata_status = Some(StatusCode::INTERNAL_SERVER_ERROR);
+        fake
+    })
+    .await;
+    assert!(
+        !OAuthClient::new()
+            .advertises_authorization(&format!("{base}/nochallenge"), &headers())
+            .await
+    );
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
+
+    // A document naming another resource is not a 404 either.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.resource = format!("{base}/nochallenge");
+        fake.path_resource = Some(format!("{base}/other"));
+        fake
+    })
+    .await;
+    assert!(
+        !OAuthClient::new()
+            .advertises_authorization(&format!("{base}/nochallenge"), &headers())
+            .await
+    );
+    assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -1637,11 +1875,80 @@ fn a_client_metadata_origin_must_be_public_https() {
         "https://[::1]",
         "https://[fd00::1]",
         "https://[fe80::1]",
+        "https://[ff02::1]",
+        "https://[fec0::1]",
+        "https://[2001::1]",
+        "https://[2002::1]",
+        "https://[64:ff9b::1]",
+        "https://space.internal",
+        "https://intranet",
         "https://user:password@space.example",
         "https://space.example/path",
         "https://space.example/?query=1",
     ] {
         assert_eq!(public_https_origin(origin), None, "{origin}");
+    }
+}
+
+#[test]
+fn the_client_metadata_host_reuses_the_public_address_policy() {
+    for host in [
+        "localhost",
+        "space.localhost",
+        "space.local",
+        "space.internal",
+        "internal",
+        "intranet",
+        "10.0.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "192.0.0.1",
+        "192.0.2.1",
+        "192.31.196.1",
+        "192.52.193.1",
+        "192.175.48.1",
+        "192.88.99.1",
+        "198.18.0.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "::1",
+        "[::1]",
+        "::",
+        "fe80::1",
+        "fc00::1",
+        "fec0::1",
+        "ff00::1",
+        "ff02::1",
+        "2001::1",
+        "2001:3::1",
+        "2001:4:112::1",
+        "2001:30::1",
+        "2002::1",
+        "2001:db8::1",
+        "64:ff9b::1",
+        "64:ff9b:1::1",
+        "5f00::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "::ffff:169.254.169.254",
+    ] {
+        assert!(!host_is_public(host), "{host} must not be public");
+    }
+    for host in [
+        "space.example",
+        "mcp.example.com",
+        "8.8.8.8",
+        "1.1.1.1",
+        "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
+        "[2606:4700:4700::1111]",
+    ] {
+        assert!(host_is_public(host), "{host} must be public");
     }
 }
 

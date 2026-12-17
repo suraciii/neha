@@ -1459,6 +1459,7 @@ const app = {
   "plugins.update.stale":
     "The installed plugin changed before the update could finish. Refresh and try again.",
   "plugins.updateAvailable": "Update available",
+  "plugins.urlPreview.documentation": "Documentation",
   "plugins.urlPreview.noSignIn": "No sign-in needed",
   "plugins.urlPreview.noTools": "The server lists no public tools anonymously.",
   "plugins.urlPreview.resource": "Sign-in service",

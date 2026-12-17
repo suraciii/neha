@@ -65,6 +65,34 @@ describe("i18n", () => {
     }
   });
 
+  it("names MCP plugins and official OAuth clients instead of connectors", () => {
+    // CONTEXT.md retires "connector": the product says MCP plugins and
+    // official OAuth clients in both locales.
+    for (const catalog of Object.values(catalogs)) {
+      for (const [key, value] of Object.entries(catalog)) {
+        expect(value, key).not.toMatch(/\bconnectors?\b/i);
+        expect(value, key).not.toContain("连接器");
+      }
+    }
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    expect(english["console.admin.plugins.oauth.title"]).toBe("Official OAuth clients");
+    expect(chinese["console.admin.plugins.oauth.title"]).toBe("官方 OAuth 客户端");
+    expect(english["console.admin.plugins.hint"]).toContain("MCP plugins");
+    expect(chinese["console.admin.plugins.hint"]).toContain("MCP 插件");
+  });
+
+  it("shows the plugin index placeholder as a directory base, not an index file", () => {
+    // The index reader appends /index.json to the base; a placeholder naming
+    // index.json would be read as /index.json/index.json and never answer.
+    for (const catalog of Object.values(catalogs)) {
+      const key = "console.admin.plugins.indexes.url.placeholder";
+      const value = (catalog as Record<string, string>)[key];
+      expect(value, key).toBe("https://plugins.example.com/neha");
+      expect(value, key).not.toMatch(/\/index\.json$/);
+    }
+  });
+
   it("keeps the English catalog free of Chinese characters", () => {
     // Every Chinese character in en-US is a leaked translation: the reader of
     // one locale never meets another locale's script.

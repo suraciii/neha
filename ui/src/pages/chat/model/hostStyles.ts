@@ -5,7 +5,9 @@
 // `ui/src/shared/styles/tokens.css` is the one source of the palette, sizes,
 // radii, and shadows. The stylesheet is read through Vite's `?raw` import and
 // parsed here, so the two palettes stay in that file and this module only maps
-// the standardized keys onto its semantic roles.
+// the standardized keys onto its semantic roles. Only the tokens those 76
+// mapping entries read are resolved, so an unrelated token elsewhere in the
+// stylesheet cannot break the host.
 //
 // `styles.css.fonts` is deliberately never emitted. A Card runs in an
 // opaque-origin frame that cannot load the Space's bundled `/fonts/*.woff2`
@@ -227,7 +229,7 @@ export const MCP_UI_STYLE_VARIABLE_KEYS: readonly McpUiStyleVariableKey[] = Obje
   STYLE_SOURCES,
 ) as McpUiStyleVariableKey[];
 
-// A theme's custom properties, resolved to concrete values.
+// A theme's custom properties, resolved to concrete values on demand.
 type TokenTable = Record<string, string>;
 
 interface ThemeTokens {
@@ -378,19 +380,29 @@ function resolveToken(
   return complete;
 }
 
-function resolveTable(raw: TokenTable): TokenTable {
+// Wraps one theme's raw declarations in a lazy table. A getter resolves its
+// token's `var()` dependency chain the first time that token is read and
+// caches the concrete value; tokens nothing reads are never evaluated, so an
+// unrelated malformed, nested, or cyclic `var()` cannot break the host.
+function lazyTokenTable(raw: TokenTable): TokenTable {
   const resolved: TokenTable = {};
+  const table: TokenTable = {};
   for (const name of Object.keys(raw)) {
-    resolveToken(name, raw, resolved, new Set());
+    Object.defineProperty(table, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => resolveToken(name, raw, resolved, new Set()),
+    });
   }
-  return resolved;
+  return table;
 }
 
 // Reads a stylesheet into the two theme tables the client draws. The dark
 // palette inherits every token the light palette declares and then overrides
 // its own, matching how the browser computes custom properties in the dark
 // block; aliases resolve after the merge so `var()` inside the dark palette
-// reads the dark value it would compute in the page.
+// reads the dark value it would compute in the page. The tables resolve
+// lazily, so reading one token parses only its own dependency chain.
 export function parseThemeTokens(css: string): ThemeTokens {
   const rules: { selector: string; body: string }[] = [];
   collectThemeRules(stripComments(css), false, rules);
@@ -403,12 +415,17 @@ export function parseThemeTokens(css: string): ThemeTokens {
     }
   }
   return {
-    light: resolveTable(lightRaw),
-    dark: resolveTable({ ...lightRaw, ...darkOverrides }),
+    light: lazyTokenTable(lightRaw),
+    dark: lazyTokenTable({ ...lightRaw, ...darkOverrides }),
   };
 }
 
-const TOKENS = parseThemeTokens(rawTokens);
+let parsedTokens: ThemeTokens | null = null;
+
+function hostTokens(): ThemeTokens {
+  parsedTokens ??= parseThemeTokens(rawTokens);
+  return parsedTokens;
+}
 
 // Resolves one mapped source against a theme's tokens.
 function sourceValue(source: StyleSource, tokens: TokenTable, key: string): string {
@@ -429,10 +446,11 @@ const BUILT: Partial<Record<ResolvedTheme, McpUiHostStyles>> = {};
 export function hostStyles(theme: ResolvedTheme): McpUiHostStyles {
   const known = BUILT[theme];
   if (known !== undefined) return known;
-  const tokens = theme === "dark" ? TOKENS.dark : TOKENS.light;
+  const tokens = hostTokens();
+  const table = theme === "dark" ? tokens.dark : tokens.light;
   const variables = {} as Record<McpUiStyleVariableKey, string>;
   for (const key of MCP_UI_STYLE_VARIABLE_KEYS) {
-    variables[key] = sourceValue(STYLE_SOURCES[key], tokens, key);
+    variables[key] = sourceValue(STYLE_SOURCES[key], table, key);
   }
   const styles: McpUiHostStyles = { variables };
   BUILT[theme] = styles;

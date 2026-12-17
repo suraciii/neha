@@ -19,7 +19,7 @@ pub(crate) struct HostPluginIndex {
     /// The optional display label.
     #[serde(default)]
     pub label: Option<String>,
-    /// Whether the Operator marks this index as an official Connectors directory.
+    /// Whether the Operator marks this index as an official MCP plugin directory.
     #[serde(default)]
     pub trusted: bool,
 }

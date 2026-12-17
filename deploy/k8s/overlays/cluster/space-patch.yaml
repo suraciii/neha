@@ -99,6 +99,11 @@ spec:
                 secretKeyRef:
                   name: neha-storage
                   key: secret-access-key
+            # The Space Pod reads the [plugins] and [[mcp.oauth_clients]] seed
+            # from the shared ConfigMap below. Any client_secret_env variable
+            # those clients name must also be mounted on this Deployment, or
+            # the catalog and clients must be saved in Console. See
+            # docs/cluster.md#plugin-and-oauth-client-seeds.
           volumeMounts:
             - name: config
               mountPath: /data/config.toml

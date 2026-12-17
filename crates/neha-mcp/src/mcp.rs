@@ -86,7 +86,7 @@ pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 ///
 /// It admits no network: the app runs its own code and inline styles, and may
 /// create local blob workers, local image and media previews, and data fonts.
-pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; worker-src blob:";
+pub const DEFAULT_APP_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; base-uri 'self'; object-src 'none'; worker-src blob:";
 
 /// The longest `ui://` resource URI this client accepts from one declaration.
 pub const MAX_UI_RESOURCE_URI: usize = 2048;
@@ -452,18 +452,44 @@ impl McpResource {
             return DEFAULT_APP_CSP.to_owned();
         };
         // A resource domain is named by five directives; every other domain
-        // is named by one.
+        // is named by one. Frame sources are also capped at the sandbox
+        // proxy's own bound, so a Card policy always fits the response header
+        // the proxy rebuilds from it.
         let mut budget = CspBudget::default();
-        let Some(resources) = csp_origins(&csp.resource_domains, secrets, 5, &mut budget) else {
+        let Some(resources) = csp_origins(
+            &csp.resource_domains,
+            secrets,
+            5,
+            MAX_CSP_ORIGINS,
+            &mut budget,
+        ) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(connect) = csp_origins(&csp.connect_domains, secrets, 1, &mut budget) else {
+        let Some(connect) = csp_origins(
+            &csp.connect_domains,
+            secrets,
+            1,
+            MAX_CSP_ORIGINS,
+            &mut budget,
+        ) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(frames) = csp_origins(&csp.frame_domains, secrets, 1, &mut budget) else {
+        let Some(frames) = csp_origins(
+            &csp.frame_domains,
+            secrets,
+            1,
+            MAX_FRAME_SOURCES,
+            &mut budget,
+        ) else {
             return DEFAULT_APP_CSP.to_owned();
         };
-        let Some(base) = csp_origins(&csp.base_uri_domains, secrets, 1, &mut budget) else {
+        let Some(base) = csp_origins(
+            &csp.base_uri_domains,
+            secrets,
+            1,
+            MAX_CSP_ORIGINS,
+            &mut budget,
+        ) else {
             return DEFAULT_APP_CSP.to_owned();
         };
         let directives = [
@@ -948,11 +974,13 @@ impl CspBudget {
 /// A source is checked against the credential because the policy is stored in
 /// the record; a duplicate is skipped in constant time. Each kept origin is
 /// counted into `budget` before it is kept, and `None` means the declaration
-/// outgrew the budget: the caller falls back without building a directive.
+/// outgrew the budget or its directive's `max_origins` count: the caller falls
+/// back without building a directive.
 fn csp_origins(
     declared: &[String],
     secrets: &crate::redact::SecretSet,
     copies: usize,
+    max_origins: usize,
     budget: &mut CspBudget,
 ) -> Option<Vec<String>> {
     let mut seen = HashSet::new();
@@ -961,7 +989,7 @@ fn csp_origins(
         if let Some(origin) = csp_origin(source, secrets)
             && seen.insert(origin.clone())
         {
-            if !budget.add(&origin, copies) {
+            if !budget.add(&origin, copies) || origins.len() >= max_origins {
                 return None;
             }
             origins.push(origin);
@@ -1073,11 +1101,13 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1")
 }
 
-/// The most frame sources the sandbox proxy names in its response header.
+/// The most frame sources one Card policy may declare or the sandbox proxy
+/// names in its response header.
 ///
-/// The Card's own policy is narrower; this is the proxy's own bound, so a
-/// policy this route is handed cannot turn one page's header into an unbounded
-/// source list.
+/// This is the proxy's own bound, so a policy this route is handed cannot turn
+/// one page's header into an unbounded source list. A declared policy with
+/// more frame domains than this falls back to the restrictive default instead
+/// of building a `frame-src` the proxy would refuse.
 pub const MAX_FRAME_SOURCES: usize = 32;
 
 /// The frame sources one Card policy admits to the sandbox proxy.
@@ -1332,11 +1362,47 @@ mod tests {
                 "media-src 'self' data: blob:",
                 "font-src 'self' data:",
                 "connect-src 'none'",
+                "base-uri 'self'",
                 "object-src 'none'",
                 "worker-src blob:",
             ]
         );
         assert!(!DEFAULT_APP_CSP.contains("'unsafe-eval'"));
+    }
+
+    #[test]
+    fn an_apps_policy_keeps_frame_sources_within_the_proxy_bound() {
+        let frames = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|index| format!("https://frames{index}.example"))
+                .collect()
+        };
+        let declared = UiCsp {
+            frame_domains: frames(MAX_FRAME_SOURCES),
+            ..UiCsp::default()
+        };
+        let policy = app_resource(Some(declared)).content_security_policy(None);
+        assert!(
+            policy.contains("frame-src https://frames0.example"),
+            "{policy}"
+        );
+        assert_eq!(
+            super::sandbox_frame_sources(Some(&policy)).len(),
+            MAX_FRAME_SOURCES,
+            "every declared frame source fits the proxy's bound"
+        );
+
+        // One more declared frame domain than the proxy can name falls back
+        // to the restrictive default rather than producing a frame-src the
+        // proxy would refuse.
+        let declared = UiCsp {
+            frame_domains: frames(MAX_FRAME_SOURCES + 1),
+            ..UiCsp::default()
+        };
+        assert_eq!(
+            app_resource(Some(declared)).content_security_policy(None),
+            DEFAULT_APP_CSP
+        );
     }
 
     #[test]

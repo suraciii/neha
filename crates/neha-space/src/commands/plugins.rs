@@ -535,17 +535,32 @@ pub(super) async fn read_index_package(
     let deployment = context.deployment_plugins().await?;
     let plugins = &deployment.plugins;
     let builtin = index == crate::builtin_plugins::OFFICIAL;
-    if builtin {
+    let index = if builtin {
         if !plugins.builtin_index {
             return Err(ApiError::invalid_argument(
                 "the index is not one an Admin allows",
             ));
         }
-    } else if !plugins.indexes.iter().any(|allowed| allowed == index) {
-        return Err(ApiError::invalid_argument(
-            "the index is not one an Admin allows",
-        ));
-    }
+        crate::builtin_plugins::OFFICIAL
+    } else {
+        // Two spellings of one base name one index: match the normalized base
+        // key the configuration compares, then use the configured spelling for
+        // the fetch, cache, and installed source identity so every read agrees.
+        let key = crate::package_index::parse_base(index)
+            .map(|base| crate::package_index::base_key(&base))
+            .map_err(|_| ApiError::invalid_argument("the index is not one an Admin allows"))?;
+        let Some(allowed) = plugins.indexes.iter().find(|allowed| {
+            crate::package_index::parse_base(allowed)
+                .map(|base| crate::package_index::base_key(&base))
+                .unwrap_or_else(|_| crate::package_index::base_key(allowed))
+                == key
+        }) else {
+            return Err(ApiError::invalid_argument(
+                "the index is not one an Admin allows",
+            ));
+        };
+        allowed.as_str()
+    };
     if !crate::package_index::valid_package_name(name) {
         return Err(ApiError::invalid_argument(
             "a package name is 1 to 64 printable bytes",
@@ -1385,6 +1400,17 @@ fn directory_search_error(error: crate::public_directory::DirectorySearchError) 
     }
 }
 
+/// Returns one MCP endpoint URL in the stable canonical spelling used to
+/// compare URL-addressed installs: lowercase host, no default port, and no
+/// trailing slash. The caller's own spelling is what a preview probes and a
+/// package records, because an OAuth resource identifier is compared exactly
+/// (a root URL with a trailing slash is a different identifier). Text that is
+/// not an address stays trimmed as written, so validation answers the same
+/// refusal it did before.
+fn canonical_mcp_url(raw: &str) -> String {
+    crate::config::normalize_oauth_client_url(raw).unwrap_or_else(|| raw.trim().to_owned())
+}
+
 /// Resolves the inputs a URL preview synthesizes from.
 ///
 /// The requested fields win when present, so a public directory entry's
@@ -1395,6 +1421,8 @@ fn resolve_url_plugin(
     request: &UrlPreviewRequest,
     details: &crate::discovery::RemoteMcpDetails,
 ) -> Result<UrlPluginInput, ApiError> {
+    // Keep the caller's spelling: the probe's OAuth resource identifier is
+    // compared exactly, and the synthesized endpoint records what was read.
     let url = request.url.trim().to_owned();
     let name = match request
         .name
@@ -1482,6 +1510,8 @@ fn resolve_url_plugin(
 /// the index icon rule; everything else is checked by synthesis and package
 /// validation.
 fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
+    // Preserve the caller's endpoint spelling for the same OAuth resource
+    // identity reason as the preview; identity/matching alone is canonical.
     let url = input.url.trim().to_owned();
     let normalized = normalize_plugin_name(&input.name).map_err(|reason| {
         ApiError::invalid_argument(format!(
@@ -1610,6 +1640,9 @@ pub(super) async fn plugin_preview_url(
         )
         .await?;
     }
+    // Probe the caller's exact endpoint. Canonicalization is only for
+    // comparing URL-equivalent servers; it must not rewrite a root resource
+    // identifier (for example `https://host/` vs `https://host`).
     let url = request.url.trim().to_owned();
     let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
         .await
@@ -1822,7 +1855,10 @@ fn server_matches(old: &crate::state::McpServerView, new: &crate::plugins::Packa
         return false;
     }
     match &new.transport {
-        crate::plugins::PackageTransport::Http { url, .. } => old.url.as_deref() == Some(url),
+        crate::plugins::PackageTransport::Http { url, .. } => old
+            .url
+            .as_deref()
+            .is_some_and(|old_url| canonical_mcp_url(old_url) == canonical_mcp_url(url)),
         crate::plugins::PackageTransport::Stdio(stdio) => {
             old.command.as_deref() == Some(stdio.command.as_str())
                 && old.args == stdio.args

@@ -1759,6 +1759,11 @@ redirect_uri: string,
  */
 registration_supported: boolean,
 /**
+ * Whether the authorization server accepts a Client ID Metadata Document
+ * as the client identifier.
+ */
+client_id_metadata_document_supported?: boolean,
+/**
  * The scopes its authorization metadata advertises.
  */
 scopes_supported: Array<string>,
