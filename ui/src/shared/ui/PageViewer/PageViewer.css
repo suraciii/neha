@@ -36,8 +36,8 @@
     color: var(--ink);
     text-decoration: none;
     transition:
-      background 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   a.file-card:hover {
@@ -162,10 +162,10 @@
       inset: auto var(--sp-2) var(--sp-2);
       border-radius: var(--r-sm);
       background: var(--raised);
-      box-shadow: var(--shadow-pop);
+      box-shadow: var(--elev-popover);
       opacity: 0;
       pointer-events: none;
-      transition: opacity 140ms var(--ease-soft);
+      transition: opacity var(--dur-fast) var(--ease-soft);
     }
     .file-card--preview:hover .file-card__details,
     .file-card--preview:focus-within .file-card__details {
@@ -186,8 +186,8 @@
     border-radius: var(--r-sm);
     color: var(--ink-4);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .file-card__download:hover {
@@ -345,8 +345,8 @@
 
   button.page-card {
     transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   button.page-card:hover {
@@ -442,8 +442,8 @@
     text-decoration: underline;
     text-underline-offset: 2px;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .page-card__retry:hover:not(:disabled) {
@@ -689,5 +689,26 @@
 
   .file-card:active {
     transform: translateY(1px);
+  }
+}
+
+/* Standalone content shares a single elevation in Chats and Threads. The Page
+   and app Cards keep the primitives layer they had in the shared sheet so the
+   viewer's own page rules still win where they overlap. */
+@layer primitives {
+  .page-card,
+  .card-placeholder,
+  .app-card:not(.app-card--fullscreen) {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .page-card,
+    .card-placeholder,
+    .app-card:not(.app-card--fullscreen) {
+      outline: 1px solid CanvasText;
+    }
   }
 }

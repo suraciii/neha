@@ -357,7 +357,7 @@ function CodeBlock(props: { code: string; lang?: string | null }) {
           data-state={copyFeedback.state()}
           onClick={() => void copyFeedback.copy(props.code)}
         />
-        <span class="md-sr" role="status" aria-live="polite">
+        <span class="sr-only" role="status" aria-live="polite">
           {copyFeedback.state() === "copied"
             ? t("chat.markdown.copied")
             : copyFeedback.state() === "failed"

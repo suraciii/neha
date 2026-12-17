@@ -109,7 +109,7 @@
     height: 100%;
     border-radius: var(--r-pill);
     background: var(--ink);
-    transition: width 140ms var(--ease-soft);
+    transition: width var(--dur-fast) var(--ease-soft);
   }
 
   .space-usage__meter-fill--danger {
@@ -258,18 +258,6 @@
 
   .space-usage__confirm-cell {
     padding-top: 0;
-  }
-
-  .space-usage__sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
   }
 
   @media (max-width: 560px) {

@@ -1,0 +1,133 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import SegmentedControl, { type SegmentedItem } from "./SegmentedControl";
+
+afterEach(cleanup);
+
+const ITEMS: SegmentedItem<"stream" | "threads" | "canvas">[] = [
+  { value: "stream", label: "Stream" },
+  { value: "threads", label: "Threads" },
+  { value: "canvas", label: "Canvas" },
+];
+
+function key(target: Element, name: string) {
+  flush(() => fireEvent.keyDown(target, { key: name }));
+}
+
+describe("SegmentedControl", () => {
+  it("names the group, marks the selected item, and roves its tab stop", () => {
+    const view = render(() => (
+      <SegmentedControl
+        items={ITEMS}
+        value="threads"
+        label="Group view"
+        ariaLabel="Choose Group view"
+        onChange={() => undefined}
+      />
+    ));
+    const group = view.container.querySelector<HTMLFieldSetElement>("fieldset");
+    if (!group) throw new Error("no group");
+    expect(group.getAttribute("aria-label")).toBe("Choose Group view");
+    const buttons = Array.from(group.querySelectorAll<HTMLButtonElement>(".segmented__item"));
+    expect(buttons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
+  });
+
+  it("moves focus and selection with the arrow keys, Home, and End", () => {
+    const [value, setValue] = createSignal<"stream" | "threads" | "canvas">("threads");
+    const onChange = vi.fn((next: "stream" | "threads" | "canvas") => setValue(next));
+    const view = render(() => (
+      <SegmentedControl items={ITEMS} value={value()} label="Group view" onChange={onChange} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    const threads = buttons[1];
+    if (!threads) throw new Error("no Threads item");
+    threads.focus();
+
+    key(threads, "ArrowRight");
+    expect(value()).toBe("canvas");
+    expect(onChange).toHaveBeenLastCalledWith("canvas");
+    expect(document.activeElement).toBe(buttons[2]);
+
+    key(document.activeElement as Element, "ArrowRight");
+    expect(value()).toBe("stream");
+    expect(document.activeElement).toBe(buttons[0]);
+
+    key(document.activeElement as Element, "ArrowLeft");
+    expect(value()).toBe("canvas");
+
+    key(document.activeElement as Element, "Home");
+    expect(value()).toBe("stream");
+    expect(document.activeElement).toBe(buttons[0]);
+
+    key(document.activeElement as Element, "End");
+    expect(value()).toBe("canvas");
+    expect(document.activeElement).toBe(buttons[2]);
+    expect(buttons.map((button) => button.getAttribute("tabindex"))).toEqual(["-1", "-1", "0"]);
+  });
+
+  it("skips disabled items while moving and leaves other keys alone", () => {
+    const items: SegmentedItem<"a" | "b" | "c">[] = [
+      { value: "a", label: "A" },
+      { value: "b", label: "B", disabled: true },
+      { value: "c", label: "C" },
+    ];
+    const [value, setValue] = createSignal<"a" | "b" | "c">("a");
+    const view = render(() => (
+      <SegmentedControl items={items} value={value()} label="Mode" onChange={setValue} />
+    ));
+    const buttons = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".segmented__item"),
+    );
+    buttons[0]?.focus();
+    key(buttons[0] as Element, "ArrowDown");
+    expect(value()).toBe("a");
+    key(buttons[0] as Element, "ArrowRight");
+    expect(value()).toBe("c");
+  });
+
+  it("warns once per set of more than four choices", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const [label, setLabel] = createSignal("A");
+      const items = () => [
+        { value: "a", label: label() },
+        { value: "b", label: "B" },
+        { value: "c", label: "C" },
+        { value: "d", label: "D" },
+        { value: "e", label: "E" },
+      ];
+      render(() => (
+        <SegmentedControl items={items()} value="a" label="Too many" onChange={() => undefined} />
+      ));
+      expect(warn).toHaveBeenCalledTimes(1);
+      // A reactive relabel keeps the same choices and must not spam the log.
+      flush(() => setLabel("Alpha"));
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      warn.mockClear();
+      render(() => (
+        <SegmentedControl
+          items={[
+            { value: "a", label: "A" },
+            { value: "b", label: "B" },
+          ]}
+          value="a"
+          label="Two"
+          onChange={() => undefined}
+        />
+      ));
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

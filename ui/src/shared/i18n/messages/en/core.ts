@@ -291,6 +291,7 @@ const core = {
   "chat.working.plan": "Working {done}/{total}",
   "common.back": "Back",
   "common.cancel": "Cancel",
+  "common.clearSearch": "Clear search",
   "common.close": "Close",
   "common.loading": "Loading…",
   "common.retry": "Try again",

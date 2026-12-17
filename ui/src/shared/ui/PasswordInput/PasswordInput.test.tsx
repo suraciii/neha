@@ -1,0 +1,81 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import PasswordInput from "./PasswordInput";
+
+afterEach(cleanup);
+
+describe("PasswordInput", () => {
+  it("switches between password and text with an accessible toggle", () => {
+    const view = render(() => (
+      <PasswordInput showLabel="Show password" hideLabel="Hide password" placeholder="Password" />
+    ));
+    const field = view.container.querySelector<HTMLInputElement>(".input");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
+    if (!field || !toggle) throw new Error("no password input");
+    expect(field.type).toBe("password");
+    expect(toggle.getAttribute("aria-label")).toBe("Show password");
+    expect(toggle.getAttribute("title")).toBe("Show password");
+    expect(toggle.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-eye");
+
+    fireEvent.click(toggle);
+    flush();
+    expect(field.type).toBe("text");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide password");
+    expect(toggle.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-eye-off");
+
+    fireEvent.click(toggle);
+    flush();
+    expect(field.type).toBe("password");
+    expect(toggle.getAttribute("aria-label")).toBe("Show password");
+  });
+
+  it("passes the field's value, events, and ARIA props through to the input", () => {
+    const [value, setValue] = createSignal("initial");
+    const onKeyDown = vi.fn();
+    const view = render(() => (
+      <PasswordInput
+        id="secret"
+        name="secret"
+        value={value()}
+        required
+        ariaLabel="Space secret"
+        ariaDescribedBy="secret-hint"
+        ariaInvalid
+        autocomplete="new-password"
+        onInput={(event) => setValue(event.currentTarget.value)}
+        onKeyDown={onKeyDown}
+        showLabel="Show secret"
+        hideLabel="Hide secret"
+      />
+    ));
+    const field = view.container.querySelector<HTMLInputElement>("#secret");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
+    if (!field || !toggle) throw new Error("no password input");
+    expect(field.name).toBe("secret");
+    expect(field.required).toBe(true);
+    expect(field.getAttribute("aria-label")).toBe("Space secret");
+    expect(field.getAttribute("aria-describedby")).toBe("secret-hint");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.getAttribute("autocomplete")).toBe("new-password");
+    expect(field.value).toBe("initial");
+    expect(toggle.getAttribute("aria-controls")).toBe("secret");
+
+    fireEvent.input(field, { target: { value: "changed" } });
+    flush();
+    expect(value()).toBe("changed");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onKeyDown).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables the toggle with the field", () => {
+    const view = render(() => (
+      <PasswordInput showLabel="Show password" hideLabel="Hide password" disabled />
+    ));
+    expect(view.container.querySelector<HTMLInputElement>(".input")?.disabled).toBe(true);
+    expect(
+      view.container.querySelector<HTMLButtonElement>(".password-input__toggle")?.disabled,
+    ).toBe(true);
+  });
+});

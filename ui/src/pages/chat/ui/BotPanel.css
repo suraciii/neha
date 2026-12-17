@@ -190,8 +190,8 @@
     background: var(--raised);
     color: var(--ink-2);
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-settings__edit-picture:hover:not(:disabled) {
@@ -211,15 +211,15 @@
     color: var(--ink);
     font-size: 21px;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--tracking-display);
     line-height: 1.35;
     text-align: center;
   }
 
   .bot-settings__name {
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-settings__name:hover:not(:disabled) {
@@ -316,8 +316,8 @@
     background: var(--raised);
     cursor: text;
     transition:
-      border-color 160ms var(--ease-soft),
-      box-shadow 160ms var(--ease-soft);
+      border-color var(--dur-base) var(--ease-soft),
+      box-shadow var(--dur-base) var(--ease-soft);
   }
 
   .bot-settings__edit-note:hover {
@@ -410,8 +410,8 @@
   button.bot-settings__row {
     border-radius: var(--r-sm);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   button.bot-settings__row:hover:not(:disabled) {
@@ -514,8 +514,8 @@
     color: var(--ink-3);
     font-size: var(--text-md);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-settings__disclose:hover {
@@ -524,7 +524,7 @@
   }
 
   .bot-settings__disclose .icon {
-    transition: transform 180ms var(--ease-soft);
+    transition: transform var(--dur-base) var(--ease-soft);
   }
 
   .bot-settings__disclose[aria-expanded="true"] .icon {
@@ -546,7 +546,7 @@
 
   .bot-settings--detail .bot-section__title {
     font-size: 20px;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   /* One section of the panel: a body heading and its rows. It owns no card. */
@@ -560,7 +560,7 @@
     font-size: var(--text-lg);
     line-height: 1.3;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .bot-section__sub {
@@ -608,7 +608,7 @@
     border-radius: var(--r-sm);
     color: var(--ink);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-access__choice:hover:not(:has(input:disabled)) {
@@ -715,9 +715,9 @@
     border-radius: var(--r-sm);
     color: var(--ink-3);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .bot-library__pin:hover:not(:disabled):not(.is-pinned) {
@@ -779,7 +779,7 @@
     color: var(--ink-3);
     font: inherit;
     text-align: start;
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-usage__summary:hover {
@@ -817,8 +817,8 @@
     font-size: var(--text-md);
     text-align: start;
     transition:
-      color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-model__trigger > span {
@@ -853,9 +853,9 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-model__trigger--capsule:hover:not(:disabled) {
@@ -956,7 +956,7 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bot-model__row:hover:not(:has(.bot-model__radio:disabled)) {
@@ -1312,5 +1312,23 @@
     .bot-model__row {
       min-height: 40px;
     }
+  }
+}
+
+/* A Bot's rule effect: an automatic allow carries the selected fill, while a
+   rule that asks keeps the quiet outline. The primitives layer stays so the
+   shared chip base still sits earlier in the cascade. */
+@layer primitives {
+  .chip--allow {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .chip--ask {
+    border-color: var(--line-strong);
+    background: transparent;
+    color: var(--ink-2);
   }
 }

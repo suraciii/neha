@@ -880,7 +880,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     data-message={message.id}
                     tabindex={-1}
                   >
-                    <span class="chat__author-sr">{author()}</span>
+                    <span class="sr-only">{author()}</span>
                     <Show when={props.group}>
                       <div class="chat__author-line">
                         <Show when={isBot()}>

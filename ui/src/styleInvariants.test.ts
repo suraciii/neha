@@ -470,7 +470,7 @@ function targetsRole(selector: string, name: string): boolean {
 
 // A compound names a badge/chip family member when badge/status/state/tag/pill/chip
 // is a whole class-name segment, anywhere in the last compound: `.badge`,
-// `.status-pill`, `.tag-count`, `.filter-chip` and `.badge--default` all match,
+// `.status-pill`, `.tag-count`, `.filter-chip` and `.badge--accent` all match,
 // while `.statusland` and `.spacechip` do not.
 const BADGE_NAME = /(?:^|[-_])(?:badge|status|state|tag|pill|chip)(?:$|[-_])/i;
 
@@ -1266,6 +1266,172 @@ describe("the stylesheet invariants", () => {
     expect(findings).toEqual([]);
   });
 
+  it("draws every box-shadow from an elevation, focus ring, or graphic ring", () => {
+    // A raised surface carries its hairline ring inside its elevation token.
+    // What remains outside elevation is the Screen picture's own edge
+    // highlight and pressed control shadow, plus the avatar and member
+    // cutout/selection rings: graphics and picture rings, not surface lift.
+    const GRAPHIC_SHADOWS = new Map<string, RegExp>([
+      [
+        ".screen__edge-scroll::after",
+        /^0 0 0 1px color-mix\(in srgb, var\(--screen-ground\) 55%, transparent\)$/,
+      ],
+      [".screen__mode-btn--on", /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/],
+      [".bav__dot", /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/],
+      [".bpe__colour.is-selected", /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/],
+      [".member-pictures--pair > *", /^0 0 0 2px var\(--mp-ground\)$/],
+    ]);
+    const ELEVATION = /^var\(--elev-[\w-]+\)$/;
+    const FOCUS_RING = /^var\(--focus-ring\)$/;
+    const findings: string[] = [];
+    for (const entry of flat) {
+      const focusVisible = entry.selectors.some((selector) => selector.includes(":focus-visible"));
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "box-shadow") continue;
+        const value = declaration.value.replace(/\s+/g, " ").trim();
+        const where = `${entry.path}: ${entry.selectors.join(", ")} box-shadow: ${value}`;
+        if (value === "none") continue;
+        if (focusVisible) {
+          // A keyboard stop draws the shared ring, never an elevation lift.
+          if (value !== "var(--focus-ring)" && !value.startsWith("inset ")) findings.push(where);
+          continue;
+        }
+        if (ELEVATION.test(value) || FOCUS_RING.test(value) || value.startsWith("inset ")) continue;
+        const graphic = entry.selectors.some((selector) => {
+          const allowed = GRAPHIC_SHADOWS.get(selector);
+          return allowed?.test(value) ?? false;
+        });
+        if (!graphic) findings.push(where);
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
+  it("retires every shadow-named token", () => {
+    for (const selector of [":root", ':root[data-theme="dark"]']) {
+      const tokens = customProps(selector);
+      const retired = Object.keys(tokens).filter((name) => name.includes("shadow"));
+      expect(retired, selector).toEqual([]);
+    }
+    for (const sheet of sheets) {
+      expect(sheet.css, `${sheet.path} names a retired shadow token`).not.toMatch(
+        /--[a-z0-9-]*shadow[a-z0-9-]*/,
+      );
+    }
+  });
+
+  it("times every transition through the duration tokens", () => {
+    // Animations keep their own timing; a transition uses the two-step motion
+    // scale so hover and state changes feel the same everywhere.
+    const findings: string[] = [];
+    for (const sheet of sheets) {
+      sheet.root.walkDecls((declaration) => {
+        if (!/^(?:transition|transition-duration)$/.test(declaration.prop)) return;
+        const value = declaration.value.trim();
+        if (value === "none") return;
+        // The reduced-motion stop in reset.css removes motion rather than
+        // choosing a duration; it stays a literal.
+        if (
+          sheet.path === "shared/styles/reset.css" &&
+          declaration.important &&
+          value === "0.01ms"
+        ) {
+          return;
+        }
+        if (/\b\d*\.?\d+m?s\b/.test(value)) {
+          findings.push(`${sheet.path}: ${declaration.prop}: ${declaration.value}`);
+          return;
+        }
+        if (!/var\(--dur-(?:fast|base)\)/.test(value)) {
+          findings.push(
+            `${sheet.path}: ${declaration.prop}: ${declaration.value} (no duration token)`,
+          );
+          return;
+        }
+        for (const match of value.matchAll(/var\((--dur-[\w-]+)\)/g)) {
+          if (!["--dur-fast", "--dur-base"].includes(match[1] ?? "")) {
+            findings.push(
+              `${sheet.path}: ${declaration.prop}: ${declaration.value} (unknown duration)`,
+            );
+          }
+        }
+      });
+    }
+    expect(findings).toEqual([]);
+  });
+
+  it("takes letter spacing from the tracking scale except mono code display", () => {
+    // The four tracking tokens close to zero in Chinese, so a literal would
+    // escape that override. Only monospace verification codes keep their
+    // spacing: the reader compares their glyphs one at a time.
+    const MONO_CODE_CLASSES = new Set([
+      "phone-connect__code",
+      "connect__code",
+      "terminal-approval__code",
+      "terminal-approval__input",
+      "host__code",
+    ]);
+    const findings: string[] = [];
+    for (const entry of flat) {
+      const monoFamily = entry.declarations.some(
+        (declaration) =>
+          declaration.prop === "font-family" &&
+          declaration.value.replace(/\s+/g, " ").trim() === "var(--font-mono)",
+      );
+      const codeSelector = entry.selectors.some((selector) =>
+        targetClasses(selector).some((name) => MONO_CODE_CLASSES.has(name)),
+      );
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "letter-spacing") continue;
+        const value = declaration.value.trim();
+        if (/^(?:0|normal|inherit)$/.test(value)) continue;
+        if (/^var\(--tracking-(?:tight|heading|display|label)\)$/.test(value)) continue;
+        if (monoFamily || codeSelector) continue;
+        findings.push(`${entry.path}: ${entry.selectors.join(", ")} letter-spacing: ${value}`);
+      }
+    }
+    expect(findings).toEqual([]);
+
+    // Chinese closes the whole scale in the last layer, so no page rule can
+    // reopen the gaps without naming a tracking token.
+    const chineseTracking = Object.fromEntries(
+      flat
+        .filter(
+          (entry) =>
+            entry.path === "shared/styles/overrides.css" &&
+            entry.layer === "overrides" &&
+            entry.selectors.includes('html[lang="zh-CN"]'),
+        )
+        .flatMap((entry) =>
+          entry.declarations
+            .filter((declaration) => declaration.prop.startsWith("--tracking-"))
+            .map((declaration): [string, string] => [declaration.prop, declaration.value.trim()]),
+        ),
+    );
+    expect(chineseTracking).toEqual({
+      "--tracking-tight": "0",
+      "--tracking-heading": "0",
+      "--tracking-display": "0",
+      "--tracking-label": "0",
+    });
+  });
+
+  it("keeps font weight on the 400/500/600 scale", () => {
+    // The bundled Chinese face carries 400; intermediate weights would be
+    // synthesized by the browser and blur the hierarchy.
+    const findings: string[] = [];
+    for (const entry of flat) {
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "font-weight") continue;
+        const value = declaration.value.trim();
+        if (value === "450" || value === "550") {
+          findings.push(`${entry.path}: ${entry.selectors.join(", ")} font-weight: ${value}`);
+        }
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
   it("keeps every functional font size at the 13px floor", () => {
     // The floor is one length, whichever unit spells it: 13px, 0.8125rem,
     // 9.75pt, or the size slot of a `font:` shorthand.
@@ -1289,11 +1455,17 @@ describe("the stylesheet invariants", () => {
 
     // A private badge or status pill may not invent its own size or clone the
     // primitive's shell: that is how thirteen chip shapes grew back after the
-    // last pass. Only primitives.css owns the shell; controls that are not
-    // badges (the chat header's pills, the composer's field) are listed above.
+    // last pass. Only the shared sheet and the co-located primitive sheets in
+    // the primitives layer own the shell; controls that are not badges (the
+    // chat header's pills, the composer's field) are listed above.
     const findings: string[] = [];
     for (const entry of flat) {
-      if (entry.path === "shared/styles/primitives.css") continue;
+      if (
+        entry.path === "shared/styles/primitives.css" ||
+        (entry.path.startsWith("shared/ui/") && entry.layer === "primitives")
+      ) {
+        continue;
+      }
       const arms = entry.selectors.filter((one) => badgeTargets(one).length > 0);
       if (arms.length === 0) continue;
       if (hasVisuallyHiddenShape(entry.declarations)) continue;

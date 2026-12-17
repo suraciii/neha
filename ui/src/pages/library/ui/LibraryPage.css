@@ -47,7 +47,7 @@
     height: min(100%, 720px);
     border-radius: var(--r-xl);
     background: var(--raised);
-    box-shadow: var(--dialog-shadow);
+    box-shadow: var(--elev-dialog);
   }
 
   @media (max-height: 640px) {
@@ -181,7 +181,7 @@
   .library-section__head h2 {
     font-size: var(--text-lg);
     font-weight: 600;
-    letter-spacing: -0.005em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .library-section__head .badge {
@@ -596,7 +596,7 @@
   .package-detail__technical summary .icon {
     margin-left: auto;
     color: var(--ink-4);
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .package-detail__technical[open] summary .icon {

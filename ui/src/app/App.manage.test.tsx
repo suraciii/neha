@@ -1398,7 +1398,7 @@ describe("App management", () => {
         (known) => known.querySelector(".model-row__name")?.textContent === "Atlas Pro",
       );
     expect(row()?.querySelector(".model-caps")?.textContent).toContain("400K");
-    expect(row()?.querySelector(".badge--default")?.textContent).toBe("default");
+    expect(row()?.querySelector(".badge--accent")?.textContent).toBe("default");
 
     openModelConfig(view, "Atlas Pro");
     expect(configField<HTMLInputElement>("model_context_limit").value).toBe("400000");

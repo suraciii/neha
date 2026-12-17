@@ -110,7 +110,7 @@
     font-size: var(--text-sm);
     text-decoration: underline;
     text-underline-offset: 3px;
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .auth__link:hover {
@@ -209,5 +209,210 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* The shared auth layout and its one entry head moved out of primitives.css.
+   They keep the primitives layer so the page-specific rules above still win
+   where the two layers touch the same element. */
+@layer primitives {
+  .auth {
+    min-height: var(--viewport-height, 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: var(--bg);
+  }
+
+  /* Auth cards are a compact, full-surface exception: their fields keep the
+     pre-S2 6px rhythm until the sign-in and registration surfaces can be
+     verified in a hosted fixture. */
+  .auth .field {
+    gap: 6px;
+  }
+
+  /* The one entry head belongs to the page, not to either column. */
+  .auth__head {
+    width: 100%;
+    padding: 18px clamp(16px, 4vw, 48px);
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--bg);
+  }
+
+  .auth__main {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-6);
+    width: min(100%, 720px);
+    margin-inline: auto;
+    padding: clamp(24px, 5vw, 56px) clamp(16px, 4vw, 32px) 48px;
+  }
+
+  .auth__copy {
+    max-width: 640px;
+    text-align: center;
+  }
+
+  .auth__copy h1 {
+    max-width: 24ch;
+    font-size: clamp(32px, 3.6vw, 46px);
+    line-height: 1.05;
+    letter-spacing: var(--tracking-display);
+    font-weight: 500;
+  }
+
+  .auth__card-wrap {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    padding: 0;
+    background: transparent;
+  }
+
+  .auth__card {
+    position: relative;
+    width: min(100%, 440px);
+    padding: var(--sp-7);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .auth__card h2 {
+    font-size: var(--text-lg);
+    line-height: 1.2;
+    letter-spacing: var(--tracking-heading);
+    font-weight: 500;
+  }
+
+  .auth__hint {
+    margin-top: 9px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .auth__fine {
+    margin-top: 28px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-soft);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    text-wrap: pretty;
+  }
+
+  @media (max-width: 1080px) {
+    .auth__main {
+      padding-top: var(--sp-7);
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* The sign-in page on a phone is the reference's centred composition: the
+       mark and its one-line tagline over the white ground, the Bot pictures
+       floating around them, and the form's one ink pill. The invitation and
+       missing-link states keep their own words and the same readable steps. */
+    .auth {
+      position: relative;
+      isolation: isolate;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--sp-6);
+      /* A taller form scrolls the page instead of being clipped. */
+      overflow-x: hidden;
+      padding: calc(20px + var(--safe-top)) calc(16px + var(--safe-right))
+        calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
+    }
+
+    .auth__main {
+      gap: var(--sp-4);
+      padding: 0 var(--sp-4) var(--sp-6);
+    }
+
+    .auth__head {
+      padding: 14px var(--sp-4);
+    }
+
+    .auth__copy {
+      max-width: 32ch;
+    }
+
+    .auth__copy h1 {
+      max-width: none;
+      color: var(--ink);
+      font-size: clamp(24px, 6vw, 30px);
+      line-height: 1.2;
+      font-weight: 500;
+      letter-spacing: var(--tracking-display);
+      text-wrap: balance;
+    }
+
+    .auth__card-wrap {
+      display: block;
+      width: 100%;
+      max-width: 380px;
+      padding: 0;
+      background: transparent;
+    }
+
+    .auth__card {
+      position: static;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .auth__card h2 {
+      text-align: center;
+      font-size: var(--text-lg);
+      font-weight: 600;
+    }
+
+    .auth__hint {
+      margin-inline: auto;
+      max-width: 34ch;
+      text-align: center;
+      text-wrap: balance;
+    }
+
+    .auth__card .muted {
+      text-align: center;
+    }
+
+    .auth .field__label {
+      text-align: left;
+    }
+
+    .auth .input {
+      height: var(--h-ctl-lg);
+      padding: 0 18px;
+      border-radius: var(--r-pill);
+      font-size: 16px;
+    }
+
+    .auth .form {
+      gap: var(--sp-3);
+      margin-top: var(--sp-5);
+    }
+
+    .auth__card .btn--wide {
+      min-height: var(--h-ctl-lg);
+      border-radius: var(--r-pill);
+      font-size: var(--text-md);
+      font-weight: 500;
+    }
+
+    .auth__fine {
+      margin-top: var(--sp-5);
+      padding-top: 0;
+      border-top: 0;
+      text-align: center;
+    }
   }
 }

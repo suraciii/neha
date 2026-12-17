@@ -1,0 +1,23 @@
+@layer primitives {
+  /* The signed-in User's letter tile; a Bot's picture is BotAvatar. */
+  .avatar {
+    display: inline-grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    flex: none;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    letter-spacing: var(--tracking-label);
+  }
+
+  .avatar--sm {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--r-sm);
+    font-size: var(--text-sm);
+  }
+}

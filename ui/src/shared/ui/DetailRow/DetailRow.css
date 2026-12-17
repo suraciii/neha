@@ -1,0 +1,155 @@
+@layer primitives {
+  /* One label-value row: the label and its explanation on one side, the value or
+     control on the other. No micro-label is set in capitals. */
+  .detail-list {
+    display: grid;
+  }
+
+  .detail-row {
+    display: grid;
+    grid-template-columns: minmax(120px, 42%) minmax(0, 1fr);
+    gap: var(--sp-5);
+    align-items: start;
+    padding: 12px 0;
+  }
+
+  .detail-row + .detail-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .detail-row.detail-row--inline {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .detail-row__head {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .detail-row__label {
+    font-size: var(--text-md);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .detail-row__note {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .detail-row__value {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    justify-self: end;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-size: var(--text-md);
+  }
+
+  .detail-row__yes {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .detail-row__path {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  /* A control that saves from its own row keeps the input and the action on one
+     line, and the action under it when the row is narrow. */
+  .detail-row__form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .detail-row__form .input {
+    flex: 1;
+    min-width: 160px;
+  }
+
+  .detail-row__form .field__hint {
+    flex-basis: 100%;
+  }
+
+  .detail-row__picture {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    justify-content: flex-end;
+  }
+
+  .detail-row__picture-value {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .detail-row__picture-summary {
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+
+  .detail-row .field-row {
+    width: 100%;
+  }
+
+  /* A row whose control is "choose, then act" gives the action its own width and
+     lets the choice take the rest, so neither wraps. */
+  .detail-row .field-row--action {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  /* A control in a row keeps its words on one line: a wrapped button reads as a
+     paragraph, and the row has the width to give it. */
+  .detail-row__value .btn {
+    flex: none;
+    justify-self: end;
+    white-space: nowrap;
+  }
+
+  .detail-row .input:not(.select--inline) {
+    width: 100%;
+  }
+
+  @media (max-width: 900px) {
+    .detail-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--sp-2);
+    }
+
+    .detail-row.detail-row--inline:not(.check-row) {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+
+    .detail-row.check-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+
+    .detail-row.check-row .detail-row__value {
+      justify-items: end;
+      justify-self: end;
+    }
+
+    .detail-row__head {
+      max-width: 100%;
+    }
+
+    .detail-row__value {
+      justify-self: stretch;
+    }
+  }
+}

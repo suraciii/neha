@@ -294,9 +294,9 @@
     font-size: var(--text-sm);
     white-space: nowrap;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__processes:hover {

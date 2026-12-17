@@ -1,4 +1,17 @@
 @layer primitives {
+  /* The raised File Card shares the standalone content elevation. */
+  .file-card {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .file-card {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   /* A File row for surfaces that list many Files, such as the Board Library.
      It is a hairline row on the page ground, not the Chat and Page `.file-card`
      shell: it neither raises the Card nor carries the timeline's inline
@@ -75,8 +88,8 @@
     text-decoration: none;
     white-space: nowrap;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .file-card-row__download:hover {

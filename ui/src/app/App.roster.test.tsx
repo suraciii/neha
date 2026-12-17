@@ -992,7 +992,7 @@ describe("App roster", () => {
     expect(state.textContent).toContain("Waiting");
     // The state is the card's visible second line, never a screen-reader-only
     // note that a sighted reader would have to hover to discover.
-    expect(state.classList.contains("roster__sr")).toBe(false);
+    expect(state.classList.contains("sr-only")).toBe(false);
     expect(card.querySelector(".roster__preview")).toBeNull();
     await drain();
   });

@@ -75,7 +75,7 @@
     font-size: var(--text-lg);
     line-height: 1.25;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   /* Every Settings pane opens with one anchored heading separated by a quiet
@@ -126,7 +126,7 @@
     font-size: var(--text-lg);
     line-height: 1.25;
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .settings-account__factors {
@@ -182,7 +182,7 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     text-align: start;
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .settings-account__more:hover {
@@ -221,7 +221,7 @@
 
   .settings-account__device > summary .icon,
   .phone-connect__fallback > summary .icon {
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .settings-account__device > summary .icon {
@@ -317,5 +317,40 @@
   .phone-connect__manual {
     display: grid;
     gap: var(--sp-3);
+  }
+
+  /* Inline add forms (Passkeys, Pairing code) and read-error bars shared by
+     Settings panes and Account security blocks: flush with content edges and
+     aligned on the shared control baseline. They live with the Account sheet
+     because Settings and the Host Account page both load it. */
+  .settings-inline-add {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .settings-inline-add > .field {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .settings-error-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  @media (max-width: 900px) {
+    .settings-inline-add {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .settings-inline-add > .btn {
+      width: 100%;
+    }
   }
 }

@@ -1,3 +1,5 @@
+import "./Icon.css";
+
 export type IconName =
   | "search"
   | "plus"

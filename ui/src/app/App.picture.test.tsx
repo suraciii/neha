@@ -168,7 +168,7 @@ describe("Bot pictures", () => {
     // The conversation repeats no author row and no picture: the header
     // carries the Bot's identity, and the hidden label keeps who wrote each
     // Message available to assistive tech.
-    expect(element(view, ".chat__turn--bot .chat__author-sr").textContent).toBe("Scout");
+    expect(element(view, ".chat__turn--bot > .sr-only").textContent).toBe("Scout");
     expect(view.container.querySelector(".chat__turn--bot .bav")).toBeNull();
     expect(element(view, ".chat__turn--bot .chat__text").textContent).toBe("The report is ready.");
   });

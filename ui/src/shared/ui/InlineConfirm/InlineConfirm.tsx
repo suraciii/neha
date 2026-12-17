@@ -2,6 +2,7 @@ import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import "./InlineConfirm.css";
 
 // A destructive action stays on its row until the User confirms it. The first
 // press only arms the action; Cancel and Escape put the keyboard back without

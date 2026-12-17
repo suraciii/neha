@@ -3,6 +3,7 @@ import type { Usage } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import { USAGE_COUNTERS, type UsageCounter } from "@/shared/lib/usage";
+import "./UsageCounts.css";
 
 const LABELS: Record<UsageCounter, MessageKey> = {
   uncached_input: "usage.counter.uncachedInput",

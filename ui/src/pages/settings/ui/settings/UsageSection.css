@@ -124,7 +124,7 @@
     height: 100%;
     border-radius: var(--r-pill);
     background: var(--ink);
-    transition: width 140ms var(--ease-soft);
+    transition: width var(--dur-fast) var(--ease-soft);
   }
 
   .usage-quota__fill--danger,
@@ -178,7 +178,7 @@
   .usage-daily__disclosure {
     flex: none;
     color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .usage-daily[open] > .usage-daily__head .usage-daily__disclosure {

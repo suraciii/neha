@@ -1,7 +1,14 @@
-/* The page layers set their own headings' letter spacing, so the Chinese
-   typography rules take the last layer: a page's tracking never reopens the
-   letter spacing the user's language closes. */
+/* The tracking scale lives on :root, and the Chinese override takes the last
+   layer so a page's tracking rule never reopens the letter spacing the user's
+   language closes. The line-height rules keep the same final layer. */
 @layer overrides {
+  html[lang="zh-CN"] {
+    --tracking-tight: 0;
+    --tracking-heading: 0;
+    --tracking-display: 0;
+    --tracking-label: 0;
+  }
+
   html[lang="zh-CN"] body {
     line-height: 1.6;
   }
@@ -10,48 +17,5 @@
   html[lang="zh-CN"] .chat-onboarding__greeting,
   html[lang="zh-CN"] .setup__greeting {
     line-height: 1.52;
-  }
-
-  html[lang="zh-CN"] .md-heading,
-  html[lang="zh-CN"] .auth__hint,
-  html[lang="zh-CN"] .auth__copy h1,
-  html[lang="zh-CN"] .auth__card h2,
-  html[lang="zh-CN"] .setup__greeting,
-  html[lang="zh-CN"] .panel__head h2,
-  html[lang="zh-CN"] .panel__subtitle,
-  html[lang="zh-CN"] .dialog__title,
-  html[lang="zh-CN"] .settings-section__title,
-  html[lang="zh-CN"] .brand__word,
-  html[lang="zh-CN"] .spacechip__label,
-  html[lang="zh-CN"] .bot-section__title,
-  html[lang="zh-CN"] .run-details__title,
-  html[lang="zh-CN"] .approval__head h2,
-  html[lang="zh-CN"] .credential__title,
-  html[lang="zh-CN"] .chat__titles h1,
-  html[lang="zh-CN"] .page__titles h1,
-  html[lang="zh-CN"] .page__titles h2,
-  html[lang="zh-CN"] .chat__empty h2,
-  html[lang="zh-CN"] .select-chat h2,
-  html[lang="zh-CN"] .chat__name,
-  html[lang="zh-CN"] .library__head h1,
-  html[lang="zh-CN"] .browse__section-head h2,
-  html[lang="zh-CN"] .browse__name,
-  html[lang="zh-CN"] .added__name,
-  html[lang="zh-CN"] .host__card h1,
-  html[lang="zh-CN"] .host__section h1,
-  html[lang="zh-CN"] .host__card h2,
-  html[lang="zh-CN"] .host__section h2,
-  html[lang="zh-CN"] .host__section h3,
-  html[lang="zh-CN"] .host__verify h2,
-  html[lang="zh-CN"] .host__operator h2,
-  html[lang="zh-CN"] .host__space-invite-link-head h2,
-  html[lang="zh-CN"] .host__admin-head h1,
-  html[lang="zh-CN"] .host__admin h2,
-  html[lang="zh-CN"] .launcher__welcome-title,
-  html[lang="zh-CN"] .launcher__card h2,
-  html[lang="zh-CN"] .desktop__remote-title,
-  html[lang="zh-CN"] .field__label,
-  html[lang="zh-CN"] .avatar {
-    letter-spacing: 0;
   }
 }

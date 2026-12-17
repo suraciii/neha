@@ -52,6 +52,48 @@ describe("the static style audit", () => {
     expect(findRules(/^html\[lang="zh-CN"\]/, { path: "shared/styles/reset.css" })).toEqual([]);
   });
 
+  it("co-locates the shared primitives in their component sheets", () => {
+    const moved: [string, string][] = [
+      ["Icon/Icon.css", ".icon"],
+      ["Field/Field.css", ".field"],
+      ["SearchInput/SearchInput.css", ".search-input"],
+      ["Button/Button.css", ".btn"],
+      ["Badge/Badge.css", ".badge"],
+      ["FilterChip/FilterChip.css", ".chip"],
+      ["TabBar/TabBar.css", ".tab-pill"],
+      ["Banner/Banner.css", ".banner"],
+      ["Brand/Brand.css", ".brand"],
+      ["MemberPictures/MemberPictures.css", ".member-pictures"],
+      ["DialogShell/DialogShell.css", ".dialog"],
+      ["LocaleSwitch/LocaleSwitch.css", ".locale-switch"],
+      ["CheckRow/CheckRow.css", ".check-row"],
+      ["Checkbox/Checkbox.css", ".check"],
+      ["Radio/Radio.css", ".radio"],
+      ["Switch/Switch.css", ".switch"],
+      ["EmptyState/EmptyState.css", ".empty-state"],
+      ["Avatar/Avatar.css", ".avatar"],
+      ["DetailRow/DetailRow.css", ".detail-row"],
+      ["UsageCounts/UsageCounts.css", ".usage-counts"],
+      ["InlineConfirm/InlineConfirm.css", ".inline-confirm"],
+      ["Menu/Menu.css", ".action-menu"],
+      ["IconButton/IconButton.css", ".icon-btn"],
+      ["StatePill/StatePill.css", ".state-pill"],
+      ["SegmentedControl/SegmentedControl.css", ".segmented"],
+      ["Popover/Popover.css", ".popover"],
+      ["PageHeader/PageHeader.css", ".page__head"],
+    ];
+    for (const [file, selector] of moved) {
+      expect(
+        findRules(selector, { path: `shared/ui/${file}` }).length,
+        `${file} defines ${selector}`,
+      ).toBeGreaterThan(0);
+      expect(
+        findRules(selector, { path: "shared/styles/primitives.css" }),
+        `${selector} still lives in primitives.css`,
+      ).toEqual([]);
+    }
+  });
+
   it("imports every stylesheet in src from at least one production module", () => {
     const srcRoot = resolve(process.cwd(), "src");
     const testDir = resolve(srcRoot, "test");

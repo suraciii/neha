@@ -1,0 +1,63 @@
+@layer primitives {
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    min-width: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    font-size: var(--text-md);
+    cursor: pointer;
+  }
+
+  .check input {
+    appearance: none;
+    display: grid;
+    place-content: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    flex: none;
+    border: 1.5px solid var(--control-line);
+    border-radius: 4px;
+    background: var(--raised);
+    color: var(--attention-ink);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .check input::before {
+    width: 4px;
+    height: 8px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    content: "";
+    opacity: 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+
+  .check:hover input:not(:disabled):not(:checked) {
+    border-color: var(--ink-3);
+  }
+
+  .check input:checked {
+    border-color: var(--ink);
+    background: var(--ink);
+  }
+
+  .check input:checked::before {
+    opacity: 1;
+  }
+
+  .check:has(input:disabled) {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .check input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

@@ -1,4 +1,6 @@
 import type { JSX } from "@solidjs/web";
+import { createContext, createUniqueId, Show, useContext } from "solid-js";
+import "./Field.css";
 
 // The form family: one field wraps a label, an optional hint, and its control.
 // A field is a 40px control on a form, and a 32px inline control in a filter
@@ -6,8 +8,25 @@ import type { JSX } from "@solidjs/web";
 // height, and a native select inherits the interface font.
 export type FieldSize = "sm" | "md";
 
+// The field lends its control id and message ids to the Input, Textarea, or
+// Select inside it, so a caller can omit `id`/`forId`/`aria-describedby` and
+// still get one associated label and hints in reading order.
+interface FieldContextValue {
+  controlId: () => string;
+  describedBy: () => string | undefined;
+  invalid: () => boolean;
+}
+
+const FieldContext = createContext<FieldContextValue | null>(null);
+
 function inputClass(size: FieldSize | undefined, extra: string | undefined): string {
   return ["input", size === "sm" ? "input--sm" : "", extra ?? ""].filter(Boolean).join(" ");
+}
+
+function joinIds(...groups: (string | undefined)[]): string | undefined {
+  const ids = groups.flatMap((group) => (group ?? "").split(/\s+/)).filter((id) => id.length > 0);
+  const unique = [...new Set(ids)];
+  return unique.length > 0 ? unique.join(" ") : undefined;
 }
 
 export interface InputProps {
@@ -45,12 +64,17 @@ export interface InputProps {
 }
 
 export function Input(props: InputProps) {
+  const generated = createUniqueId();
+  const field = useContext(FieldContext);
+  const id = () => props.id ?? field?.controlId() ?? generated;
+  const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
+
   return (
     <input
       ref={props.ref}
       class={inputClass(props.size, props.class)}
       type={props.type ?? "text"}
-      id={props.id}
+      id={id()}
       name={props.name}
       value={props.value}
       placeholder={props.placeholder}
@@ -69,9 +93,9 @@ export function Input(props: InputProps) {
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
-      aria-required={props.ariaRequired ? "true" : undefined}
-      aria-invalid={props.ariaInvalid ? "true" : undefined}
-      aria-describedby={props.ariaDescribedBy}
+      aria-required={props.required || props.ariaRequired ? "true" : undefined}
+      aria-invalid={invalid() ? "true" : undefined}
+      aria-describedby={joinIds(field?.describedBy(), props.ariaDescribedBy)}
       onInput={props.onInput}
       onChange={props.onChange}
       onKeyDown={props.onKeyDown}
@@ -104,6 +128,11 @@ export interface TextareaProps {
 }
 
 export function Textarea(props: TextareaProps) {
+  const generated = createUniqueId();
+  const field = useContext(FieldContext);
+  const id = () => props.id ?? field?.controlId() ?? generated;
+  const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
+
   return (
     <textarea
       ref={props.ref}
@@ -115,7 +144,7 @@ export function Textarea(props: TextareaProps) {
       ]
         .filter(Boolean)
         .join(" ")}
-      id={props.id}
+      id={id()}
       name={props.name}
       rows={props.rows}
       placeholder={props.placeholder}
@@ -127,9 +156,9 @@ export function Textarea(props: TextareaProps) {
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
-      aria-required={props.ariaRequired ? "true" : undefined}
-      aria-invalid={props.ariaInvalid ? "true" : undefined}
-      aria-describedby={props.ariaDescribedBy}
+      aria-required={props.required || props.ariaRequired ? "true" : undefined}
+      aria-invalid={invalid() ? "true" : undefined}
+      aria-describedby={joinIds(field?.describedBy(), props.ariaDescribedBy)}
       value={props.value ?? ""}
       onInput={props.onInput}
       onKeyDown={props.onKeyDown}
@@ -139,6 +168,7 @@ export function Textarea(props: TextareaProps) {
 
 export interface SelectProps {
   size?: FieldSize;
+  inline?: boolean;
   class?: string;
   id?: string;
   name?: string;
@@ -155,21 +185,32 @@ export interface SelectProps {
 }
 
 export function Select(props: SelectProps) {
+  const generated = createUniqueId();
+  const field = useContext(FieldContext);
+  const id = () => props.id ?? field?.controlId() ?? generated;
+  const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
+
   return (
     <select
       ref={props.ref}
-      class={["input", "select", props.size === "sm" ? "input--sm" : "", props.class ?? ""]
+      class={[
+        "input",
+        "select",
+        props.size === "sm" ? "input--sm" : "",
+        props.inline ? "select--inline" : "",
+        props.class ?? "",
+      ]
         .filter(Boolean)
         .join(" ")}
-      id={props.id}
+      id={id()}
       name={props.name}
       value={props.value}
       disabled={props.disabled}
       required={props.required}
       aria-label={props.ariaLabel}
-      aria-required={props.ariaRequired ? "true" : undefined}
-      aria-invalid={props.ariaInvalid ? "true" : undefined}
-      aria-describedby={props.ariaDescribedBy}
+      aria-required={props.required || props.ariaRequired ? "true" : undefined}
+      aria-invalid={invalid() ? "true" : undefined}
+      aria-describedby={joinIds(field?.describedBy(), props.ariaDescribedBy)}
       onChange={props.onChange}
     >
       {props.children}
@@ -187,28 +228,50 @@ export function Field(props: {
   class?: string;
   children?: JSX.Element;
 }) {
+  const generatedId = createUniqueId();
+  const controlId = () => props.forId ?? generatedId;
+  const hintId = () => props.hintId ?? `${generatedId}-hint`;
+  const errorId = () => props.errorId ?? `${generatedId}-error`;
+  // Hints read before errors, matching the order they render below the control.
+  const describedBy = () => {
+    const ids = [props.hint ? hintId() : undefined, props.error ? errorId() : undefined].filter(
+      (id): id is string => id !== undefined,
+    );
+    return ids.length > 0 ? ids.join(" ") : undefined;
+  };
+  const invalid = () => Boolean(props.error);
+  const context: FieldContextValue = {
+    controlId,
+    describedBy,
+    invalid,
+  };
+
   return (
-    <div class={["field", props.class ?? ""].filter(Boolean).join(" ")}>
-      {props.label ? (
-        props.forId ? (
-          <label class="field__label" for={props.forId}>
-            {props.label}
-          </label>
-        ) : (
-          <span class="field__label">{props.label}</span>
-        )
-      ) : null}
-      {props.children}
-      {props.error ? (
-        <p class="field__error" id={props.errorId} role="alert">
-          {props.error}
-        </p>
-      ) : null}
-      {props.hint ? (
-        <span class="field__hint" id={props.hintId}>
-          {props.hint}
-        </span>
-      ) : null}
-    </div>
+    <FieldContext value={context}>
+      <div class={["field", props.class ?? ""].filter(Boolean).join(" ")}>
+        <Show when={props.label}>
+          {(label) => (
+            <label class="field__label" for={controlId()}>
+              {label()}
+            </label>
+          )}
+        </Show>
+        {props.children}
+        <Show when={props.hint}>
+          {(hint) => (
+            <span class="field__hint" id={hintId()}>
+              {hint()}
+            </span>
+          )}
+        </Show>
+        <Show when={props.error}>
+          {(error) => (
+            <p class="field__error" id={errorId()} role="alert">
+              {error()}
+            </p>
+          )}
+        </Show>
+      </div>
+    </FieldContext>
   );
 }

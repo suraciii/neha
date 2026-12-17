@@ -1,0 +1,162 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import Combobox, { type ComboboxOption } from "./Combobox";
+
+afterEach(() => {
+  forgetShortcutLayers();
+  cleanup();
+  document.body.replaceChildren();
+});
+
+const ITEMS: ComboboxOption[] = [
+  { value: "alpha", label: "Alpha" },
+  { value: "beta", label: "Beta" },
+  { value: "gamma", label: "Gamma" },
+  { value: "delta", label: "Delta", disabled: true },
+];
+
+function picker(options: { groups?: boolean; disabled?: boolean; readonly?: boolean } = {}) {
+  const [value, setValue] = createSignal("alpha");
+  const onChange = vi.fn((next: string) => setValue(next));
+  const view = render(() => (
+    <Combobox
+      label="Model"
+      value={value()}
+      onChange={onChange}
+      placeholder="Choose a model"
+      emptyLabel="No models match"
+      searchPlaceholder="Search models"
+      clearLabel="Clear search"
+      items={options.groups ? undefined : ITEMS}
+      groups={
+        options.groups
+          ? [
+              { label: "Local", options: ITEMS.slice(0, 2) },
+              { label: "Hosted", options: ITEMS.slice(2) },
+            ]
+          : undefined
+      }
+      disabled={options.disabled}
+      readonly={options.readonly}
+    />
+  ));
+  const trigger = () => view.container.querySelector<HTMLButtonElement>(".combobox__trigger");
+  const field = () => document.querySelector<HTMLInputElement>('input[role="combobox"]');
+  const listbox = () => document.querySelector<HTMLElement>('[role="listbox"]');
+  const optionButtons = () => [
+    ...(listbox()?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []),
+  ];
+  async function open(): Promise<HTMLInputElement> {
+    const button = trigger();
+    if (!button) throw new Error("no trigger");
+    fireEvent.click(button);
+    await waitFor(() => {
+      const input = field();
+      if (!input) throw new Error("no filter field");
+      expect(document.activeElement).toBe(input);
+    });
+    return field() as HTMLInputElement;
+  }
+  return { view, value, onChange, trigger, field, listbox, optionButtons, open };
+}
+
+describe("Combobox", () => {
+  it("filters as the reader types and shows the empty state when nothing matches", async () => {
+    const { trigger, field, listbox, optionButtons, open } = picker();
+    expect(trigger()?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger()?.getAttribute("aria-label")).toBe("Model");
+    expect(trigger()?.textContent).toContain("Alpha");
+
+    const input = await open();
+    expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("aria-label")).toBe("Search models");
+    expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
+
+    fireEvent.input(input, { target: { value: "be" } });
+    flush();
+    expect(optionButtons().map((one) => one.textContent)).toEqual(["Beta"]);
+
+    fireEvent.input(input, { target: { value: "zzz" } });
+    flush();
+    expect(listbox()).toBeNull();
+    expect(document.querySelector(".empty-state__title")?.textContent).toBe("No models match");
+    // Escape closes even from the empty state and gives the keyboard back.
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(trigger()?.getAttribute("aria-expanded")).toBe("false"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    expect(field()).toBeNull();
+  });
+
+  it("moves a virtual highlight with the keyboard and chooses with Enter", async () => {
+    const { trigger, field, optionButtons, onChange, open } = picker();
+    const input = await open();
+    const options = optionButtons();
+    // The chosen option is highlighted when the picker opens.
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0]?.id);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    flush();
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[1]?.id);
+    expect(options[1]?.dataset.active).toBe("true");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    flush();
+    // Delta is refused, so the highlight walks past it to Gamma.
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[2]?.id);
+    fireEvent.keyDown(input, { key: "End" });
+    flush();
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[2]?.id);
+    fireEvent.keyDown(input, { key: "Home" });
+    flush();
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[0]?.id);
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    flush();
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onChange).toHaveBeenCalledWith("beta");
+    await waitFor(() => expect(trigger()?.textContent).toContain("Beta"));
+    expect(field()).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger()));
+  });
+
+  it("groups options, skips a disabled option, and supports the readonly display", async () => {
+    const { trigger, field, optionButtons, onChange, open } = picker({ groups: true });
+    const input = await open();
+    const groups = [...document.querySelectorAll<HTMLElement>('[role="group"]')];
+    expect(
+      groups.map((group) => group.querySelector(".combobox__group-label")?.textContent),
+    ).toEqual(["Local", "Hosted"]);
+    const options = optionButtons();
+    const disabled = options.find((option) => option.getAttribute("aria-disabled") === "true");
+    expect(disabled?.textContent).toContain("Delta");
+    expect(disabled?.disabled).toBe(true);
+
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    flush();
+    expect(input.getAttribute("aria-activedescendant")).toBe(options[2]?.id);
+    fireEvent.keyDown(input, { key: "Enter" });
+    flush();
+    expect(onChange).toHaveBeenCalledWith("gamma");
+    await waitFor(() => expect(trigger()?.textContent).toContain("Gamma"));
+    expect(field()).toBeNull();
+
+    const readOnly = picker({ readonly: true });
+    expect(readOnly.trigger()).toBeNull();
+    expect(readOnly.view.container.querySelector(".combobox__readonly-value")?.textContent).toBe(
+      "Alpha",
+    );
+  });
+
+  it("does not open while disabled", () => {
+    const { trigger, field } = picker({ disabled: true });
+    const button = trigger();
+    expect(button?.disabled).toBe(true);
+    fireEvent.click(button as HTMLButtonElement);
+    expect(field()).toBeNull();
+  });
+});

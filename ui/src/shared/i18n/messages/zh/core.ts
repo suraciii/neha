@@ -276,6 +276,7 @@ const core: Record<CoreKey, string> = {
   "chat.working.plan": "正在处理 {done}/{total}",
   "common.back": "返回",
   "common.cancel": "取消",
+  "common.clearSearch": "清空搜索",
   "common.close": "关闭",
   "common.loading": "加载中…",
   "common.retry": "重试",

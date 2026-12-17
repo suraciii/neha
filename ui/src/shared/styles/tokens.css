@@ -47,6 +47,13 @@
       "Inter", "Neha Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
     --font-mono: "Geist Mono", "SFMono-Regular", "Cascadia Code", Consolas, monospace;
 
+    /* One tracking scale for headings, labels, and display type. Chinese
+     closes every step to zero in overrides.css, so no page rule reopens it. */
+    --tracking-tight: -0.01em;
+    --tracking-heading: -0.015em;
+    --tracking-display: -0.02em;
+    --tracking-label: 0.02em;
+
     /* The light ground is the reference's white app surface. The raised, sunken,
      sidebar, selected, and line roles are neutral grey steps around it, so the
      chrome reads as one neutral family rather than a white ground with warm
@@ -95,13 +102,21 @@
     --success-soft: #eaf6ee;
     --success-line: #bde5ca;
 
-    /* Content cards sit just above the conversation, below popovers and dialogs. */
+    /* Content cards sit just above the conversation, below popovers and dialogs.
+     Elevation is a shadow-as-ring: a hairline ring plus the lift shadow in one
+     token, so a raised surface never draws a separate border. */
     --card-surface: #ffffff;
-    --shadow-composer: 0 1px 4px rgb(0 0 0 / 7%), 0 3px 12px rgb(0 0 0 / 5%);
-    --shadow-card: 0 1px 4px rgb(0 0 0 / 10%), 0 6px 16px rgb(0 0 0 / 8%);
+    --elev-composer:
+      0 0 0 1px rgb(10 10 10 / 7%), 0 1px 4px rgb(0 0 0 / 7%), 0 3px 12px rgb(0 0 0 / 5%);
+    --elev-composer-focus:
+      0 0 0 1px rgb(10 10 10 / 10%), 0 1px 4px rgb(0 0 0 / 10%), 0 6px 16px rgb(0 0 0 / 8%);
+    --elev-card:
+      0 0 0 1px rgb(10 10 10 / 8%), 0 1px 4px rgb(0 0 0 / 10%), 0 6px 16px rgb(0 0 0 / 8%);
+    --elev-popover: 0 0 0 1px rgb(10 10 10 / 8%), 0 8px 24px rgb(0 0 0 / 8%);
+    --elev-dialog: 0 0 0 1px rgb(10 10 10 / 8%), 0 24px 64px rgb(0 0 0 / 16%);
     --scrim: rgba(0, 0, 0, 0.25);
-    --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
-    --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
+    /* The one focus ring: the ink edge plus a quiet outer halo. */
+    --focus-ring: 0 0 0 1px var(--ink), 0 0 0 3.5px rgb(10 10 10 / 18%);
 
     /* A Bot's picture: the measured eleven coat colours and eye fill. */
     --bav-eye: #ffffff;
@@ -159,6 +174,8 @@
     --r-sheet: 20px;
     --r-pill: 999px;
     --ease-soft: cubic-bezier(0.2, 0.7, 0.3, 1);
+    --dur-fast: 140ms;
+    --dur-base: 200ms;
 
     /* One control height per role on a strict 4px grid. Desktop stays crisp
        and compact (32px compact, 36px form controls, 40px entry submits, 44px
@@ -277,11 +294,16 @@
     --bav-c-yellow: #f69412;
 
     --card-surface: #282828;
-    --shadow-composer: 0 1px 4px rgb(0 0 0 / 24%), 0 3px 12px rgb(0 0 0 / 22%);
-    --shadow-card: 0 2px 5px rgb(0 0 0 / 27%), 0 6px 16px rgb(0 0 0 / 32%);
+    --elev-composer:
+      0 0 0 1px rgb(255 255 255 / 9%), 0 1px 4px rgb(0 0 0 / 24%), 0 3px 12px rgb(0 0 0 / 22%);
+    --elev-composer-focus:
+      0 0 0 1px rgb(255 255 255 / 12%), 0 2px 5px rgb(0 0 0 / 27%), 0 6px 16px rgb(0 0 0 / 32%);
+    --elev-card:
+      0 0 0 1px rgb(255 255 255 / 10%), 0 2px 5px rgb(0 0 0 / 27%), 0 6px 16px rgb(0 0 0 / 32%);
+    --elev-popover: 0 0 0 1px rgb(255 255 255 / 11%), 0 8px 24px rgb(0 0 0 / 40%);
+    --elev-dialog: 0 0 0 1px rgb(255 255 255 / 12%), 0 24px 64px rgb(0 0 0 / 60%);
     --scrim: rgba(0, 0, 0, 0.6);
-    --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);
-    --dialog-shadow: 0 24px 64px rgb(0 0 0 / 60%);
+    --focus-ring: 0 0 0 1px var(--ink), 0 0 0 3.5px rgb(245 245 245 / 22%);
 
     /* The screen's desktop frame is the same dark surface in both palettes: a
      monitor's picture does not follow the client's theme. */

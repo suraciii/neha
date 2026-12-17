@@ -749,7 +749,7 @@ describe("ProviderConnectForm", () => {
     expect(listRule && declValue(listRule, "flex-direction")).toBe("column");
     expect(rowRule && declValue(rowRule, "flex")).toBe("none");
 
-    const monoRule = findRules(".input.mono", { path: "shared/styles/primitives.css" })[0];
+    const monoRule = findRules(".input.mono", { path: "shared/ui/Field/Field.css" })[0];
     expect(monoRule && declValue(monoRule, "font-size")).toBe("var(--text-sm)");
   });
 });

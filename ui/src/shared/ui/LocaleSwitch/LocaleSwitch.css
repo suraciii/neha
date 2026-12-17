@@ -1,0 +1,87 @@
+@layer primitives {
+  .locale-switch {
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .locale-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: var(--h-ctl-sm);
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .locale-switch:hover:not(:has(select:disabled)) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .locale-switch:has(.locale-switch__select:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .locale-switch__globe {
+    position: absolute;
+    left: 10px;
+    pointer-events: none;
+  }
+
+  .locale-switch__select {
+    appearance: none;
+    height: 100%;
+    border: 0;
+    margin: 0;
+    padding: 0 28px 0 30px;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .locale-switch__caret {
+    position: absolute;
+    right: 9px;
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+
+  /* A press reads the same wherever it lands: every control gives one pixel. */
+  .locale-switch:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    .locale-switch {
+      height: var(--h-ctl-md);
+      padding: 0;
+    }
+
+    .locale-switch__globe {
+      left: 12px;
+    }
+
+    .locale-switch__select {
+      padding: 0 30px 0 34px;
+      font-size: 16px;
+    }
+
+    .locale-switch__caret {
+      right: 10px;
+    }
+  }
+}

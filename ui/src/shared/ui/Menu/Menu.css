@@ -1,0 +1,106 @@
+@layer primitives {
+  /* An overflow menu keeps the row quiet. It is portalled to the body so a
+     scrolling pane cannot clip it, and positions itself inside the viewport. */
+  .action-menu {
+    display: grid;
+    gap: var(--gap-detail);
+    padding: var(--inset-menu);
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .action-menu__head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 0;
+  }
+
+  .action-menu__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .action-menu__role {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .action-menu__sep {
+    height: 1px;
+    margin: var(--gap-detail) var(--gap-item);
+    background: var(--line-soft);
+    border: 0;
+  }
+
+  .action-menu__item {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: var(--sp-1) var(--sp-3);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: left;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .action-menu__item:hover:not(:disabled),
+  .action-menu__item:focus-visible {
+    background: var(--ink-hover-soft);
+  }
+
+  @media (forced-colors: none) {
+    .action-menu__item:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  .action-menu__item:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .action-menu__count {
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .action-menu__item--danger {
+    color: var(--danger);
+  }
+
+  .action-menu__item--danger:hover:not(:disabled),
+  .action-menu__item--danger:focus-visible {
+    background: var(--danger-soft);
+  }
+
+  @media (max-width: 900px) {
+    .action-menu__item {
+      min-height: var(--h-ctl-md);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .action-menu {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

@@ -1,0 +1,75 @@
+import { createEffect, untrack } from "solid-js";
+
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import Icon from "@/shared/ui/Icon";
+import "./CopyButton.css";
+
+export type CopyResult = "copied" | "failed";
+
+export interface CopyButtonProps {
+  /** The text written to the clipboard. */
+  value: string;
+  /** Accessible name and tooltip while idle. */
+  label: string;
+  /** Accessible name and tooltip after a successful copy. */
+  copiedLabel: string;
+  /** Accessible name and tooltip after a failed copy. */
+  failedLabel: string;
+  disabled?: boolean;
+  class?: string;
+  /** Element to focus and select when the clipboard is unavailable. */
+  fallbackElement?: () => HTMLElement | null | undefined;
+  onResult?: (outcome: CopyResult) => void;
+}
+
+// One copy control for commands, code, and secrets: the shared clipboard
+// controller owns the success and failure states, the icon and label follow
+// them, and a polite live region tells a screen reader what happened. A
+// failed copy selects a caller-provided fallback so keyboard copy still works.
+export default function CopyButton(props: CopyButtonProps) {
+  const feedback = createCopyFeedback({
+    fallbackElement: () => props.fallbackElement?.(),
+    onResult: (outcome) => props.onResult?.(outcome),
+  });
+  const state = feedback.state;
+  // A new value retires the old "Copied" state: it described other text.
+  let previousValue = untrack(() => props.value);
+  createEffect(
+    () => props.value,
+    (value) => {
+      if (value === previousValue) return;
+      previousValue = value;
+      feedback.reset();
+    },
+  );
+
+  const icon = () => (state() === "copied" ? "check" : state() === "failed" ? "alert" : "copy");
+  const currentLabel = () =>
+    state() === "copied"
+      ? props.copiedLabel
+      : state() === "failed"
+        ? props.failedLabel
+        : props.label;
+  const announcement = () =>
+    state() === "copied" ? props.copiedLabel : state() === "failed" ? props.failedLabel : "";
+
+  return (
+    <>
+      <button
+        type="button"
+        class={["copy-button", props.class ?? ""].filter(Boolean).join(" ")}
+        aria-label={currentLabel()}
+        title={currentLabel()}
+        aria-busy={state() === "working" ? "true" : undefined}
+        disabled={props.disabled}
+        data-state={state()}
+        onClick={() => void feedback.copy(props.value)}
+      >
+        <Icon name={icon()} size="sm" />
+      </button>
+      <span class="sr-only" role="status" aria-live="polite">
+        {announcement()}
+      </span>
+    </>
+  );
+}

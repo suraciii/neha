@@ -1,0 +1,19 @@
+@layer primitives {
+  .confirm-dialog__body {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .confirm-dialog__message {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .confirm-dialog__error {
+    margin: 0;
+  }
+}

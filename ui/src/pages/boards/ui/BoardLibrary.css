@@ -5,8 +5,8 @@
     gap: var(--sp-5);
     border-radius: var(--r-md);
     transition:
-      background-color 140ms var(--ease-soft),
-      outline-color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      outline-color var(--dur-fast) var(--ease-soft);
   }
 
   .board-library.is-dragging {

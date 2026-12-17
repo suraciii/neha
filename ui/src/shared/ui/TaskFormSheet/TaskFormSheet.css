@@ -38,7 +38,7 @@
     padding: 6px 8px;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .task-form__choice:hover {

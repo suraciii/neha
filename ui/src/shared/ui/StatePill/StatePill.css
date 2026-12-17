@@ -1,0 +1,72 @@
+@layer primitives {
+  /* A standalone status: the Badge shape with one 6px dot. It never carries
+     the whole state alone; the activity card and the Approval Card say more. */
+  .state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--h-badge);
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .state-pill__dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .state-pill--connected {
+    border-color: var(--line-strong);
+    color: var(--success);
+  }
+
+  .state-pill--attention {
+    border-color: var(--attention-line);
+    background: var(--attention-soft);
+    color: var(--attention);
+  }
+
+  .state-pill--failed {
+    border-color: var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .state-pill--idle {
+    color: var(--ink-3);
+  }
+
+  .state-pill--running {
+    border-color: var(--accent-line);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+  }
+
+  .state-pill--running .state-pill__dot {
+    animation: state-pill-pulse 1.4s var(--ease-soft) infinite;
+  }
+
+  @keyframes state-pill-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .state-pill--running .state-pill__dot {
+      animation: none;
+    }
+  }
+}

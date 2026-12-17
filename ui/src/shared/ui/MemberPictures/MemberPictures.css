@@ -1,0 +1,75 @@
+@layer primitives {
+  /* A Group's member pictures are one fixed composite tile, the size of the Bot
+   * picture beside them, so a Group row scans on the same axis as a Bot row. The
+   * box never grows with the Group, so the name and its state keep the row's
+   * room. Three or more members fill a 2x2 mosaic (the third of three centres on
+   * the second row), two sit as a compact pair whose 2px cutout ring keeps them
+   * apart, one member fills the tile, and an empty Group keeps one placeholder of
+   * the same size. The pair's ring is the surface the pictures stand on, which
+   * each surface names in --mp-ground. */
+  .member-pictures {
+    --mp-size: 32px;
+    --mp-gap: 2px;
+    --mp-cell: calc((var(--mp-size) - var(--mp-gap)) / 2);
+    --mp-ground: var(--bg);
+    display: grid;
+    flex: none;
+    width: var(--mp-size);
+    height: var(--mp-size);
+    place-items: center;
+  }
+
+  /* The Group header's 26px picture matches the Bot picture it replaces. */
+  .member-pictures--sm {
+    --mp-size: 26px;
+  }
+
+  .member-pictures--tiles,
+  .member-pictures--trio {
+    grid-template-columns: repeat(2, var(--mp-cell));
+    grid-template-rows: repeat(2, var(--mp-cell));
+    gap: var(--mp-gap);
+  }
+
+  .member-pictures--trio > :nth-child(3) {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
+  .member-pictures--pair {
+    grid-template-columns: repeat(2, var(--mp-cell));
+    grid-template-rows: 1fr;
+    gap: var(--mp-gap);
+  }
+
+  .member-pictures--pair > * {
+    box-shadow: 0 0 0 2px var(--mp-ground);
+  }
+
+  /* Two classes so the composite beats the standalone Avatar/BotAvatar size. */
+  .member-pictures.member-pictures--tiles > *,
+  .member-pictures.member-pictures--trio > *,
+  .member-pictures.member-pictures--pair > * {
+    width: var(--mp-cell);
+    height: var(--mp-cell);
+  }
+
+  .member-pictures.member-pictures--single > *,
+  .member-pictures.member-pictures--empty > * {
+    width: var(--mp-size);
+    height: var(--mp-size);
+  }
+
+  .member-pictures .bav {
+    border-radius: 50%;
+    overflow: hidden;
+  }
+
+  .member-pictures .avatar {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: 50%;
+    font-size: var(--text-sm);
+  }
+}
