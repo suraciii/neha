@@ -1669,7 +1669,7 @@ describe("ConsoleApp Space leaving", () => {
       "the localized leaving dialog is missing",
     );
     expect(dialog.textContent).toContain("离开 Work？");
-    expect(dialog.textContent).toContain("个人 Bot、工作、凭证和计算机");
+    expect(dialog.textContent).toContain("个人 Bot、工作、凭证和电脑");
     expect(dialog.textContent).toContain("共享页面将移交给 Space 所有者");
     expect(dialog.textContent).toContain("新的邀请才能回来");
     await waitFor(() => expect(dialog.textContent).toContain("离开将影响："));

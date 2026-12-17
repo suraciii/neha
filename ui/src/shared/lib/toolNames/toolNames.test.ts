@@ -98,7 +98,7 @@ describe("built-in tool names", () => {
     expect(toolDisplayName("process_write")).toBe("写入进程");
     expect(toolDisplayName("process_stop")).toBe("停止进程");
     expect(toolDisplayName("process_list")).toBe("列出进程");
-    expect(toolDisplayName("list_computers")).toBe("列出计算机");
+    expect(toolDisplayName("list_computers")).toBe("列出电脑");
     expect(toolDisplayName("transfer_file")).toBe("传输文件");
   });
 
@@ -121,10 +121,10 @@ describe("built-in tool names", () => {
               space_info: "查看 Space 信息",
               space_read_context: "读取上下文",
               space_update_group: "更新群组",
-              space_add_computer: "添加计算机",
-              space_add_ssh_computer: "添加 SSH 计算机",
-              space_grant_computer: "授予计算机访问权限",
-              space_ungrant_computer: "撤销计算机访问权限",
+              space_add_computer: "添加电脑",
+              space_add_ssh_computer: "添加 SSH 电脑",
+              space_grant_computer: "授予电脑访问权限",
+              space_ungrant_computer: "撤销电脑访问权限",
               space_move_bot: "移动 Bot",
             };
       for (const [tool, name] of Object.entries(expected)) {

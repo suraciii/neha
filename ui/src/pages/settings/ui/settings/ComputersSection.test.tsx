@@ -125,7 +125,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onSetScreenGeometry: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
-    onAdd: async () => true,
+    onAdd: async () => "c1",
     onRevoke: async () => true,
     onGrantBot: async () => true,
     onRevokeBotGrant: async () => true,
@@ -209,7 +209,7 @@ function openHostedAdd(view: SectionQueries) {
 }
 
 function openPairAdd(view: SectionQueries) {
-  chooseAdd(view, "Pair another computer");
+  chooseAdd(view, "Add another computer or server (command line)");
 }
 
 function openSshAdd(view: SectionQueries) {
@@ -271,13 +271,13 @@ const destructiveCases: Array<{
 }> = [
   {
     name: "Local revoke",
-    trigger: "Unpair computer",
-    confirm: "Unpair Work?",
-    hint: "The connection ends; its Bots and grants stay on the old record. After pairing again, move the Bots manually.",
+    trigger: "Remove from this Space",
+    confirm: "Remove from this Space",
+    hint: "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
     command: "onRevoke",
     via: "bottom",
     computers: [makeComputer({ kind: "local" })],
-    done: "settings.computers.revoke.done",
+    done: "settings.computers.remove.done",
   },
   {
     name: "Hosted reset",
@@ -516,9 +516,9 @@ describe("ComputersSection confirmations", () => {
     expect(rows[1]?.querySelector(".computers-row__name")?.textContent).toBe("Work");
 
     // This machine is the Local Space's execution environment: it has no
-    // Unpair action, unlike a Local Computer the owner added.
+    // Remove action, unlike a Local Computer the owner added.
     openDetail(view, "Default Computer");
-    expect(view.queryByRole("button", { name: "Unpair computer Default Computer" })).toBeNull();
+    expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
   });
 
   it("lists this computer before its daemon pairs", () => {
@@ -538,7 +538,7 @@ describe("ComputersSection confirmations", () => {
     expect(row?.textContent).toContain("This computer");
     expect(row?.textContent).toContain("Offline");
     openDetail(view, "Default Computer");
-    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
   });
 
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
@@ -581,6 +581,7 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("requests permission guidance for a denied Local Computer permission", async () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
     const onRequestPermission = vi.fn(async () => "opened the permission guide");
     const view = renderSection({
       computers: [
@@ -602,7 +603,7 @@ describe("ComputersSection confirmations", () => {
     const row = openDetail(view, "Local");
     press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
     expect(row.textContent).toContain(
-      "If permissions stay denied, sign in, keep the desktop active",
+      "If permissions stay denied, sign in and keep the desktop active",
     );
     const requestButtons = within(row as HTMLElement).getAllByRole("button", {
       name: "Request permission",
@@ -629,6 +630,98 @@ describe("ComputersSection confirmations", () => {
         true,
       ),
     );
+  });
+
+  it("shows the Windows permission hint only on Windows", () => {
+    const local = makeComputer({
+      id: "local",
+      name: "Local",
+      kind: "local",
+      screen: false,
+      online: true,
+      sandboxed: false,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    });
+    const onRequestPermission = vi.fn(async () => "");
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Macintosh)");
+    const openPermissions = () => {
+      const view = renderSection({ computers: [local], onRequestPermission });
+      const row = openDetail(view, "Local");
+      press(within(row).getByRole("button", { name: /Device permissions/ }));
+      return { view, row };
+    };
+
+    let rendered = openPermissions();
+    expect(rendered.row.textContent).not.toContain("If permissions stay denied");
+    cleanup();
+
+    platform.mockReturnValue("Win32");
+    agent.mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+    rendered = openPermissions();
+    expect(rendered.row.textContent).toContain("If permissions stay denied");
+    cleanup();
+
+    // The desktop shell's platform wins over the browser's own answer.
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { platform: "darwin" },
+    });
+    rendered = openPermissions();
+    expect(rendered.row.textContent).not.toContain("If permissions stay denied");
+    cleanup();
+
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { platform: "win32" },
+    });
+    rendered = openPermissions();
+    expect(rendered.row.textContent).toContain("If permissions stay denied");
+  });
+
+  it("names a restart, not a reconnect, after opening permission settings or the guide", async () => {
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { platform: "win32" },
+    });
+    const onRequestPermission = vi.fn(async () => "");
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "local",
+          name: "Local",
+          kind: "local",
+          screen: false,
+          online: true,
+          permissions: [
+            { kind: "accessibility", state: "denied" },
+            { kind: "screen_recording", state: "denied" },
+          ],
+        }),
+      ],
+      onRequestPermission,
+    });
+    const row = openDetail(view, "Local");
+    press(within(row).getByRole("button", { name: /Device permissions/ }));
+    fireEvent.click(
+      within(row).getAllByRole("button", { name: "Request permission" })[0] as HTMLButtonElement,
+    );
+    await waitFor(() =>
+      expect(row.textContent).toContain(
+        "Permission guide opened. Grant access in System Settings; if it does not take effect right away, restart Neha.",
+      ),
+    );
+    fireEvent.click(
+      within(row).getAllByRole("button", { name: "Open settings" })[0] as HTMLButtonElement,
+    );
+    await waitFor(() =>
+      expect(row.textContent).toContain(
+        "Permission settings opened. If access does not take effect right away, restart Neha.",
+      ),
+    );
+    expect(row.textContent).not.toContain("reconnect");
   });
 
   it("does not show app control for a Hosted Computer", () => {
@@ -984,6 +1077,47 @@ describe("ComputersSection confirmations", () => {
     expect(view.getAllByRole("button", { name: "Working…" })).toHaveLength(1);
   });
 
+  it("leads a browser's Add page with the desktop app and keeps the command line next", () => {
+    const view = renderSection();
+    openAdd(view);
+
+    const options = [...view.container.querySelectorAll(".computers-add__options > *")];
+    expect(options[0]?.classList.contains("computers-add__option--recommended")).toBe(true);
+    expect(view.getByText("Add this computer (recommended)")).toBeTruthy();
+    expect(
+      view.getByText(
+        "Download and open the Neha desktop app to add this computer in one click, no command line needed.",
+      ),
+    ).toBeTruthy();
+    const download = view.getByRole("link", { name: /Download Neha for desktop/ });
+    expect(download.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
+    expect(download.getAttribute("target")).toBe("_blank");
+    expect(
+      options.map(
+        (option) => option.querySelector(".computers-add__option-title")?.textContent ?? "",
+      ),
+    ).toEqual([
+      "Add this computer (recommended)",
+      "Add another computer or server (command line)",
+      "Connect over SSH",
+      "Create a Hosted Computer",
+    ]);
+  });
+
+  it("does not offer the desktop download inside the desktop app", () => {
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge(),
+    });
+    const view = renderSection();
+    openAdd(view);
+
+    expect(view.queryByText("Add this computer (recommended)")).toBeNull();
+    expect(
+      view.getByRole("button", { name: "Add another computer or server (command line)" }),
+    ).toBeTruthy();
+  });
+
   it("shows and copies the pairing command for this Space", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -995,13 +1129,18 @@ describe("ComputersSection confirmations", () => {
     const command = `neha computer pair --space ${location.origin}`;
 
     expect(view.container.querySelector(".command-snippet__code")?.textContent).toBe(command);
+    // Pairing is not yet online: the page names the Next commands for the
+    // target machine, with the commands kept as code literals.
+    expect(view.container.textContent).toContain("After pairing, on the target machine run");
+    expect(view.container.textContent).toContain("neha computer service install");
+    expect(view.container.textContent).toContain("neha computer run");
     press(view.getByRole("button", { name: "Copy command" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Command copied"));
   });
 
   it("reports Connected only after the shell finishes the transaction", async () => {
-    const onAdd = vi.fn(async () => true);
+    const onAdd = vi.fn(async () => "c1");
     const onNote = vi.fn();
     const bridge = desktopBridge();
     Object.defineProperty(window, "nehaDesktop", {
@@ -1010,7 +1149,7 @@ describe("ComputersSection confirmations", () => {
     });
     const view = renderSection({ onAdd, onNote });
 
-    press(view.getByRole("button", { name: /Connect this computer/ }));
+    press(view.getByRole("button", { name: /Add this computer/ }));
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
     expect(view.getByRole("button", { name: /Connecting/ })).toBeTruthy();
     expect(view.queryByText("This computer is connected")).toBeNull();
@@ -1022,11 +1161,56 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() =>
       expect(view.getByRole("status").textContent).toBe("This computer is connected"),
     );
-    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
+  });
+
+  it("adds this computer to the named Space and shows it in the list with its badge", async () => {
+    let pairedId: string | null = null;
+    const bridge = desktopBridge({ localComputerId: async () => pairedId });
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: bridge,
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([]);
+    const onAdd = vi.fn(async () => {
+      pairedId = "paired";
+      setComputers([
+        makeComputer({
+          id: "paired",
+          kind: "local",
+          name: "Desktop",
+          online: false,
+          paired: true,
+        }),
+      ]);
+      return "paired";
+    });
+    const onNote = vi.fn();
+    const props = defaults({ onAdd, onNote, spaceName: "Core Space" });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+
+    expect(view.getByText("This computer")).toBeTruthy();
+    expect(view.getByText("Space: Core Space")).toBeTruthy();
+    expect(view.container.querySelector(".computer-setup__action-short")?.textContent).toBe(
+      "Add this computer",
+    );
+    press(view.getByRole("button", { name: "Add this computer to Core Space" }));
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
+    expect(view.getByRole("button", { name: "Connecting…" })).toBeTruthy();
+
+    const notifyConnected = bridge.states[0];
+    if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
+    notifyConnected({ phase: "connected" });
+    await waitFor(() => expect(view.container.querySelector(".computer-setup")).toBeNull());
+    const row = view.container.querySelector<HTMLElement>(".computers-row");
+    expect(row?.textContent).toContain("Desktop");
+    expect(row?.textContent).toContain("This computer");
+    expect(row?.textContent).toContain("Offline");
+    expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done");
   });
 
   it("keeps a failed shell transaction retryable after the server approval", async () => {
-    const onAdd = vi.fn(async () => true);
+    const onAdd = vi.fn(async () => "c1");
     const bridge = desktopBridge();
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
@@ -1034,7 +1218,7 @@ describe("ComputersSection confirmations", () => {
     });
     const view = renderSection({ onAdd });
 
-    press(view.getByRole("button", { name: /Connect this computer/ }));
+    press(view.getByRole("button", { name: /Add this computer/ }));
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
     const notifyFailed = bridge.states[0];
     if (!notifyFailed) throw new Error("the section did not subscribe to shell state");
@@ -1042,13 +1226,13 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
     expect(view.queryByText("This computer is connected")).toBeNull();
     expect(
-      view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
+      view.getByRole<HTMLButtonElement>("button", { name: /Add this computer/ }).disabled,
     ).toBe(false);
   });
 
   it("keeps the command fallback when no desktop shell is present", () => {
     const view = renderSection();
-    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
     openPairAdd(view);
     expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
   });
@@ -1061,12 +1245,14 @@ describe("ComputersSection confirmations", () => {
     });
     const view = renderSection();
 
-    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    expect(
+      view.queryByRole("button", { name: /Add this computer|Connect this computer/ }),
+    ).toBeNull();
     openPairAdd(view);
     expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
   });
 
-  it("offers a reconnect for a paired Local Computer that is not online", async () => {
+  it("shows a failed automatic connection without offering a manual reconnect", async () => {
     desktopPage.local = true;
     const localComputerStatus = vi.fn(async () => ({
       paired: true,
@@ -1090,18 +1276,14 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
 
     await waitFor(() =>
-      expect(view.getByRole("button", { name: /Reconnect this computer/ })).toBeTruthy(),
-    );
-    expect(view.queryByText("This computer is connected")).toBeNull();
-    // The id identifies the machine; it is not connectivity. The status below
-    // the name stays Paired until the shell reports Online.
-    expect(view.getByText("Offline · Paired")).toBeTruthy();
-    await waitFor(() =>
       expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached."),
     );
-
-    press(view.getByRole("button", { name: /Reconnect this computer/ }));
-    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    expect(view.queryByText("This computer is connected")).toBeNull();
+    // A paired machine that is not online has no manual Reconnect: the shell
+    // keeps trying and the page only names a real failure.
+    expect(view.queryByText("Offline · Paired")).toBeNull();
+    expect(view.queryByRole("button", { name: /Reconnect/ })).toBeNull();
+    expect(retryLocalComputer).not.toHaveBeenCalled();
   });
 
   it("takes Connected from the shell's status, not from a saved pairing", async () => {
@@ -1137,7 +1319,7 @@ describe("ComputersSection confirmations", () => {
       configurable: true,
       value: bridge,
     });
-    const onAdd = vi.fn(async () => true);
+    const onAdd = vi.fn(async () => "c1");
     const onNote = vi.fn();
     const view = renderSection({ onAdd, onNote });
 
@@ -1195,18 +1377,21 @@ describe("ComputersSection confirmations", () => {
     ).toBe(false);
   });
 
-  it("keeps a saved pairing paired but not online without the shell's status", async () => {
+  it("never claims Connected from a saved pairing alone", async () => {
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({ localComputerId: async () => "p1" }),
     });
     const view = renderSection();
-    await waitFor(() => expect(view.getByText("Offline · Paired")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Add this computer" })).toBeTruthy(),
+    );
     expect(view.queryByText("This computer is connected")).toBeNull();
-    expect(view.getByRole("button", { name: /Reconnect this computer/ })).toBeTruthy();
+    expect(view.queryByText("Offline · Paired")).toBeNull();
+    expect(view.queryByRole("button", { name: /Reconnect/ })).toBeNull();
   });
 
-  it("reconnects a listed this-computer after the Space reports it offline", async () => {
+  it("shows Offline without a manual reconnect after this computer goes offline", async () => {
     desktopPage.local = true;
     const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     Object.defineProperty(window, "nehaDesktop", {
@@ -1230,15 +1415,11 @@ describe("ComputersSection confirmations", () => {
     const row = () => view.container.querySelector(".computers-detail");
     await waitFor(() => expect(row()?.textContent).toContain("Online"));
 
-    // The Space now says the same machine is offline. The card offers the one
-    // retry, and the earlier shell success must not swallow its click.
     setComputers([{ ...online, online: false }]);
     flush();
-    const reconnect = within(row() as HTMLElement).getByRole("button", {
-      name: "Reconnect This machine",
-    });
-    press(reconnect);
-    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(row()?.textContent).toContain("Offline"));
+    expect(within(row() as HTMLElement).queryByRole("button", { name: /Reconnect/ })).toBeNull();
+    expect(retryLocalComputer).not.toHaveBeenCalled();
   });
 
   it("forgets the shell's connected state when another device unpairs this computer", async () => {
@@ -1267,29 +1448,22 @@ describe("ComputersSection confirmations", () => {
     const [computers, setComputers] = createSignal<Computer[]>([machine]);
     const props = defaults();
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
-    openDetail(view, "Default Computer");
+    openDetail(view, "This machine");
     await waitFor(() =>
       expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Online"),
     );
 
     // Another device unpairs this computer. Its record stays, the shell's old
-    // success is forgotten, and the row keeps a way back in; there is no
-    // setup card and no Unpair for this machine.
+    // success is forgotten, and the shell reconnects on its own; there is no
+    // setup card, no manual Reconnect, and no Remove for this machine.
     setComputers([{ ...machine, paired: false, online: false } as Computer]);
     flush();
     expect(view.container.querySelector(".computer-setup")).toBeNull();
     expect(view.container.querySelector(".computers-detail")).toBeTruthy();
     expect(view.queryByText("This computer is connected")).toBeNull();
-    await waitFor(() =>
-      expect(view.getByRole<HTMLButtonElement>("button", { name: /Reconnect/ })).toBeTruthy(),
-    );
-    const connect = view.getByRole<HTMLButtonElement>("button", {
-      name: /Reconnect/,
-    });
-    expect(connect.disabled).toBe(false);
-    press(connect);
-    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
-    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Reconnect/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
+    expect(retryLocalComputer).not.toHaveBeenCalled();
   });
 
   it("keeps this machine's identity when another Computer is revoked", async () => {
@@ -1320,8 +1494,8 @@ describe("ComputersSection confirmations", () => {
     );
 
     openDetail(view, "Other");
-    press(view.getByRole("button", { name: "Unpair computer Other" }));
-    press(view.getByRole("button", { name: "Unpair Other?" }));
+    press(view.getByRole("button", { name: "Remove from this Space Other" }));
+    press(view.getByRole("button", { name: "Remove from this Space" }));
     await waitFor(() => expect(onRevoke).toHaveBeenCalledWith("p9"));
 
     // The revoked Computer was not this machine: Mine keeps its id, its badge,
@@ -1334,7 +1508,9 @@ describe("ComputersSection confirmations", () => {
     expect(mineRow()?.textContent).toContain("This computer");
     expect(mineRow()?.textContent).toContain("Online");
     expect(view.container.querySelector(".computer-setup")).toBeNull();
-    expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
+    expect(
+      view.queryByRole("button", { name: /Connect this computer|Add this computer/ }),
+    ).toBeNull();
   });
 
   it("shows the remote account's read-only flag as an SSH Bot's access", () => {
@@ -1389,24 +1565,24 @@ describe("ComputersSection confirmations", () => {
       configurable: true,
       value: desktopBridge({ pairLocalComputer }),
     });
-    const onAdd = vi.fn(async () => true);
+    const onAdd = vi.fn(async () => "c1");
     const view = renderSection({ onAdd });
 
-    press(view.getByRole("button", { name: /Connect this computer/ }));
+    press(view.getByRole("button", { name: /Add this computer/ }));
     await waitFor(() => expect(pairLocalComputer).toHaveBeenCalledTimes(1));
     expect(onAdd).not.toHaveBeenCalled();
     expect(view.queryByRole("alert")).toBeNull();
     await waitFor(() =>
-      expect(view.queryByRole("button", { name: /Connect this computer/ })).not.toBeNull(),
+      expect(view.queryByRole("button", { name: /Add this computer/ })).not.toBeNull(),
     );
 
-    press(view.getByRole("button", { name: /Connect this computer/ }));
+    press(view.getByRole("button", { name: /Add this computer/ }));
     await waitFor(() => expect(pairLocalComputer).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
     expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached.");
     expect(onAdd).not.toHaveBeenCalled();
     expect(
-      view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
+      view.getByRole<HTMLButtonElement>("button", { name: /Add this computer/ }).disabled,
     ).toBe(false);
   });
 });
@@ -2068,79 +2244,130 @@ describe("ComputersSection pages", () => {
     expect(names).toEqual(["Mine", "Legacy"]);
   });
 
-  it("keeps a Local Computer's browser name on this device only", () => {
-    const onRename = vi.fn(async () => true);
-    const onNote = vi.fn();
+  it("names the Space in the Remove trigger, confirmation, and hint", async () => {
+    const onRevoke = vi.fn(async () => true);
     const view = renderSection({
-      computers: [makeComputer({ kind: "local", name: "This computer", space: true })],
-      onRename,
-      onNote,
+      spaceName: "Core Space",
+      computers: [makeComputer({ kind: "local", name: "Work" })],
+      onRevoke,
     });
-    openDetail(view, "Default Computer");
-    rowMenu(view, "Default Computer");
-    press(menuItem(view, "Name on this device Default Computer"));
+    openDetail(view, "Work");
+    const trigger = view.getByRole("button", { name: "Remove from Core Space Work" });
+    expect(trigger.textContent?.trim()).toBe("Remove from Core Space");
+    press(trigger);
+    expect(view.getByRole("button", { name: "Remove from Core Space" })).toBeTruthy();
+    expect(
+      view.getByText(
+        "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Unpair/ })).toBeNull();
+    press(view.getByRole("button", { name: "Remove from Core Space" }));
+    await waitFor(() => expect(onRevoke).toHaveBeenCalledWith("c1"));
+  });
+
+  it("opens a newly paired Computer with its granted Bot and offline next step", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([]);
+    const onAdd = vi.fn(async (code: string) => {
+      expect(code).toBe("ABCD-2345");
+      setComputers([
+        makeComputer({
+          id: "new-1",
+          kind: "local",
+          name: "Studio",
+          online: false,
+          paired: true,
+          granted_bots: ["b1"],
+        }),
+      ]);
+      return "new-1";
+    });
+    const onNote = vi.fn();
+    const props = defaults({ onAdd, onNote, bots: [bot] });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    openPairAdd(view);
+    const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
+    if (!code) throw new Error("no pairing code field");
+    flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
+    press(view.getByRole("button", { name: "Add computer" }));
+
+    await waitFor(() =>
+      expect(view.container.querySelector('.computers-detail[data-computer="new-1"]')).toBeTruthy(),
+    );
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    expect(detail?.querySelector(".computers-detail__name")?.textContent).toBe("Studio");
+    expect(detail?.textContent).toContain("This computer is offline. On that machine, run");
+    expect(detail?.textContent).toContain("neha computer service install");
+    expect(detail?.textContent).toContain("neha computer run");
+    expect(detail?.textContent).toContain("Scout");
+    expect(detail?.textContent).not.toContain("Offline · Paired");
+    expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
+  });
+
+  it("renames a Local Computer on the Server and never writes a browser alias", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([
+      makeComputer({ kind: "local", name: "Workstation" }),
+    ]);
+    const onRename = vi.fn(async (computer: string, name: string) => {
+      setComputers((current) =>
+        current.map((known) => (known.id === computer ? { ...known, name } : known)),
+      );
+      return true;
+    });
+    const onNote = vi.fn();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const props = defaults({ onRename, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    openDetail(view, "Workstation");
+    rowMenu(view, "Workstation");
+    expect(() => menuItem(view, "Name on this device Workstation")).toThrow();
+    press(menuItem(view, "Rename Workstation"));
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
-    if (!input) throw new Error("no alias field");
-    expect(input.value).toBe("This computer");
-    // The alias hint names the field's rule, so the control points at it.
-    const hint = view.getByText(/Only this browser shows this name/);
-    expect(hint.id).not.toBe("");
-    expect(input.getAttribute("aria-describedby")).toBe(hint.id);
-    expect(input.getAttribute("aria-invalid")).toBeNull();
+    if (!input) throw new Error("no Rename field");
+    expect(input.value).toBe("Workstation");
     flush(() => fireEvent.input(input, { target: { value: "Ada's PC" } }));
     press(view.getByRole("button", { name: "Save" }));
 
-    expect(onRename).not.toHaveBeenCalled();
-    expect(onNote).toHaveBeenCalledWith("settings.computers.alias.saved");
-    expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Ada's PC");
-
-    rowMenu(view, "Ada's PC");
-    press(menuItem(view, "Name on this device Ada's PC"));
-    const again = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
-    if (!again) throw new Error("no alias field");
-    expect(again.value).toBe("Ada's PC");
-    flush(() => fireEvent.input(again, { target: { value: "" } }));
-    press(view.getByRole("button", { name: "Save" }));
-    expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe(
-      "Default Computer",
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Ada's PC"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Ada's PC"),
+    );
+    expect(onNote).toHaveBeenCalledWith("settings.computers.rename.done");
+    expect(setItem).not.toHaveBeenCalled();
+    expect(Object.keys(localStorage).some((key) => key.startsWith("neha.computerAlias."))).toBe(
+      false,
     );
   });
 
-  it("keeps the alias editor open and explains a browser that refuses storage", () => {
-    const onRename = vi.fn(async () => true);
-    const view = renderSection({
-      computers: [makeComputer({ kind: "local", name: "Workstation" })],
-      onRename,
+  it("offers Rename for a Local Space's own machine through the Server", async () => {
+    desktopPage.local = true;
+    const [computers, setComputers] = createSignal<Computer[]>([
+      {
+        ...makeComputer({ kind: "local", name: "This computer", space: true }),
+        paired: true,
+      } as Computer,
+    ]);
+    const onRename = vi.fn(async (computer: string, name: string) => {
+      setComputers((current) =>
+        current.map((known) => (known.id === computer ? { ...known, name } : known)),
+      );
+      return true;
     });
-    openDetail(view, "Workstation");
-    rowMenu(view, "Workstation");
-    press(menuItem(view, "Name on this device Workstation"));
+    const props = defaults({ onRename });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    openDetail(view, "Default Computer");
+    rowMenu(view, "Default Computer");
+    expect(menuItem(view, "Rename Default Computer")).toBeTruthy();
+    press(menuItem(view, "Rename Default Computer"));
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
-    if (!input) throw new Error("no alias field");
-    flush(() => fireEvent.input(input, { target: { value: "Desk" } }));
-    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("storage denied");
-    });
-    try {
-      press(view.getByRole("button", { name: "Save" }));
-      const alert = view.getByRole("alert");
-      expect(alert.textContent).toContain("This browser could not save the name");
-      expect(input.isConnected).toBe(true);
-      expect(onRename).not.toHaveBeenCalled();
-      // The refusal belongs to this field: the control marks itself invalid
-      // and names its hint and the error, in that order and without repeating.
-      const hint = view.getByText(/Only this browser shows this name/);
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-      expect((input.getAttribute("aria-describedby") ?? "").split(" ")).toEqual([
-        hint.id,
-        alert.id,
-      ]);
-      // The same control keeps the keyboard and takes further typing.
-      fireEvent.input(input, { target: { value: "Desk two" } });
-      expect(input.value).toBe("Desk two");
-    } finally {
-      setItem.mockRestore();
-    }
+    if (!input) throw new Error("no Rename field");
+    expect(input.value).toBe("This computer");
+    flush(() => fireEvent.input(input, { target: { value: "Studio" } }));
+    press(view.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Studio"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Studio"),
+    );
   });
 
   it("returns to the list when the open Computer leaves the read", async () => {
@@ -2172,7 +2399,7 @@ describe("ComputersSection pages", () => {
       configurable: true,
       value: bridge,
     });
-    const onAdd = vi.fn(async () => true);
+    const onAdd = vi.fn(async () => "p1");
     const machine = {
       ...makeComputer({ id: "p1", kind: "local", name: "This machine", online: true }),
       paired: true,
@@ -2189,7 +2416,7 @@ describe("ComputersSection pages", () => {
     expect(view.container.querySelector(".computers-row")).toBeNull();
     expect(view.getByText("This computer")).toBeTruthy();
     const connect = view.getByRole<HTMLButtonElement>("button", {
-      name: /Connect this computer/,
+      name: /Add this computer/,
     });
     expect(connect.disabled).toBe(false);
 
@@ -2210,7 +2437,7 @@ describe("ComputersSection pages", () => {
     expect(view.container.querySelector(".computer-setup")).toBeNull();
   });
 
-  it("does not offer Unpair for this computer", () => {
+  it("does not offer Remove for this computer", () => {
     desktopPage.local = true;
     const view = renderSection({
       computers: [
@@ -2221,10 +2448,10 @@ describe("ComputersSection pages", () => {
       ],
     });
     openDetail(view, "Default Computer");
-    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
   });
 
-  it("keeps Unpair for a remote Local Space's own computer", () => {
+  it("keeps Remove for a remote Local Space's own computer", () => {
     desktopPage.local = false;
     const view = renderSection({
       computers: [
@@ -2235,7 +2462,7 @@ describe("ComputersSection pages", () => {
       ],
     });
     openDetail(view, "Default Computer");
-    expect(view.getByRole("button", { name: /Unpair computer/ })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Remove from/ })).toBeTruthy();
   });
 
   it("disarms an action when its page closes", () => {
@@ -2410,7 +2637,17 @@ describe("ComputersSection execution policy", () => {
     cleanup();
 
     const unchosen = renderSection({ computers: [localComputer()] });
-    expect(checkedPolicy(openDetail(unchosen, "Work"))).toBe("ask_first");
+    const detail = openDetail(unchosen, "Work");
+    expect(checkedPolicy(detail)).toBe("ask_first");
+    const choices = [
+      ...policyGroup(detail).querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    ];
+    expect(choices.map((choice) => choice.value)).toEqual(["allow", "ask_first", "ask_every"]);
+    expect(
+      within(detail).getByText(
+        "Runs your routine actions directly; still asks before changing files or running commands after reading external content.",
+      ),
+    ).toBeTruthy();
   });
 
   it("writes the chosen policy and keeps the confirmed value", async () => {

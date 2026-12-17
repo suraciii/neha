@@ -34,9 +34,6 @@ export function createComputersSectionState() {
   // One Computer at a time owns the section's pane. The detail page is a real
   // page, not a fold: the list stays one row per Computer.
   const [selectedComputer, setSelectedComputer] = createSignal<string | null>(null);
-  // The rename editor serves two different writes. A local Computer's name is
-  // a note stored in this browser, never a Record change.
-  const [renameLocal, setRenameLocal] = createSignal(false);
   // The SSH form is a disclosure: it starts folded and keeps the User's drafts
   // while the dialog stays open. `sshEditing` names the Computer it changes, so
   // the same form adds a new one and edits a listed one.
@@ -87,8 +84,6 @@ export function createComputersSectionState() {
     setArmedBotGrantRevoke,
     selectedComputer,
     setSelectedComputer,
-    renameLocal,
-    setRenameLocal,
     sshOpen,
     setSshOpen,
     sshEditing,

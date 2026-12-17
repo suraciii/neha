@@ -1,4 +1,3 @@
-import { createSignal } from "solid-js";
 import type { Bot, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
@@ -6,37 +5,6 @@ import { t } from "@/shared/i18n";
 // snapshots) or an offline channel says nothing about a credential.
 export function isCurrentComputer(computer: Computer): boolean {
   return computer.kind !== "local" || computer.paired !== false;
-}
-
-// A nickname is a display preference, not a change to the daemon, Computer
-// record, or tool target. Never look it up by machine name or for a shared
-// Bot's Home that isn't in the viewer's own list.
-const [revision, revise] = createSignal(0);
-function aliasKey(computer: Computer): string {
-  return `neha.computerAlias.${computer.owner}.${computer.id}`;
-}
-
-export function localComputerAlias(computer: Computer): string | null {
-  if (computer.kind !== "local") return null;
-  revision();
-  try {
-    return localStorage.getItem(aliasKey(computer))?.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
-export function setLocalComputerAlias(computer: Computer, name: string): boolean {
-  if (computer.kind !== "local") return false;
-  const value = name.trim();
-  try {
-    if (!value || value === computer.name) localStorage.removeItem(aliasKey(computer));
-    else localStorage.setItem(aliasKey(computer), value);
-  } catch {
-    return false;
-  }
-  revise((current) => current + 1);
-  return true;
 }
 
 function comparable(name: string): string {
@@ -75,14 +43,13 @@ export function distinctName<T extends { id: string }>(
 }
 
 function recordName(computer: Computer): string {
-  // A default Local record is literally named "This computer" even when
-  // viewed from another machine. Only the desktop bridge can make that claim.
-  if (computer.space) return t("computer.space");
-  return computer.name.trim() || t("computer.panel.title");
-}
-
-function computerName(computer: Computer): string {
-  return localComputerAlias(computer) ?? recordName(computer);
+  const name = computer.name.trim();
+  // The Hosted Space Computer has no name of its own; a Local Space machine
+  // keeps the localized factory default until its owner renames it. Once
+  // renamed, every surface shows the name the Space recorded.
+  if (computer.space && computer.kind === "hosted") return t("computer.space");
+  if (computer.space && name === "This computer") return t("computer.space");
+  return name || t("computer.panel.title");
 }
 
 export function computerDisplayName(computer: Computer, computers: readonly Computer[]): string {
@@ -91,7 +58,21 @@ export function computerDisplayName(computer: Computer, computers: readonly Comp
   // An old pairing must not add a permanent suffix to the one usable machine.
   // Its existing Bot and grants still need an unambiguous name for removal.
   const peers = isCurrentComputer(own) ? computers.filter(isCurrentComputer) : computers;
-  return distinctName(own, peers, computerName);
+  return distinctName(own, peers, recordName);
+}
+
+// The desktop shell runs on one operating system; a browser page only has its
+// own platform hints. Trust the bridge's platform when it reports one, and
+// fall back to the browser's platform and user agent otherwise.
+export function isWindowsPlatform(): boolean {
+  const bridge = window.nehaDesktop as { platform?: unknown } | undefined;
+  const platform =
+    typeof bridge?.platform === "string" && bridge.platform !== ""
+      ? bridge.platform
+      : navigator.platform;
+  if (/^win/i.test(platform)) return true;
+  if (typeof bridge?.platform === "string" && bridge.platform !== "") return false;
+  return /Windows/i.test(navigator.userAgent);
 }
 
 // Whether a Bot's Home Computer is a Local Computer. A Bot whose Computer this

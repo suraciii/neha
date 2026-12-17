@@ -213,7 +213,7 @@ The Space runs in one terminal. Open another terminal and pair this machine. A S
 target/debug/neha computer pair
 ```
 
-Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal → Personal Computers, choose **Add a computer → Pair another computer** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
+Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal → Personal Computers, choose **Add a computer → Add another computer or server (command line)** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
 
 Then start the daemon and keep this terminal open:
 
@@ -274,7 +274,7 @@ For a Bot on a Local Computer, **Advanced settings → Computer & permissions** 
 
 **Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 
-**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots, permissions, and default working folder. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox starts this machine with its Local Space; **Reconnect** restarts this machine's daemon when it drops, and repairs a pairing the Space refused.
+**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots, permissions, and default working folder. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox starts this machine with its Local Space and keeps every Space you added this computer to online in the background; a dropped daemon retries on its own, and quitting Neha takes this computer offline.
 
 Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 

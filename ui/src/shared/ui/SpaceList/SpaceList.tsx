@@ -39,6 +39,20 @@ export default function SpaceList(props: SpaceListProps) {
   const compact = () => (props.variant ?? "full") === "compact";
   const withActions = () => props.onStartRename !== undefined || props.onStartRemove !== undefined;
   const nameOf = (entry: SpaceEntry) => entry.label.trim() || entry.host;
+  // Whether this machine is the Space's Local Computer: the bundled Local
+  // Space, and every remote Space this machine was added to.
+  const servedHere = (entry: SpaceEntry) => entry.thisComputer === true;
+  const computerOffline = (entry: SpaceEntry) => entry.computerOnline === false;
+  // The marker speaks the relationship in words for a remote Space. The Local
+  // Space already carries "This computer" as its own name, so its marker stays
+  // a quiet dot and keeps the words for assistive tech and the tooltip.
+  const computerLabel = (entry: SpaceEntry) =>
+    computerOffline(entry)
+      ? `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`
+      : t("settings.computers.thisComputer");
+  // The row's own "Offline" already says the Space cannot be reached; the
+  // marker only adds the computer's state when the Space itself answers.
+  const computerOfflineInRow = (entry: SpaceEntry) => computerOffline(entry) && entry.online;
   const groupId = createUniqueId();
   // Keep the established Local-first order. A lone kind needs no heading: the
   // rows already say where they live, and the launcher's empty state stays clear.
@@ -201,6 +215,32 @@ export default function SpaceList(props: SpaceListProps) {
                 >
                   <span class="spacelist__host spacelist__host--local">
                     {t("spaces.local.subtitle")}
+                  </span>
+                </Show>
+                <Show when={servedHere(entry)}>
+                  <span
+                    class={`spacelist__computer${computerOffline(entry) ? " is-offline" : ""}`}
+                    title={computerLabel(entry)}
+                  >
+                    <span class="spacelist__computer-dot" aria-hidden="true" />
+                    <Show
+                      when={entry.kind !== "local"}
+                      fallback={
+                        <>
+                          <span class="sr-only">{t("settings.computers.thisComputer")}</span>{" "}
+                          <Show when={computerOfflineInRow(entry)}>
+                            <span class="spacelist__computer-offline">{t("spaces.offline")}</span>
+                          </Show>
+                        </>
+                      }
+                    >
+                      <span class="spacelist__computer-label">
+                        {t("settings.computers.thisComputer")}
+                        <Show when={computerOfflineInRow(entry)}>
+                          <span class="spacelist__computer-offline"> · {t("spaces.offline")}</span>
+                        </Show>
+                      </span>
+                    </Show>
                   </span>
                 </Show>
                 <Show when={!entry.online || entry.waiting > 0}>

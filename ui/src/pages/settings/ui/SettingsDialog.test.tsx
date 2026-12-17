@@ -215,7 +215,7 @@ function defaults(): Props {
       onSetScreenGeometry: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},
-      onAdd: async () => true,
+      onAdd: async () => null,
       onRevoke: async () => true,
       onGrantBot: async () => true,
       onRevokeBotGrant: async () => true,
@@ -726,7 +726,7 @@ describe("SettingsDialog section boundaries", () => {
     select(/Hosted Computer/);
     type(field(view.baseElement, "computer_name"), "Personal Desktop");
     previous();
-    select(/pair/i);
+    select(/command line/i);
     type(field(view.baseElement, "pairing_code"), "ABCD-2345");
     previous();
     previous();
@@ -755,7 +755,7 @@ describe("SettingsDialog section boundaries", () => {
     select(/Hosted Computer/);
     expect(field(view.baseElement, "computer_name").value).toBe("Personal Desktop");
     previous();
-    select(/pair/i);
+    select(/command line/i);
     expect(field(view.baseElement, "pairing_code").value).toBe("ABCD-2345");
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
 

@@ -938,14 +938,14 @@ const app = {
   "computer.permissions.failed":
     "Could not open permission guidance. Update this Computer, keep it online, then try again.",
   "computer.permissions.guideOpened":
-    "Permission guide opened. Grant access in System Settings, then reconnect this Computer.",
+    "Permission guide opened. Grant access in System Settings; if it does not take effect right away, restart Neha.",
   "computer.permissions.openSettings": "Open settings",
   "computer.permissions.opening": "Opening…",
   "computer.permissions.request": "Request permission",
   "computer.permissions.settingsOpened":
-    "Permission settings opened. Grant access, then reconnect this Computer.",
+    "Permission settings opened. If access does not take effect right away, restart Neha.",
   "computer.permissions.windowsHint":
-    "If permissions stay denied, sign in, keep the desktop active, then reconnect.",
+    "If permissions stay denied, sign in and keep the desktop active; if it still does not take effect, restart Neha.",
   "computer.panel.retryWakeAction": "Retry wake",
   "computer.panel.screen": "Opens the Screen",
   "computer.panel.screenNote":
@@ -1836,10 +1836,15 @@ const app = {
   "settings.computers.add.code": "Pairing code",
   "settings.computers.add.done": "Computer added",
   "settings.computers.add.hosted": "Create a Hosted Computer",
-  "settings.computers.add.option.pair": "Pair another computer",
+  "settings.computers.add.option.pair": "Add another computer or server (command line)",
   "settings.computers.add.option.ssh": "Connect over SSH",
+  "settings.computers.add.pair.title": "Add another computer or server",
   "settings.computers.add.placeholder": "XXXX-XXXX",
   "settings.computers.add.short": "Add",
+  "settings.computers.add.thisComputer": "Add this computer (recommended)",
+  "settings.computers.add.thisComputer.desc":
+    "Download and open the Neha desktop app to add this computer in one click, no command line needed.",
+  "settings.computers.add.thisComputer.download": "Download Neha for desktop",
   "settings.computers.add.title": "Add a computer",
   "settings.computers.admin.alwaysOn": "This Space keeps Hosted Computers awake; Stop is off.",
   "settings.computers.admin.empty": "No managed Computers yet.",
@@ -1853,14 +1858,6 @@ const app = {
     "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
   "settings.computers.admin.stopArmed": "Stop this Hosted Computer?",
   "settings.computers.admin.title": "Hosted Computers",
-  "settings.computers.alias.action": "Name on this device",
-  "settings.computers.alias.failed":
-    "This browser could not save the name. Check that storage is available.",
-  "settings.computers.alias.hint":
-    "Only this browser shows this name. It does not change the computer's name in the Space. Clear it to use the computer's own name.",
-  "settings.computers.alias.label": "Your name for this computer",
-  "settings.computers.alias.saved": "Name saved on this device",
-  "settings.computers.alias.title": "Name on this device",
   "settings.computers.backToComputers": "Back to Computers",
   "settings.computers.bots.authorize": "Authorize a Bot",
   "settings.computers.bot.fullAccess": "This Bot may read and write anywhere this Computer allows.",
@@ -1877,9 +1874,6 @@ const app = {
   "settings.computers.connect.confirming": "Connecting this computer…",
   "settings.computers.connect.done": "This computer is connected",
   "settings.computers.connect.failed": "This computer cannot be reached.",
-  "settings.computers.connect.reason": "Reason: {reason}",
-  "settings.computers.connect.reconnect": "Reconnect this computer",
-  "settings.computers.connect.reconnectShort": "Reconnect",
   "settings.computers.connect.working": "Connecting…",
   "settings.computers.create.action": "Create Hosted Computer",
   "settings.computers.create.done": "Hosted Computer created",
@@ -1915,6 +1909,7 @@ const app = {
   "settings.computers.desktop.userFull": "You have reached your Hosted Computer limit.",
   "settings.computers.desktop.wake": "Wake",
   "settings.computers.detail.title": "Computer details",
+  "settings.computers.detail.offline.before": "This computer is offline. On that machine, run",
   "settings.computers.details": "Details",
   "settings.computers.device.count": "{count} permissions granted",
   "settings.computers.device.denied": "Some permissions denied",
@@ -1943,10 +1938,14 @@ const app = {
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
   "settings.computers.intro":
     "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.",
-  "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
+  "settings.computers.pair.commandHint":
+    "Run this command on the computer or server you want to add.",
+  "settings.computers.pair.next.after": "to bring it online.",
+  "settings.computers.pair.next.before": "After pairing, on the target machine run",
+  "settings.computers.pair.next.linux": "(Linux), or",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
-    "Runs routine mutations directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct.",
+    "Runs your routine actions directly; still asks before changing files or running commands after reading external content.",
   "settings.computers.policy.askEvery": "Ask every time",
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",
@@ -1972,8 +1971,13 @@ const app = {
   "settings.computers.quotas.summary": "{per_user} per User · {per_space} per Space",
   "settings.computers.quotas.title": "Hosted Computer limits",
   "settings.computers.rename": "Rename",
-  "settings.computers.rename.done": "Hosted Computer renamed",
+  "settings.computers.rename.done": "Computer renamed",
   "settings.computers.rename.name": "Name",
+  "settings.computers.remove.done": "Computer removed",
+  "settings.computers.remove.hint":
+    "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
+  "settings.computers.removeFrom": "Remove from {space}",
+  "settings.computers.removeFrom.thisSpace": "Remove from this Space",
   "settings.computers.reset.confirm": "Reset {name}?",
   "settings.computers.reset.confirmProcesses.one": "Reset {name} and 1 background process?",
   "settings.computers.reset.confirmProcesses.other":
@@ -1987,13 +1991,6 @@ const app = {
     "This clears every Bot's directory in this Computer's Workspace and ends 1 background process running there. Each Bot keeps its memory and Chats.",
   "settings.computers.reset.hintProcesses.other":
     "This clears every Bot's directory in this Computer's Workspace and ends {count} background processes running there. Each Bot keeps its memory and Chats.",
-  "settings.computers.revoke": "Unpair computer",
-  "settings.computers.revoke.armed": "Unpair {name}?",
-  "settings.computers.revoke.done": "Computer unpaired",
-  "settings.computers.revoke.hint.default":
-    "The connection ends; its Bots and grants stay. Pairing again restores them.",
-  "settings.computers.revoke.hint.other":
-    "The connection ends; its Bots and grants stay on the old record. After pairing again, move the Bots manually.",
   "settings.computers.row.open": "Open {name}, {state}",
   "settings.computers.screen.hd": "HD · 1920×1080",
   "settings.computers.screen.hint":
@@ -2003,13 +2000,15 @@ const app = {
   "settings.computers.screen.saved": "Screen size saved",
   "settings.computers.screen.standard": "Standard · 1280×800",
   "settings.computers.screen.title": "Screen size",
+  "settings.computers.setup.add": "Add this computer",
+  "settings.computers.setup.addTo": "Add this computer to {space}",
+  "settings.computers.setup.space": "Space: {space}",
   "settings.computers.setup.title": "This computer",
   "settings.computers.share": "Share with my Bots",
   "settings.computers.share.done": "This Computer now takes any of your Bots",
   "settings.computers.sharing.exclusive": "One Bot only",
   "settings.computers.sharing.shared": "My Bots share it",
   "settings.computers.status.notPaired": "Not paired",
-  "settings.computers.status.pairedOffline": "Offline · Paired",
   "settings.computers.thisComputer": "This computer",
   "settings.computers.ssh.auth": "Sign in with",
   "settings.computers.ssh.auth.key": "Private key",

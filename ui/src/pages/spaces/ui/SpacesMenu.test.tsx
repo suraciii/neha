@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import SpacesMenu from "./SpacesMenu";
 
 const spaces: SpaceEntry[] = [
@@ -108,6 +108,27 @@ describe("the Spaces picker", () => {
     expect(rows(view)[0]?.getAttribute("aria-current")).toBe("true");
     // The picker opens on its first row.
     await waitFor(() => expect(document.activeElement).toBe(rows(view)[0]));
+  });
+
+  it("marks the Spaces this computer serves in the picker", async () => {
+    picker([
+      { ...spaces[0]!, thisComputer: true, computerOnline: true },
+      { ...spaces[1]!, thisComputer: true, computerOnline: true },
+      { ...spaces[2]!, thisComputer: false },
+    ]);
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    // The Local Space keeps its name and a quiet dot; the remote Space this
+    // machine was added to names the relationship; the other stays unmarked.
+    expect(rows(view)[0]?.querySelector(".spacelist__computer-label")).toBeNull();
+    expect(rows(view)[0]?.querySelector(".spacelist__computer .sr-only")?.textContent).toBe(
+      t("settings.computers.thisComputer"),
+    );
+    expect(rows(view)[1]?.querySelector(".spacelist__computer-label")?.textContent).toBe(
+      t("settings.computers.thisComputer"),
+    );
+    expect(rows(view)[2]?.querySelector(".spacelist__computer")).toBeNull();
   });
 
   it("reports when a sync changed no Space", async () => {

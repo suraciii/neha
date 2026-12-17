@@ -348,7 +348,7 @@ test("a window focus re-reads the system language and refreshes the native surfa
     );
     await ready();
     assert.equal(vm.runInContext("lastSystemLocale", main.context), "zh-CN");
-    assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
+    assert.equal(trays[0].tooltip, "Neha — 本地电脑：离线");
     assert.ok(menuItem(main.menu(), "打开日志文件夹"), "the menu starts in Chinese");
 
     const handlers = main.ipc;
@@ -526,5 +526,5 @@ test("native update prompts follow the effective language", async (t) => {
   assert.deepEqual(plain(confirm.buttons), ["取消", "重启并更新"]);
   assert.equal(confirm.noLink, true);
   assert.equal(confirm.message, "重启 Neha 以安装 v2026.12.0-beta.1？");
-  assert.equal(confirm.detail, "本地 Space 和本地计算机将临时停止。");
+  assert.equal(confirm.detail, "本地 Space 和本地电脑将临时停止。");
 });

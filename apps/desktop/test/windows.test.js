@@ -6,14 +6,36 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const createWindows = require("../src/windows");
+const { messages } = require("../src/i18n");
+const selection = require("../src/selection");
 
-function fakeElectron({ dark = false } = {}) {
+function fakeElectron({ dark = false, notificationSupported = true } = {}) {
   const windows = [];
   const views = [];
+  const notifications = [];
+  class FakeNotification {
+    constructor(options) {
+      this.options = options;
+      this.handlers = new Map();
+      this.shown = false;
+      notifications.push(this);
+    }
+    static isSupported() {
+      return notificationSupported;
+    }
+    on(name, handler) {
+      this.handlers.set(name, handler);
+      return this;
+    }
+    show() {
+      this.shown = true;
+    }
+  }
   class FakeWindow extends EventEmitter {
     constructor(options) {
       super();
       this.options = options;
+      this.hidden = false;
       this.contentView = {
         addChildView: () => {},
         removeChildView: () => {},
@@ -22,6 +44,9 @@ function fakeElectron({ dark = false } = {}) {
     }
     isDestroyed() {
       return false;
+    }
+    hide() {
+      this.hidden = true;
     }
     show() {}
     focus() {}
@@ -67,32 +92,52 @@ function fakeElectron({ dark = false } = {}) {
       dialog: {},
       ipcMain: {},
       net: {},
+      Notification: FakeNotification,
     },
     windows,
     views,
+    notifications,
   };
 }
 
-function makeWindows({ dark = false, locale = "en-US", electron } = {}) {
-  const fake = fakeElectron({ dark });
+function makeWindows({
+  dark = false,
+  locale = "en-US",
+  electron,
+  hidesOnClose = () => false,
+  platform = "linux",
+  model = { remotes: [], keepRunningNoticeSeen: false },
+  noticeSupported = true,
+} = {}) {
+  const fake = fakeElectron({ dark, notificationSupported: noticeSupported });
   const online = [];
   const ctx = {
     REPO_ROOT: "/repo",
     UI_SCHEME: "neha",
-    model: { remotes: [] },
+    model,
     installMenu: () => {},
     layout: () => {},
     refreshSystemLocale: () => {},
     setOnline: (entry, value) => online.push({ entry, value }),
     effectiveLocale: () => locale,
+    showMainWindow: () => {},
+    writeModel: (next) => {
+      ctx.model = next;
+      return next;
+    },
+    markKeepRunningNoticeSeen: () => {
+      if (ctx.model.keepRunningNoticeSeen === true) return false;
+      ctx.writeModel(selection.setKeepRunningNoticeSeen(ctx.model, true));
+      return true;
+    },
   };
   const lib = {
     URL,
-    hidesOnClose: () => false,
+    hidesOnClose,
     logs: { redactUrl: String },
     parseSpaceTitle: () => null,
     path,
-    process: { platform: "linux", env: {} },
+    process: { platform, env: {} },
     selection: {
       originKey: (value) => {
         try {
@@ -194,4 +239,75 @@ test("the fallback page neither settles a Space address nor marks it online", ()
   windows.notePage(entry, "https://space.example/");
   assert.deepEqual(online, [{ entry, value: true }]);
   assert.equal(entry.origin, "https://space.example");
+});
+
+test("closing the window to the tray explains once that Neha keeps running", () => {
+  const first = makeWindows({ locale: "en-US", platform: "darwin", hidesOnClose: () => true });
+  first.windows.createWindow();
+  const event = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
+
+  const closed = event();
+  first.ctx.mainWindow.emit("close", closed);
+  assert.equal(closed.prevented, true);
+  assert.equal(first.ctx.mainWindow.hidden, true);
+  assert.equal(first.fake.notifications.length, 1);
+  const copy = messages("en-US");
+  assert.deepEqual(first.fake.notifications[0].options, {
+    title: copy.keepRunningNoticeTitle,
+    body: copy.keepRunningNoticeBody,
+  });
+  assert.equal(first.fake.notifications[0].shown, true);
+  assert.equal(first.ctx.model.keepRunningNoticeSeen, true);
+
+  const again = event();
+  first.ctx.mainWindow.emit("close", again);
+  assert.equal(again.prevented, true);
+  assert.equal(first.fake.notifications.length, 1, "a second close stays quiet");
+
+  // A relaunch reads the persisted marker and shows nothing.
+  const relaunched = makeWindows({
+    model: first.ctx.model,
+    locale: "en-US",
+    platform: "darwin",
+    hidesOnClose: () => true,
+  });
+  relaunched.windows.createWindow();
+  relaunched.ctx.mainWindow.emit("close", event());
+  assert.equal(relaunched.fake.notifications.length, 0);
+
+  // The copy follows the active locale.
+  const chinese = makeWindows({ locale: "zh-CN", platform: "win32", hidesOnClose: () => true });
+  chinese.windows.createWindow();
+  chinese.ctx.mainWindow.emit("close", event());
+  const zh = messages("zh-CN");
+  assert.equal(chinese.fake.notifications.length, 1);
+  assert.deepEqual(chinese.fake.notifications[0].options, {
+    title: zh.keepRunningNoticeTitle,
+    body: zh.keepRunningNoticeBody,
+  });
+  assert.equal(zh.keepRunningNoticeTitle, "Neha 仍在运行");
+});
+
+test("the keep-running notice never shows when closing quits or notices are unsupported", () => {
+  const closing = makeWindows({ hidesOnClose: () => false });
+  closing.windows.createWindow();
+  const closed = { prevented: false, preventDefault() { this.prevented = true; } };
+  closing.ctx.mainWindow.emit("close", closed);
+  assert.equal(closed.prevented, false);
+  assert.equal(closing.fake.notifications.length, 0);
+  assert.equal(closing.ctx.model.keepRunningNoticeSeen, false, "no notice means no spent marker");
+
+  const unsupported = makeWindows({
+    hidesOnClose: () => true,
+    platform: "darwin",
+    noticeSupported: false,
+  });
+  unsupported.windows.createWindow();
+  unsupported.ctx.mainWindow.emit("close", { preventDefault() {} });
+  assert.equal(unsupported.fake.notifications.length, 0);
+  assert.equal(
+    unsupported.ctx.model.keepRunningNoticeSeen,
+    false,
+    "an unsupported platform keeps the marker for later",
+  );
 });

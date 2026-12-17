@@ -92,6 +92,11 @@ const { CHANNELS } = require("./ipc-channels");
 const ctx = /** @type {any} */ ({});
 ctx.REPO_ROOT = path.resolve(__dirname, "../../..");
 ctx.START_TIMEOUT_MS = 20_000;
+// A crashed Local Computer daemon comes back on a bounded exponential backoff;
+// a daemon that never reports Connected is restarted after this wait.
+ctx.COMPUTER_RESTART_BASE_MS = 1_000;
+ctx.COMPUTER_RESTART_MAX_MS = 60_000;
+ctx.COMPUTER_CONNECT_TIMEOUT_MS = 20_000;
 ctx.SPACE_STOP_TIMEOUT_MS = 5_000;
 ctx.READY_GRACE_MS = 300;
 // How long a finished remote Action keeps its Space named as working here.
@@ -188,7 +193,6 @@ ctx.sleepBlocker = createSleepBlocker({
 
 ctx.catalogSync = null;
 ctx.lastCatalogSync = 0;
-ctx.stoppingAllFromMenu = false;
 ctx.QUIESCE_MAX_ROUNDS = 100;
 
 const createWindows = require("./windows");
@@ -1271,19 +1275,6 @@ function installMenu() {
     }
   }
   const active = ctx.activeComputerState();
-  const stops = [...ctx.computerControllers.values()]
-    .filter(
-      (controller) =>
-        controller.key !== selection.LOCAL_KEY &&
-        (ctx.controllerBusy(controller) || controller.phase === "pairing"),
-    )
-    .map((controller) => ({
-      key: controller.key,
-      label: ctx.labelFor(controller.key),
-      inUse: ctx.controllerInUse(controller),
-      enabled: true,
-      click: () => ctx.stopLocalComputerFromMenu(controller.key),
-    }));
   const computerStatus = ctx.aggregateComputerStatus();
   const template = buildMenuTemplate({
     platform: process.platform,
@@ -1295,8 +1286,6 @@ function installMenu() {
     spaceItems,
     computerStatus,
     activeComputer: active,
-    computerStops: stops,
-    canStopAllComputers: stops.length > 1,
     showComputerSummary: ctx.computerControllers.size > 1,
     remoteAccess: ctx.remoteAccessStatus(),
     updateItems: ctx.desktopUpdateMenuItems(),
@@ -1320,14 +1309,6 @@ function installMenu() {
     },
     onConnectPhone: () => void ctx.connectPhoneFromMenu(),
     onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
-    onConnectLocalComputer: ctx.connectLocalComputerFromMenu,
-    onStartLocalComputer: () => {
-      if (active) ctx.startLocalComputerFromMenu(active.key);
-    },
-    onStopLocalComputer: () => {
-      if (active) ctx.stopLocalComputerFromMenu(active.key);
-    },
-    onStopAllLocalComputers: ctx.stopAllLocalComputersFromMenu,
     onRetryDriver: ctx.retryDriverInstallation,
     onQuitOnClose: setQuitOnClose,
   });
@@ -1335,10 +1316,7 @@ function installMenu() {
   ctx.tray?.update({
     locale,
     status: computerStatus,
-    canStopComputer: stops.length > 0,
     quitOnClose: ctx.model.quitOnClose === true,
-    spaces: stops,
-    stopAll: ctx.stopAllLocalComputersFromMenu,
     remoteAccess: ctx.remoteAccessStatus(),
   });
 }
@@ -1350,6 +1328,23 @@ function setQuitOnClose(checked) {
   // The launcher's warning about closing the window only holds while
   // this preference's effective behavior keeps the shell running.
   broadcastRemoteAccessChanged(ctx.remoteAccessView());
+}
+
+/**
+ * Records that the first close-to-tray notice was shown.
+ *
+ * Resolves false when the notice was already shown or the saved list could
+ * not be written: the notice is only worth showing if it stays one-time.
+ */
+function markKeepRunningNoticeSeen() {
+  if (ctx.model?.keepRunningNoticeSeen === true) return false;
+  try {
+    ctx.writeModel(selection.setKeepRunningNoticeSeen(ctx.model, true));
+  } catch (error) {
+    ctx.log("could not save the keep-running notice flag:", error.message);
+    return false;
+  }
+  return true;
 }
 
 /** The menu's retry reads the spaces this shell knows, not a stale singleton. */
@@ -1373,17 +1368,9 @@ function installTray() {
     iconPath: trayIconPath(),
     locale: ctx.effectiveLocale(),
     status: ctx.aggregateComputerStatus(),
-    canStopComputer: [...ctx.computerControllers.values()].some(
-      (controller) => controller.key !== selection.LOCAL_KEY && ctx.controllerBusy(controller),
-    ),
     quitOnClose: ctx.model.quitOnClose === true,
     remoteAccess: ctx.remoteAccessStatus(),
     show: ctx.showMainWindow,
-    stop: () => {
-      const active = ctx.activeComputerState();
-      if (active) ctx.stopLocalComputerFromMenu(active.key);
-    },
-    stopAll: ctx.stopAllLocalComputersFromMenu,
     openRemoteAccessSettings: () => {
       ctx.showMainWindow();
       ctx.showRemoteAccessSettings();
@@ -2330,6 +2317,7 @@ const shellFunctions = {
   localComputerWorkspace,
   log,
   logLoadError,
+  markKeepRunningNoticeSeen,
   markLocalServiceStarted,
   maybeCapture,
   navigationError,
@@ -2519,6 +2507,10 @@ if (!app.requestSingleInstanceLock()) {
       await ctx.stopSpace();
       await ctx.showLauncher();
     }
+    // Every saved remote Space this computer was explicitly paired with stays
+    // online in the background, whichever Space is on screen. A Space without
+    // a pairing record is never started or paired here.
+    ctx.startSavedComputerControllers();
     // Opening the saved Space comes first, so an invitation link that
     // arrived during startup replaces it instead of racing it.
     ctx.markDesktopLinkReady();

@@ -313,7 +313,10 @@ export function createSettings(deps: SettingsDeps) {
       if (bootstrapPolicy?.direct_invitations !== undefined) {
         policy.direct_invitations = bootstrapPolicy.direct_invitations;
       }
-      return Object.keys(policy).length === 0 ? config : { ...config, ...policy };
+      const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
+      // The Space's own settings answer names it even when the deployment
+      // config came from a host that did not repeat the name.
+      return space.space_name ? { ...resolved, space_name: space.space_name } : resolved;
     } catch (reason) {
       if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
         return deploymentFromSpaceSettings(space, location.origin);
@@ -1451,8 +1454,19 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
-  async function addComputer(code: string): Promise<boolean> {
-    return await writeComputerChange(() => commands.command("computer_add", { code }));
+  // The new record's id travels back to the section so it can open the
+  // Computer's details after the pair succeeds. A refused pair answers null.
+  async function addComputer(code: string): Promise<string | null> {
+    const fail = beginWrite();
+    try {
+      const added = await commands.command("computer_add", { code });
+      await refreshComputerLists();
+      patch({ managing: false });
+      return typeof added.id === "string" && added.id !== "" ? added.id : null;
+    } catch (reason) {
+      fail(reason);
+      return null;
+    }
   }
 
   async function revokeComputer(computer: string): Promise<boolean> {

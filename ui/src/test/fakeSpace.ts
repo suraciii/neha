@@ -2018,6 +2018,7 @@ export const space = {
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
+  computerAdds: [] as { code: string }[],
   computerRenames: [] as { computer: string; name: string }[],
   spaceQuotasUpdates: [] as {
     desktops_per_user: number;
@@ -2312,6 +2313,7 @@ export const space = {
     space.hosted = false;
     space.yourSpacesUrl = null;
     space.computerCreates = [];
+    space.computerAdds = [];
     space.computerRenames = [];
     space.spaceQuotasUpdates = [];
     space.computerWakes = [];
@@ -3761,6 +3763,47 @@ export class FakeCommands {
           space: created.space,
         });
         return { ...created } satisfies CommandResultMap["computer_create"];
+      }
+      case "computer_add": {
+        // A paired Local Computer joins the list offline until its daemon
+        // answers; the owner's Primary Bot is granted in the same step.
+        const asked = args as { code: string };
+        space.computerAdds.push(asked);
+        const primary = primaryBotId();
+        const id = `p${space.computers.length + 20}`;
+        const created: Computer = {
+          id,
+          owner: space.account.id,
+          kind: "local",
+          online: false,
+          workspace: `/paired/${asked.code}`,
+          name: "Paired Computer",
+          sharing: "shared",
+          space: false,
+          screen: false,
+          app_control: false,
+          permissions: [],
+          asleep: false,
+          starting: false,
+          supports_grants: true,
+          supports_full_access: true,
+          supports_cwd: true,
+          path_style: "posix" as const,
+          sandboxed: true,
+          paired: true,
+          granted_bots: primary !== null && botFor(primary).computer !== id ? [primary] : [],
+        };
+        space.computers = [...space.computers, created];
+        emit("neha.computer.created", {
+          computer: created.id,
+          owner: created.owner,
+          kind: created.kind,
+          workspace: created.workspace,
+          name: created.name,
+          sharing: created.sharing,
+          space: created.space,
+        });
+        return { ...created } satisfies CommandResultMap["computer_add"];
       }
       case "computer_update": {
         const asked = args as {
@@ -5944,7 +5987,6 @@ export class FakeCommands {
         type UnsupportedCommandName =
           | "group_threads_list"
           | "group_canvas_save"
-          | "computer_add"
           | "space_info"
           | "computer_grant_add"
           | "computer_grant_remove"
