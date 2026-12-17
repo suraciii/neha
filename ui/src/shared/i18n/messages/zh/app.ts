@@ -1142,6 +1142,7 @@ const app: Record<AppKey, string> = {
   "package.contents": "带来了什么",
   "package.description.coding": "安装、配置并运行 dsh、pi 等本机编程 CLI，写代码并验证结果",
   "package.description.context7": "查询最新的库文档和代码示例",
+  "package.description.drawio": "创建和编辑图表与白板",
   "package.description.excalidraw": "根据对话生成图表和示意图",
   "package.description.fastmail": "整理来信，准备回复供你审阅",
   "package.description.gmail": "整理收件箱，总结邮件并准备回复",

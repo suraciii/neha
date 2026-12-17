@@ -21,6 +21,7 @@ describe("plugin text", () => {
     expect(packageDescription("coding", "English manifest", "en-US")).toBe(
       "Install, configure, and run local coding CLIs like dsh and pi",
     );
+    expect(packageDescription("drawio", "English manifest", "zh-CN")).toContain("白板");
     expect(packageDescription("private-index", "English manifest", "zh-CN")).toBe(
       "English manifest",
     );
@@ -28,10 +29,19 @@ describe("plugin text", () => {
 
   it("names built-in packages with their official casing and keeps every other name", () => {
     expect(
-      ["context7", "excalidraw", "fastmail", "gmail", "linear", "notion", "sentry"].map((name) =>
-        packageName(name),
+      ["context7", "drawio", "excalidraw", "fastmail", "gmail", "linear", "notion", "sentry"].map(
+        (name) => packageName(name),
       ),
-    ).toEqual(["Context7", "Excalidraw", "Fastmail", "Gmail", "Linear", "Notion", "Sentry"]);
+    ).toEqual([
+      "Context7",
+      "draw.io",
+      "Excalidraw",
+      "Fastmail",
+      "Gmail",
+      "Linear",
+      "Notion",
+      "Sentry",
+    ]);
     expect(packageName("coding", "en-US")).toBe("Coding");
     expect(packageName("coding", "zh-CN")).toBe("编程");
     expect(packageName("private-index")).toBe("private-index");

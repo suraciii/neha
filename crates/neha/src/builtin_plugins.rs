@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 8]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 9]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -161,6 +161,28 @@ static PACKAGES: LazyLock<[BuiltinPackage; 8]> = LazyLock::new(|| {
                 (
                     "assets/icon.svg",
                     include_bytes!("../data/plugins/excalidraw/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "drawio",
+            "1.0.0",
+            "Create and edit diagrams and whiteboards from Neha.",
+            "design",
+            &["drawio", "diagrams", "flowchart", "whiteboard"],
+            include_bytes!("../data/plugins/drawio/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/drawio/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/drawio/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/drawio/assets/icon.svg"),
                 ),
             ],
         ),

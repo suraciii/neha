@@ -66,5 +66,8 @@ export default defineConfig({
     pool: "vmForks",
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/i18n.ts"],
+    // `hostStyles.ts` reads tokens.css through `?raw`; Vitest stubs CSS imports
+    // to an empty module unless the sheet is in the CSS pipeline.
+    css: { include: [/shared\/styles\/tokens\.css/] },
   },
 });

@@ -1434,18 +1434,18 @@ async fn a_relative_icon_is_fetched_below_the_index_base() {
 #[tokio::test]
 async fn browsing_marks_trusted_indexes_and_shows_version_two_icons() {
     const BASE: &str = "https://packages.example.com/team";
-    let mut drawio = mcp_entry("drawio");
-    drawio["version"] = json!("1.2.0");
-    drawio["description"] = json!("Create and edit diagrams.");
-    drawio["category"] = json!("design");
-    drawio["keywords"] = json!(["diagram"]);
-    drawio["icon"] = json!(icon_data_url("image/svg+xml", SVG));
+    let mut sketch = mcp_entry("sketch");
+    sketch["version"] = json!("1.2.0");
+    sketch["description"] = json!("Create and edit diagrams.");
+    sketch["category"] = json!("design");
+    sketch["keywords"] = json!(["diagram"]);
+    sketch["icon"] = json!(icon_data_url("image/svg+xml", SVG));
     let mut reports = archive_entry("reports");
     reports["icon"] = json!(icon_data_url("image/png", PNG));
-    let document = parse_v2(vec![drawio, reports]).unwrap();
+    let document = parse_v2(vec![sketch, reports]).unwrap();
     let cache = cache_with(&[(BASE, document, Instant::now())]);
     let installed = [InstalledPackage {
-        name: "drawio".to_owned(),
+        name: "sketch".to_owned(),
         version: Some("1.0.0".to_owned()),
         digest: "a".repeat(64),
         source: "https://mcp.draw.io/mcp".to_owned(),
@@ -1487,18 +1487,18 @@ async fn browsing_marks_trusted_indexes_and_shows_version_two_icons() {
             .find(|entry| entry.name == name)
             .unwrap()
     };
-    let drawio = entry("drawio");
-    assert_eq!(drawio.version.as_deref(), Some("1.2.0"));
+    let sketch = entry("sketch");
+    assert_eq!(sketch.version.as_deref(), Some("1.2.0"));
     assert_eq!(
-        drawio.description.as_deref(),
+        sketch.description.as_deref(),
         Some("Create and edit diagrams.")
     );
-    assert_eq!(drawio.category.as_deref(), Some("design"));
-    assert_eq!(drawio.keywords, ["diagram"]);
-    assert_eq!(drawio.icon, Some(icon_data_url("image/svg+xml", SVG)));
-    assert!(drawio.installed);
-    assert_eq!(drawio.installed_version.as_deref(), Some("1.0.0"));
-    assert!(drawio.update_available);
+    assert_eq!(sketch.category.as_deref(), Some("design"));
+    assert_eq!(sketch.keywords, ["diagram"]);
+    assert_eq!(sketch.icon, Some(icon_data_url("image/svg+xml", SVG)));
+    assert!(sketch.installed);
+    assert_eq!(sketch.installed_version.as_deref(), Some("1.0.0"));
+    assert!(sketch.update_available);
 
     let reports = entry("reports");
     assert_eq!(reports.icon, Some(icon_data_url("image/png", PNG)));

@@ -289,6 +289,13 @@ default when it declares none), and relays the app's messages into the Chat
 and its links through the browser. The app cannot reach the Space's session
 or a credential, and the Model still receives the tool's text result.
 
+The Space records an app's policy on its Card up to 6 KiB. A larger policy
+falls back to the restrictive default. The default and every declared policy
+grant the app three local capabilities: `blob:` workers, `blob:` images and
+media, and `'self'` and `data:` fonts. These capabilities add no network
+access. A Card's policy admits only the origins the server declares, and
+never allows `'unsafe-eval'` or `blob:` scripts, frames, or base URLs.
+
 An app talks only to the server that made its card. It calls that server's
 app-visible tools with `tools/call` and reads that server's `ui://` resources
 with `resources/read`. The Space relays both with the reader's credential or
@@ -301,6 +308,12 @@ resource outside `ui://`.
 The card starts inline in the Chat with a quiet expand control. The reader
 or the app may expand it to fullscreen and return, with a quiet exit control
 or Escape, without losing the app's state.
+
+The host context carries the standardized MCP Apps style variables, resolved
+to concrete values for the reader's current light or dark theme, and a theme
+change pushes a host-context update to the app. The bundled font files are
+never sent: `styles.css` is omitted, and the sans and mono font variables use
+system stacks.
 
 An app may also send its latest state to the Model with
 `ui/update-model-context`. The host keeps it while the card is mounted and
