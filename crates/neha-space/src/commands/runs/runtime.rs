@@ -24,7 +24,7 @@ use super::{RunRuntime, ssh_runtime};
 use crate::blobs::Blobs;
 use crate::bot::process_sessions::LaunchSecrets;
 use crate::bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
-use crate::bot::run::{ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
+use crate::bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
@@ -299,7 +299,7 @@ pub(crate) struct RedactingRuntime<'a> {
     /// its screen.
     pub(crate) screens: &'a crate::screens::Screens,
     /// The command authority shared with the server.
-    pub(crate) plane: Option<Arc<CommandPlane>>,
+    pub(crate) plane: Option<&'a CommandPlane>,
     /// Why a served call wants the run to wait, once.
     pub(crate) standing_aside: Mutex<Option<Yield>>,
     /// Every other Computer this Run bound, by identifier.
@@ -320,24 +320,22 @@ impl RedactingRuntime<'_> {
     /// Returns the deployment's sign-in and egress policy.
     pub(crate) fn security(&self) -> crate::config::SecurityPolicy {
         self.plane
-            .as_ref()
             .map(|plane| plane.config.policy.security.clone())
-            .or_else(|| {
-                self.deps.map(|deps| {
-                    crate::commands::bot_ports::command_plane(deps)
-                        .config
-                        .policy
-                        .security
-                        .clone()
-                })
-            })
             .unwrap_or_default()
+    }
+
+    /// Returns the Bot-facing plane holder carried by this Run's log or deps.
+    fn plane_holder(&self) -> Option<&crate::bot::ports::PlaneHolder> {
+        self.log
+            .as_ref()
+            .map(|log| log.plane)
+            .or_else(|| self.deps.map(|deps| deps.plane.as_ref()))
     }
 
     /// Returns whether the owning Space has stopped accepting work.
     fn is_closed(&self) -> bool {
         self.deps.is_some_and(|deps| deps.is_closed())
-            || self.plane.as_ref().is_some_and(|plane| plane.is_closed())
+            || self.plane.is_some_and(|plane| plane.is_closed())
     }
 
     /// Returns this run's compiled redaction rule for one action's Vault values.
@@ -848,10 +846,10 @@ impl RedactingRuntime<'_> {
         else {
             return ActionResult::failed("this is not a process start");
         };
-        let manager = crate::commands::bot_ports::local_process_manager(
-            &self.process_sessions().manager(computer),
-        )
-        .expect("the Space injects its process manager factory");
+        let Some(plane) = self.plane else {
+            return ActionResult::failed("the Space has no command plane");
+        };
+        let manager = plane.local_process_manager(computer);
         let request = neha_computer::local::ProcessStartRequest {
             bot: &self.bot.to_string(),
             run: &self.run.to_string(),
@@ -898,10 +896,10 @@ impl RedactingRuntime<'_> {
         owner_key: &str,
         cursors: neha_computer::local::ProcessCursors,
     ) -> ActionResult {
-        let manager = crate::commands::bot_ports::local_process_manager(
-            &self.process_sessions().manager(computer),
-        )
-        .expect("the Space injects its process manager factory");
+        let Some(plane) = self.plane else {
+            return ActionResult::failed("the Space has no command plane");
+        };
+        let manager = plane.local_process_manager(computer);
         let bot = self.bot.to_string();
         let owner = neha_computer::local::SessionOwner::Background {
             bot: &bot,
@@ -963,10 +961,7 @@ impl RedactingRuntime<'_> {
     /// A Computer with a channel is identified by the connection that carries
     /// the request; a Computer this Space runs itself has none.
     fn connection(&self, target: Id) -> Option<String> {
-        let links = self.plane.as_ref().map(|plane| &plane.links).or_else(|| {
-            self.deps
-                .map(|deps| &crate::commands::bot_ports::command_plane(deps).links)
-        })?;
+        let links = self.plane.map(|plane| &plane.links)?;
         links
             .link(target)
             .and_then(|link| link.connection().map(ToOwned::to_owned))
@@ -975,12 +970,8 @@ impl RedactingRuntime<'_> {
     /// Returns the Space's managed session registry.
     fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
         self.plane
-            .as_ref()
             .map(|plane| plane.process_sessions())
-            .or_else(|| {
-                self.deps
-                    .map(|deps| crate::commands::bot_ports::command_plane(deps).process_sessions())
-            })
+            .or_else(|| self.plane_holder().map(|plane| plane.process_sessions()))
             .unwrap_or_default()
     }
 
@@ -991,18 +982,7 @@ impl RedactingRuntime<'_> {
     /// started it ends, the Computer keeps the interactive idle window rather
     /// than the short one a silent check gets.
     fn mark_background_interactive(&self, computer: Id) {
-        let runtime = self
-            .plane
-            .as_ref()
-            .and_then(|plane| plane.worker_runtime.as_ref())
-            .or_else(|| {
-                self.deps.and_then(|deps| {
-                    crate::commands::bot_ports::command_plane(deps)
-                        .worker_runtime
-                        .as_ref()
-                })
-            });
-        if let Some(runtime) = runtime {
+        if let Some(runtime) = self.plane.and_then(|plane| plane.worker_runtime.as_ref()) {
             runtime.mark_interactive(computer);
         }
     }
@@ -1239,14 +1219,16 @@ impl RedactingRuntime<'_> {
                 "a background process's launch rules could not be stored; its output will be withheld after a restart"
             );
         }
-        if let Some(plane) = &self.plane {
+        if let Some(plane) = self.plane {
             plane
                 .links
                 .notify_background_changed(computer, Some(start.acting));
             // A short watch can fire while this answer is still in flight: the
             // row now exists, so its wake must not be lost.
-            let holder = plane.plane_holder();
-            crate::bot::process_events::flush_early_watch(&holder, computer, &row.session_id).await;
+            if let Some(holder) = self.plane_holder() {
+                crate::bot::process_events::flush_early_watch(holder, computer, &row.session_id)
+                    .await;
+            }
         }
         if !active {
             // The process ended before its start answer registered it. The
@@ -1408,10 +1390,9 @@ impl RedactingRuntime<'_> {
                     neha_computer::ProcessCall::Start { watch_max_secs, .. } => *watch_max_secs,
                     _ => None,
                 };
-                if let Some(plane) = &self.plane {
-                    let holder = plane.plane_holder();
+                if let Some(holder) = self.plane_holder() {
                     crate::bot::process_events::record_watch_request(
-                        &holder,
+                        holder,
                         computer,
                         &reply.session,
                         reply.watch_id,
@@ -1426,10 +1407,9 @@ impl RedactingRuntime<'_> {
         // still holds the Computer awake and keeps its read window, so a later
         // stop or read finds it. Only an ended session gives them up.
         if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
-            if let Some(plane) = &self.plane {
-                let holder = plane.plane_holder();
+            if let Some(holder) = self.plane_holder() {
                 crate::bot::process_events::stop_background(
-                    &holder,
+                    holder,
                     computer,
                     &reply.session,
                     owner_key,
@@ -2020,17 +2000,7 @@ impl RedactingRuntime<'_> {
         {
             return Some(reason);
         }
-        let worker = self
-            .plane
-            .as_ref()
-            .and_then(|plane| plane.worker_runtime.as_ref())
-            .or_else(|| {
-                self.deps.and_then(|deps| {
-                    crate::commands::bot_ports::command_plane(deps)
-                        .worker_runtime
-                        .as_ref()
-                })
-            })?;
+        let worker = self.plane.and_then(|plane| plane.worker_runtime.as_ref())?;
         worker.draining_reason(target)
     }
 
@@ -2686,7 +2656,7 @@ impl RedactingRuntime<'_> {
     /// Builds the lazy bind authority for one target Computer.
     fn remote_connector(
         &self,
-        plane: &Arc<CommandPlane>,
+        plane: &CommandPlane,
         computer: Id,
         owner: Id,
         hosted: bool,
@@ -2728,9 +2698,6 @@ impl RedactingRuntime<'_> {
         }
         let plane = self
             .plane
-            .as_ref()
-            .map(Arc::clone)
-            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc))
             .ok_or_else(|| "the Space has no command plane".to_owned())?;
         // A cached runtime is reused only while its Computer still has the
         // settings generation it was built from. A granted SSH Computer whose
@@ -2818,12 +2785,7 @@ impl RedactingRuntime<'_> {
             .with_timeout(self.deps.map(|deps| deps.tool_timeout).unwrap_or_default())
             // This Computer runs inside the Space, so its sessions are kept
             // across the Run's actions by the Space's own manager.
-            .with_process_manager(
-                crate::commands::bot_ports::local_process_manager(
-                    &plane.process_sessions().manager(computer),
-                )
-                .expect("the Space injects its process manager factory"),
-            )
+            .with_process_manager(plane.local_process_manager(computer))
             .with_env(self.system_env.clone());
             let runtime = Arc::new(RunRuntime::Managed(runtime));
             if let Ok(mut granted) = self.granted.lock() {
@@ -2847,7 +2809,7 @@ impl RedactingRuntime<'_> {
         let hosted = kind == "hosted";
         let runtime = Arc::new(RunRuntime::Remote(
             crate::remote::RemoteRuntime::lazy(
-                self.remote_connector(&plane, computer, owner, hosted, "action"),
+                self.remote_connector(plane, computer, owner, hosted, "action"),
                 self.bot,
                 plane.links.ids(),
                 timeout,
@@ -2907,14 +2869,9 @@ impl RedactingRuntime<'_> {
         } else {
             Vec::new()
         };
-        let plane = self
-            .plane
-            .as_ref()
-            .map(Arc::clone)
-            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc))
-            .ok_or_else(|| {
-                neha_computer::ByteError::Failed("the Space has no command plane".to_owned())
-            })?;
+        let plane = self.plane.ok_or_else(|| {
+            neha_computer::ByteError::Failed("the Space has no command plane".to_owned())
+        })?;
         let (kind, owner) = {
             let state = self.state.read().map_err(|_| {
                 neha_computer::ByteError::Failed("the Space state is locked".to_owned())
@@ -2951,7 +2908,7 @@ impl RedactingRuntime<'_> {
             _ => (None, false),
         };
         let mut runtime = crate::remote::RemoteRuntime::lazy(
-            self.remote_connector(&plane, computer, owner, kind == "hosted", "action"),
+            self.remote_connector(plane, computer, owner, kind == "hosted", "action"),
             self.bot,
             plane.links.ids(),
             timeout,
@@ -2998,11 +2955,7 @@ impl RedactingRuntime<'_> {
         // An SSH Computer is dialed by this process, so only the pool knows
         // whether its last attempt in this process worked. A fixture with no
         // command plane falls back to the projection's recorded answer.
-        let ssh = self
-            .plane
-            .as_ref()
-            .map(Arc::clone)
-            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc));
+        let ssh = self.plane;
         let mut computers = Vec::new();
         for (role, id) in std::iter::once(("home", home)).chain(
             crate::bot::computer_access::eligible_granted_computers(&state, run, bot)
@@ -3018,7 +2971,7 @@ impl RedactingRuntime<'_> {
                 _ => view.online,
             };
             let status = match view.kind.as_str() {
-                "ssh" => match ssh.as_ref().map(|plane| plane.ssh.status(id)) {
+                "ssh" => match ssh.map(|plane| plane.ssh.status(id)) {
                     Some(crate::ssh::SshStatus::Connected) => "online",
                     Some(crate::ssh::SshStatus::Ready) => "ready",
                     Some(crate::ssh::SshStatus::Unreachable(_)) => "unreachable",
@@ -3028,7 +2981,6 @@ impl RedactingRuntime<'_> {
                 "hosted" if !online => {
                     if matches!(
                         self.plane
-                            .as_ref()
                             .and_then(|plane| plane.worker_runtime.as_ref())
                             .map(|worker| worker.phase(id)),
                         Some(crate::workers::WorkerPhase::Starting)
@@ -3042,22 +2994,12 @@ impl RedactingRuntime<'_> {
                 _ => "offline",
             };
             let (screen, _) = self
-                .log
-                .as_ref()
-                .map(|log| {
-                    crate::commands::bot_ports::command_plane(log.deps)
-                        .links
-                        .screen(id, &view.kind)
-                })
+                .plane
+                .map(|plane| plane.links.screen(id, &view.kind))
                 .unwrap_or((false, Vec::new()));
             let capabilities = self
-                .log
-                .as_ref()
-                .and_then(|log| {
-                    crate::commands::bot_ports::command_plane(log.deps)
-                        .links
-                        .access_capabilities(id)
-                })
+                .plane
+                .and_then(|plane| plane.links.access_capabilities(id))
                 .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
             computers.push(json!({
                 "id": id,
@@ -3527,9 +3469,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     match handoff_to_bot(log, self.groups, &to, text).await {
                         Ok((target, value)) => {
                             if let Some(deps) = self.deps {
-                                crate::commands::bot_ports::command_plane(deps)
-                                    .runs
-                                    .enqueue_deps(deps, target);
+                                deps.plane.runs.enqueue_deps(deps, target);
                             }
                             Ok(ActionResult::succeeded(ToolOutput::full(
                                 serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
@@ -3560,13 +3500,18 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             }
                         }
                         neha_loop::tools::TaskCall::Create { text, tags, needs } => {
+                            let Some(plane) = self.plane else {
+                                return Ok(ActionResult::failed(
+                                    "the Space has no command plane".to_owned(),
+                                ));
+                            };
                             match crate::commands::create_from_bot(
                                 crate::commands::BoardWrite {
                                     store: log.store(),
                                     state: log.state(),
                                     groups: self.groups,
                                     runs: log.runs(),
-                                    plane: crate::commands::bot_ports::command_plane(log.deps),
+                                    plane,
                                 },
                                 crate::commands::BoardRun {
                                     bot: log.bot,
@@ -3583,9 +3528,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 Ok((value, queued)) => {
                                     if let Some(deps) = self.deps {
                                         for bot in queued {
-                                            crate::commands::bot_ports::command_plane(deps)
-                                                .runs
-                                                .enqueue_deps(deps, bot);
+                                            deps.plane.runs.enqueue_deps(deps, bot);
                                         }
                                     }
                                     Ok(ActionResult::succeeded(ToolOutput::full(
@@ -3598,6 +3541,11 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         }
                         neha_loop::tools::TaskCall::Release { task }
                         | neha_loop::tools::TaskCall::Fail { task, reason: _ } => {
+                            let Some(plane) = self.plane else {
+                                return Ok(ActionResult::failed(
+                                    "the Space has no command plane".to_owned(),
+                                ));
+                            };
                             let (target, reason) = match &call {
                                 neha_loop::tools::TaskCall::Release { .. } => {
                                     (neha::record::TaskState::Ready, None)
@@ -3613,7 +3561,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state: log.state(),
                                     groups: self.groups,
                                     runs: log.runs(),
-                                    plane: crate::commands::bot_ports::command_plane(log.deps),
+                                    plane,
                                 },
                                 crate::commands::BoardRun {
                                     bot: log.bot,
@@ -3863,8 +3811,7 @@ async fn handoff_to_bot(
     };
     // A Handoff writes a Message, so it admits like every other write.
     // The dispatched action already checked the acting Member.
-    let context = crate::commands::bot_ports::command_plane(log.deps).context(Id::new());
-    crate::commands::admit_write_gate(&context, log.acting, true, false)
+    log.admit_write(true, false)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
     let runtime = log.plane.runtime.clone();
@@ -3923,7 +3870,7 @@ impl RunActionRuntime for RedactingRuntime<'_> {
         RedactingRuntime::recovered_action_values(self)
     }
 
-    fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a {
+    fn scrubbed(&self, values: &[String]) -> Scrubbed {
         RedactingRuntime::scrubbed(self, values)
     }
 }
@@ -4450,7 +4397,7 @@ mod tests {
             standing_aside: Mutex::new(None),
             granted: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
-            plane: Some(Arc::clone(&panel.space.plane)),
+            plane: Some(&panel.space.plane),
         }
     }
 
@@ -5253,7 +5200,7 @@ mod tests {
         )));
         let groups = GroupLocks::default();
         let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
-        runtime.plane = Some(Arc::clone(&space.plane));
+        runtime.plane = Some(&space.plane);
         let start = super::BackgroundStart {
             owner_key: "owner-a".to_owned(),
             chat,

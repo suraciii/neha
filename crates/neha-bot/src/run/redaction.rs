@@ -42,8 +42,7 @@ const REASONING_TAIL_BYTES: usize = 48 * 1024;
 /// A compiled set of secrets that one Run's recorded results must not carry.
 ///
 /// Thin Run-side adapter over [`SecretSet`]: compiles the run token and Vault
-/// values once and implements [`crate::run::ActionScrubber`] for recovered
-/// actions.
+/// values once and scrubs recovered actions and streamed process windows.
 pub struct Scrubbed {
     secrets: SecretSet,
 }
@@ -75,30 +74,39 @@ impl Scrubbed {
     pub fn text(&self, text: &str) -> String {
         self.secrets.scrub_text(text)
     }
-}
 
-impl crate::run::ActionScrubber for Scrubbed {
-    fn text(&self, text: &str) -> String {
-        self.secrets.scrub_text(text)
-    }
-}
-
-impl crate::process_sessions::PrefixScrubber for Scrubbed {
-    fn partial_suffix_len(&self, raw: &str) -> usize {
+    /// Returns how many trailing raw bytes could still become a match.
+    ///
+    /// A managed session answers output while it is still being written, so
+    /// the bytes that could start a secret must wait for its rest. Zero means
+    /// no suffix of the raw output is a prefix of any value this scrubber
+    /// matches.
+    pub fn partial_suffix_len(&self, raw: &str) -> usize {
         // The set knows every form it matches, encoded ones included, so the
         // answer is the same judgement its scrubbing makes.
         self.secrets.partial_suffix_len(raw)
     }
 
-    fn leading_partial_len(&self, raw: &str) -> usize {
+    /// Returns how many leading raw bytes immediately after a dropped range
+    /// (`lost_bytes > 0`) could complete a secret whose prefix was evicted.
+    pub fn leading_partial_len(&self, raw: &str) -> usize {
         self.secrets.leading_partial_len(raw)
     }
 
-    fn needs_more_post_gap(&self, raw: &str) -> bool {
+    /// Returns whether post-gap `raw` bytes could still grow into a proper
+    /// suffix of an evicted secret (or a full match straddling one) and must
+    /// wait for more bytes before clearing `after_gap`.
+    pub fn needs_more_post_gap(&self, raw: &str) -> bool {
         self.secrets.needs_more_post_gap(raw)
     }
 
-    fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize) {
+    /// Returns the scrubbed prefix and how many raw bytes it covers.
+    ///
+    /// `limit` is the last raw byte that may be answered this time; `budget`
+    /// is the bytes of scrubbed text the answer may contain. A match that
+    /// crosses `limit` is answered in no part, and nothing is answered beyond
+    /// what the budget holds.
+    pub fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize) {
         // Every match is replaced with the same marker `scrub_text` writes, so
         // a window and a whole-result scrub agree on the final text. The
         // budget counts the scrubbed text and is never exceeded: a whole
@@ -156,7 +164,12 @@ impl crate::process_sessions::PrefixScrubber for Scrubbed {
         (text, cursor + take)
     }
 
-    fn trim_point(&self, raw: &str, from: usize) -> usize {
+    /// Returns the first position at or after `from` that starts outside
+    /// every match and on a character boundary.
+    ///
+    /// A window trimmed from its front must not cut a match in two: the part
+    /// left behind would be answered as plain text.
+    pub fn trim_point(&self, raw: &str, from: usize) -> usize {
         // The spans are ordered and disjoint, so the first one that reaches
         // past the point decides it, and every later one starts at or after
         // where that one ends.
@@ -1117,26 +1130,15 @@ mod tests {
         let raw = "hello supersecretvalue";
         // The limit is the safe end: the withheld tail could still complete
         // the match, so no byte of it is answered now.
-        let (text, covered) = crate::process_sessions::PrefixScrubber::scrub_prefix(
-            &scrubber,
-            raw,
-            "hello super".len(),
-            raw.len(),
-        );
+        let (text, covered) = scrubber.scrub_prefix(raw, "hello super".len(), raw.len());
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the answer stops before the match's first byte");
         // A whole match whose marker the budget cannot hold waits too.
-        let (text, covered) =
-            crate::process_sessions::PrefixScrubber::scrub_prefix(&scrubber, raw, raw.len(), 8);
+        let (text, covered) = scrubber.scrub_prefix(raw, raw.len(), 8);
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the match waits for a read with room");
         // Inside the safe end and the budget, the match is its marker.
-        let (text, covered) = crate::process_sessions::PrefixScrubber::scrub_prefix(
-            &scrubber,
-            raw,
-            raw.len(),
-            raw.len(),
-        );
+        let (text, covered) = scrubber.scrub_prefix(raw, raw.len(), raw.len());
         assert_eq!(text, "hello [redacted]");
         assert_eq!(covered, raw.len());
     }

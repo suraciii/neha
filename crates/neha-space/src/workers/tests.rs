@@ -16,6 +16,7 @@ use axum::routing::{delete, get, post};
 use neha::id::Id;
 use serde_json::json;
 
+use super::reset;
 use super::{DemandKind, WorkerPhase, WorkerRuntime};
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
@@ -501,36 +502,30 @@ fn a_late_reset_completion_cannot_clear_a_newer_operation() {
         let mut resets = runtime.resets.lock().unwrap();
         resets.insert(
             old_op,
-            ResetTracking {
+            reset::TrackedReset {
                 op_id: old_op,
                 computer,
                 command: Id::new(),
                 result: serde_json::json!({}),
-                before: 0,
-                target: Some(1),
-                started: tokio::time::Instant::now(),
-                unreadable_since: None,
-                none_since: None,
-                not_found_since: None,
-                saw_running: false,
+                poll: ResetTracking {
+                    target: Some(1),
+                    ..ResetTracking::new(0)
+                },
                 foreground: false,
                 confirmed_complete: false,
             },
         );
         resets.insert(
             new_op,
-            ResetTracking {
+            reset::TrackedReset {
                 op_id: new_op,
                 computer,
                 command: Id::new(),
                 result: serde_json::json!({}),
-                before: 1,
-                target: Some(2),
-                started: tokio::time::Instant::now(),
-                unreadable_since: None,
-                none_since: None,
-                not_found_since: None,
-                saw_running: false,
+                poll: ResetTracking {
+                    target: Some(2),
+                    ..ResetTracking::new(1)
+                },
                 foreground: false,
                 confirmed_complete: false,
             },
@@ -629,18 +624,15 @@ async fn a_failed_delete_keeps_reset_tracking() {
     let op_id = Id::new();
     runtime.resets.lock().unwrap().insert(
         op_id,
-        ResetTracking {
+        reset::TrackedReset {
             op_id,
             computer,
             command: Id::new(),
             result: serde_json::json!({}),
-            before: 0,
-            target: Some(1),
-            started: tokio::time::Instant::now(),
-            unreadable_since: None,
-            none_since: None,
-            not_found_since: None,
-            saw_running: false,
+            poll: ResetTracking {
+                target: Some(1),
+                ..ResetTracking::new(0)
+            },
             foreground: false,
             confirmed_complete: false,
         },
@@ -676,18 +668,16 @@ async fn a_successful_delete_clears_reset_tracking_and_mark() {
     let op_id = Id::new();
     runtime.resets.lock().unwrap().insert(
         op_id,
-        ResetTracking {
+        reset::TrackedReset {
             op_id,
             computer,
             command: Id::new(),
             result: serde_json::json!({}),
-            before: 0,
-            target: Some(1),
-            started: tokio::time::Instant::now(),
-            unreadable_since: None,
-            none_since: None,
-            not_found_since: None,
-            saw_running: true,
+            poll: ResetTracking {
+                target: Some(1),
+                saw_running: true,
+                ..ResetTracking::new(0)
+            },
             foreground: false,
             confirmed_complete: false,
         },

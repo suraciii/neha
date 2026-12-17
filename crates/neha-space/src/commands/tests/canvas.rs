@@ -22,7 +22,10 @@ struct CanvasSpace {
 }
 
 async fn canvas_space() -> CanvasSpace {
-    let space = TestSpace::open().await;
+    canvas_space_with(TestSpace::open().await)
+}
+
+fn canvas_space_with(space: TestSpace) -> CanvasSpace {
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
@@ -204,7 +207,7 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     let log = log(&space);
 
     let read_call = call("call-1", "canvas_read");
-    let read = crate::bot::run::canvas::answer(&log, None, 1, &read_call, &MemoryCall::CanvasRead)
+    let read = crate::bot::run::canvas::answer(&log, 1, &read_call, &MemoryCall::CanvasRead)
         .await
         .unwrap();
     let read_text = read.text.clone();
@@ -218,10 +221,9 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     );
 
     let edit_call = call("call-2", "canvas_edit");
-    let answer =
-        crate::bot::run::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
-            .await
-            .unwrap();
+    let answer = crate::bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+        .await
+        .unwrap();
     let answer_json: Value = serde_json::from_str(&answer.text).unwrap();
     assert_eq!(answer_json["revision"], 1);
     assert_eq!(answer_json["updated_by"]["kind"], "bot");
@@ -240,10 +242,9 @@ async fn a_canvas_edit_saves_once_and_a_replay_writes_nothing() {
     // The recorded answer replays exactly, with no second save and no second
     // answer event.
     let seq = space.last_seq().await;
-    let replay =
-        crate::bot::run::canvas::answer(&log, None, 2, &edit_call, &edit(0, None, "# Goals"))
-            .await
-            .unwrap();
+    let replay = crate::bot::run::canvas::answer(&log, 2, &edit_call, &edit(0, None, "# Goals"))
+        .await
+        .unwrap();
     assert_eq!(replay.text, answer.text);
     assert_eq!(space.last_seq().await, seq, "a replay writes nothing");
     assert_eq!(space.canvas().revision, 1);
@@ -255,7 +256,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     let log = log(&space);
     crate::bot::run::canvas::answer(
         &log,
-        None,
         1,
         &call("call-1", "canvas_edit"),
         &edit(0, None, "one"),
@@ -265,7 +265,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     let stale = crate::bot::run::canvas::answer(
         &log,
-        None,
         2,
         &call("call-2", "canvas_edit"),
         &edit(0, None, "two"),
@@ -282,7 +281,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     // count and change nothing.
     let missing = crate::bot::run::canvas::answer(
         &log,
-        None,
         3,
         &call("call-3", "canvas_edit"),
         &edit(1, Some("absent"), "x"),
@@ -295,7 +293,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
 
     crate::bot::run::canvas::answer(
         &log,
-        None,
         4,
         &call("call-4", "canvas_edit"),
         &edit(1, None, "x x"),
@@ -304,7 +301,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     .unwrap();
     let twice = crate::bot::run::canvas::answer(
         &log,
-        None,
         5,
         &call("call-5", "canvas_edit"),
         &edit(2, Some("x"), "y"),
@@ -318,7 +314,6 @@ async fn a_stale_canvas_edit_answers_the_current_revision() {
     // An empty whole write clears the Canvas at a new revision.
     let cleared = crate::bot::run::canvas::answer(
         &log,
-        None,
         6,
         &call("call-6", "canvas_edit"),
         &edit(2, None, ""),
@@ -380,13 +375,11 @@ fn a_group_list_stays_bounded_with_full_canvases() {
 async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     let space = canvas_space().await;
     let log = log(&space);
-    let context = space.space.context();
     space.space.plane.secrets.mark_legacy_import_pending();
 
     // A read records nothing, so the freeze leaves it available.
     crate::bot::run::canvas::answer(
         &log,
-        Some(&context),
         1,
         &call("call-1", "canvas_read"),
         &MemoryCall::CanvasRead,
@@ -397,7 +390,6 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
     let seq = space.last_seq().await;
     let refused = crate::bot::run::canvas::answer(
         &log,
-        Some(&context),
         2,
         &call("call-2", "canvas_edit"),
         &edit(0, None, "# Goals"),
@@ -427,14 +419,13 @@ async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
 
 #[tokio::test]
 async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
-    let space = canvas_space().await;
+    let space =
+        canvas_space_with(TestSpace::open_with_authority(Arc::new(InactiveMemberAuthority)).await);
     let log = log(&space);
-    let context = inactive_member_context(&space.space);
     let seq = space.last_seq().await;
 
     let refused = crate::bot::run::canvas::answer(
         &log,
-        Some(&context),
         1,
         &call("call-1", "canvas_edit"),
         &edit(0, None, "# Goals"),

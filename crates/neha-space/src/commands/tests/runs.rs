@@ -4682,19 +4682,14 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
         .map(|message| message.content.as_deref().unwrap_or_default())
         .collect();
     assert_eq!(contents, ["Find X", "X is 42.", "Now explain it."]);
-    struct NoMcp;
-    impl crate::bot::run::RecordedToolNames for NoMcp {
-        fn model_name(&self, _: Id, _: &str) -> Option<&str> {
-            None
-        }
-    }
+    let mcp = crate::bot::run::McpCatalog::default();
     let view = {
         let state = space.plane.state.read().unwrap();
         state.runs[&second].clone()
     };
     let recovered = {
         let state = space.plane.state.read().unwrap();
-        crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
+        crate::commands::runs::recovery::recovery_input(&state, &view, &mcp)
     };
     let recovered: Vec<_> = recovered
         .history

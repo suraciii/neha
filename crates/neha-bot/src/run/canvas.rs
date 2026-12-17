@@ -18,7 +18,6 @@ use neha_loop::tools::{CanvasEditCall, MemoryCall};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::ports::BotWriteGate;
 use crate::run::action::HistoryScope;
 use crate::run::journal::RunLog;
 use neha_record::state::{CanvasView, ContainerKind, State, StateAccess};
@@ -26,14 +25,13 @@ use neha_record::state::{CanvasView, ContainerKind, State, StateAccess};
 /// Answers one Canvas tool call from the record.
 pub async fn answer(
     log: &RunLog<'_>,
-    admission: Option<&dyn BotWriteGate>,
     step: u32,
     call: &LoopCall,
     request: &MemoryCall,
 ) -> Result<ToolOutput, LoopError> {
     match request {
         MemoryCall::CanvasRead => read(log, step, call).await,
-        MemoryCall::CanvasEdit(request) => edit(log, admission, step, call, request).await,
+        MemoryCall::CanvasEdit(request) => edit(log, step, call, request).await,
         _ => Err(LoopError::Record(
             "the Canvas reader was given another memory call".to_owned(),
         )),
@@ -73,7 +71,6 @@ async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput
 /// answer and writes nothing.
 async fn edit(
     log: &RunLog<'_>,
-    admission: Option<&dyn BotWriteGate>,
     step: u32,
     call: &LoopCall,
     request: &CanvasEditCall,
@@ -87,11 +84,9 @@ async fn edit(
     }
     // This call records a save but never passes `action_started`, so it owns
     // both first-layer checks: the acting Member and the write freeze.
-    if let Some(gate) = admission {
-        gate.gate_write(log.acting, true, true)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-    }
+    log.admit_write(true, true)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
     // The command surface takes the same Group lock, so a client's save and
     // this Run's save never plan from one revision and write two.
     let _group = log.locks().groups().lock_many(&[log.chat]).await;

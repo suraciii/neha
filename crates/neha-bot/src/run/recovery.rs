@@ -14,21 +14,10 @@ use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
 use serde_json::json;
 
 use crate::error::BotError;
-use crate::run::{ContinuePlan, RecoveryPlan};
+use crate::run::{ContinuePlan, McpCatalog, RecoveryPlan};
 use neha_record::state::{State, StateCollections as _};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::HistorySnapshot;
-
-/// The read-only MCP catalog query a recovery replay needs.
-///
-/// The caller owns the catalog and supplies this query so recovery planning
-/// does not depend on the command surface. Recovery keeps the recorded-name
-/// precedence and deterministic fallback in `recorded_model_name`.
-pub trait RecordedToolNames: Send + Sync {
-    /// Returns the Model-facing name for one server tool, when the catalog
-    /// still offers it.
-    fn model_name(&self, server: Id, tool: &str) -> Option<&str>;
-}
 
 /// The caller-built, read-only inputs one recovery plan replays.
 pub struct RecoveryInput<'a> {
@@ -38,8 +27,8 @@ pub struct RecoveryInput<'a> {
     /// The record cursor of every Chat-history entry in `history`.
     pub history_cursors: Vec<crate::run::HistoryCursor>,
     pub snapshot: HistorySnapshot,
-    /// The catalog query used to name recorded server calls.
-    pub mcp: &'a dyn RecordedToolNames,
+    /// The catalog used to name recorded server calls.
+    pub mcp: &'a McpCatalog,
 }
 
 /// Returns whether a recorded call runs a Record tool.
@@ -370,7 +359,7 @@ pub fn append_replay(
     reply: &neha::record::RunReply,
     actions: &[&neha_record::state::ActionView],
     skipped: &[neha::record::SkippedCall],
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     append_steers(state, snapshot, run, history, step, &reply.consumed_steers)?;
@@ -469,7 +458,7 @@ fn append_results(
     calls: &[neha::record::RecordedCall],
     actions: &[&neha_record::state::ActionView],
     skipped: &[neha::record::SkippedCall],
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<(), String> {
     let results = step_results(
@@ -506,7 +495,7 @@ pub struct RecordedCallResult {
 pub fn recorded_call_result(
     state: &State,
     run: Id,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     call: &str,
 ) -> Result<Option<RecordedCallResult>, String> {
     let Some(view) = state.runs.get(&run) else {
@@ -584,7 +573,7 @@ fn step_results(
     calls: &[neha::record::RecordedCall],
     actions: &[&neha_record::state::ActionView],
     skipped: &[neha::record::SkippedCall],
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<Vec<RecordedCallResult>, String> {
     let mut results = Vec::with_capacity(calls.len());
@@ -636,7 +625,7 @@ fn call_result(
     call: &neha::record::RecordedCall,
     actions: &mut std::slice::Iter<'_, &neha_record::state::ActionView>,
     skipped: &mut Vec<&neha::record::SkippedCall>,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     probe: bool,
 ) -> Result<Option<RecordedCallResult>, String> {
@@ -831,7 +820,7 @@ fn call_result(
 fn historical_refusal(
     call: &neha::record::RecordedCall,
     actions: &mut std::slice::Iter<'_, &neha_record::state::ActionView>,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
 ) -> Option<RecordedCallResult> {
     let historical = call.refused.is_some()
         && actions.as_slice().first().is_some_and(|action| {
@@ -882,10 +871,7 @@ fn action_result_text(action: &neha_record::state::ActionView) -> String {
 /// keeps next to the identity. A tool the server no longer offers keeps that
 /// name, so the conversation still reads the same; an older record that kept
 /// no name gets a syntactic name no run offers, and the run refuses it.
-pub fn recorded_model_name(
-    mcp: &dyn RecordedToolNames,
-    call: &neha::record::RecordedCall,
-) -> String {
+pub fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) -> String {
     if let Some(server) = call.server {
         if let Some(name) = &call.model_name {
             return name.clone();
@@ -906,7 +892,7 @@ pub fn recorded_model_name(
 fn call_matches_action(
     action: &neha_record::state::ActionView,
     call: &neha::record::RecordedCall,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
 ) -> bool {
     if neha::tool::identity_arguments_for_tool(&call.tool, action.server, &action.arguments)
         != neha::tool::identity_arguments_for_tool(&call.tool, call.server, &call.arguments)
@@ -1808,7 +1794,7 @@ pub async fn prepare_recovery_snapshot(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     run: &neha_record::state::RunView,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =

@@ -6,7 +6,8 @@
 //! [`crate::bot::ports`].
 
 use std::any::Any;
-use std::sync::{Arc, Weak};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -18,13 +19,11 @@ use neha::time::Timestamp;
 use neha::usage::ProviderScope;
 use serde_json::Value;
 
-use crate::blobs::Blobs;
 use crate::bot::error::BotError;
 use crate::bot::ports::{
     BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
     BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort, BotRunExecutor,
-    BotSecrets, BotToolFailureStatus, BotWriteGate, PlaneHolder, PrivateModelCall,
-    ResolvedRunModel,
+    BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall, ResolvedRunModel,
 };
 use crate::bot::run::RunDeps;
 use crate::bot::run::auto_review::{
@@ -62,76 +61,43 @@ pub(crate) fn bot_error(error: ApiError) -> BotError {
     }
 }
 
-/// Returns the `CommandPlane` one Run dependency bundle was built from.
-pub(crate) fn command_plane(deps: &RunDeps) -> &CommandPlane {
-    deps.plane
-        .app_ref::<CommandPlane>()
-        .expect("a Run dependency bundle carries its command plane")
-}
-
-/// Returns a cloned handle to the `CommandPlane` one bundle was built from.
-pub(crate) fn command_plane_arc(deps: &RunDeps) -> Arc<CommandPlane> {
-    deps.plane
-        .app_arc::<CommandPlane>()
-        .expect("a Run dependency bundle carries its command plane")
-}
-
 /// Builds the Bot-facing plane holder from a command plane.
 pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
-    let links: Arc<dyn BotLinksPort> = Arc::new(PlaneLinks {
-        plane: Arc::clone(plane),
-    });
-    let computer: Arc<dyn BotComputerPort> = Arc::new(PlaneComputer {
-        plane: Arc::clone(plane),
-    });
-    let host: Arc<dyn BotHost> = plane_host(plane);
-    let quota: Arc<dyn BotQuotaPort> = Arc::new(PlaneQuota {
-        plane: Arc::clone(plane),
-    });
-    let executor: Arc<dyn BotRunExecutor> = Arc::new(PlaneExecutor {
-        plane: Arc::clone(plane),
-    });
-    let process_sessions = plane.process_sessions();
-    let blobs: Arc<dyn BotBlobPort> = Arc::new(PlaneBlob(Arc::clone(&plane.blobs)));
-    let secrets: Arc<dyn BotSecrets> = Arc::clone(&plane.secrets) as Arc<dyn BotSecrets>;
-    let app: Arc<dyn Any + Send + Sync> = plane.clone();
-    Arc::new(PlaneHolder::new(
-        Arc::clone(&plane.store),
-        plane.state.clone(),
-        plane.events.clone(),
-        Arc::clone(&plane.runs),
-        Arc::clone(&plane.locks),
-        blobs,
-        secrets,
-        plane.expiry.clone(),
-        Arc::clone(&plane.standing),
-        Arc::clone(&plane.closed),
-        plane.bot_runtime.clone(),
-        process_sessions,
-        plane.config.limits,
-        plane.config.approvals.clone(),
-        plane.local_hosted.is_some(),
-        plane.worker_runtime.is_some(),
-        links,
-        computer,
-        host,
-        quota,
-        executor,
-        app,
-    ))
+    Arc::new(PlaneHolder {
+        store: Arc::clone(&plane.store),
+        state: plane.state.clone(),
+        events: plane.events.clone(),
+        runs: Arc::clone(&plane.runs),
+        locks: Arc::clone(&plane.locks),
+        blobs: Arc::clone(plane) as Arc<dyn BotBlobPort>,
+        secrets: Arc::clone(&plane.secrets) as Arc<dyn BotSecrets>,
+        expiry: plane.expiry.clone(),
+        standing: Arc::clone(&plane.standing),
+        closed: Arc::clone(&plane.closed),
+        runtime: plane.bot_runtime.clone(),
+        review_timeout: plane.config.approvals.review_timeout,
+        in_process_hosted: plane.local_hosted.is_some() && plane.worker_runtime.is_none(),
+        links: Arc::clone(plane) as Arc<dyn BotLinksPort>,
+        computer: Arc::clone(plane) as Arc<dyn BotComputerPort>,
+        host: Arc::clone(plane) as Arc<dyn BotHost>,
+        quota: Arc::clone(plane) as Arc<dyn BotQuotaPort>,
+        executor: Arc::clone(plane) as Arc<dyn BotRunExecutor>,
+    })
 }
 
-/// The blob store adapter over the Space's concrete store.
-pub(crate) struct PlaneBlob(pub(crate) Arc<Blobs>);
-
-impl BotBlobPort for PlaneBlob {
+impl BotBlobPort for CommandPlane {
     fn get<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
-        Box::pin(async move { self.0.get(digest).await.map_err(|error| error.to_string()) })
+        Box::pin(async move {
+            self.blobs
+                .get(digest)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn put_slice<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            self.0
+            self.blobs
                 .put_slice(bytes)
                 .await
                 .map_err(|error| error.to_string())
@@ -193,38 +159,45 @@ impl BotProcessManager for SpaceProcessManager {
     fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>) {
         self.inner.stop_scope(bot, owner_key, session);
     }
+}
 
-    fn as_any(&self) -> &dyn Any {
-        self
+/// The Space's concrete in-process process managers, keyed by Computer.
+///
+/// Installed as [`ProcessSessions`](crate::bot::process_sessions::ProcessSessions)'s
+/// factory and held on [`CommandPlane`] so app-side callers recover the
+/// concrete [`neha_computer::ProcessManager`] directly by Computer id without
+/// `dyn Any` downcasting.
+#[derive(Default)]
+pub(crate) struct SpaceProcessManagers {
+    managers: Mutex<HashMap<Id, Arc<neha_computer::ProcessManager>>>,
+}
+
+impl SpaceProcessManagers {
+    /// Returns the concrete process manager for one Computer, if one was created.
+    pub(crate) fn get(&self, computer: Id) -> Option<Arc<neha_computer::ProcessManager>> {
+        self.managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&computer)
+            .cloned()
     }
 }
 
-/// The factory building one in-process process manager per local Computer.
-pub(crate) struct SpaceProcessManagerFactory;
-
-impl BotProcessManagerFactory for SpaceProcessManagerFactory {
-    fn new_manager(&self, scope: String) -> Arc<dyn BotProcessManager> {
-        Arc::new(SpaceProcessManager {
-            inner: Arc::new(neha_computer::ProcessManager::with_scope(scope)),
-        })
+impl BotProcessManagerFactory for SpaceProcessManagers {
+    fn new_manager(&self, computer: Id, scope: String) -> Arc<dyn BotProcessManager> {
+        let inner = Arc::new(neha_computer::ProcessManager::with_scope(scope));
+        self.managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(computer, Arc::clone(&inner));
+        Arc::new(SpaceProcessManager { inner })
     }
 }
 
-/// Recovers the concrete process manager behind one Bot port handle.
-pub(crate) fn local_process_manager(
-    manager: &Arc<dyn BotProcessManager>,
-) -> Option<Arc<neha_computer::ProcessManager>> {
-    manager
-        .as_any()
-        .downcast_ref::<SpaceProcessManager>()
-        .map(|manager| Arc::clone(&manager.inner))
-}
-
-/// Builds the Bot-facing host adapter for one command plane.
-pub(crate) fn plane_host(plane: &Arc<CommandPlane>) -> Arc<dyn BotHost> {
-    Arc::new(PlaneHost {
-        plane: Arc::downgrade(plane),
-    })
+/// Builds a weak host handle for [`StandingControl::install_host`] so
+/// `CommandPlane -> StandingControl -> BotHost` forms no `Arc` cycle.
+pub(crate) fn weak_plane_host(plane: &Arc<CommandPlane>) -> Arc<dyn BotHost> {
+    Arc::new(WeakPlaneHost(Arc::downgrade(plane)))
 }
 
 /// Builds one Run dependency bundle.
@@ -245,21 +218,14 @@ pub(crate) fn run_deps(
     }
 }
 
-/// The host adapter over the command plane.
-struct PlaneHost {
-    plane: Weak<CommandPlane>,
-}
+/// Weak host adapter used solely by `StandingControl::install_host` to avoid
+/// an `Arc` cycle between `CommandPlane` and `StandingControl`.
+struct WeakPlaneHost(Weak<CommandPlane>);
 
-impl PlaneHost {
-    fn upgrade(&self) -> Option<Arc<CommandPlane>> {
-        self.plane.upgrade()
-    }
-}
-
-impl BotHost for PlaneHost {
+impl BotHost for WeakPlaneHost {
     fn publish(&self, events: &[Event]) {
-        if let Some(plane) = self.upgrade() {
-            crate::server::fanout::publish(&plane.events, &plane.state, &plane.fanout, events);
+        if let Some(plane) = self.0.upgrade() {
+            BotHost::publish(plane.as_ref(), events);
         }
     }
 
@@ -268,25 +234,101 @@ impl BotHost for PlaneHost {
     }
 
     fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus) {
-        let status = match status {
-            BotToolFailureStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
-            BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
-            BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
-        };
-        let builtin = neha_loop::tools::is_builtin(tool);
-        crate::metrics::install().tool_failure(tool, builtin, server, status);
+        record_tool_failure(tool, server, status);
     }
 
     fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
         Box::pin(async move {
-            let Some(plane) = self.upgrade() else {
+            let Some(plane) = self.0.upgrade() else {
                 return Vec::new();
             };
+            BotHost::resume_if_free(plane.as_ref(), run).await
+        })
+    }
+
+    fn board_delivery<'a>(
+        &'a self,
+        bot: Id,
+        child: &'a crate::state::RunView,
+    ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(BotDeliveryDecision::Ordinary);
+            };
+            BotHost::board_delivery(plane.as_ref(), bot, child).await
+        })
+    }
+
+    fn delegated_member_active<'a>(&'a self, account: Id) -> BoxFuture<'a, Result<bool, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(false);
+            };
+            BotHost::delegated_member_active(plane.as_ref(), account).await
+        })
+    }
+
+    fn admit_write<'a>(
+        &'a self,
+        acting: Id,
+        write: bool,
+        check_member: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Err(BotError::unavailable("the Space is closed"));
+            };
+            BotHost::admit_write(plane.as_ref(), acting, write, check_member).await
+        })
+    }
+
+    fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(Vec::new());
+            };
+            BotHost::schedule_container(plane.as_ref(), chat).await
+        })
+    }
+
+    fn computer_resetting(&self, computer: Id) -> bool {
+        let Some(plane) = self.0.upgrade() else {
+            return true;
+        };
+        BotHost::computer_resetting(plane.as_ref(), computer)
+    }
+}
+
+fn record_tool_failure(tool: &str, server: bool, status: BotToolFailureStatus) {
+    let status = match status {
+        BotToolFailureStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
+        BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
+        BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
+    };
+    let builtin = neha_loop::tools::is_builtin(tool);
+    crate::metrics::install().tool_failure(tool, builtin, server, status);
+}
+
+impl BotHost for CommandPlane {
+    fn publish(&self, events: &[Event]) {
+        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+    }
+
+    fn store_error(&self, operation: &str) {
+        crate::metrics::install().store_error(operation);
+    }
+
+    fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus) {
+        record_tool_failure(tool, server, status);
+    }
+
+    fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
+        Box::pin(async move {
             crate::screens::resume_if_free(
                 crate::screens::ControlResume {
-                    state: &plane.state,
-                    screens: &plane.screens,
-                    store: &plane.store,
+                    state: &self.state,
+                    screens: &self.screens,
+                    store: &self.store,
                 },
                 run,
             )
@@ -303,10 +345,7 @@ impl BotHost for PlaneHost {
         child: &'a crate::state::RunView,
     ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
         Box::pin(async move {
-            let Some(plane) = self.upgrade() else {
-                return Ok(BotDeliveryDecision::Ordinary);
-            };
-            let decision = plane
+            let decision = self
                 .board_delivery_locked(bot, child)
                 .await
                 .map_err(bot_error)?;
@@ -325,11 +364,7 @@ impl BotHost for PlaneHost {
 
     fn delegated_member_active<'a>(&'a self, account: Id) -> BoxFuture<'a, Result<bool, BotError>> {
         Box::pin(async move {
-            let Some(plane) = self.upgrade() else {
-                return Ok(false);
-            };
-            plane
-                .delegated_member_active(account)
+            CommandPlane::delegated_member_active(self, account)
                 .await
                 .map_err(bot_error)
         })
@@ -342,10 +377,7 @@ impl BotHost for PlaneHost {
         check_member: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
-            let Some(plane) = self.upgrade() else {
-                return Err(BotError::unavailable("the Space is closed"));
-            };
-            let context = plane.context(Id::new());
+            let context = self.context(Id::new());
             crate::commands::admit_write_gate(&context, acting, write, check_member)
                 .await
                 .map_err(bot_error)
@@ -354,14 +386,11 @@ impl BotHost for PlaneHost {
 
     fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
         Box::pin(async move {
-            let Some(plane) = self.upgrade() else {
-                return Ok(Vec::new());
-            };
             crate::commands::board::schedule_container(
-                &plane.store,
-                &plane.state,
-                plane.locks.groups(),
-                &plane.runs,
+                &self.store,
+                &self.state,
+                self.locks.groups(),
+                &self.runs,
                 chat,
             )
             .await
@@ -369,58 +398,46 @@ impl BotHost for PlaneHost {
         })
     }
 
-    fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
-        Some(self.upgrade()?.bot_runtime.clone())
-    }
-
     fn computer_resetting(&self, computer: Id) -> bool {
-        let Some(plane) = self.upgrade() else {
-            return true;
-        };
-        runtime_resetting(&plane.runtime, computer)
+        runtime_resetting(&self.runtime, computer)
     }
 }
 
-/// The link adapter over a command plane.
-struct PlaneLinks {
-    plane: Arc<CommandPlane>,
-}
-
-impl BotLinksPort for PlaneLinks {
+impl BotLinksPort for CommandPlane {
     fn online(&self, computer: Id) -> bool {
-        self.plane.links.online(computer)
+        self.links.online(computer)
     }
 
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
-        self.plane.links.path_style(computer)
+        self.links.path_style(computer)
     }
 
     fn declared_path_style(&self, computer: Id) -> Option<neha::folder::PathStyle> {
-        self.plane.links.declared_path_style(computer)
+        self.links.declared_path_style(computer)
     }
 
     fn hosted_workers(&self) -> bool {
-        self.plane.links.hosted_workers()
+        self.links.hosted_workers()
     }
 
     fn channel_version(&self, computer: Id) -> Option<u32> {
-        self.plane.links.channel_version(computer)
+        self.links.channel_version(computer)
     }
 
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess {
-        bot_computer_access(&self.plane.links, computer)
+        bot_computer_access(&self.links, computer)
     }
 
     fn read_isolation(&self, computer: Id) -> Option<neha_computer::channel::ReadIsolationReport> {
-        self.plane.links.read_isolation(computer)
+        self.links.read_isolation(computer)
     }
 
     fn lock_revocations(&self) -> BoxFuture<'_, crate::locks::LockGuard<'_>> {
-        Box::pin(async move { self.plane.links.lock_revocations().await })
+        Box::pin(async move { self.links.lock_revocations().await })
     }
 
     fn notify_background_changed(&self, computer: Id, acting: Option<Id>) {
-        self.plane.links.notify_background_changed(computer, acting);
+        self.links.notify_background_changed(computer, acting);
     }
 
     fn stop_background_scope(
@@ -430,31 +447,31 @@ impl BotLinksPort for PlaneLinks {
         owner_key: Option<&str>,
         session: Option<&str>,
     ) {
-        notify_stop_scope(&self.plane.links, computer, bot, owner_key, session);
+        notify_stop_scope(&self.links, computer, bot, owner_key, session);
     }
 
     fn origin(&self, computer: Id) -> Option<String> {
-        self.plane.links.origin(computer)
+        self.links.origin(computer)
     }
 
     fn public_host(&self) -> Option<String> {
-        self.plane.links.public_host()
+        self.links.public_host()
     }
 
     fn offers_screen(&self, computer: Id, kind: &str) -> bool {
-        self.plane.links.offers_screen(computer, kind)
+        self.links.offers_screen(computer, kind)
     }
 
     fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
-        self.plane.links.offers_apps(computer, acting)
+        self.links.offers_apps(computer, acting)
     }
 
     fn supports_local_control(&self, computer: Id) -> bool {
-        self.plane.links.supports_local_control(computer)
+        self.links.supports_local_control(computer)
     }
 
     fn computer_resetting(&self, computer: Id) -> bool {
-        runtime_resetting(&self.plane.runtime, computer)
+        runtime_resetting(&self.runtime, computer)
     }
 }
 
@@ -580,12 +597,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
 use crate::computer_link::ComputerLinks;
 
-/// The SSH capability adapter over a command plane.
-struct PlaneComputer {
-    plane: Arc<CommandPlane>,
-}
-
-impl BotComputerPort for PlaneComputer {
+impl BotComputerPort for CommandPlane {
     fn ssh_settings_digest(&self, config: &SshComputerConfig, workspace: &str) -> String {
         crate::ssh::settings_digest(config, workspace)
     }
@@ -599,7 +611,7 @@ impl BotComputerPort for PlaneComputer {
         target: &'a SshCreateTarget,
     ) -> BoxFuture<'a, Result<SshCreatePlan, BotError>> {
         Box::pin(async move {
-            preflight_ssh_create(&self.plane.ssh, &self.plane.config.policy.security, target).await
+            preflight_ssh_create(&self.ssh, &self.config.policy.security, target).await
         })
     }
 
@@ -861,85 +873,27 @@ impl QuotaSeams<'_> {
     }
 }
 
-impl PlaneQuota {
-    fn seams(&self) -> QuotaSeams<'_> {
+impl CommandPlane {
+    fn quota_seams(&self) -> QuotaSeams<'_> {
         QuotaSeams {
-            store: &self.plane.store,
-            delegated_models: self.plane.delegated_models(),
-            reservations: &self.plane.quota_reservations,
-            worker_runtime: self.plane.worker_runtime.as_deref(),
-            compute_meter: self.plane.compute_meter.as_ref(),
+            store: &self.store,
+            delegated_models: self.delegated_models(),
+            reservations: &self.quota_reservations,
+            worker_runtime: self.worker_runtime.as_deref(),
+            compute_meter: self.compute_meter.as_ref(),
         }
     }
 }
 
-/// The quota adapter over a command plane.
-struct PlaneQuota {
-    plane: Arc<CommandPlane>,
-}
-
-impl BotQuotaPort for PlaneQuota {
-    fn draining_reason(&self, computer: Id) -> Option<String> {
-        self.seams().draining_reason(computer)
-    }
-
-    fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async move { self.seams().hosted_compute_billed().await })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_run_quota<'a>(
-        &'a self,
-        store: &'a dyn RecordBackend,
-        scope: ProviderScope,
-        model_name: &'a str,
-        model_priced: bool,
-        acting: Id,
-        now: Timestamp,
-        in_group: bool,
-    ) -> BoxFuture<'a, Result<(), BotError>> {
-        Box::pin(async move {
-            self.seams()
-                .check_run_quota(
-                    store,
-                    scope,
-                    model_name,
-                    model_priced,
-                    acting,
-                    now,
-                    in_group,
-                )
-                .await
-        })
-    }
-
-    fn standing_quota_refusal<'a>(
-        &'a self,
-        state: StateRef<'a>,
-        work: &'a StandingWorkView,
-        in_group: bool,
-        now: Timestamp,
-    ) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
-            self.seams()
-                .standing_quota_refusal(state, work, in_group, now)
-                .await
-        })
-    }
-}
-
-impl BotWriteGate for crate::commands::CommandContext<'_> {
-    fn gate_write<'a>(
-        &'a self,
-        acting: Id,
-        write: bool,
-        check_member: bool,
-    ) -> BoxFuture<'a, Result<(), BotError>> {
-        Box::pin(async move {
-            crate::commands::admit_write_gate(self, acting, write, check_member)
-                .await
-                .map_err(bot_error)
-        })
+impl crate::commands::CommandContext<'_> {
+    fn quota_seams(&self) -> QuotaSeams<'_> {
+        QuotaSeams {
+            store: self.store,
+            delegated_models: self.delegated_models(),
+            reservations: self.quota_reservations,
+            worker_runtime: self.worker,
+            compute_meter: self.compute_meter,
+        }
     }
 }
 
@@ -1008,18 +962,11 @@ impl BotModelPort for BareModelClient {
 
 impl BotQuotaPort for CommandPlane {
     fn draining_reason(&self, computer: Id) -> Option<String> {
-        self.worker_runtime
-            .as_deref()
-            .and_then(|worker| worker.draining_reason(computer))
+        self.quota_seams().draining_reason(computer)
     }
 
     fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            let Some(meter) = self.compute_meter.as_ref() else {
-                return false;
-            };
-            meter.policy().await.rate_micro_usd_per_hour != 0
-        })
+        Box::pin(async move { self.quota_seams().hosted_compute_billed().await })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1034,14 +981,7 @@ impl BotQuotaPort for CommandPlane {
         in_group: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
-            let seams = QuotaSeams {
-                store: &self.store,
-                delegated_models: self.delegated_models(),
-                reservations: &self.quota_reservations,
-                worker_runtime: self.worker_runtime.as_deref(),
-                compute_meter: self.compute_meter.as_ref(),
-            };
-            seams
+            self.quota_seams()
                 .check_run_quota(
                     store,
                     scope,
@@ -1063,14 +1003,7 @@ impl BotQuotaPort for CommandPlane {
         now: Timestamp,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
-            let seams = QuotaSeams {
-                store: &self.store,
-                delegated_models: self.delegated_models(),
-                reservations: &self.quota_reservations,
-                worker_runtime: self.worker_runtime.as_deref(),
-                compute_meter: self.compute_meter.as_ref(),
-            };
-            seams
+            self.quota_seams()
                 .standing_quota_refusal(state, work, in_group, now)
                 .await
         })
@@ -1079,16 +1012,11 @@ impl BotQuotaPort for CommandPlane {
 
 impl BotQuotaPort for crate::commands::CommandContext<'_> {
     fn draining_reason(&self, computer: Id) -> Option<String> {
-        self.worker?.draining_reason(computer)
+        self.quota_seams().draining_reason(computer)
     }
 
     fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            let Some(meter) = self.compute_meter else {
-                return false;
-            };
-            meter.policy().await.rate_micro_usd_per_hour != 0
-        })
+        Box::pin(async move { self.quota_seams().hosted_compute_billed().await })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1103,14 +1031,7 @@ impl BotQuotaPort for crate::commands::CommandContext<'_> {
         in_group: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
-            let seams = QuotaSeams {
-                store: self.store,
-                delegated_models: self.delegated_models(),
-                reservations: self.quota_reservations,
-                worker_runtime: self.worker,
-                compute_meter: self.compute_meter,
-            };
-            seams
+            self.quota_seams()
                 .check_run_quota(
                     store,
                     scope,
@@ -1132,14 +1053,7 @@ impl BotQuotaPort for crate::commands::CommandContext<'_> {
         now: Timestamp,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move {
-            let seams = QuotaSeams {
-                store: self.store,
-                delegated_models: self.delegated_models(),
-                reservations: self.quota_reservations,
-                worker_runtime: self.worker,
-                compute_meter: self.compute_meter,
-            };
-            seams
+            self.quota_seams()
                 .standing_quota_refusal(state, work, in_group, now)
                 .await
         })
@@ -1451,20 +1365,14 @@ impl BotModelPort for PlaneModel {
     }
 }
 
-/// The Run execution adapter over the command plane.
-struct PlaneExecutor {
-    plane: Arc<CommandPlane>,
-}
-
-impl BotRunExecutor for PlaneExecutor {
+impl BotRunExecutor for CommandPlane {
     fn finish_run<'a>(
         &'a self,
         deps: &'a RunDeps,
         pending: crate::bot::run::PendingRun,
     ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
         Box::pin(async move {
-            let _ = &self.plane;
-            crate::commands::runs::finish_run(deps, pending)
+            crate::commands::runs::finish_run(self, deps, pending)
                 .await
                 .map_err(bot_error)
         })
@@ -1476,8 +1384,7 @@ impl BotRunExecutor for PlaneExecutor {
         pending: crate::bot::run::PendingRun,
     ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
         Box::pin(async move {
-            let _ = &self.plane;
-            crate::commands::runs::finish_quiet_run(deps, pending)
+            crate::commands::runs::finish_quiet_run(self, deps, pending)
                 .await
                 .map_err(bot_error)
         })
@@ -1490,117 +1397,10 @@ impl BotRunExecutor for PlaneExecutor {
         recovered_at_takeover: bool,
     ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
         Box::pin(async move {
-            let _ = &self.plane;
-            crate::commands::runs::resume_run(deps, run, recovered_at_takeover)
+            crate::commands::runs::resume_run(self, deps, run, recovered_at_takeover)
                 .await
                 .map_err(bot_error)
         })
-    }
-}
-
-impl BotHost for crate::server::SpaceServer {
-    fn publish(&self, events: &[Event]) {
-        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
-    }
-
-    fn store_error(&self, operation: &str) {
-        crate::metrics::install().store_error(operation);
-    }
-
-    fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus) {
-        let status = match status {
-            BotToolFailureStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
-            BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
-            BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
-        };
-        let builtin = neha_loop::tools::is_builtin(tool);
-        crate::metrics::install().tool_failure(tool, builtin, server, status);
-    }
-
-    fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
-        Box::pin(async move {
-            crate::screens::resume_if_free(
-                crate::screens::ControlResume {
-                    state: &self.state,
-                    screens: &self.screens,
-                    store: &self.store,
-                },
-                run,
-            )
-            .await
-            .into_iter()
-            .flatten()
-            .collect()
-        })
-    }
-
-    fn board_delivery<'a>(
-        &'a self,
-        bot: Id,
-        child: &'a crate::state::RunView,
-    ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
-        Box::pin(async move {
-            let decision = self
-                .plane
-                .board_delivery_locked(bot, child)
-                .await
-                .map_err(bot_error)?;
-            Ok(match decision {
-                crate::commands::DeliveryDecision::Ordinary => BotDeliveryDecision::Ordinary,
-                crate::commands::DeliveryDecision::Continue { parent } => {
-                    BotDeliveryDecision::Continue { parent }
-                }
-                crate::commands::DeliveryDecision::Wait => BotDeliveryDecision::Wait,
-                crate::commands::DeliveryDecision::Settled { chat } => {
-                    BotDeliveryDecision::Settled { chat }
-                }
-            })
-        })
-    }
-
-    fn delegated_member_active<'a>(&'a self, account: Id) -> BoxFuture<'a, Result<bool, BotError>> {
-        Box::pin(async move {
-            self.plane
-                .delegated_member_active(account)
-                .await
-                .map_err(bot_error)
-        })
-    }
-
-    fn admit_write<'a>(
-        &'a self,
-        acting: Id,
-        write: bool,
-        check_member: bool,
-    ) -> BoxFuture<'a, Result<(), BotError>> {
-        Box::pin(async move {
-            let context = self.plane.context(Id::new());
-            crate::commands::admit_write_gate(&context, acting, write, check_member)
-                .await
-                .map_err(bot_error)
-        })
-    }
-
-    fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
-        Box::pin(async move {
-            crate::commands::board::schedule_container(
-                &self.store,
-                &self.state,
-                self.locks.groups(),
-                &self.runs,
-                chat,
-            )
-            .await
-            .map_err(|error| error.to_string())
-        })
-    }
-
-    fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
-        Some(self.plane.bot_runtime.clone())
-    }
-
-    fn computer_resetting(&self, computer: Id) -> bool {
-        runtime_resetting(&self.plane.runtime, computer)
     }
 }
 

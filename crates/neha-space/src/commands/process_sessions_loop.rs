@@ -125,9 +125,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             .push(session);
     }
     for ((computer, bot, run), checked) in groups {
-        if let Some(manager) = sessions.manager_if_any(computer)
-            && let Some(manager) = crate::commands::bot_ports::local_process_manager(&manager)
-        {
+        if let Some(manager) = plane.local_process_manager_if_any(computer) {
             let listed = manager
                 .list(neha_computer::local::ProcessOwner {
                     bot: &bot.to_string(),
@@ -184,9 +182,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             .push(session);
     }
     for ((computer, bot, owner), checked) in backgrounds {
-        if let Some(manager) = sessions.manager_if_any(computer)
-            && let Some(manager) = crate::commands::bot_ports::local_process_manager(&manager)
-        {
+        if let Some(manager) = plane.local_process_manager_if_any(computer) {
             let listed = manager
                 .list_for(&bot.to_string(), "", Some(&owner), true)
                 .await;
@@ -262,9 +258,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
 fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
     let sessions = plane.process_sessions();
     for computer in sessions.run_ended(run) {
-        if let Some(manager) = sessions.manager_if_any(computer)
-            && let Some(manager) = crate::commands::bot_ports::local_process_manager(&manager)
-        {
+        if let Some(manager) = plane.local_process_manager_if_any(computer) {
             manager.cancel_run(neha_computer::local::ProcessOwner {
                 bot: &bot.to_string(),
                 run: &run.to_string(),

@@ -1055,6 +1055,7 @@ def check_metadata_graph(
     arch: dict[str, tuple[str, bool, bool]],
     layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
     manifest_paths: dict[str, str] | None = None,
+    forbidden_crate_deps: dict[str, tuple[set[str], str]] = FORBIDDEN_CRATE_DEPS,
 ) -> list[str]:
     """Verify transitive normal/build layer, heavy-I/O, and forbidden-crate purity."""
     problems: list[str] = []
@@ -1175,19 +1176,19 @@ def check_metadata_graph(
     # already excludes dev-only edges.
     #
     # Workspace forbidden targets fail whenever they are reachable. External
-    # forbidden targets fail unless the last workspace crate on the path is an
-    # `infra` adapter or base, which encapsulates its external dependency
-    # closure (`neha-space -> neha-ssh -> russh -> ssh-key -> argon2`). The
-    # two-state BFS tracks whether the most recent workspace crate is a
-    # non-infra crate (`tainted`), so an external target is still reported when
-    # any non-infra route reaches it. Report each target once per source with
-    # the shortest reported chain.
-    for src, (forbidden, guidance) in sorted(FORBIDDEN_CRATE_DEPS.items()):
+    # forbidden targets fail unless a downstream `infra` workspace crate sits
+    # between `src` and the external target, encapsulating that external
+    # dependency closure (`neha-space -> neha-ssh -> russh -> ssh-key ->
+    # argon2`). Starting every source crate tainted ensures an `infra` source's
+    # own direct/external closure (`infra_src -> ext_helper -> forbidden_ext`)
+    # is still caught while downstream `infra` crates clear taint. Report each
+    # target once per source with the shortest reported chain.
+    for src, (forbidden, guidance) in sorted(forbidden_crate_deps.items()):
         start = id_by_name.get(src)
         if start is None:
             continue
         rel = paths.get(src, f"crates/{src}/Cargo.toml")
-        start_state = (start, arch[src][0] != "infra")
+        start_state = (start, True)
         visited_states: set[tuple[str, bool]] = {start_state}
         parent_state: dict[tuple[str, bool], tuple[str, bool]] = {}
         queue: deque[tuple[str, bool]] = deque([start_state])

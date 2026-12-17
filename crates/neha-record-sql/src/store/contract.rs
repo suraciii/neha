@@ -1,0 +1,7348 @@
+//! Backend-neutral storage contracts.
+//!
+//! Each backend supplies one fixture. The test bodies below use only the public
+//! store handles and domain types, so a second backend reuses every case.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunStatus};
+use neha::seq::Seq;
+use neha::surface::ThinkingLevel;
+use neha::time::Timestamp;
+use neha::usage::Usage;
+use neha_record::projection::{ProjectionTrust, RunScope};
+use serde_json::json;
+use tempfile::TempDir;
+
+use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
+use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+use crate::store::preload::PreloadRequest;
+use crate::store::read::{
+    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistorySearchRequest, HistoryWindowRequest,
+    PushNotificationRequest, RunListQuery, StandingBaselineRequest, SubagentQuery,
+    WakeupHydrationRequest,
+};
+use crate::store::{
+    AppendRequest, ContinuationWrite, MemberQuotaWrite, QuotaPolicyWrite, ReasoningRow,
+    ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
+    StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
+};
+
+#[cfg(feature = "postgres")]
+mod postgres_fixture;
+mod sqlite_fixture;
+
+pub(super) struct ContractStores {
+    _directory: TempDir,
+    pub(super) store: Arc<Store>,
+}
+
+#[cfg(feature = "postgres")]
+static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
+
+pub(super) trait ContractFixture {
+    async fn open() -> ContractStores;
+
+    /// Opens two distinct Spaces on the same backend (and same PostgreSQL
+    /// schema/pool) to verify cross-Space isolation and RLS.
+    async fn open_pair() -> (ContractStores, ContractStores);
+
+    /// Returns why this backend cannot run in the current environment.
+    fn skip_reason() -> Option<&'static str> {
+        None
+    }
+}
+
+fn event() -> EventDraft {
+    let user = Id::new();
+    EventDraft::new(
+        EventKind::UserJoined,
+        Author::User(user),
+        json!({"display_name": "Ada", "is_admin": true}),
+    )
+}
+
+fn reasoning_row(text: Option<&str>) -> ReasoningRow {
+    let text = text.map(str::to_owned);
+    ReasoningRow {
+        text_bytes: text.as_ref().map_or(0, |text| text.len() as u64),
+        text,
+        preview: "A preview".to_owned(),
+        omitted_bytes: 0,
+        redacted: false,
+    }
+}
+
+fn run_started(run: Id, user: Id) -> EventDraft {
+    EventDraft::new(
+        EventKind::RunStarted,
+        Author::Bot(Id::new()),
+        json!({
+            "run": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+        }),
+    )
+    .acting(user)
+}
+
+fn run_finished(run: Id, user: Id) -> EventDraft {
+    EventDraft::new(
+        EventKind::RunFinished,
+        Author::Bot(Id::new()),
+        json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+    )
+    .acting(user)
+}
+
+async fn command_idempotency_and_fingerprint_conflicts<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let command = Id::new();
+    let first = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "command:v1", vec![event()])
+                .with_result(json!({"ok": true})),
+        )
+        .await
+        .unwrap();
+    assert!(!first.existing);
+    let before = fixture.store.last_seq().await.unwrap();
+
+    let repeated = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "command:v1", vec![event()])
+                .with_result(json!({"ok": true})),
+        )
+        .await
+        .unwrap();
+    assert!(repeated.existing);
+    assert_eq!(repeated.events, first.events);
+    assert_eq!(repeated.result, first.result);
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+
+    let conflict = fixture
+        .store
+        .append(AppendRequest::new(command, "command:v2", vec![event()]))
+        .await
+        .unwrap_err();
+    assert!(matches!(conflict, StoreError::IdempotencyConflict(id) if id == command));
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+}
+
+async fn claimed_commands_settle_once<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let command = Id::new();
+    assert!(
+        fixture
+            .store
+            .claim_command(command, "effect:v1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let pending = fixture
+        .store
+        .claim_command(command, "effect:v1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.fingerprint, "effect:v1");
+    assert!(pending.result.is_none());
+    assert!(matches!(
+        fixture.store.claim_command(command, "effect:v2").await,
+        Err(StoreError::IdempotencyConflict(id)) if id == command
+    ));
+
+    fixture
+        .store
+        .settle_command(command, json!({"done": true}))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .settle_command(command, json!({"done": true}))
+        .await
+        .unwrap();
+    let settled = fixture.store.command(command).await.unwrap().unwrap();
+    assert_eq!(settled.result, Some(json!({"done": true})));
+}
+
+async fn sequence_allocation_is_monotonic_and_unique<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let mut tasks = Vec::new();
+    for index in 0..16 {
+        let store = fixture.store.clone();
+        tasks.push(tokio::spawn(async move {
+            store
+                .append(AppendRequest::new(
+                    Id::new(),
+                    format!("sequence:{index}"),
+                    vec![event()],
+                ))
+                .await
+                .unwrap()
+                .events[0]
+                .seq
+        }));
+    }
+    let mut sequences = Vec::new();
+    for task in tasks {
+        sequences.push(task.await.unwrap().as_i64());
+    }
+    sequences.sort_unstable();
+    assert_eq!(sequences, (1..=16).collect::<Vec<_>>());
+    assert_eq!(
+        fixture.store.last_seq().await.unwrap(),
+        Seq::from_i64(16).unwrap()
+    );
+}
+
+async fn vault_and_event_changes_roll_back_together<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let entry = Id::new();
+    let owner = Id::new();
+    let sealed = Id::new();
+    let command = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(command, "vault:first", vec![event()]).with_vault_writes(vec![
+                VaultValueWrite::Upsert {
+                    entry,
+                    owner,
+                    sealed,
+                    ciphertext: vec![1, 2, 3],
+                },
+            ]),
+        )
+        .await
+        .unwrap();
+    let before = fixture.store.last_seq().await.unwrap();
+    let replacement = Id::new();
+
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("vault:rollback");
+    let refused = fixture
+        .store
+        .append(
+            AppendRequest::new(replacement, "vault:rollback", vec![event()]).with_vault_writes(
+                vec![VaultValueWrite::Upsert {
+                    entry,
+                    owner: Id::new(),
+                    sealed: Id::new(),
+                    ciphertext: vec![4, 5, 6],
+                }],
+            ),
+        )
+        .await;
+    assert!(refused.is_err());
+
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+    assert!(fixture.store.command(replacement).await.unwrap().is_none());
+    let values = fixture.store.vault_values_for(&[entry]).await.unwrap();
+    let stored = values.get(&entry).unwrap();
+    assert_eq!(stored.owner, owner);
+    assert_eq!(stored.sealed, sealed);
+    assert_eq!(stored.ciphertext, vec![1, 2, 3]);
+    let page = fixture.store.events_from(Seq::ZERO, 10).await.unwrap();
+    assert_eq!(page.events.len(), 1);
+}
+
+async fn reasoning_and_metadata_commit_with_the_reply<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = reasoning_row(Some("Consider the evidence."));
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:first", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "model-one".to_owned(),
+                    thinking_level: Some(ThinkingLevel::High),
+                }),
+        )
+        .await
+        .unwrap();
+
+    let stored = fixture.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.run, run);
+    assert_eq!(stored.step, 1);
+    assert_eq!(stored.row, row);
+    let summaries = fixture
+        .store
+        .reasoning_summaries(run, &[1, 2])
+        .await
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    let summary = &summaries[&1];
+    assert!(summary.provided);
+    assert!(!summary.redacted);
+    assert_eq!(summary.preview, "A preview");
+    assert_eq!(summary.text_bytes, row.text_bytes);
+    assert_eq!(summary.omitted_bytes, 0);
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    let metadata = &metadata[&run];
+    assert_eq!(metadata.model_name, "model-one");
+    assert_eq!(metadata.thinking_level, Some(ThinkingLevel::High));
+    assert!(metadata.has_reasoning);
+
+    let replacement = ReasoningRow {
+        text: None,
+        preview: "Hidden".to_owned(),
+        text_bytes: 0,
+        omitted_bytes: 0,
+        redacted: true,
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:replace", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(replacement.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "model-two".to_owned(),
+                    thinking_level: None,
+                }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.reasoning(run, 1).await.unwrap().unwrap().row,
+        replacement
+    );
+    let summaries = fixture.store.reasoning_summaries(run, &[1]).await.unwrap();
+    assert!(!summaries[&1].provided);
+    assert!(summaries[&1].redacted);
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "model-two");
+    assert_eq!(metadata[&run].thinking_level, None);
+    assert!(metadata[&run].has_reasoning);
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:delete", vec![event()]).with_reasoning(
+                ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(fixture.store.reasoning(run, 1).await.unwrap().is_none());
+    assert!(
+        fixture
+            .store
+            .reasoning_summaries(run, &[1])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!fixture.store.run_metadata(&[run]).await.unwrap()[&run].has_reasoning);
+    let missing = Id::new();
+    assert!(fixture.store.reasoning(missing, 1).await.unwrap().is_none());
+    assert!(
+        fixture
+            .store
+            .reasoning_summaries(run, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(fixture.store.run_metadata(&[]).await.unwrap().is_empty());
+}
+
+async fn oversized_reasoning_rows_are_not_returned<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = ReasoningRow {
+        // A corrupt or hostile row: the stored body is over the limit while its
+        // declared byte count is tiny. Reads must bound the body in SQL, not
+        // materialize it and notice afterwards.
+        text: Some("x".repeat(70 * 1024)),
+        preview: "p".repeat(200),
+        text_bytes: 1,
+        omitted_bytes: 0,
+        redacted: false,
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:oversized", vec![event()]).with_reasoning(
+                ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    let stored = fixture.store.reasoning(run, 1).await.unwrap().unwrap();
+    assert_eq!(stored.row.text, None, "the oversized body is not returned");
+    assert_eq!(stored.row.preview, "");
+    let summaries = fixture.store.reasoning_summaries(run, &[1]).await.unwrap();
+    let summary = &summaries[&1];
+    assert!(!summary.provided);
+    assert_eq!(summary.preview, "");
+}
+
+async fn reasoning_and_metadata_roll_back_with_the_append<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let run = Id::new();
+    let row = reasoning_row(Some("Original reasoning."));
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:original", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(row.clone()),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "original-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Low),
+                }),
+        )
+        .await
+        .unwrap();
+    let before = fixture.store.last_seq().await.unwrap();
+    let command = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("reasoning:rollback");
+    let refused = fixture
+        .store
+        .append(
+            AppendRequest::new(command, "reasoning:rollback", vec![event()])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(reasoning_row(Some("Replacement reasoning."))),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "replacement-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Max),
+                }),
+        )
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(fixture.store.last_seq().await.unwrap(), before);
+    assert!(fixture.store.command(command).await.unwrap().is_none());
+    let events = fixture.store.events_from(Seq::ZERO, 10).await.unwrap();
+    assert_eq!(events.events.len(), 1);
+    assert_eq!(
+        fixture.store.reasoning(run, 1).await.unwrap().unwrap().row,
+        row
+    );
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "original-model");
+    assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Low));
+}
+
+async fn reasoning_and_metadata_survive_finish_and_rebuild<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let run = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "reasoning:started", vec![run_started(run, user)])
+                .with_reasoning(ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(reasoning_row(Some("Durable reasoning."))),
+                })
+                .with_run_metadata(RunMetadataWrite {
+                    run,
+                    model_name: "durable-model".to_owned(),
+                    thinking_level: Some(ThinkingLevel::Medium),
+                }),
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reasoning:finished",
+            vec![run_finished(run, user)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .reasoning(run, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .row
+            .text
+            .as_deref(),
+        Some("Durable reasoning.")
+    );
+
+    fixture.store.rebuild_projections().await.unwrap();
+
+    assert_eq!(
+        fixture
+            .store
+            .reasoning(run, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .row
+            .text
+            .as_deref(),
+        Some("Durable reasoning.")
+    );
+    let metadata = fixture.store.run_metadata(&[run]).await.unwrap();
+    assert_eq!(metadata[&run].model_name, "durable-model");
+    assert_eq!(metadata[&run].thinking_level, Some(ThinkingLevel::Medium));
+    assert!(metadata[&run].has_reasoning);
+}
+
+async fn secrets_for_batches_duplicates_chunks_and_isolates_spaces<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert_ne!(first.store.space_scope(), second.store.space_scope());
+
+    // 1. Empty slice returns an empty map without error.
+    let empty = first.store.secrets_for(&[]).await.unwrap();
+    assert!(empty.is_empty());
+
+    // 2. Batch with present, absent, and duplicate names returns exact ciphertexts.
+    first
+        .store
+        .put_secret("mcp:a".to_owned(), b"cipher-a".to_vec())
+        .await
+        .unwrap();
+    first
+        .store
+        .put_secret("mcp:b".to_owned(), b"cipher-b".to_vec())
+        .await
+        .unwrap();
+    let batch = first
+        .store
+        .secrets_for(&[
+            "mcp:a".to_owned(),
+            "mcp:missing".to_owned(),
+            "mcp:a".to_owned(),
+            "mcp:b".to_owned(),
+            "mcp:b".to_owned(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(
+        batch.get("mcp:a").map(Vec::as_slice),
+        Some(&b"cipher-a"[..])
+    );
+    assert_eq!(
+        batch.get("mcp:b").map(Vec::as_slice),
+        Some(&b"cipher-b"[..])
+    );
+
+    // 3. Cross-Space isolation (proving `Sql` scoping and PostgreSQL RLS on the
+    // same `space_secrets` table).
+    first
+        .store
+        .put_secret("mcp:shared".to_owned(), b"space-1-secret".to_vec())
+        .await
+        .unwrap();
+    second
+        .store
+        .put_secret("mcp:shared".to_owned(), b"space-2-secret".to_vec())
+        .await
+        .unwrap();
+    second
+        .store
+        .put_secret("mcp:only-second".to_owned(), b"second-only".to_vec())
+        .await
+        .unwrap();
+
+    let first_view = first
+        .store
+        .secrets_for(&["mcp:shared".to_owned(), "mcp:only-second".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(first_view.len(), 1);
+    assert_eq!(
+        first_view.get("mcp:shared").map(Vec::as_slice),
+        Some(&b"space-1-secret"[..])
+    );
+
+    let second_view = second
+        .store
+        .secrets_for(&["mcp:shared".to_owned(), "mcp:a".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(second_view.len(), 1);
+    assert_eq!(
+        second_view.get("mcp:shared").map(Vec::as_slice),
+        Some(&b"space-2-secret"[..])
+    );
+
+    // 4. Multi-chunk batch (> 500 names) retrieves rows from both chunks.
+    first
+        .store
+        .put_secret("chunk:0000".to_owned(), b"first-chunk".to_vec())
+        .await
+        .unwrap();
+    first
+        .store
+        .put_secret("chunk:0504".to_owned(), b"second-chunk".to_vec())
+        .await
+        .unwrap();
+    let chunk_names: Vec<String> = (0..505).map(|i| format!("chunk:{i:04}")).collect();
+    let chunked = first.store.secrets_for(&chunk_names).await.unwrap();
+    assert_eq!(chunked.len(), 2);
+    assert_eq!(
+        chunked.get("chunk:0000").map(Vec::as_slice),
+        Some(&b"first-chunk"[..])
+    );
+    assert_eq!(
+        chunked.get("chunk:0504").map(Vec::as_slice),
+        Some(&b"second-chunk"[..])
+    );
+}
+
+async fn secret_writes_commit_skip_replay_and_roll_back_atomically<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let provider = Id::new();
+    let server = Id::new();
+    let user = Id::new();
+    let provider_name = format!("provider:{provider}");
+    let mcp_space = format!("mcp:{server}:space");
+    let mcp_user = format!("mcp:{server}:{user}");
+    let utf8_a = "pfx:日本語:a".to_owned();
+    let utf8_b = "pfx:日本語:b".to_owned();
+    let utf8_keep = "pfx:日本:keep".to_owned();
+
+    // Commit Upsert writes atomically with an Event.
+    let add_cmd = Id::new();
+    let added = fixture
+        .store
+        .append(
+            AppendRequest::new(add_cmd, "secret:add", vec![event()])
+                .with_result(json!({"ok": true}))
+                .with_secret_writes(vec![
+                    SecretWrite::Upsert {
+                        name: provider_name.clone(),
+                        ciphertext: b"prov-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: mcp_space.clone(),
+                        ciphertext: b"mcp-space-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: mcp_user.clone(),
+                        ciphertext: b"mcp-user-v1".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_a.clone(),
+                        ciphertext: b"utf8-a".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_b.clone(),
+                        ciphertext: b"utf8-b".to_vec(),
+                    },
+                    SecretWrite::Upsert {
+                        name: utf8_keep.clone(),
+                        ciphertext: b"utf8-keep".to_vec(),
+                    },
+                ]),
+        )
+        .await
+        .unwrap();
+    assert!(!added.existing);
+    let seq_after_add = fixture.store.last_seq().await.unwrap();
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_space).await.unwrap(),
+        Some(b"mcp-space-v1".to_vec())
+    );
+
+    // Replaying the same command skips secret_writes completely.
+    let replayed = fixture
+        .store
+        .append(
+            AppendRequest::new(add_cmd, "secret:add", vec![event()]).with_secret_writes(vec![
+                SecretWrite::Delete {
+                    name: provider_name.clone(),
+                },
+                SecretWrite::DeletePrefix {
+                    prefix: format!("mcp:{server}:"),
+                },
+            ]),
+        )
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_after_add);
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_space).await.unwrap(),
+        Some(b"mcp-space-v1".to_vec())
+    );
+
+    // An injected failure before commit rolls back BOTH the Event and every SecretWrite.
+    let rollback_cmd = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("secret:rollback");
+    assert!(
+        fixture
+            .store
+            .append(
+                AppendRequest::new(rollback_cmd, "secret:rollback", vec![event()])
+                    .with_secret_writes(vec![
+                        SecretWrite::Upsert {
+                            name: provider_name.clone(),
+                            ciphertext: b"prov-v2".to_vec(),
+                        },
+                        SecretWrite::Delete {
+                            name: mcp_user.clone(),
+                        },
+                        SecretWrite::DeletePrefix {
+                            prefix: "pfx:日本語:".to_owned(),
+                        },
+                    ]),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_after_add);
+    assert!(fixture.store.command(rollback_cmd).await.unwrap().is_none());
+    assert_eq!(
+        fixture.store.secret(&provider_name).await.unwrap(),
+        Some(b"prov-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&mcp_user).await.unwrap(),
+        Some(b"mcp-user-v1".to_vec())
+    );
+    assert_eq!(
+        fixture.store.secret(&utf8_a).await.unwrap(),
+        Some(b"utf8-a".to_vec())
+    );
+
+    // Delete and DeletePrefix (both ASCII and multi-byte UTF-8) commit atomically.
+    let delete_cmd = Id::new();
+    let deleted = fixture
+        .store
+        .append(
+            AppendRequest::new(delete_cmd, "secret:delete", vec![event()]).with_secret_writes(
+                vec![
+                    SecretWrite::Delete {
+                        name: provider_name.clone(),
+                    },
+                    SecretWrite::DeletePrefix {
+                        prefix: format!("mcp:{server}:"),
+                    },
+                    SecretWrite::DeletePrefix {
+                        prefix: "pfx:日本語:".to_owned(),
+                    },
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!deleted.existing);
+    assert_eq!(fixture.store.secret(&provider_name).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&mcp_space).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&mcp_user).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&utf8_a).await.unwrap(), None);
+    assert_eq!(fixture.store.secret(&utf8_b).await.unwrap(), None);
+    assert_eq!(
+        fixture.store.secret(&utf8_keep).await.unwrap(),
+        Some(b"utf8-keep".to_vec()),
+        "DeletePrefix must match character count, never delete shorter prefixes"
+    );
+}
+
+async fn append_quota_policy_write_commits_skips_replay_and_rolls_back<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let dep_model = Id::new();
+    let admin = Id::new();
+    fixture
+        .store
+        .set_quota_policy(&neha_record::store::rows::StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(500_000),
+            default_deployment_model: Some(dep_model),
+            updated_at: 100,
+            updated_by: Some(admin),
+        })
+        .await
+        .unwrap();
+
+    // Failure before commit rolls back BOTH the Event and the clear.
+    let seq_before = fixture.store.last_seq().await.unwrap();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("policy:rollback");
+    assert!(
+        fixture
+            .store
+            .append(
+                AppendRequest::new(Id::new(), "policy:rollback", vec![event()])
+                    .with_quota_policy_write(QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                        updated_at: 200,
+                        updated_by: Some(admin),
+                    }),
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.store.last_seq().await.unwrap(), seq_before);
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_deployment_model, Some(dep_model));
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
+
+    // Commit clears default_deployment_model while preserving default_monthly_limit_micro_usd.
+    let clear_cmd = Id::new();
+    let cleared = fixture
+        .store
+        .append(
+            AppendRequest::new(clear_cmd, "policy:clear", vec![event()]).with_quota_policy_write(
+                QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                    updated_at: 300,
+                    updated_by: Some(admin),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!cleared.existing);
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_deployment_model, None);
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(500_000));
+
+    // Replay of the same command does not re-apply the clear.
+    let other_dep = Id::new();
+    fixture
+        .store
+        .set_quota_policy(&neha_record::store::rows::StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: Some(500_000),
+            default_deployment_model: Some(other_dep),
+            updated_at: 400,
+            updated_by: Some(admin),
+        })
+        .await
+        .unwrap();
+    let replayed = fixture
+        .store
+        .append(
+            AppendRequest::new(clear_cmd, "policy:clear", vec![event()]).with_quota_policy_write(
+                QuotaPolicyWrite::ClearDefaultDeploymentModel {
+                    updated_at: 500,
+                    updated_by: Some(admin),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_deployment_model,
+        Some(other_dep)
+    );
+}
+
+async fn command_quota_writes_commit_replay_conflict_and_roll_back<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let dep_model = Id::new();
+
+    // Policy rollback leaves neither policy nor command row.
+    let rolled_cmd = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("quota-policy:rollback");
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: Some(1_000_000),
+                    updated_at: 10,
+                    updated_by: Some(owner),
+                },
+                rolled_cmd,
+                "quota-policy:rollback",
+                json!({"default_monthly_limit_micro_usd": 1_000_000}),
+            )
+            .await
+            .is_err()
+    );
+    assert!(fixture.store.command(rolled_cmd).await.unwrap().is_none());
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        None
+    );
+
+    // Commit monthly limit, then commit deployment default; neither clobbers the other.
+    let limit_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: Some(1_000_000),
+                    updated_at: 20,
+                    updated_by: Some(owner),
+                },
+                limit_cmd,
+                "quota-policy:limit",
+                json!({"limit": 1_000_000}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let dep_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultDeploymentModel {
+                    model: dep_model,
+                    updated_at: 30,
+                    updated_by: Some(owner),
+                },
+                dep_cmd,
+                "quota-policy:dep",
+                json!({"default_model": dep_model}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let policy = fixture.store.quota_policy().await.unwrap();
+    assert_eq!(policy.default_monthly_limit_micro_usd, Some(1_000_000));
+    assert_eq!(policy.default_deployment_model, Some(dep_model));
+
+    // Replaying limit_cmd skips mutation and returns the recorded result.
+    let replay = fixture
+        .store
+        .set_quota_policy_with_command(
+            QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                monthly_limit_micro_usd: Some(9_999_999),
+                updated_at: 40,
+                updated_by: Some(owner),
+            },
+            limit_cmd,
+            "quota-policy:limit",
+            json!({"limit": 9_999_999}),
+        )
+        .await
+        .unwrap()
+        .expect("replay returns stored record");
+    assert_eq!(replay.result, Some(json!({"limit": 1_000_000})));
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        Some(1_000_000)
+    );
+
+    // Reusing limit_cmd with a different fingerprint conflicts without mutating policy.
+    assert!(matches!(
+        fixture
+            .store
+            .set_quota_policy_with_command(
+                QuotaPolicyWrite::SetDefaultMonthlyLimit {
+                    monthly_limit_micro_usd: None,
+                    updated_at: 50,
+                    updated_by: Some(owner),
+                },
+                limit_cmd,
+                "quota-policy:different",
+                json!({}),
+            )
+            .await,
+        Err(StoreError::IdempotencyConflict(id)) if id == limit_cmd
+    ));
+    assert_eq!(
+        fixture
+            .store
+            .quota_policy()
+            .await
+            .unwrap()
+            .default_monthly_limit_micro_usd,
+        Some(1_000_000)
+    );
+
+    // Member quota rollback leaves neither row nor command.
+    let member_rollback = Id::new();
+    fixture
+        .store
+        .refuse_next_append_before_commit_for_test("member-quota:rollback");
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Upsert(neha_record::store::rows::StoredMemberQuota {
+                    user_id: member,
+                    mode: neha::surface::MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: Some(250_000),
+                    updated_at: 60,
+                    updated_by: owner,
+                }),
+                member_rollback,
+                "member-quota:rollback",
+                json!({"ok": true}),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .store
+            .command(member_rollback)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+
+    // Member quota commit, replay, conflict, and atomic delete.
+    let member_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Upsert(neha_record::store::rows::StoredMemberQuota {
+                    user_id: member,
+                    mode: neha::surface::MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: Some(250_000),
+                    updated_at: 70,
+                    updated_by: owner,
+                }),
+                member_cmd,
+                "member-quota:set",
+                json!({"member": member, "limit": 250_000}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let member_replay = fixture
+        .store
+        .set_member_quota_with_command(
+            MemberQuotaWrite::Delete { user: member },
+            member_cmd,
+            "member-quota:set",
+            json!({"member": member, "limit": null}),
+        )
+        .await
+        .unwrap()
+        .expect("replay returns stored record");
+    assert_eq!(
+        member_replay.result,
+        Some(json!({"member": member, "limit": 250_000}))
+    );
+    assert_eq!(fixture.store.member_quotas().await.unwrap().len(), 1);
+
+    assert!(matches!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Delete { user: member },
+                member_cmd,
+                "member-quota:other",
+                json!({}),
+            )
+            .await,
+        Err(StoreError::IdempotencyConflict(id)) if id == member_cmd
+    ));
+    assert_eq!(fixture.store.member_quotas().await.unwrap().len(), 1);
+
+    let delete_cmd = Id::new();
+    assert!(
+        fixture
+            .store
+            .set_member_quota_with_command(
+                MemberQuotaWrite::Delete { user: member },
+                delete_cmd,
+                "member-quota:delete",
+                json!({"deleted": true}),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+}
+
+async fn master_key_first_write_converges<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let scope = fixture.store.space_scope().to_owned();
+    let (first, second) = tokio::join!(
+        fixture
+            .store
+            .get_or_create_master_key(scope.clone(), vec![1, 2, 3]),
+        fixture.store.get_or_create_master_key(scope, vec![4, 5, 6]),
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first, second);
+    assert!(first == vec![1, 2, 3] || first == vec![4, 5, 6]);
+    assert_eq!(fixture.store.master_key().await.unwrap(), Some(first));
+}
+
+async fn push_subscription_replacement_is_atomic<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let account = Id::new();
+    let session = Id::new();
+    let first = StoredPushSubscription {
+        endpoint: "https://push.example/one".to_owned(),
+        account_id: account.to_string(),
+        session_id: Some(session.to_string()),
+        p256dh: "key-one".to_owned(),
+        auth: "auth-one".to_owned(),
+        created_at: 10,
+    };
+    let mut second = StoredPushSubscription {
+        endpoint: "https://push.example/two".to_owned(),
+        account_id: account.to_string(),
+        session_id: Some(session.to_string()),
+        p256dh: "key-two".to_owned(),
+        auth: "auth-two".to_owned(),
+        created_at: 20,
+    };
+    fixture
+        .store
+        .save_push_subscriptions(vec![first.clone(), second.clone()])
+        .await
+        .unwrap();
+    let stored = fixture.store.push_subscriptions().await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].endpoint, first.endpoint);
+    assert_eq!(stored[1].endpoint, second.endpoint);
+
+    fixture.store.fail_next_push_subscription_save_for_test();
+    let mut failed = second.clone();
+    failed.p256dh = "failed-rotation".to_owned();
+    assert!(
+        fixture
+            .store
+            .save_push_subscriptions(vec![failed])
+            .await
+            .is_err()
+    );
+    let stored = fixture.store.push_subscriptions().await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].endpoint, first.endpoint);
+    assert_eq!(stored[1].endpoint, second.endpoint);
+    assert_eq!(stored[1].p256dh, "key-two");
+
+    second.p256dh = "rotated".to_owned();
+    second.created_at = 99;
+    fixture
+        .store
+        .save_push_subscriptions(vec![second.clone()])
+        .await
+        .unwrap();
+    let stored = fixture.store.push_subscriptions().await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].endpoint, second.endpoint);
+    assert_eq!(stored[0].p256dh, "rotated");
+    assert_eq!(stored[0].created_at, 20);
+}
+
+fn channel_connection(user: Id, kind: &str) -> StoredChannelConnection {
+    StoredChannelConnection {
+        id: Id::new(),
+        user_id: user,
+        channel_kind: kind.to_owned(),
+        target_bot_id: Some(Id::new()),
+        external_bot_id: "bot@external.example".to_owned(),
+        external_user_id: "user@external.example".to_owned(),
+        base_url: "https://channel.example".to_owned(),
+        sync_cursor: "cursor-one".to_owned(),
+        last_context_token: "context-one".to_owned(),
+        last_inbound_at: Some(1_000),
+        sync_mode: "smart".to_owned(),
+        status: "active".to_owned(),
+        token_generation: 1,
+        paused_until: None,
+        last_error: None,
+        poller_pod_id: None,
+        poller_lease_until: None,
+        created_at: 100,
+        updated_at: 100,
+    }
+}
+
+async fn channel_connections_round_trip_and_unique_user<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let alice = Id::new();
+    let bob = Id::new();
+    let mut first = channel_connection(alice, "weixin");
+    fixture
+        .store
+        .save_channel_connection(first.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        Some(first.clone())
+    );
+
+    // The same channel kind may serve different Users.
+    let second = channel_connection(bob, "weixin");
+    fixture
+        .store
+        .save_channel_connection(second.clone())
+        .await
+        .unwrap();
+    let stored = fixture.store.channel_connections().await.unwrap();
+    assert_eq!(stored.len(), 2);
+    assert!(stored.contains(&first));
+    assert!(stored.contains(&second));
+
+    // Saving the same identifier updates the row instead of conflicting.
+    first.sync_cursor = "cursor-two".to_owned();
+    first.updated_at = 200;
+    fixture
+        .store
+        .save_channel_connection(first.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        Some(first.clone())
+    );
+
+    // One User owns one connection per kind: a row written with another
+    // identifier replaces the old one instead of colliding on the unique key.
+    let replacement = channel_connection(alice, "weixin");
+    fixture
+        .store
+        .save_channel_connection(replacement.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.channel_connections().await.unwrap().len(), 2);
+    assert!(
+        fixture
+            .store
+            .channel_connections()
+            .await
+            .unwrap()
+            .contains(&replacement)
+    );
+}
+
+async fn channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let first = channel_connection(user, "weixin");
+    let secret = neha_record::channel::secret_name(first.id);
+    fixture
+        .store
+        .save_channel_connection_with_secret(first.clone(), secret.clone(), b"tok-1".to_vec())
+        .await
+        .unwrap();
+    let run = Id::new();
+    let approval = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(run, first.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .mark_channel_inbound(first.id, "ext-1".to_owned(), "routed".to_owned(), 1)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_approval_tag(first.id, approval, "#A1".to_owned(), 1)
+        .await
+        .unwrap();
+
+    // A reconnect with a fresh identifier retires the row that holds the
+    // unique key, with its sealed token and every auxiliary row, so the write
+    // can never collide with the key.
+    let second = channel_connection(user, "weixin");
+    let new_secret = neha_record::channel::secret_name(second.id);
+    fixture
+        .store
+        .save_channel_connection_with_secret(second.clone(), new_secret.clone(), b"tok-2".to_vec())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.secret(&secret).await.unwrap(), None);
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(first.id, "ext-1".to_owned())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_tag(first.id, approval)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        fixture.store.channel_connection(second.id).await.unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(
+        fixture.store.secret(&new_secret).await.unwrap().as_deref(),
+        Some(&b"tok-2"[..])
+    );
+
+    // Another channel kind keeps its own row for the same User.
+    let other_kind = channel_connection(user, "telegram");
+    fixture
+        .store
+        .save_channel_connection(other_kind)
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.channel_connections().await.unwrap().len(), 2);
+}
+
+async fn channel_settings_update_target_and_mode_together<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let target = Id::new();
+
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(
+                connection.id,
+                Some(Some(target)),
+                Some("wechat_only".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.target_bot_id, Some(target));
+    assert_eq!(stored.sync_mode, "wechat_only");
+
+    // A mode-only update keeps the target.
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(connection.id, None, Some("smart".to_owned()))
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.target_bot_id, Some(target));
+    assert_eq!(stored.sync_mode, "smart");
+
+    // A cleared target is written as NULL.
+    assert!(
+        fixture
+            .store
+            .update_channel_settings(connection.id, Some(None), None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(connection.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .target_bot_id,
+        None
+    );
+
+    // A missing row reports that it wrote nothing.
+    assert!(
+        !fixture
+            .store
+            .update_channel_settings(Id::new(), Some(Some(target)), None)
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_terminal_run_origin_can_be_removed<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let finished = Id::new();
+    let running = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(finished, connection.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_run_origin(running, connection.id)
+        .await
+        .unwrap();
+
+    fixture
+        .store
+        .delete_channel_run_origin(finished)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_run_origin(finished).await.unwrap(),
+        None
+    );
+    // Only that Run's row goes; another live Run keeps its origin.
+    assert_eq!(
+        fixture.store.channel_run_origin(running).await.unwrap(),
+        Some(connection.id)
+    );
+}
+
+async fn channel_connection_upsert_replaces_every_field<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let original = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(original.clone())
+        .await
+        .unwrap();
+
+    let replaced = StoredChannelConnection {
+        id: original.id,
+        user_id: Id::new(),
+        channel_kind: "telegram".to_owned(),
+        target_bot_id: None,
+        external_bot_id: "other-bot@external.example".to_owned(),
+        external_user_id: "other-user@external.example".to_owned(),
+        base_url: "https://other.example".to_owned(),
+        sync_cursor: "cursor-replaced".to_owned(),
+        last_context_token: "context-replaced".to_owned(),
+        last_inbound_at: Some(2_000),
+        sync_mode: "wechat_only".to_owned(),
+        status: "paused".to_owned(),
+        token_generation: 9,
+        paused_until: Some(3_000),
+        last_error: Some("reauth required".to_owned()),
+        poller_pod_id: Some("pod-one".to_owned()),
+        poller_lease_until: Some(4_000),
+        created_at: 500,
+        updated_at: 600,
+    };
+    fixture
+        .store
+        .save_channel_connection(replaced.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(original.id).await.unwrap(),
+        Some(replaced)
+    );
+    assert_eq!(fixture.store.channel_connections().await.unwrap().len(), 1);
+}
+
+async fn channel_run_origin_is_idempotent_and_deleted_with_connection<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let run = Id::new();
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+
+    fixture
+        .store
+        .record_channel_run_origin(run, connection.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_run_origin(run, connection.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_run_origin(run).await.unwrap(),
+        Some(connection.id)
+    );
+    assert_eq!(
+        fixture
+            .store
+            .delete_channel_run_origins(connection.id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+
+    // Deleting the connection removes its origins in the same transaction.
+    fixture
+        .store
+        .record_channel_run_origin(run, connection.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .delete_channel_connection(connection.id)
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .delete_channel_run_origins(connection.id)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+async fn channel_connection_claim_respects_lease<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let lease_us = 60_000_000;
+    let generation = connection.token_generation;
+    #[cfg(feature = "postgres")]
+    let postgres = fixture.store.space_lease().is_some();
+    #[cfg(not(feature = "postgres"))]
+    let postgres = false;
+
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-a", lease_us)
+            .await
+            .unwrap()
+    );
+    let claimed = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.poller_pod_id.as_deref(), Some("pod-a"));
+    assert!(claimed.poller_lease_until.is_some());
+
+    // A poller that loaded an older token generation never renews the lease.
+    assert!(
+        !fixture
+            .store
+            .claim_channel_connection(connection.id, generation + 1, "pod-a", lease_us)
+            .await
+            .unwrap()
+    );
+
+    // PostgreSQL fences a live lease; a single-process SQLite Space owns it.
+    let contested = fixture
+        .store
+        .claim_channel_connection(connection.id, generation, "pod-b", lease_us)
+        .await
+        .unwrap();
+    assert_eq!(contested, !postgres);
+    let claimed = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        claimed.poller_pod_id.as_deref(),
+        Some(if postgres { "pod-a" } else { "pod-b" })
+    );
+
+    // An expired lease is claimable by another Pod on either backend.
+    let mut expired = claimed;
+    expired.poller_lease_until = Some(Timestamp::now().as_microseconds() - 1_000_000);
+    fixture
+        .store
+        .save_channel_connection(expired)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-b", lease_us)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(connection.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .poller_pod_id
+            .as_deref(),
+        Some("pod-b")
+    );
+
+    // A disabled connection is never claimable.
+    let mut disabled = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    disabled.status = "disabled".to_owned();
+    fixture
+        .store
+        .save_channel_connection(disabled)
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-c", lease_us)
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_poll_release_requires_the_owner_and_generation<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let generation = connection.token_generation;
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-a", 60_000_000)
+            .await
+            .unwrap()
+    );
+
+    // Another Pod or an older token generation may not release this lease.
+    assert!(
+        !fixture
+            .store
+            .release_channel_poll(connection.id, "pod-b", generation)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .release_channel_poll(connection.id, "pod-a", generation + 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .release_channel_poll(connection.id, "pod-a", generation)
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.poller_pod_id, None);
+    assert_eq!(stored.poller_lease_until, None);
+
+    // A released connection is claimable at once by another Pod.
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(connection.id, generation, "pod-b", 60_000_000)
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_narrow_updates_respect_generation_and_track_inbound<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+
+    // The cursor is owned by the poller and only advances for its lease.
+    assert!(
+        fixture
+            .store
+            .claim_channel_connection(
+                connection.id,
+                connection.token_generation,
+                "pod-a",
+                60_000_000
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_cursor(
+                connection.id,
+                connection.token_generation,
+                "pod-a".to_owned(),
+                "cursor-1".to_owned()
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_cursor(
+                connection.id,
+                connection.token_generation,
+                "pod-b".to_owned(),
+                "stale".to_owned()
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_cursor(
+                connection.id,
+                connection.token_generation + 1,
+                "pod-a".to_owned(),
+                "stale".to_owned()
+            )
+            .await
+            .unwrap()
+    );
+    let stored = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.sync_cursor, "cursor-1");
+    assert!(
+        fixture
+            .store
+            .update_channel_status(
+                connection.id,
+                connection.token_generation,
+                "paused".to_owned(),
+                Some("testing".to_owned()),
+                Some(1),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_status(
+                connection.id,
+                connection.token_generation + 1,
+                "active".to_owned(),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+
+    // The final tag assignment persists, so a restart cannot hand an old
+    // card's number to a newer Approval.
+    let approval_a = Id::new();
+    let approval_b = Id::new();
+    assert!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_a)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_a, "#A100".to_owned(), 1)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_b, "#A100".to_owned(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_a)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("#A100")
+    );
+    assert!(
+        fixture
+            .store
+            .channel_approval_tag(connection.id, approval_b)
+            .await
+            .unwrap()
+            .is_none(),
+        "a colliding tag does not steal another Approval"
+    );
+    fixture
+        .store
+        .record_channel_approval_tag(connection.id, approval_b, "#A101".to_owned(), 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_for_tag(connection.id, "#A100".to_owned())
+            .await
+            .unwrap(),
+        Some(approval_a)
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_for_tag(connection.id, "#A101".to_owned())
+            .await
+            .unwrap(),
+        Some(approval_b)
+    );
+
+    // A pause resumes only after its deadline; an active row needs no resume.
+    let now = neha::time::Timestamp::now().as_microseconds();
+    assert!(
+        fixture
+            .store
+            .resume_channel_inbound(connection.id, connection.token_generation, now)
+            .await
+            .unwrap(),
+        "an expired pause resumes"
+    );
+    fixture
+        .store
+        .update_channel_status(
+            connection.id,
+            connection.token_generation,
+            "paused".to_owned(),
+            None,
+            Some(now + 3_600_000_000),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .resume_channel_inbound(connection.id, connection.token_generation, now)
+            .await
+            .unwrap(),
+        "a future pause stays paused"
+    );
+
+    // One external message routes at most once, then the connection delete
+    // removes the marker with the row.
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(connection.id, "message-1".to_owned())
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
+            .await
+            .unwrap(),
+        "a second claim is refused"
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-1".to_owned(),
+            "routed".to_owned(),
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .channel_inbound_seen(connection.id, "message-1".to_owned())
+            .await
+            .unwrap()
+    );
+    fixture
+        .store
+        .unmark_channel_inbound(connection.id, "message-1".to_owned())
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(connection.id, "message-1".to_owned())
+            .await
+            .unwrap()
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-1".to_owned(),
+            "routed".to_owned(),
+            1,
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .delete_channel_connection(connection.id)
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(connection.id, "message-1".to_owned())
+            .await
+            .unwrap()
+    );
+}
+
+async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let start = 1_700_000_000_000_000_i64;
+    let stale = 3 * 60 * 1_000_000_i64;
+
+    // An inflight claim blocks another delivery until the stale window passes.
+    assert!(
+        fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale - 1,)
+            .await
+            .unwrap(),
+        "a live inflight claim is refused"
+    );
+
+    // Once the claim is at least three minutes old a later poller takes it
+    // over and refreshes the claim time.
+    assert!(
+        fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale)
+            .await
+            .unwrap(),
+        "a stale inflight claim is taken over"
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale + 1,)
+            .await
+            .unwrap(),
+        "the takeover restarts the stale window"
+    );
+
+    // A finalized receipt never expires, whether routed or dropped.
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-stale".to_owned(),
+            "routed".to_owned(),
+            start + stale,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(
+                connection.id,
+                "message-stale".to_owned(),
+                start + 10 * stale,
+            )
+            .await
+            .unwrap(),
+        "a routed receipt is never taken over"
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-dropped".to_owned(),
+            "dropped".to_owned(),
+            start,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(
+                connection.id,
+                "message-dropped".to_owned(),
+                start + 10 * stale,
+            )
+            .await
+            .unwrap(),
+        "a dropped receipt is never taken over"
+    );
+}
+
+async fn delete_channel_connections_for_user_removes_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let other = Id::new();
+    let first = channel_connection(user, "weixin");
+    let second = channel_connection(user, "telegram");
+    let foreign = channel_connection(other, "weixin");
+    for connection in [&first, &second, &foreign] {
+        fixture
+            .store
+            .save_channel_connection(connection.clone())
+            .await
+            .unwrap();
+    }
+    // A connection removed by a lifecycle end takes its sealed token and its
+    // auxiliary rows with it; no `disabled` row keeps the unique key.
+    let secret = neha_record::channel::secret_name(first.id);
+    fixture
+        .store
+        .save_channel_connection_with_secret(first.clone(), secret.clone(), b"tok".to_vec())
+        .await
+        .unwrap();
+    let run = Id::new();
+    fixture
+        .store
+        .record_channel_run_origin(run, first.id)
+        .await
+        .unwrap();
+
+    let mut removed = fixture
+        .store
+        .delete_channel_connections_for_user(user)
+        .await
+        .unwrap();
+    removed.sort();
+    let mut expected = vec![first.id, second.id];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert!(
+        fixture
+            .store
+            .delete_channel_connections_for_user(user)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fixture.store.channel_connection(first.id).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        fixture.store.channel_connection(second.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.secret(&secret).await.unwrap(), None);
+    assert_eq!(fixture.store.channel_run_origin(run).await.unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(foreign.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "active"
+    );
+}
+
+/// The cursors one seeded history keeps for its assertions.
+struct HistoryContract {
+    chat: Id,
+    thread_one: Id,
+    thread_two: Id,
+    message_one: Seq,
+    message_two: Seq,
+    message_three: Seq,
+    message_four: Seq,
+    message_five: Seq,
+}
+
+/// The fixed event time one seeded history uses, offset from the Unix epoch in
+/// seconds so no assertion depends on the wall clock.
+fn history_at(seconds: i64) -> Timestamp {
+    Timestamp::from_microseconds(1_700_000_000_000_000 + seconds * 1_000_000).unwrap()
+}
+
+/// Appends one Message to the seeded Group and returns its cursor.
+async fn append_history_message(
+    store: &Store,
+    fingerprint: &str,
+    draft: EventDraft,
+    at: Timestamp,
+) -> Seq {
+    store
+        .append(AppendRequest::new(Id::new(), fingerprint.to_owned(), vec![draft]).with_at(at))
+        .await
+        .unwrap()
+        .events[0]
+        .seq
+}
+
+/// Seeds one Group whose Messages exercise every search and window filter.
+async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract) {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let other_group = Id::new();
+    let (one, two, three, four, five, decoy) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:conversation",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "History"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": other_group, "owner": owner, "name": "Other"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+    let message_one = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:one",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": one, "chat": group, "text": "Blue latte with oat milk"}),
+        ),
+        history_at(10),
+    )
+    .await;
+    let message_two = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:two",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({
+                "message": two,
+                "chat": group,
+                "text": "Served 部署 脚本 with a blue latte",
+                "reply_to": one,
+            }),
+        )
+        .acting(owner),
+        history_at(20),
+    )
+    .await;
+    let message_three = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:three",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": three,
+                "chat": group,
+                "text": "部署 the 脚本 before the latte",
+            }),
+        ),
+        history_at(30),
+    )
+    .await;
+    let message_four = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:four",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": four, "chat": group, "text": r#"mocha 100%_raw\path "quoted" 部署中"#}),
+        ),
+        history_at(40),
+    )
+    .await;
+    let message_five = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:five",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({"message": five, "chat": group, "text": "blue skies ahead"}),
+        )
+        .acting(owner),
+        history_at(50),
+    )
+    .await;
+    // Matching words in another Conversation must never leak into search,
+    // window, or Thread-activity queries on either backend.
+    let _other_message = append_history_message(
+        fixture.store.as_ref(),
+        "history:message:other",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": decoy, "chat": other_group, "text": "Blue latte elsewhere"}),
+        ),
+        history_at(60),
+    )
+    .await;
+    fixture.store.rebuild_projections().await.unwrap();
+    (
+        fixture,
+        HistoryContract {
+            chat: group,
+            thread_one: one,
+            thread_two: three,
+            message_one,
+            message_two,
+            message_three,
+            message_four,
+            message_five,
+        },
+    )
+}
+
+/// Returns one Group's Thread activity at one cursor (order unspecified).
+async fn group_activity(store: &Store, group: Id, max_seq: Seq) -> Vec<(Id, Seq, u32)> {
+    store
+        .reader()
+        .group_thread_activity(crate::store::read::ThreadActivityRequest { group, max_seq })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|activity| (activity.thread, activity.last_seq, activity.reply_count))
+        .collect()
+}
+
+/// A Message whose File name holds the words matches even when its text does
+/// not, and one page never skips the carrier.
+async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let group = Id::new();
+    let other_group = Id::new();
+    let file = Id::new();
+    let one = Id::new();
+    let two = Id::new();
+    let three = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Files"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": other_group, "owner": owner, "name": "OtherFiles"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+    let _message_one = append_history_message(
+        fixture.store.as_ref(),
+        "history:file:one",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": one, "chat": group, "text": "an attachment follows"}),
+        ),
+        history_at(10),
+    )
+    .await;
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:added",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "quarterly-blue-latte-notes.md",
+                        "media_type": "text/markdown",
+                        "size": 12,
+                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    }),
+                )],
+            )
+            .with_at(history_at(20)),
+        )
+        .await
+        .unwrap();
+    let message_two = append_history_message(
+        fixture.store.as_ref(),
+        "history:file:two",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": two, "chat": group, "text": "the attachment is here", "file": file}),
+        ),
+        history_at(30),
+    )
+    .await;
+    let message_three = append_history_message(
+        fixture.store.as_ref(),
+        "history:file:three",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": three, "chat": group, "text": "blue latte without a file"}),
+        ),
+        history_at(40),
+    )
+    .await;
+    // Reusing the same File id in another Conversation overwrites single-key
+    // `proj_files` but must leave `proj_file_scopes` intact for `group`.
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "history:file:reused",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": other_group,
+                        "name": "unrelated.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    }),
+                )],
+            )
+            .with_at(history_at(45)),
+        )
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // The carrier matches through its File name, newest first with the text
+    // match after it.
+    let request = history_search(group, max, &["blue", "latte"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [message_three, message_two]
+    );
+    // Cross-field splits (one word only in text, one only in filename) do not
+    // match on either backend.
+    let request = history_search(group, max, &["attachment", "notes"]);
+    assert!(
+        search_history(fixture.store.as_ref(), request)
+            .await
+            .is_empty()
+    );
+    // The carrier answers with its File so the Model can name it.
+    let matches = fixture
+        .store
+        .reader()
+        .search_conversation_history(history_search(group, max, &["notes"]))
+        .await
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].seq, message_two);
+    assert_eq!(matches[0].file, Some(file));
+
+    // A page never skips the carrier: the limit keeps the newest, and the
+    // cursor reads the older carrier.
+    let mut request = history_search(group, max, &["blue", "latte"]);
+    request.limit = 1;
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [message_three]
+    );
+    let mut request = history_search(group, max, &["blue", "latte"]);
+    request.limit = 1;
+    request.before_seq = Some(message_three);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [message_two]
+    );
+}
+
+async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let group = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // One root and one reply in the first Thread; each later root starts its
+    // own Thread.
+    let activity = group_activity(fixture.store.as_ref(), group, max).await;
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_one
+                && *seq == history.message_two
+                && *count == 1),
+        "the first Thread holds its reply: {activity:?}"
+    );
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_two
+                && *seq == history.message_three
+                && *count == 0),
+        "the second Thread holds its root: {activity:?}"
+    );
+    assert_eq!(
+        activity.len(),
+        4,
+        "every Thread root is listed: {activity:?}"
+    );
+
+    // A bound before the reply shows the Thread's older state, and a Thread
+    // that did not exist yet is absent.
+    let activity = group_activity(fixture.store.as_ref(), group, history.message_one).await;
+    assert_eq!(
+        activity,
+        [(history.thread_one, history.message_one, 0)],
+        "only the first Thread existed at the earlier cursor"
+    );
+    let activity = group_activity(fixture.store.as_ref(), group, history.message_three).await;
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, count)| *thread == history.thread_one
+                && *seq == history.message_two
+                && *count == 1),
+        "the reply stays inside the bound: {activity:?}"
+    );
+    assert!(
+        activity
+            .iter()
+            .any(|(thread, seq, _)| *thread == history.thread_two && *seq == history.message_three),
+        "the second Thread's root is inside the bound: {activity:?}"
+    );
+    assert_eq!(
+        activity.len(),
+        2,
+        "Threads recorded after the bound are absent: {activity:?}"
+    );
+}
+
+fn history_search(chat: Id, max_seq: Seq, terms: &[&str]) -> HistorySearchRequest {
+    HistorySearchRequest {
+        chat,
+        terms: terms.iter().map(|term| (*term).to_owned()).collect(),
+        thread: None,
+        author: None,
+        since: None,
+        until: None,
+        before_seq: None,
+        max_seq,
+        limit: 20,
+    }
+}
+
+async fn search_history(store: &Store, request: HistorySearchRequest) -> Vec<Seq> {
+    store
+        .reader()
+        .search_conversation_history(request)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.seq)
+        .collect()
+}
+
+fn history_window(chat: Id, max_seq: Seq, limit: usize) -> HistoryWindowRequest {
+    HistoryWindowRequest {
+        chat,
+        thread: None,
+        around_seq: None,
+        after_seq: None,
+        before_seq: None,
+        max_seq,
+        limit,
+    }
+}
+
+async fn read_history(store: &Store, request: HistoryWindowRequest) -> Vec<Seq> {
+    store
+        .reader()
+        .read_conversation_window(request)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.seq)
+        .collect()
+}
+
+async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let chat = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // Every word must appear; the newest match comes first.
+    let request = history_search(chat, max, &["blue", "latte"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, max, &["latte"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [
+            history.message_three,
+            history.message_two,
+            history.message_one
+        ]
+    );
+    // No Message holds both words, so the AND fails even though each matches.
+    let request = history_search(chat, max, &["blue", "mocha"]);
+    assert!(
+        search_history(fixture.store.as_ref(), request)
+            .await
+            .is_empty()
+    );
+    // Two-character words bypass the trigram prefilter and still match.
+    let request = history_search(chat, max, &["部署", "脚本"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three, history.message_two]
+    );
+    // LIKE wildcards, backslashes, quotes, and 3-char CJK trigrams match
+    // literally on both SQLite FTS5 and PostgreSQL.
+    let request = history_search(chat, max, &[r#"100%_raw\path"#, r#""quoted""#, "部署中"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_four]
+    );
+    // Unescaped `%` or `_` would match "blue" in message_one/two/five.
+    for literal in ["bl%e", "bl_e"] {
+        let request = history_search(chat, max, &[literal]);
+        assert!(
+            search_history(fixture.store.as_ref(), request)
+                .await
+                .is_empty(),
+            "literal wildcard {literal:?} must not match as a LIKE pattern"
+        );
+    }
+
+    // One writer kind at a time.
+    let mut request = history_search(chat, max, &["blue"]);
+    request.author = Some(HistoryAuthor::Bot);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_five, history.message_two]
+    );
+    let mut request = history_search(chat, max, &["blue"]);
+    request.author = Some(HistoryAuthor::User);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_one]
+    );
+
+    // One Thread at a time.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.thread = Some(history.thread_one);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.thread = Some(history.thread_two);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three]
+    );
+
+    // Time bounds are inclusive microseconds.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.since = Some(history_at(20));
+    request.until = Some(history_at(30));
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three, history.message_two]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.until = Some(history_at(10));
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.since = Some(history_at(30));
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three]
+    );
+
+    // `before_seq` is strictly older; the Run cutoff is inclusive.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.before_seq = Some(history.message_two);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_one]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.before_seq = Some(history.message_three);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, history.message_two, &["latte"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_one]
+    );
+    let request = history_search(chat, history.message_one, &["latte"]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_one]
+    );
+
+    // The limit keeps the newest matches.
+    let mut request = history_search(chat, max, &["latte"]);
+    request.limit = 1;
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three]
+    );
+    let mut request = history_search(chat, max, &["latte"]);
+    request.limit = 2;
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [history.message_three, history.message_two]
+    );
+}
+
+async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixture>() {
+    let (fixture, history) = seed_history::<F>().await;
+    let chat = history.chat;
+    let max = fixture.store.last_seq().await.unwrap();
+
+    // Around: half at or before the centre, the rest after it, ascending.
+    let mut request = history_window(chat, max, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [
+            history.message_one,
+            history.message_two,
+            history.message_three,
+            history.message_four
+        ]
+    );
+    let mut request = history_window(chat, max, 3);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [
+            history.message_two,
+            history.message_three,
+            history.message_four
+        ]
+    );
+    // A one-Message window still holds the centre.
+    let mut request = history_window(chat, max, 1);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_two]
+    );
+    let mut request = history_window(chat, max, 4);
+    request.around_seq = Some(history.message_two);
+    request.thread = Some(history.thread_one);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_one, history.message_two]
+    );
+
+    // After, ascending, optionally bounded above.
+    let mut request = history_window(chat, max, 2);
+    request.after_seq = Some(history.message_one);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_three]
+    );
+    let mut request = history_window(chat, max, 10);
+    request.after_seq = Some(history.message_one);
+    request.before_seq = Some(history.message_four);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_three]
+    );
+
+    // Before: the newest rows ending at the cursor, ascending.
+    let mut request = history_window(chat, max, 2);
+    request.before_seq = Some(history.message_three);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_one, history.message_two]
+    );
+    // Neither cursor: the newest Messages, ascending.
+    let request = history_window(chat, max, 2);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_four, history.message_five]
+    );
+
+    // The Run cutoff bounds every window shape.
+    let mut request = history_window(chat, history.message_three, 10);
+    request.after_seq = Some(history.message_one);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_two, history.message_three]
+    );
+    let mut request = history_window(chat, history.message_three, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [
+            history.message_one,
+            history.message_two,
+            history.message_three
+        ]
+    );
+    // A cutoff before the centre reads the last Messages before it.
+    let mut request = history_window(chat, history.message_one, 4);
+    request.around_seq = Some(history.message_two);
+    assert_eq!(
+        read_history(fixture.store.as_ref(), request).await,
+        [history.message_one]
+    );
+}
+
+async fn unsynced_deployment_spend_tracks_only_unsynced_deployment_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let provider = Id::new();
+    let now = Timestamp::now();
+    let row = |id: Id, scope, cost, synced| neha_record::store::rows::UsageRecordRow {
+        id,
+        idempotency_key: format!("contract:{id}"),
+        created_at: now.as_microseconds(),
+        month_key: now.utc_month_key(),
+        day_key: now.date(),
+        acting_user_id: user,
+        bot_id: None,
+        bot_name: None,
+        run_id: None,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: scope,
+        provider_id: provider,
+        provider_name: "Hosted".to_owned(),
+        model_name: "hosted-pro".to_owned(),
+        usage: neha::usage::Usage {
+            uncached_input: 1_000,
+            output: 500,
+            ..neha::usage::Usage::default()
+        },
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: 0,
+        pricing_status: neha::usage::PricingStatus::Priced,
+        deployment_synced: synced,
+    };
+
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        0
+    );
+    let dep_unsynced_1 = Id::new();
+    let dep_unsynced_2 = Id::new();
+    let dep_synced = Id::new();
+    let space_unsynced = Id::new();
+    let personal_unsynced = Id::new();
+    for entry in [
+        row(
+            dep_unsynced_1,
+            neha::usage::ProviderScope::Deployment,
+            120_000,
+            false,
+        ),
+        row(
+            dep_unsynced_2,
+            neha::usage::ProviderScope::Deployment,
+            80_000,
+            false,
+        ),
+        row(
+            dep_synced,
+            neha::usage::ProviderScope::Deployment,
+            500_000,
+            true,
+        ),
+        row(
+            space_unsynced,
+            neha::usage::ProviderScope::Space,
+            300_000,
+            false,
+        ),
+        row(
+            personal_unsynced,
+            neha::usage::ProviderScope::Personal,
+            400_000,
+            false,
+        ),
+    ] {
+        fixture.store.record_usage(&entry).await.unwrap();
+    }
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        200_000
+    );
+
+    fixture
+        .store
+        .mark_deployment_usage_synced(dep_unsynced_1)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        80_000
+    );
+
+    fixture
+        .store
+        .mark_deployment_usage_synced(dep_unsynced_2)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+fn billing_row(
+    user: Id,
+    provider: Id,
+    run: Option<Id>,
+    scope: neha::usage::ProviderScope,
+    cost: u64,
+    pricing: neha::usage::PricingStatus,
+    created_at: i64,
+) -> neha_record::store::rows::UsageRecordRow {
+    neha_record::store::rows::UsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("contract:billing:{}", Id::new()),
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+        acting_user_id: user,
+        bot_id: None,
+        bot_name: None,
+        run_id: run,
+        call_kind: neha::usage::UsageCallKind::Chat,
+        provider_scope: scope,
+        provider_id: provider,
+        provider_name: "Provider".to_owned(),
+        model_name: "model".to_owned(),
+        usage: neha::usage::Usage {
+            uncached_input: 100,
+            output: 50,
+            ..neha::usage::Usage::default()
+        },
+        cost_micro_usd: cost,
+        cache_savings_micro_usd: cost / 10,
+        pricing_status: pricing,
+        deployment_synced: false,
+    }
+}
+
+fn compute_billing_row(
+    owner: Id,
+    computer: Id,
+    session: &str,
+    scope: neha_record::store::rows::ComputeBillingScope,
+    cost: u64,
+    synced: bool,
+    created_at: i64,
+) -> neha_record::store::rows::ComputeUsageRecordRow {
+    neha_record::store::rows::ComputeUsageRecordRow {
+        id: Id::new(),
+        idempotency_key: format!("compute:contract:{session}:0"),
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+        owner_user_id: owner,
+        computer_id: computer,
+        computer_name: "Default Computer".to_owned(),
+        is_default: true,
+        session_id: session.to_owned(),
+        slice_index: 0,
+        duration_seconds: 60,
+        billing_scope: scope,
+        rate_micro_usd_per_hour: 60_000,
+        cost_micro_usd: cost,
+        deployment_synced: synced,
+    }
+}
+
+/// The Hosted Compute ledger keeps its idempotency key, merges with Model
+/// spend in the month and unsynced sums, and marks Deployment rows synced.
+async fn compute_ledger_merges_monthly_and_unsynced_spend<F: ContractFixture>() {
+    use neha_record::store::rows::ComputeBillingScope;
+
+    let fixture = F::open().await;
+    let user = Id::new();
+    let other_user = Id::new();
+    let provider = Id::new();
+    let model_space = billing_row(
+        user,
+        provider,
+        None,
+        neha::usage::ProviderScope::Space,
+        100,
+        neha::usage::PricingStatus::Priced,
+        1_800_000_000_000_000,
+    );
+    let model_deployment_unsynced = billing_row(
+        user,
+        provider,
+        None,
+        neha::usage::ProviderScope::Deployment,
+        200,
+        neha::usage::PricingStatus::Priced,
+        1_800_000_001_000_000,
+    );
+    let compute_deployment_unsynced = compute_billing_row(
+        user,
+        Id::new(),
+        "session-a",
+        ComputeBillingScope::Deployment,
+        50,
+        false,
+        1_800_000_002_000_000,
+    );
+    let compute_space = compute_billing_row(
+        user,
+        Id::new(),
+        "session-b",
+        ComputeBillingScope::Space,
+        30,
+        true,
+        1_800_000_003_000_000,
+    );
+    let compute_other = compute_billing_row(
+        other_user,
+        Id::new(),
+        "session-c",
+        ComputeBillingScope::Deployment,
+        40,
+        true,
+        1_800_000_004_000_000,
+    );
+    for row in [&model_space, &model_deployment_unsynced] {
+        fixture.store.record_usage(row).await.unwrap();
+    }
+    for row in [&compute_deployment_unsynced, &compute_space, &compute_other] {
+        fixture
+            .store
+            .record_compute_usage(row.clone())
+            .await
+            .unwrap();
+    }
+    // A repeated idempotency key is the same ledger row, not a second charge.
+    fixture
+        .store
+        .record_compute_usage(compute_deployment_unsynced.clone())
+        .await
+        .unwrap();
+
+    let all = fixture
+        .store
+        .compute_usage_records(None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![
+            compute_deployment_unsynced.id,
+            compute_space.id,
+            compute_other.id
+        ]
+    );
+    assert_eq!(
+        fixture
+            .store
+            .compute_usage_records(None, Some(user))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        fixture
+            .store
+            .compute_usage_records(Some(compute_space.created_at), None)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Model + Compute share the month and the Deployment reconciliation sum.
+    assert_eq!(
+        fixture
+            .store
+            .member_month_space_spend(user, "2026-12")
+            .await
+            .unwrap(),
+        380
+    );
+    let by_member = fixture
+        .store
+        .all_members_month_space_spend("2026-12")
+        .await
+        .unwrap();
+    assert_eq!(by_member.get(&user), Some(&380));
+    assert_eq!(by_member.get(&other_user), Some(&40));
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        250
+    );
+    let unsynced_compute = fixture.store.unsynced_compute_usage().await.unwrap();
+    assert_eq!(unsynced_compute.len(), 1);
+    assert_eq!(
+        unsynced_compute
+            .iter()
+            .map(|row| row.cost_micro_usd)
+            .sum::<u64>(),
+        50
+    );
+
+    fixture
+        .store
+        .mark_compute_usage_synced(compute_deployment_unsynced.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .unsynced_deployment_spend_micro_usd()
+            .await
+            .unwrap(),
+        200
+    );
+    assert!(
+        fixture
+            .store
+            .unsynced_compute_usage()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A legal hourly rate and a delayed slice exceed int32. A 32-bit column
+    // would silently clamp the immutable row; the exact u64 must round-trip.
+    let mut large = compute_billing_row(
+        user,
+        Id::new(),
+        "session-large",
+        ComputeBillingScope::Space,
+        6_442_500_000,
+        true,
+        1_800_000_005_000_000,
+    );
+    large.slice_index = 3_000_000_000;
+    large.duration_seconds = 7_731;
+    large.rate_micro_usd_per_hour = 3_000_000_000;
+    fixture
+        .store
+        .record_compute_usage(large.clone())
+        .await
+        .unwrap();
+    let stored = fixture
+        .store
+        .compute_usage_records(None, Some(user))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == large.id)
+        .expect("the large Hosted Compute row");
+    assert_eq!(stored.slice_index, 3_000_000_000);
+    assert_eq!(stored.duration_seconds, 7_731);
+    assert_eq!(stored.rate_micro_usd_per_hour, 3_000_000_000);
+    assert_eq!(stored.cost_micro_usd, 6_442_500_000);
+}
+
+/// The immutable usage ledger, its aggregates, and the quota configuration are
+/// byte-for-byte backend-neutral through the shared record contract.
+async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>() {
+    use neha::surface::MemberQuotaMode;
+    use neha::usage::{PricingStatus, ProviderScope};
+    use neha_record::store::rows::{StoredMemberQuota, StoredQuotaPolicy};
+
+    let fixture = F::open().await;
+    let user = Id::new();
+    let other_user = Id::new();
+    let provider = Id::new();
+    let run_a = Id::new();
+    let run_b = Id::new();
+    let first = billing_row(
+        user,
+        provider,
+        Some(run_a),
+        ProviderScope::Space,
+        100,
+        PricingStatus::Priced,
+        1_800_000_000_000_000,
+    );
+    let second = billing_row(
+        user,
+        provider,
+        Some(run_a),
+        ProviderScope::Deployment,
+        250,
+        PricingStatus::Unpriced,
+        1_800_000_001_000_000,
+    );
+    let third = billing_row(
+        other_user,
+        provider,
+        Some(run_b),
+        ProviderScope::Personal,
+        400,
+        PricingStatus::Priced,
+        1_800_000_002_000_000,
+    );
+    for row in [&first, &second, &third] {
+        fixture.store.record_usage(row).await.unwrap();
+    }
+    // A repeated idempotency key is the same ledger row, not a second debit.
+    fixture.store.record_usage(&second).await.unwrap();
+
+    let all = fixture
+        .store
+        .usage_records(None, None, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![first.id, second.id, third.id]
+    );
+    let space_provided = fixture
+        .store
+        .usage_records(Some(user), None, true)
+        .await
+        .unwrap();
+    assert_eq!(space_provided.len(), 2, "personal rows are excluded");
+    let since = fixture
+        .store
+        .usage_records(None, Some(third.created_at), false)
+        .await
+        .unwrap();
+    assert_eq!(since.len(), 1);
+    assert_eq!(since[0].id, third.id);
+
+    assert_eq!(
+        fixture
+            .store
+            .member_month_space_spend(user, "2026-12")
+            .await
+            .unwrap(),
+        350
+    );
+    let by_member = fixture
+        .store
+        .all_members_month_space_spend("2026-12")
+        .await
+        .unwrap();
+    assert_eq!(by_member.get(&user), Some(&350));
+    assert_eq!(
+        by_member.get(&other_user),
+        None,
+        "personal spend is not Member Space spend"
+    );
+
+    let costs = fixture
+        .store
+        .run_costs(&[run_a, run_b, Id::new()])
+        .await
+        .unwrap();
+    let run_a_costs = costs.get(&run_a).expect("Run A costs");
+    assert_eq!(run_a_costs.cost_micro_usd, 350);
+    assert_eq!(run_a_costs.cache_savings_micro_usd, 35);
+    assert_eq!(run_a_costs.unpriced_calls, 1);
+    assert_eq!(
+        run_a_costs.provider_scope,
+        Some(ProviderScope::Deployment),
+        "the ledger reports the lexicographically first scope"
+    );
+    assert_eq!(
+        costs.get(&run_b).expect("Run B costs").provider_scope,
+        Some(ProviderScope::Personal)
+    );
+
+    assert_eq!(
+        fixture.store.quota_policy().await.unwrap(),
+        StoredQuotaPolicy::default()
+    );
+    let policy = StoredQuotaPolicy {
+        default_monthly_limit_micro_usd: Some(12_000_000),
+        default_deployment_model: Some(Id::new()),
+        updated_at: 1_800_000_003_000_000,
+        updated_by: Some(user),
+    };
+    fixture.store.set_quota_policy(&policy).await.unwrap();
+    assert_eq!(fixture.store.quota_policy().await.unwrap(), policy);
+
+    let quota = StoredMemberQuota {
+        user_id: other_user,
+        mode: MemberQuotaMode::Custom,
+        monthly_limit_micro_usd: Some(3_000_000),
+        updated_at: 1_800_000_004_000_000,
+        updated_by: user,
+    };
+    fixture.store.set_member_quota(&quota).await.unwrap();
+    assert_eq!(fixture.store.member_quotas().await.unwrap(), vec![quota]);
+    fixture.store.delete_member_quota(other_user).await.unwrap();
+    assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+}
+
+/// Every core `ReadRequest` variant the client path uses returns the rows the
+/// append-only record describes, identically on SQLite and PostgreSQL.
+async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let message_one = Id::new();
+    let message_two = Id::new();
+    let file = Id::new();
+    let task = Id::new();
+    let run = Id::new();
+    let page = Id::new();
+    let computer = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reads:corpus",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Reads"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": group,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message_one, "chat": group, "text": "first"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": message_two,
+                        "chat": group,
+                        "text": "second",
+                        "reply_to": message_one,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": group,
+                        "name": "report.csv",
+                        "media_type": "text/csv",
+                        "size": 7,
+                        "sha256": sha,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": message_one,
+                        "owner": owner,
+                        "tags": [],
+                        "needs": [],
+                        "state": "ready",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message_one,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageCreated,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "owner": owner,
+                        "bot": bot,
+                        "source_chat": group,
+                        "title": "Report",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PageSaved,
+                    Author::Bot(bot),
+                    json!({
+                        "page": page,
+                        "version": 1,
+                        "media_type": "text/html",
+                        "size": 5,
+                        "sha256": sha,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    let messages = reader
+        .messages_after(group, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>(),
+        vec![message_one, message_two]
+    );
+    assert_eq!(messages[1].reply_to, Some(message_one));
+
+    let threads = reader.threads_for_group(group).await.unwrap();
+    assert_eq!(
+        threads
+            .iter()
+            .map(|thread| thread.thread.id)
+            .collect::<Vec<_>>(),
+        vec![message_one],
+        "the reply folds into its anchor Message's Thread"
+    );
+    assert_eq!(threads[0].thread.reply_count, 1);
+
+    let files = reader.files_after(group, Seq::ZERO).await.unwrap();
+    assert_eq!(
+        files.iter().map(|file| file.id).collect::<Vec<_>>(),
+        vec![file]
+    );
+    assert_eq!(files[0].name, "report.csv");
+
+    let tasks = reader.tasks_for_groups(&[group], false).await.unwrap();
+    assert_eq!(
+        tasks.iter().map(|task| task.task).collect::<Vec<_>>(),
+        vec![task]
+    );
+    let ready = reader.tasks_for_groups(&[group], true).await.unwrap();
+    assert_eq!(ready.len(), 1, "the ready Task remains readable");
+    assert_eq!(reader.task_by_id(task).await.unwrap().unwrap().task, task);
+    assert_eq!(
+        reader
+            .message_by_id(message_one)
+            .await
+            .unwrap()
+            .unwrap()
+            .text,
+        "first"
+    );
+    let stored_run = reader
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .expect("the finished Run");
+    assert_eq!(stored_run.status, neha::record::RunStatus::Succeeded);
+    assert_eq!(reader.file_by_id(file).await.unwrap().unwrap().id, file);
+    let stored_page = reader.page_by_id(page).await.unwrap().expect("the Page");
+    assert_eq!(stored_page.id, page);
+    assert_eq!(stored_page.title, "Report");
+    let library = reader.page_library(bot).await.unwrap();
+    assert_eq!(
+        library.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+        vec![page]
+    );
+}
+
+/// Message search (short <3-char and >=3-char FTS5 vs LIKE), SQL wildcard
+/// escaping, conversation history author filters, and File search + carrier
+/// resolution agree identically on SQLite and PostgreSQL.
+async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group_a = Id::new();
+    let group_b = Id::new();
+    let file_wild = Id::new();
+    let file_decoy = Id::new();
+    let file_unattached = Id::new();
+    let file_other = Id::new();
+    let msg_wild_user = Id::new();
+    let msg_wild_second_carrier = Id::new();
+    let msg_decoy_user = Id::new();
+    let msg_bot_wild = Id::new();
+    let msg_other_chat = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "search:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/search"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group_a, "owner": owner, "name": "Alpha"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group_a, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group_b, "owner": owner, "name": "Beta"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(0)),
+        )
+        .await
+        .unwrap();
+
+    for (index, (file, group, name, at)) in [
+        (file_wild, group_a, "Q1_100%_report.csv", 15),
+        (file_decoy, group_a, "Q1x100yzreport.csv", 16),
+        (file_unattached, group_a, "100%_orphan.txt", 17),
+        (file_other, group_b, "Q1_100%_other.csv", 18),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fixture
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("search:file:{index}"),
+                    vec![EventDraft::new(
+                        EventKind::FileAdded,
+                        Author::User(owner),
+                        json!({
+                            "file": file,
+                            "chat": group,
+                            "name": name,
+                            "media_type": "text/csv",
+                            "size": 7,
+                            "sha256": sha,
+                        }),
+                    )],
+                )
+                .with_at(history_at(at)),
+            )
+            .await
+            .unwrap();
+    }
+
+    append_history_message(
+        fixture.store.as_ref(),
+        "search:msg:wild-user",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": msg_wild_user,
+                "chat": group_a,
+                "text": "100%_raw\\path say \"hi\" ab",
+                "file": file_wild,
+            }),
+        ),
+        history_at(20),
+    )
+    .await;
+    append_history_message(
+        fixture.store.as_ref(),
+        "search:msg:second-carrier",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": msg_wild_second_carrier,
+                "chat": group_a,
+                "text": "second carrier for file",
+                "file": file_wild,
+            }),
+        ),
+        history_at(25),
+    )
+    .await;
+    append_history_message(
+        fixture.store.as_ref(),
+        "search:msg:decoy",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": msg_decoy_user,
+                "chat": group_a,
+                "text": "100xyrawzpath plain text",
+            }),
+        ),
+        history_at(30),
+    )
+    .await;
+    append_history_message(
+        fixture.store.as_ref(),
+        "search:msg:bot",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({
+                "message": msg_bot_wild,
+                "chat": group_a,
+                "text": "100%_raw\\path ab bot reply",
+            }),
+        )
+        .acting(owner),
+        history_at(40),
+    )
+    .await;
+    let last_seq = append_history_message(
+        fixture.store.as_ref(),
+        "search:msg:other",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({
+                "message": msg_other_chat,
+                "chat": group_b,
+                "text": "100%_raw\\path ab in other chat",
+                "file": file_other,
+            }),
+        ),
+        history_at(50),
+    )
+    .await;
+
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    // Short (<3-char) and wildcard-only queries must treat %, _, and \ literally.
+    for short in ["ab", "%", "_", "\\", "%_"] {
+        let hits = reader
+            .search_messages(short, &[group_a], false, None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![msg_bot_wild, msg_wild_user],
+            "short query {short:?} diverged"
+        );
+    }
+
+    // >=3-char queries exercise SQLite FTS5 trigram + instr vs PostgreSQL LIKE ESCAPE '\'.
+    let fts_hits = reader
+        .search_messages("100%_raw\\path", &[group_a], false, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        fts_hits.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_bot_wild, msg_wild_user]
+    );
+    let quoted = reader
+        .search_messages("say \"hi\"", &[group_a], false, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        quoted.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_wild_user]
+    );
+    let cross_chat = reader
+        .search_messages("100%_raw\\path", &[group_a, group_b], false, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        cross_chat.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_other_chat, msg_bot_wild, msg_wild_user]
+    );
+
+    // files_only, since/until, limit, and empty-chat boundaries.
+    let files_only = reader
+        .search_messages("100%_raw\\path", &[group_a], true, None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        files_only.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_wild_user]
+    );
+    let bounded = reader
+        .search_messages(
+            "100%_raw\\path",
+            &[group_a, group_b],
+            false,
+            Some(history_at(25)),
+            Some(history_at(45)),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        bounded.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_bot_wild]
+    );
+    let capped = reader
+        .search_messages("100%_raw\\path", &[group_a, group_b], false, None, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        capped.iter().map(|m| m.id).collect::<Vec<_>>(),
+        vec![msg_other_chat]
+    );
+    assert!(
+        reader
+            .search_messages("ab", &[], false, None, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Author filter (`instr` vs `position`) paired with wildcard + short terms.
+    for (author, expected) in [
+        (HistoryAuthor::User, vec![msg_wild_user]),
+        (HistoryAuthor::Bot, vec![msg_bot_wild]),
+    ] {
+        let history = reader
+            .search_conversation_history(HistorySearchRequest {
+                chat: group_a,
+                terms: vec!["100%_raw\\path".to_owned(), "ab".to_owned()],
+                thread: None,
+                author: Some(author),
+                since: None,
+                until: None,
+                before_seq: None,
+                max_seq: last_seq,
+                limit: 10,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            history.iter().map(|m| m.id).collect::<Vec<_>>(),
+            expected,
+            "author filter {author:?} diverged"
+        );
+    }
+
+    // File search: wildcard escaping, oldest carrier resolution, unattached file,
+    // time window, and backslash escaping.
+    let wild_files = reader
+        .search_files("q1_100%_", &[group_a], None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(wild_files.len(), 1);
+    assert_eq!(wild_files[0].file.id, file_wild);
+    assert_eq!(
+        wild_files[0].carrier.as_ref().map(|m| m.id),
+        Some(msg_wild_user),
+        "carrier lookup must return the earliest carrier Message"
+    );
+
+    let orphan_files = reader
+        .search_files("100%_orphan", &[group_a], None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(orphan_files.len(), 1);
+    assert_eq!(orphan_files[0].file.id, file_unattached);
+    assert!(orphan_files[0].carrier.is_none());
+
+    let timed_files = reader
+        .search_files(
+            "q1_100%_",
+            &[group_a, group_b],
+            Some(history_at(17)),
+            Some(history_at(20)),
+            10,
+        )
+        .await
+        .unwrap();
+    assert_eq!(timed_files.len(), 1);
+    assert_eq!(timed_files[0].file.id, file_other);
+    assert_eq!(
+        timed_files[0].carrier.as_ref().map(|m| m.id),
+        Some(msg_other_chat)
+    );
+
+    assert!(
+        reader
+            .search_files("q1_100%\\", &[group_a, group_b], None, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reader
+            .search_files("q1", &[], None, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Unified JSON-extracting projection reads (`Runs`, `Subagents`, `CompletionTasks`,
+/// `PushNotifications`, `StandingBaseline`, and `standing_prompt_source`) behave
+/// identically across SQLite (`json_*`) and PostgreSQL (`jsonb*` / `json_array_elements_text`).
+async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let editor = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    let chat_msg = Id::new();
+    let root_msg = Id::new();
+    let reply_msg = Id::new();
+    let bot_reply_msg = Id::new();
+    let parent_run = Id::new();
+    let active_main_run = Id::new();
+    let child_done = Id::new();
+    let child_active = Id::new();
+    let sub_a = Id::new();
+    let sub_b = Id::new();
+    let task_done = Id::new();
+    let task_active = Id::new();
+    let task_blocker = Id::new();
+    let task_ready_dep = Id::new();
+    let task_still_blocked = Id::new();
+    let work = Id::new();
+    let baseline_run = Id::new();
+    let baseline_action = Id::new();
+    let sched_1 = history_at(100);
+    let sha = "a".repeat(64);
+    let plan_entries = json!([
+        {"title": "Gather", "state": "done"},
+        {"title": "Verify", "state": "done"},
+    ]);
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(editor),
+                        json!({"display_name": "Grace", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "user", "id": editor}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": chat_msg, "chat": chat, "text": "private root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root_msg, "chat": group, "text": "group root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({
+                            "message": reply_msg,
+                            "chat": group,
+                            "text": "thread reply",
+                            "reply_to": root_msg,
+                            "mentions": [owner],
+                        }),
+                    ),
+                ],
+            )
+            .with_at(history_at(10)),
+        )
+        .await
+        .unwrap();
+
+    // Parent finished Run with read_file/write_file/list_files/shell actions,
+    // Run metadata, and reasoning so `Runs(One|Ids|List)` exercise every join
+    // and JSON path extract.
+    let parent_cmd = Id::new();
+    let act_read = Id::new();
+    let act_write = Id::new();
+    let act_list = Id::new();
+    let act_shell = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:parent",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "chat": group, "bot": bot, "command": parent_cmd, "message": reply_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "chat": group, "bot": bot, "command": parent_cmd, "message": reply_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "tool_calls": 4}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_read, "tool": "read_file", "arguments": {"path": "/ws/a.txt"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_read, "tool": "read_file", "status": "succeeded", "output": "a"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_write, "tool": "write_file", "arguments": {"path": "/ws/b.txt", "content": "hi"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_write, "tool": "write_file", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_list, "tool": "list_files", "arguments": {"path": "/ws/dir"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_list, "tool": "list_files", "status": "succeeded", "output": "a.txt"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_shell, "tool": "shell", "arguments": {"command": "echo ok", "path": "/ws/ignored"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "step": 1, "action": act_shell, "tool": "shell", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({"message": bot_reply_msg, "chat": group, "text": "done", "reply_to": reply_msg, "run": parent_run}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": parent_run, "status": "succeeded", "reply": bot_reply_msg, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(history_at(20))
+            .with_run_metadata(RunMetadataWrite {
+                run: parent_run,
+                model_name: "model-alpha".to_owned(),
+                thinking_level: Some(ThinkingLevel::High),
+            })
+            .with_reasoning(ReasoningWrite {
+                run: parent_run,
+                step: 1,
+                row: Some(reasoning_row(Some("Parent thought."))),
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Standing Work Watcher baseline + prompt updates (including a prompt-less pause).
+    let baseline_cmd = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:standing",
+                vec![
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": owner,
+                            "name": "Watch",
+                            "trigger": {"kind": "watch", "command": "echo ok", "every_seconds": 300},
+                            "prompt": "initial prompt",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::StandingWorkUpdated,
+                        Author::Bot(bot),
+                        json!({"work": work, "prompt": "updated prompt"}),
+                    )
+                    .acting(editor),
+                    EventDraft::new(
+                        EventKind::StandingWorkUpdated,
+                        Author::Bot(bot),
+                        json!({"work": work, "paused": true}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": baseline_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": baseline_cmd,
+                            "message": root_msg,
+                            "origin": "standing_work",
+                            "standing_work": work,
+                            "quiet": true,
+                            "standing_command": "echo ok",
+                            "standing_interval": 300,
+                            "standing_generation": 0,
+                            "standing_scheduled_at": sched_1,
+                            "standing_manual": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": baseline_run, "chat": group, "bot": bot, "command": baseline_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": baseline_run, "step": 1, "tool_calls": 1}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": baseline_run, "step": 1, "action": baseline_action, "tool": "shell", "arguments": {"command": "echo ok"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": baseline_run,
+                            "step": 1,
+                            "action": baseline_action,
+                            "tool": "shell",
+                            "status": "succeeded",
+                            "output": "ok\n",
+                            "shell": {
+                                "exit_code": 0,
+                                "stdout_sha256": sha,
+                                "stdout": "ok\n",
+                                "stdout_truncated": false,
+                                "stdout_complete": true,
+                            },
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": baseline_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::StandingWorkFired,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "scheduled_at": sched_1,
+                            "outcome": {"kind": "checked", "run": baseline_run},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(history_at(25)),
+        )
+        .await
+        .unwrap();
+
+    // Active main Run + finished/active Subagents + Board Tasks with dependencies.
+    let active_cmd = Id::new();
+    let child_done_cmd = Id::new();
+    let child_active_cmd = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:subagents-and-tasks",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": active_main_run, "chat": group, "bot": bot, "command": active_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": active_main_run, "chat": group, "bot": bot, "command": active_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_done,
+                            "chat": group,
+                            "bot": bot,
+                            "command": child_done_cmd,
+                            "message": reply_msg,
+                            "origin": "subagent",
+                            "subagent": sub_a,
+                            "subagent_title": "Research",
+                            "subagent_parent": parent_run,
+                            "input": "check docs",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "chat": group, "bot": bot, "command": child_done_cmd, "message": reply_msg, "subagent": sub_a}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_done,
+                            "step": 1,
+                            "content": "planning",
+                            "calls": [{
+                                "call": "plan-1",
+                                "tool": neha::tool::PLAN,
+                                "arguments": {"entries": plan_entries},
+                            }],
+                            "usage": null,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunPlanned,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "step": 1, "call": "plan-1", "entries": plan_entries}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "step": 1, "tool_calls": 1}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "step": 2, "tool_calls": 0}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "step": 2, "content": "child result", "calls": [], "usage": null}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": child_done, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": child_active,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": child_active_cmd,
+                            "message": chat_msg,
+                            "origin": "subagent",
+                            "subagent": sub_b,
+                            "subagent_title": "Live",
+                            "subagent_parent": parent_run,
+                            "input": "still running",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": child_active, "chat": chat, "bot": bot, "command": child_active_cmd, "message": chat_msg, "subagent": sub_b}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStep,
+                        Author::Bot(bot),
+                        json!({"run": child_active, "step": 1, "tool_calls": 0}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task_done, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(bot),
+                        json!({"task": task_done, "state": "claimed", "run": parent_run, "bot": bot, "by": bot}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(bot),
+                        json!({"task": task_done, "state": "completed", "by": bot}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task_active, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(bot),
+                        json!({"task": task_active, "state": "claimed", "run": active_main_run, "bot": bot, "by": bot}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task_blocker, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task_ready_dep, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [task_active, task_done], "state": "waiting"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task_still_blocked, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [task_active, task_blocker], "state": "waiting"}),
+                    ),
+                ],
+            )
+            .with_at(history_at(30)),
+        )
+        .await
+        .unwrap();
+
+    let (_, last_seq) = fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    // 1. ReadRequest::Runs (One / Ids / Children / List) + action_path extraction.
+    let one = reader.run_snapshot(parent_run).await.unwrap().unwrap();
+    assert_eq!(one.run.actions.len(), 4);
+    assert!(one.has_reasoning);
+    let meta = one.metadata.as_ref().unwrap();
+    assert_eq!(meta.model_name, "model-alpha");
+    assert_eq!(meta.thinking_level, Some(ThinkingLevel::High));
+    assert!(one.run.finished_at.is_some());
+
+    let by_ids = reader.runs_by_ids(&[parent_run]).await.unwrap();
+    assert_eq!(by_ids.watermark, last_seq);
+    assert_eq!(by_ids.runs.len(), 1);
+    let extracted_paths: Vec<(&str, Option<&str>)> = by_ids.runs[0]
+        .action_tools
+        .iter()
+        .map(|tool| (tool.tool.as_str(), tool.path.as_deref()))
+        .collect();
+    assert_eq!(
+        extracted_paths,
+        vec![
+            ("read_file", Some("/ws/a.txt")),
+            ("write_file", Some("/ws/b.txt")),
+            ("list_files", Some("/ws/dir")),
+            ("shell", None),
+        ]
+    );
+    let baseline_by_id = reader.runs_by_ids(&[baseline_run]).await.unwrap();
+    assert_eq!(baseline_by_id.runs.len(), 1);
+    let baseline_tool = &baseline_by_id.runs[0].action_tools[0];
+    assert_eq!(baseline_tool.tool, "shell");
+    assert_eq!(baseline_tool.status, neha::record::ActionStatus::Succeeded);
+    assert_eq!(baseline_tool.command.as_deref(), Some("echo ok"));
+    assert_eq!(baseline_tool.exit_code, Some(0));
+    assert_eq!(baseline_tool.error, None);
+
+    let group_children = reader
+        .run_children(parent_run, owner, group, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        group_children
+            .runs
+            .iter()
+            .map(|snap| snap.run.id)
+            .collect::<Vec<_>>(),
+        vec![child_done]
+    );
+    let chat_children = reader
+        .run_children(parent_run, owner, chat, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        chat_children
+            .runs
+            .iter()
+            .map(|snap| snap.run.id)
+            .collect::<Vec<_>>(),
+        vec![child_active]
+    );
+
+    let page = reader
+        .run_page(RunListQuery {
+            acting: owner,
+            chats: vec![group],
+            bot: Some(bot),
+            chat: Some(group),
+            thread: Some(root_msg),
+            before_seq: None,
+            terminal_limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        page.runs.iter().map(|snap| snap.run.id).collect::<Vec<_>>(),
+        vec![baseline_run, parent_run, active_main_run]
+    );
+    let parent_in_page = page
+        .runs
+        .iter()
+        .find(|snap| snap.run.id == parent_run)
+        .unwrap();
+    assert_eq!(parent_in_page.action_tools.len(), 4);
+    assert_eq!(
+        parent_in_page.action_tools[0].path.as_deref(),
+        Some("/ws/a.txt")
+    );
+    assert_eq!(parent_in_page.action_tools[3].path, None);
+
+    // 2. ReadRequest::Subagents (json_array_length vs jsonb_array_length, active_only, thread).
+    let all_subs = reader
+        .subagent_runs(SubagentQuery {
+            bot: Some(bot),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        all_subs.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![child_active, child_done]
+    );
+    let done_sub = all_subs.runs.iter().find(|r| r.id == child_done).unwrap();
+    assert_eq!(done_sub.steps, 2);
+    assert_eq!(done_sub.plan, 2);
+    assert_eq!(done_sub.result.as_deref(), Some("child result"));
+    assert_eq!(done_sub.title.as_deref(), Some("Research"));
+
+    let active_subs = reader
+        .subagent_runs(SubagentQuery {
+            bot: Some(bot),
+            active_only: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(active_subs.runs.len(), 1);
+    assert_eq!(active_subs.runs[0].id, child_active);
+    assert_eq!(active_subs.runs[0].steps, 0);
+    assert_eq!(active_subs.runs[0].plan, 0);
+    assert_eq!(active_subs.runs[0].result, None);
+    assert_eq!(active_subs.runs[0].error, None);
+
+    let thread_subs = reader
+        .subagent_runs(SubagentQuery {
+            chat: Some(group),
+            bot: Some(bot),
+            acting: Some(owner),
+            thread: Some(Some(root_msg)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        thread_subs.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![child_done]
+    );
+    let chat_subs = reader
+        .subagent_runs(SubagentQuery {
+            chat: Some(chat),
+            bot: Some(bot),
+            acting: Some(owner),
+            thread: Some(None),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        chat_subs.runs.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![child_active]
+    );
+
+    // 3. ReadRequest::CompletionTasks (`json_each` vs `json_array_elements_text`).
+    let completion = reader.completion_task_ids(active_main_run).await.unwrap();
+    assert_eq!(completion.active, Some(task_active));
+    assert_eq!(completion.dependents, vec![task_ready_dep]);
+    let no_completion = reader.completion_task_ids(parent_run).await.unwrap();
+    assert_eq!(no_completion.active, None);
+    assert!(no_completion.dependents.is_empty());
+
+    // 4. ReadRequest::PushNotifications (`json_extract`/`json_type` vs `jsonb`).
+    let push = reader
+        .push_notifications(PushNotificationRequest {
+            runs: vec![parent_run],
+            messages: vec![],
+            bots: vec![],
+        })
+        .await
+        .unwrap();
+    let push_run = &push.runs[&parent_run];
+    assert_eq!(push_run.source_reply_to, Some(root_msg));
+    assert_eq!(push_run.reply, Some(bot_reply_msg));
+    assert_eq!(push_run.thread, Some(root_msg));
+    assert!(!push_run.quiet);
+    assert!(push.messages.contains_key(&root_msg));
+    assert!(push.messages.contains_key(&bot_reply_msg));
+    assert_eq!(push.messages[&reply_msg].mentions, vec![owner]);
+    assert_eq!(push.bot_names.get(&bot).map(String::as_str), Some("Scout"));
+
+    // 5. ReadRequest::StandingBaseline.
+    let baseline = reader
+        .standing_baseline(StandingBaselineRequest {
+            work,
+            current_run: Id::new(),
+            command: Some("echo ok".to_owned()),
+            interval: Some(300),
+            generation: Some(0),
+            manual: false,
+            scheduled_at: history_at(400),
+            seq: last_seq.next().unwrap(),
+        })
+        .await
+        .unwrap()
+        .expect("matching Watcher baseline");
+    assert_eq!(baseline.exit_code, Some(0));
+    assert_eq!(baseline.stdout, "ok\n");
+    assert!(
+        reader
+            .standing_baseline(StandingBaselineRequest {
+                work,
+                current_run: Id::new(),
+                command: Some("echo ok".to_owned()),
+                interval: Some(300),
+                generation: Some(1),
+                manual: false,
+                scheduled_at: history_at(400),
+                seq: last_seq.next().unwrap(),
+            })
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // 6. standing_prompt_source (`json_extract` vs `jsonb ->>`, skipping prompt-less updates).
+    assert_eq!(
+        reader.standing_prompt_source(work).await.unwrap(),
+        Some(("updated prompt".to_owned(), editor))
+    );
+    assert_eq!(
+        reader.standing_prompt_source(Id::new()).await.unwrap(),
+        None
+    );
+
+    // 7. Action summary SQL branches (failed shell + non-zero exit + UTF-8,
+    // non-string command, MCP-owned shell, run_skill_script) on SQLite & PG.
+    let summary_run = Id::new();
+    let summary_cmd = Id::new();
+    let failed_shell_act = Id::new();
+    let non_string_shell_act = Id::new();
+    let mcp_shell_act = Id::new();
+    let skill_script_act = Id::new();
+    let update_act = Id::new();
+    let nul_shell_act = Id::new();
+    let listed_act = Id::new();
+    let mcp_server = Id::new();
+    let skill_id = Id::new();
+    let large_listing = (0..1500)
+        .map(|index| format!("file-{index}.txt"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(large_listing.len() > 4096);
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "runs-contract:action-summary-branches",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "chat": chat, "bot": bot, "command": summary_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "chat": chat, "bot": bot, "command": summary_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": failed_shell_act, "tool": "shell", "arguments": {"command": "echo 沧州天气"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": summary_run,
+                            "step": 1,
+                            "action": failed_shell_act,
+                            "tool": "shell",
+                            "status": "failed",
+                            "output": "",
+                            "error": "exit status 2",
+                            "shell": {
+                                "exit_code": 2,
+                                "stdout_sha256": sha,
+                                "stdout": "",
+                                "stdout_truncated": false,
+                                "stdout_complete": true,
+                            },
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": non_string_shell_act, "tool": "shell", "arguments": {"command": {"nested": true}}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": non_string_shell_act, "tool": "shell", "status": "failed", "output": "", "error": "invalid command"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "arguments": {"query": " \n\t ", "command": "mcp-arg"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": skill_script_act, "tool": "run_skill_script", "skill": skill_id, "script": "scripts/run.sh", "arguments": {}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 1, "action": skill_script_act, "tool": "run_skill_script", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    // Rust JSON strings can contain an escaped NUL. A failed
+                    // management action must not make the whole page unreadable.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 2, "action": update_act, "tool": "space_update_bot", "arguments": {"bot": bot, "instructions": "one\0two"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 2, "action": update_act, "tool": "space_update_bot", "status": "failed", "output": ""}),
+                    )
+                    .acting(owner),
+                    // The JSON extraction guard must keep a NUL-bearing
+                    // arguments_json readable on both backends.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": nul_shell_act, "tool": "shell", "arguments": {"command": "echo one\0two", "summary": "安全说明"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": nul_shell_act, "tool": "shell", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    // A complete listing output above 4 KiB stays available
+                    // for result hints.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": listed_act, "tool": "list_files", "arguments": {"path": "docs"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": listed_act, "tool": "list_files", "status": "succeeded", "output": large_listing.clone()}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(history_at(31)),
+        )
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
+    let summary_tools = &summary_by_id.runs[0].action_tools;
+    assert_eq!(summary_tools.len(), 7);
+    assert_eq!(summary_tools[4].instructions_bot, Some(bot));
+    assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
+    assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
+    assert_eq!(summary_tools[0].exit_code, Some(2));
+    assert_eq!(summary_tools[0].error.as_deref(), Some("exit status 2"));
+    assert_eq!(summary_tools[0].intent, None);
+    assert_eq!(summary_tools[0].mcp_arg, None);
+
+    assert_eq!(
+        summary_tools[1].command, None,
+        "non-string JSON arguments.command must resolve to None on both SQLite and PostgreSQL"
+    );
+    assert_eq!(summary_tools[2].server, Some(mcp_server));
+    assert_eq!(
+        summary_tools[2].command, None,
+        "MCP tool named shell must not extract built-in shell command"
+    );
+    assert_eq!(
+        summary_tools[2].mcp_arg.as_deref(),
+        Some("mcp-arg"),
+        "an MCP call keeps its fallback scalar without casting NUL-bearing text to jsonb"
+    );
+    assert_eq!(summary_tools[3].script.as_deref(), Some("scripts/run.sh"));
+    assert_eq!(summary_tools[3].skill_arg, None);
+    assert_eq!(
+        summary_tools[4].intent, None,
+        "a tool outside the summary extraction stays None even with NUL-bearing arguments"
+    );
+    assert_eq!(summary_tools[4].mcp_arg, None);
+    assert_eq!(summary_tools[4].screen_kinds, None);
+    assert_eq!(summary_tools[4].listing_output, None);
+    assert!(
+        summary_tools[..6]
+            .iter()
+            .all(|action| action.listing_output.is_none()),
+        "only listing tools carry complete output"
+    );
+    assert_eq!(summary_tools[5].tool, "shell");
+    assert_eq!(
+        summary_tools[5].status,
+        neha::record::ActionStatus::Succeeded
+    );
+    assert!(
+        summary_tools[5].intent.is_none() || summary_tools[5].intent.as_deref() == Some("安全说明"),
+        "a NUL-bearing arguments_json stays readable through the JSON guard"
+    );
+    assert_eq!(summary_tools[6].tool, "list_files");
+    assert_eq!(summary_tools[6].path.as_deref(), Some("docs"));
+    assert_eq!(
+        summary_tools[6].listing_output.as_deref(),
+        Some(large_listing.as_str()),
+        "a complete listing above 4 KiB keeps its whole output for count hints"
+    );
+}
+
+/// INT4-decoding projection reads, routing, preload, projection metadata,
+/// rebuild parity, continuations, secret CAS/prefix deletion, atomic channel
+/// secret mutations, and offline restore credential invalidation agree across
+/// SQLite and PostgreSQL.
+async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let handoff_computer = Id::new();
+    let bot = Id::new();
+    let handoff_bot = Id::new();
+    let chat = Id::new();
+    let handoff_chat = Id::new();
+    let group = Id::new();
+    let root_msg = Id::new();
+    let reply_msg = Id::new();
+    let handoff_msg = Id::new();
+    let q_msg = Id::new();
+    let file_id = Id::new();
+    let task = Id::new();
+    let page = Id::new();
+    let plugin_id = Id::new();
+    let work = Id::new();
+    let finished_run = Id::new();
+    let img_action = Id::new();
+    let quiet_run = Id::new();
+    let question_run = Id::new();
+    let question = Id::new();
+    let approval_run = Id::new();
+    let approval_action = Id::new();
+    let approval = Id::new();
+    let running_run = Id::new();
+    let queued_run = Id::new();
+    let sched_1 = history_at(30);
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let image_sha = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "parity:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/parity"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Primary", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": handoff_computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/parity-handoff"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": handoff_bot, "owner": owner, "name": "Specialist", "computer": handoff_computer, "chat": handoff_chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": handoff_chat, "owner": owner, "bot": handoff_bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Parity"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": handoff_bot}, "added_by": owner}),
+                    ),
+                ],
+            )
+            .with_at(history_at(10)),
+        )
+        .await
+        .unwrap();
+
+    let root_seq = append_history_message(
+        fixture.store.as_ref(),
+        "parity:root",
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": root_msg, "chat": group, "text": "root message"}),
+        ),
+        history_at(15),
+    )
+    .await;
+
+    let finished_cmd = Id::new();
+    let quiet_cmd = Id::new();
+    let question_cmd = Id::new();
+    let approval_cmd = Id::new();
+    let running_cmd = Id::new();
+    let queued_cmd = Id::new();
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "parity:corpus",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": reply_msg, "chat": group, "text": "human reply", "reply_to": root_msg}),
+                    ),
+                    EventDraft::new(
+                        EventKind::FileAdded,
+                        Author::User(owner),
+                        json!({"file": file_id, "chat": group, "name": "spec.txt", "media_type": "text/plain", "size": 9, "sha256": sha}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({"task": task, "group": group, "root_message": root_msg, "owner": owner, "tags": [], "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::PageCreated,
+                        Author::Bot(bot),
+                        json!({"page": page, "owner": owner, "bot": bot, "source_chat": group, "title": "Spec"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::PageSaved,
+                        Author::Bot(bot),
+                        json!({"page": page, "version": 1, "media_type": "text/html", "size": 12, "sha256": sha}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::PluginInstalled,
+                        Author::User(owner),
+                        json!({
+                            "plugin": plugin_id,
+                            "name": "alpha-plugin",
+                            "version": "1.0.0",
+                            "digest": sha,
+                            "source": "https://example.invalid/alpha",
+                            "servers": [],
+                            "skills": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::PluginRemoved,
+                        Author::User(owner),
+                        json!({"plugin": plugin_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": group,
+                            "creator": owner,
+                            "name": "Check",
+                            "trigger": {"kind": "watch", "command": "echo ok", "every_seconds": 300},
+                            "prompt": "check",
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                    // 1. Finished Run with screenshot image and token usage.
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": finished_run, "chat": group, "bot": bot, "command": finished_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": finished_run, "chat": group, "bot": bot, "command": finished_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": handoff_msg,
+                            "chat": group,
+                            "text": "handing off",
+                            "reply_to": root_msg,
+                            "run": finished_run,
+                            "runs": [Id::new()],
+                            "mentions": [handoff_bot],
+                            "handoff": {"root": root_msg, "hop": 1, "path": [bot, handoff_bot], "command": Id::new()},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": finished_run, "step": 1, "action": img_action, "tool": "screenshot", "arguments": {}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": finished_run, "step": 1, "action": img_action, "tool": "screenshot", "status": "succeeded", "output": "", "image": image_sha}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": finished_run,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": {
+                                "uncached_input": 100,
+                                "cache_read": 20,
+                                "cache_write": 5,
+                                "output": 40,
+                                "reasoning": 10,
+                            },
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                    // 2. Quiet Standing Work check Run + firing row.
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": quiet_run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": quiet_cmd,
+                            "message": root_msg,
+                            "origin": "standing_work",
+                            "standing_work": work,
+                            "quiet": true,
+                            "standing_command": "echo ok",
+                            "standing_interval": 300,
+                            "standing_generation": 0,
+                            "standing_scheduled_at": sched_1,
+                            "standing_manual": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": quiet_run, "chat": group, "bot": bot, "command": quiet_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": quiet_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::StandingWorkFired,
+                        Author::Bot(bot),
+                        json!({"work": work, "scheduled_at": sched_1, "outcome": {"kind": "checked", "run": quiet_run}}),
+                    )
+                    .acting(owner),
+                    // 3. Waiting Run parked on a Question.
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": question_run, "chat": group, "bot": bot, "command": question_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": question_run, "chat": group, "bot": bot, "command": question_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": q_msg,
+                            "chat": group,
+                            "text": "Need input",
+                            "reply_to": root_msg,
+                            "card": {"kind": "question", "question": question, "input": {"text": "Ship it?"}},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::QuestionRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "question": question,
+                            "message": q_msg,
+                            "run": question_run,
+                            "chat": group,
+                            "bot": bot,
+                            "acting": owner,
+                            "step": 1,
+                            "index": 0,
+                            "call": "call-ask",
+                            "input": {"text": "Ship it?"},
+                        }),
+                    )
+                    .acting(owner),
+                    // 4. Waiting Run parked on an undecided Approval.
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": approval_run, "chat": group, "bot": bot, "command": approval_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": approval_run, "chat": group, "bot": bot, "command": approval_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": approval_run, "step": 1, "action": approval_action, "tool": "shell", "arguments": {"command": "true"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "approval": approval,
+                            "run": approval_run,
+                            "bot": bot,
+                            "computer": computer,
+                            "chat": group,
+                            "acting": owner,
+                            "action": approval_action,
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-app",
+                            "tool": "shell",
+                            "arguments": {"command": "true"},
+                            "summary": "shell: true",
+                            "reason": "first_use_local",
+                            "lasting_scope": null,
+                            "cautions": ["not_undoable"],
+                            "handoff": false,
+                        }),
+                    )
+                    .acting(owner),
+                    // 5. Running Run + Queued Run.
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": running_run, "chat": group, "bot": bot, "command": running_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": running_run, "chat": group, "bot": bot, "command": running_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": queued_run, "chat": group, "bot": bot, "command": queued_cmd, "message": root_msg}),
+                    )
+                    .acting(owner),
+                    // 6. Compaction boundary on the Group Thread.
+                    EventDraft::new(
+                        EventKind::ChatCompacted,
+                        Author::Bot(bot),
+                        json!({"chat": group, "thread": root_msg, "bot": bot, "up_to_seq": root_seq, "summary": "Thread summary"}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(history_at(20)),
+        )
+        .await
+        .unwrap();
+
+    let (rebuilt_one, last_seq) = fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+
+    // INT4-decoding projection reads.
+    let questions = reader.questions_in(group).await.unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question, question);
+    assert_eq!(questions[0].step, 1);
+    assert!(!questions[0].expired);
+    assert!(!questions[0].closed);
+    assert_eq!(
+        reader
+            .question_by_id(question)
+            .await
+            .unwrap()
+            .unwrap()
+            .question,
+        question
+    );
+
+    let stored_approval = reader.approval_by_id(approval).await.unwrap().unwrap();
+    assert_eq!(stored_approval.approval, approval);
+    assert_eq!(stored_approval.run, approval_run);
+    assert_eq!(stored_approval.step, 1);
+
+    let thread = reader.thread(Some(group), root_msg).await.unwrap().unwrap();
+    assert_eq!(thread.id, root_msg);
+    assert_eq!(thread.reply_count, 3);
+    assert_eq!(
+        reader.thread(None, root_msg).await.unwrap().unwrap().id,
+        root_msg
+    );
+
+    let expected_usage = Usage {
+        uncached_input: 100,
+        cache_read: 20,
+        cache_write: 5,
+        output: 40,
+        reasoning: 10,
+    };
+    let usages = reader.bot_usages(history_at(60)).await.unwrap();
+    assert_eq!(usages[&bot].total, expected_usage);
+    assert_eq!(usages[&bot].last_7_days, expected_usage);
+    assert_eq!(usages[&bot].last_30_days, expected_usage);
+    assert_eq!(
+        reader.bot_usage(bot, history_at(60)).await.unwrap(),
+        usages[&bot]
+    );
+
+    let identity = reader.run_identity(finished_run).await.unwrap().unwrap();
+    assert_eq!(identity.id, finished_run);
+    assert_eq!(identity.chat, group);
+    assert_eq!(identity.thread, Some(root_msg));
+    assert_eq!(identity.bot, bot);
+    assert_eq!(identity.acting, owner);
+    assert_eq!(identity.origin, RunOrigin::User);
+    assert_eq!(identity.status, RunStatus::Succeeded);
+
+    let action_img = reader
+        .action_image(finished_run, img_action)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(action_img.run, finished_run);
+    assert_eq!(action_img.digest.as_deref(), Some(image_sha));
+
+    let plugin_events = reader
+        .plugin_events(
+            &[EventKind::PluginInstalled, EventKind::PluginRemoved],
+            Seq::ZERO,
+            Some(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        plugin_events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        vec![EventKind::PluginInstalled, EventKind::PluginRemoved]
+    );
+
+    assert!(
+        reader
+            .bot_replied_since(BotReplyQuery {
+                chat: group,
+                thread: Some(root_msg),
+                after: root_seq,
+                upto: last_seq,
+            })
+            .await
+            .unwrap()
+    );
+    assert!(
+        !reader
+            .bot_replied_since(BotReplyQuery {
+                chat: group,
+                thread: Some(root_msg),
+                after: last_seq,
+                upto: last_seq,
+            })
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(
+        reader
+            .handoff_count(HandoffBudgetRequest {
+                chat: group,
+                thread: Some(root_msg),
+            })
+            .await
+            .unwrap(),
+        1
+    );
+
+    let standing_history = reader.standing_history(work, 10).await.unwrap().unwrap();
+    assert_eq!(standing_history.len(), 1);
+    assert_eq!(standing_history[0].scheduled_at, sched_1);
+
+    let wakeup = reader
+        .wakeup_hydration(WakeupHydrationRequest {
+            work_ids: vec![work],
+        })
+        .await
+        .unwrap();
+    assert_eq!(wakeup.standing_firings.get(&work), Some(&vec![sched_1]));
+    assert!(
+        wakeup
+            .quiet_runs
+            .iter()
+            .any(|row| row.run == quiet_run && row.work == work && row.scheduled_at == sched_1)
+    );
+
+    let scoped_files = reader.files_in_scope(group, vec![file_id]).await.unwrap();
+    assert_eq!(scoped_files[&file_id].name, "spec.txt");
+    assert!(
+        reader
+            .files_in_scope(chat, vec![file_id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let compaction = reader
+        .compaction(group, Some(root_msg), bot)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(compaction.up_to_seq, root_seq);
+    assert_eq!(compaction.summary, "Thread summary");
+
+    assert_eq!(
+        reader.bot_affected_groups(handoff_bot).await.unwrap(),
+        vec![group]
+    );
+    assert!(
+        reader
+            .bot_affected_groups(bot)
+            .await
+            .unwrap()
+            .contains(&group)
+    );
+
+    let status_counts = reader.run_status_counts().await.unwrap();
+    assert_eq!(
+        (
+            status_counts.queued,
+            status_counts.running,
+            status_counts.waiting
+        ),
+        (1, 1, 2)
+    );
+    let metrics = reader.projection_metrics().await.unwrap();
+    assert_eq!(
+        (
+            metrics.queued,
+            metrics.running,
+            metrics.waiting,
+            metrics.approvals_pending
+        ),
+        (1, 1, 2, 1)
+    );
+    assert_eq!(
+        metrics
+            .recent_runs
+            .iter()
+            .find(|r| r.id == finished_run)
+            .unwrap()
+            .usage,
+        Some(expected_usage)
+    );
+
+    // routing_for.
+    let routing = reader
+        .routing_for(&RoutingIds {
+            runs: vec![finished_run],
+            approvals: vec![approval],
+            tasks: vec![task],
+            pages: vec![page],
+        })
+        .await
+        .unwrap();
+    assert_eq!(routing.runs[&finished_run].chat, group);
+    assert_eq!(routing.runs[&finished_run].thread_id, Some(root_msg));
+    assert_eq!(routing.approvals[&approval].run, approval_run);
+    assert_eq!(routing.tasks[&task].group, group);
+    assert_eq!(routing.pages[&page].owner, owner);
+    assert!(!routing.pages[&page].read_only);
+
+    // preload (fresh hit + stale watermark).
+    let bot_scope = RunScope::Bot {
+        bot,
+        chats: Vec::new(),
+    };
+    let mut preload_req = PreloadRequest {
+        expected_seq: last_seq,
+        ..Default::default()
+    };
+    preload_req.file_ids.insert(file_id);
+    preload_req.read_set.insert_file(file_id, group);
+    preload_req.file_scopes.insert(group);
+    preload_req.sql_messages.insert((root_msg, group));
+    preload_req.sql_pages.insert(page);
+    preload_req.sql_runs.insert(finished_run);
+    preload_req.sql_questions.insert(question);
+    preload_req.sql_standing_firings.insert(work);
+    preload_req
+        .sql_compactions
+        .insert((group, Some(root_msg), bot));
+    preload_req.sql_group_threads.insert((group, root_msg));
+    preload_req.standing_quiet_checks.insert((work, sched_1));
+    preload_req.run_scopes.push(bot_scope.clone());
+
+    let batch = reader.preload(preload_req).await.unwrap();
+    assert!(!batch.stale);
+    assert_eq!(batch.watermark, last_seq);
+    assert!(batch.files.get_keyed(&(file_id, group)).is_some());
+    assert!(
+        batch
+            .messages
+            .as_ref()
+            .unwrap()
+            .get_first(root_msg, group)
+            .is_some()
+    );
+    assert!(batch.pages[&page].versions.contains_key(&1));
+    assert_eq!(batch.runs[&finished_run].actions.len(), 1);
+    assert!(batch.questions.contains_key(&question));
+    assert_eq!(batch.standing_firings.get(&work).map(Vec::len), Some(1));
+    assert!(
+        batch
+            .compactions
+            .contains_key(&(group, Some(root_msg), bot))
+    );
+    assert!(batch.group_threads.contains_key(&(group, root_msg)));
+    assert!(batch.standing_quiet_checks.contains(&(work, sched_1)));
+    assert_eq!(
+        batch.active_run_ids[&bot_scope],
+        BTreeSet::from([queued_run, running_run, question_run, approval_run])
+    );
+
+    let stale = reader
+        .preload(PreloadRequest {
+            expected_seq: Seq::ZERO,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(stale.stale);
+    assert_eq!(stale.watermark, last_seq);
+
+    // projection_metadata() + rebuild_projections() parity.
+    let meta = fixture.store.projection_metadata().await.unwrap();
+    assert_eq!(meta.last_seq, last_seq);
+    assert!(meta.additive_projections_present);
+    assert_eq!(
+        meta.trust(crate::schema::build_schema_version()),
+        ProjectionTrust::Trusted
+    );
+
+    let (rebuilt_two, rebuilt_seq) = fixture.store.rebuild_projections().await.unwrap();
+    assert_eq!(rebuilt_seq, last_seq);
+    assert_eq!(rebuilt_two.users.len(), rebuilt_one.users.len());
+    assert!(rebuilt_two.questions.contains_key(&question));
+    assert!(rebuilt_two.approvals.iter().any(|a| a.approval == approval));
+    assert_eq!(
+        fixture
+            .store
+            .projection_metadata()
+            .await
+            .unwrap()
+            .trust(crate::schema::build_schema_version()),
+        ProjectionTrust::Trusted
+    );
+
+    // continuation: write, replace, delete.
+    let cont_v1 = neha::Continuation {
+        protocol: "responses".to_owned(),
+        provider: "openai".to_owned(),
+        model: "gpt-test".to_owned(),
+        state: json!({"id": "resp_1"}),
+    };
+    let cont_v2 = neha::Continuation {
+        state: json!({"id": "resp_2"}),
+        ..cont_v1.clone()
+    };
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "parity:cont:v1",
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(owner),
+                    json!({}),
+                )],
+            )
+            .with_continuation(ContinuationWrite {
+                run: running_run,
+                step: 1,
+                continuation: Some(cont_v1.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.continuation(running_run, 1).await.unwrap(),
+        Some(cont_v1)
+    );
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "parity:cont:v2",
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(owner),
+                    json!({}),
+                )],
+            )
+            .with_continuation(ContinuationWrite {
+                run: running_run,
+                step: 1,
+                continuation: Some(cont_v2.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.continuation(running_run, 1).await.unwrap(),
+        Some(cont_v2)
+    );
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "parity:cont:del",
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(owner),
+                    json!({}),
+                )],
+            )
+            .with_continuation(ContinuationWrite {
+                run: running_run,
+                step: 1,
+                continuation: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.continuation(running_run, 1).await.unwrap(),
+        None
+    );
+
+    // replace_secret, get_or_create_secret, and UTF-8 prefix delete_secrets (substr INT4).
+    assert_eq!(
+        fixture
+            .store
+            .get_or_create_secret("pfx:a".to_owned(), b"v1".to_vec())
+            .await
+            .unwrap(),
+        b"v1"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .get_or_create_secret("pfx:a".to_owned(), b"v2".to_vec())
+            .await
+            .unwrap(),
+        b"v1"
+    );
+    assert!(
+        !fixture
+            .store
+            .replace_secret("pfx:a", b"wrong", b"v2".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .replace_secret("pfx:a", b"v1", b"v2".to_vec())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture.store.secret("pfx:a").await.unwrap().as_deref(),
+        Some(&b"v2"[..])
+    );
+    for (name, bytes) in [
+        ("pfx:日本語:1", &b"u1"[..]),
+        ("pfx:日本語:2", &b"u2"[..]),
+        ("pfx:日本:keep", &b"uk"[..]),
+    ] {
+        fixture
+            .store
+            .put_secret(name.to_owned(), bytes.to_vec())
+            .await
+            .unwrap();
+    }
+    fixture
+        .store
+        .delete_secrets("pfx:日本語:".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.secret("pfx:日本語:1").await.unwrap(), None);
+    assert_eq!(fixture.store.secret("pfx:日本語:2").await.unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .secret("pfx:日本:keep")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&b"uk"[..])
+    );
+    assert_eq!(
+        fixture.store.secret("pfx:a").await.unwrap().as_deref(),
+        Some(&b"v2"[..])
+    );
+
+    // Atomic channel connection + secret save/disable/delete.
+    let conn1 = channel_connection(Id::new(), "weixin");
+    let run_origin_1 = Id::new();
+    let app_tag_1 = Id::new();
+    fixture
+        .store
+        .save_channel_connection_with_secret(
+            conn1.clone(),
+            "chan:tok:1".to_owned(),
+            b"tok-1".to_vec(),
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_run_origin(run_origin_1, conn1.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .mark_channel_inbound(conn1.id, "ext-1".to_owned(), "routed".to_owned(), 100)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_approval_tag(conn1.id, app_tag_1, "A1".to_owned(), 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.secret("chan:tok:1").await.unwrap().as_deref(),
+        Some(&b"tok-1"[..])
+    );
+    fixture
+        .store
+        .delete_channel_connection_with_secret(conn1.id, "chan:tok:1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(conn1.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.secret("chan:tok:1").await.unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .channel_run_origin(run_origin_1)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        !fixture
+            .store
+            .channel_inbound_seen(conn1.id, "ext-1".to_owned())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_approval_tag(conn1.id, app_tag_1)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let conn2 = channel_connection(Id::new(), "weixin");
+    let run_origin_2 = Id::new();
+    fixture
+        .store
+        .save_channel_connection_with_secret(
+            conn2.clone(),
+            "chan:tok:2".to_owned(),
+            b"tok-2".to_vec(),
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .record_channel_run_origin(run_origin_2, conn2.id)
+        .await
+        .unwrap();
+    fixture
+        .store
+        .delete_channel_connection_with_secret(conn2.id, "chan:tok:2".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.channel_connection(conn2.id).await.unwrap(),
+        None
+    );
+    assert_eq!(fixture.store.secret("chan:tok:2").await.unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .channel_run_origin(run_origin_2)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // invalidate_restored_credentials() clears worker:* secrets while preserving provider:* secrets.
+    fixture
+        .store
+        .put_secret("worker:ephemeral".to_owned(), b"bye".to_vec())
+        .await
+        .unwrap();
+    fixture
+        .store
+        .put_secret("provider:keep".to_owned(), b"stay".to_vec())
+        .await
+        .unwrap();
+
+    fixture
+        .store
+        .invalidate_restored_credentials()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.store.secret("worker:ephemeral").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        fixture
+            .store
+            .secret("provider:keep")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&b"stay"[..])
+    );
+}
+
+fn assert_resume_deadline(due: Option<Timestamp>, before: Timestamp, after: Timestamp) {
+    let due = due.expect("an in-flight archive or restore has a resume deadline");
+    assert!(
+        due.as_microseconds() >= before.as_microseconds() + ARCHIVE_RESUME_MICROS,
+        "resume deadline {due:?} must be at least the resume delay after {before:?}"
+    );
+    assert!(
+        due.as_microseconds() <= after.as_microseconds() + ARCHIVE_RESUME_MICROS,
+        "resume deadline {due:?} must be anchored to the wake instant, not the old deadline"
+    );
+}
+
+fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> BackgroundProcessRow {
+    BackgroundProcessRow {
+        computer_id: computer,
+        session_id: "ps-session".to_owned(),
+        bot_id: bot,
+        chat_id: chat,
+        thread_id: None,
+        origin_message_id: Id::new(),
+        acting_user_id: Id::new(),
+        owner_key: owner_key.to_owned(),
+        label: "dev server".to_owned(),
+        command_summary: "npm run dev".to_owned(),
+        cwd: "/work".to_owned(),
+        pty: true,
+        notify_on_exit: true,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 0,
+        status: BackgroundProcessStatus::Running,
+        exit_code: None,
+        created_at: 1_000,
+        updated_at: 1_000,
+        exited_at: None,
+        expires_at: None,
+    }
+}
+
+async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert!(first.store.workspace_archives_ready().await.unwrap());
+    assert!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let computer = Id::new();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None
+    );
+    // Archiving is off by default: an active row still yields no deadline.
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    // Tracking writes are also skipped while archiving is off, so a default
+    // deployment runs no extra transaction and writes no ledger row.
+    first
+        .store
+        .record_workspace_awake(computer, 900)
+        .await
+        .unwrap();
+    first
+        .store
+        .record_computer_unassigned(computer, 901)
+        .await
+        .unwrap();
+    first
+        .store
+        .clear_computer_unassigned(computer, 902)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None,
+        "archiving off leaves no ledger row for tracking writes"
+    );
+    assert!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    first.store.set_workspace_archive_idle_days(7);
+
+    first
+        .store
+        .record_workspace_awake(computer, 1_000)
+        .await
+        .unwrap();
+    let active = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 1_000,
+        unassigned_since: None,
+        archive_generation: 0,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 1_000,
+    };
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        Some(active.clone())
+    );
+    // Another Space never sees this archive ledger row.
+    assert_eq!(
+        second
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        second
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let day = 86_400_000_000_i64;
+    let idle_due = Timestamp::from_microseconds(1_000 + 7 * day).unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+    assert_eq!(active.archive_due_at(7), Some(idle_due));
+    assert_eq!(active.archive_due_at(0), None);
+
+    // Removing the last Bot accelerates the deadline to that instant.
+    first
+        .store
+        .record_computer_unassigned(computer, 2_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap()
+            .unassigned_since,
+        Some(2_000)
+    );
+    // A repeated removal keeps the first instant.
+    first
+        .store
+        .record_computer_unassigned(computer, 3_000)
+        .await
+        .unwrap();
+    let row = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(2_000));
+    assert_eq!(row.updated_at, 3_000);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap())
+    );
+
+    // Assigning a new Bot clears the unassigned instant; the idle deadline
+    // becomes authoritative again.
+    first
+        .store
+        .clear_computer_unassigned(computer, 4_000)
+        .await
+        .unwrap();
+    let row = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, None);
+    assert_eq!(row.updated_at, 4_000);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+
+    // Zero idle days disables archiving; always-on does too.
+    first.store.set_workspace_archive_idle_days(0);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_idle_days(7);
+    first.store.set_workspace_archive_enabled(false);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    // Always-on keeps the existing row readable but skips new tracking writes.
+    first
+        .store
+        .record_workspace_awake(computer, 4_500)
+        .await
+        .unwrap();
+    let unchanged = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.last_awake_at, 1_000);
+    assert_eq!(unchanged.updated_at, 4_000);
+    first.store.set_workspace_archive_enabled(true);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+
+    // Archive start is a generation-checked active -> archiving transition.
+    let pending_key = "spaces/s/workspaces/c/gen-1-abc.tar.gz";
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(computer, 5_000, pending_key)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(computer, 5_001, "spaces/s/workspaces/c/gen-1-late.tar.gz")
+            .await
+            .unwrap(),
+        None,
+        "a second archive start cannot reuse the active row"
+    );
+    let in_flight = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        in_flight.object_key,
+        Some(pending_key.to_owned()),
+        "the pending object key is durable before the transfer starts"
+    );
+    assert_eq!(in_flight.sha256, None);
+    assert_eq!(in_flight.bytes, None);
+    let before = Timestamp::now();
+    let in_flight_due = first.store.earliest_archive_due_at().await.unwrap();
+    let after = Timestamp::now();
+    assert_resume_deadline(in_flight_due, before, after);
+    assert!(
+        !first
+            .store
+            .complete_workspace_archive(computer, 0, "wrong".into(), "wrong".into(), 1, 6_000)
+            .await
+            .unwrap(),
+        "a stale generation cannot complete the archive"
+    );
+    assert!(
+        !first
+            .store
+            .complete_workspace_archive(
+                computer,
+                1,
+                "spaces/s/workspaces/c/gen-1-other.tar.gz".into(),
+                "abc123".into(),
+                4_096,
+                6_000,
+            )
+            .await
+            .unwrap(),
+        "a different pending object key cannot complete the archive"
+    );
+    assert!(
+        first
+            .store
+            .complete_workspace_archive(
+                computer,
+                1,
+                pending_key.to_owned(),
+                "abc123".into(),
+                4_096,
+                6_000,
+            )
+            .await
+            .unwrap()
+    );
+    let archived = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        archived,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(pending_key.to_owned()),
+            sha256: Some("abc123".to_owned()),
+            bytes: Some(4_096),
+            updated_at: 6_000,
+        }
+    );
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+
+    // Restore is generation-free but single-flight on the archived state; a
+    // failed restore returns to archived with the object metadata intact.
+    assert!(
+        first
+            .store
+            .begin_workspace_restore(computer, 7_000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !first
+            .store
+            .begin_workspace_restore(computer, 7_001)
+            .await
+            .unwrap()
+    );
+    let before = Timestamp::now();
+    let restoring_due = first.store.earliest_archive_due_at().await.unwrap();
+    let after = Timestamp::now();
+    assert_resume_deadline(restoring_due, before, after);
+    let failed_restore = first
+        .store
+        .fail_workspace_restore(computer, false, 8_000)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        failed_restore,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(pending_key.to_owned()),
+            sha256: Some("abc123".to_owned()),
+            bytes: Some(4_096),
+            updated_at: 8_000,
+        },
+        "a failed restore returns the archived row with its object metadata intact"
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        None,
+        "an archived row schedules no wakeup"
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        Some(failed_restore),
+        "the failed restore's row is persisted in the ledger"
+    );
+
+    assert!(
+        first
+            .store
+            .begin_workspace_restore(computer, 8_100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        first
+            .store
+            .complete_workspace_restore(computer, 9_000)
+            .await
+            .unwrap()
+    );
+    let restored = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 9_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: 9_000,
+        }
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(9_000 + 7 * day).unwrap())
+    );
+
+    // A failed archive resets the durable archive clock so a cold Space does
+    // not immediately retry the same failing Job.
+    first
+        .store
+        .record_computer_unassigned(computer, 9_500)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(9_500).unwrap()),
+        "unassigned accelerates an active row immediately"
+    );
+
+    // A failed archive rolls active <- archiving and clears the partial
+    // object metadata while keeping the incremented generation; it also
+    // clears the unassigned instant and restarts the idle clock at the failure.
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(
+                computer,
+                10_000,
+                "spaces/s/workspaces/c/gen-2-pending.tar.gz"
+            )
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert!(
+        first
+            .store
+            .fail_workspace_archive(computer, 2, 11_000)
+            .await
+            .unwrap()
+    );
+    let rolled_back = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rolled_back,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 11_000,
+            unassigned_since: None,
+            archive_generation: 2,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: 11_000,
+        }
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(11_000 + 7 * day).unwrap()),
+        "a failed archive becomes due again only after the idle window"
+    );
+    first.store.set_workspace_archive_idle_days(0);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_idle_days(7);
+
+    // The full upsert replaces every field of one row and leaves others alone.
+    let other = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: other,
+        state: WorkspaceArchiveState::Archived,
+        last_awake_at: 20,
+        unassigned_since: Some(21),
+        archive_generation: 4,
+        object_key: Some("gen-4.tar.gz".to_owned()),
+        sha256: Some("digest".to_owned()),
+        bytes: Some(99),
+        updated_at: 22,
+    };
+    first
+        .store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        Some(seeded)
+    );
+    let replaced = WorkspaceArchiveRow {
+        computer_id: other,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 30,
+        unassigned_since: None,
+        archive_generation: 5,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 31,
+    };
+    first
+        .store
+        .upsert_workspace_archive(replaced.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        Some(replaced)
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(30 + 7 * day).unwrap()),
+        "the earliest active row wins across the ledger"
+    );
+
+    first
+        .store
+        .delete_computer_workspace_archive(other)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        None
+    );
+    // Deleting an absent row is idempotent.
+    first
+        .store
+        .delete_computer_workspace_archive(other)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        WorkspaceArchiveState::Active,
+        "deleting one row never removes another Computer's row"
+    );
+
+    // Deferring an active row advances its idle clock, clears the unassigned
+    // shortcut, and preserves state, generation, and object metadata.
+    let deferred = Id::new();
+    first
+        .store
+        .record_workspace_awake(deferred, 1_000)
+        .await
+        .unwrap();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: deferred,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 1_000,
+            unassigned_since: Some(2_000),
+            archive_generation: 3,
+            object_key: Some("keep-key".to_owned()),
+            sha256: Some("keep-sha".to_owned()),
+            bytes: Some(7),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap()),
+        "an unassigned active row is due immediately"
+    );
+    assert!(
+        first
+            .store
+            .defer_workspace_archive(deferred, 5_000)
+            .await
+            .unwrap()
+    );
+    let deferred_row = first
+        .store
+        .computer_workspace_archive(deferred)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        deferred_row,
+        WorkspaceArchiveRow {
+            computer_id: deferred,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 5_000,
+            unassigned_since: None,
+            archive_generation: 3,
+            object_key: Some("keep-key".to_owned()),
+            sha256: Some("keep-sha".to_owned()),
+            bytes: Some(7),
+            updated_at: 5_000,
+        }
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(5_000 + 7 * day).unwrap()),
+        "defer moves the next archive attempt to the next idle window"
+    );
+    // Policy off and a missing row are both no-ops.
+    first.store.set_workspace_archive_idle_days(0);
+    assert!(
+        !first
+            .store
+            .defer_workspace_archive(deferred, 6_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(deferred)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_awake_at,
+        5_000
+    );
+    first.store.set_workspace_archive_idle_days(7);
+    assert!(
+        !first
+            .store
+            .defer_workspace_archive(Id::new(), 6_000)
+            .await
+            .unwrap()
+    );
+
+    // Settling an archived reset removes the ledger row and settles the
+    // command in one transaction; a missing command rolls both back.
+    let reset_computer = Id::new();
+    let reset_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(reset_command, "archive-reset:v1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: reset_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned()),
+            sha256: Some("abc".to_owned()),
+            bytes: Some(9),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    let reset_result = json!({"reset": "done"});
+    assert!(
+        first
+            .store
+            .settle_archived_reset(reset_computer, reset_command, reset_result.clone())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(reset_computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        first
+            .store
+            .command(reset_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(reset_result.clone())
+    );
+    // Repeating the call is idempotent and never overwrites the settled result.
+    assert!(
+        !first
+            .store
+            .settle_archived_reset(reset_computer, reset_command, json!({"reset": "again"}))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .command(reset_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(reset_result)
+    );
+
+    let rollback_computer = Id::new();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: rollback_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-2.tar.gz".to_owned()),
+            sha256: Some("def".to_owned()),
+            bytes: Some(11),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    let missing_command = Id::new();
+    assert!(matches!(
+        first
+            .store
+            .settle_archived_reset(rollback_computer, missing_command, json!({"reset": "missing"}))
+            .await,
+        Err(StoreError::UnclaimedCommand(id)) if id == missing_command
+    ));
+    assert!(
+        first
+            .store
+            .computer_workspace_archive(rollback_computer)
+            .await
+            .unwrap()
+            .is_some(),
+        "a failed command settle rolls the ledger delete back"
+    );
+    // Clean up through the same atomic path.
+    let cleanup_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(cleanup_command, "archive-reset:v2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        first
+            .store
+            .settle_archived_reset(rollback_computer, cleanup_command, json!({"reset": "ok"}))
+            .await
+            .unwrap()
+    );
+    // An already-settled command does not block ledger removal.
+    let settled_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(settled_command, "archive-reset:v3")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    first
+        .store
+        .settle_command(settled_command, json!({"first": true}))
+        .await
+        .unwrap();
+    let settled_computer = Id::new();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: settled_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-3.tar.gz".to_owned()),
+            sha256: Some("ghi".to_owned()),
+            bytes: Some(13),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    assert!(
+        first
+            .store
+            .settle_archived_reset(settled_computer, settled_command, json!({"second": true}))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(settled_computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        first
+            .store
+            .command(settled_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(json!({"first": true})),
+        "settling through the archived-reset path never overwrites a result"
+    );
+}
+
+/// F10: rolling a failed restore back is one atomic compare-and-set. It only
+/// matches `restoring`, optionally advances the generation in that same
+/// statement, and never resurrects a deleted row or overwrites an active one.
+async fn workspace_archive_restore_failure_is_one_cas<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let store = fixture.store.as_ref();
+    let computer = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Restoring,
+        last_awake_at: 1_000,
+        unassigned_since: Some(1_500),
+        archive_generation: 3,
+        object_key: Some("spaces/s/workspaces/c/gen-3.tar.gz".to_owned()),
+        sha256: Some("digest-3".to_owned()),
+        bytes: Some(1_024),
+        updated_at: 7_000,
+    };
+    store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+
+    // `bump_generation = false` rolls back to archived and keeps the
+    // generation and every other field intact.
+    let rolled_back = store
+        .fail_workspace_restore(computer, false, 8_000)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        rolled_back,
+        WorkspaceArchiveRow {
+            state: WorkspaceArchiveState::Archived,
+            updated_at: 8_000,
+            ..seeded.clone()
+        }
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(rolled_back.clone())
+    );
+
+    // The state guard only matches `restoring`: an archived row is untouched.
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_100)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(rolled_back)
+    );
+
+    // `bump_generation = true` archives and advances the generation in the
+    // same statement.
+    assert!(
+        store
+            .begin_workspace_restore(computer, 8_200)
+            .await
+            .unwrap()
+    );
+    let bumped = store
+        .fail_workspace_restore(computer, true, 8_300)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        bumped,
+        WorkspaceArchiveRow {
+            state: WorkspaceArchiveState::Archived,
+            archive_generation: 4,
+            updated_at: 8_300,
+            ..seeded.clone()
+        }
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(bumped)
+    );
+
+    // An active row is never overwritten by a stale restore failure.
+    let active = WorkspaceArchiveRow {
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 8_400,
+        unassigned_since: None,
+        archive_generation: 4,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 8_400,
+        ..seeded.clone()
+    };
+    store
+        .upsert_workspace_archive(active.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_500)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(active)
+    );
+
+    // A deleted row is never resurrected.
+    store
+        .delete_computer_workspace_archive(computer)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_600)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        None
+    );
+}
+
+async fn workspace_archive_activity_preserves_unassigned_since<F: ContractFixture>() {
+    let fixture = F::open().await;
+    fixture.store.set_workspace_archive_idle_days(7);
+    let day = 86_400_000_000_i64;
+    let computer = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 1_000,
+        unassigned_since: Some(2_000),
+        archive_generation: 3,
+        object_key: Some("pending-key".to_owned()),
+        sha256: Some("pending-sha".to_owned()),
+        bytes: Some(42),
+        updated_at: 1_000,
+    };
+    fixture
+        .store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap())
+    );
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 5_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap(),
+        WorkspaceArchiveRow {
+            last_awake_at: 5_000,
+            updated_at: 5_000,
+            ..seeded.clone()
+        },
+        "activity moves only last_awake_at and updated_at"
+    );
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap()),
+        "the earlier unassigned shortcut still wins after activity"
+    );
+
+    // With a far-future unassigned shortcut, the idle window after the new
+    // activity instant is the earlier deadline.
+    let far_unassigned = 1_000_000_000_000_i64;
+    fixture
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            last_awake_at: 1_000,
+            unassigned_since: Some(far_unassigned),
+            updated_at: 1_000,
+            ..seeded.clone()
+        })
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 5_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(far_unassigned));
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(5_000 + 7 * day).unwrap()),
+        "activity uses min(last_awake_at + idle_days, unassigned_since)"
+    );
+
+    // Concurrency simulation: a stop reads the row while unassigned_since is
+    // NULL, a Bot removal writes Some(6_000), and the stop's atomic activity
+    // update must preserve the new shortcut instead of restoring its stale row.
+    fixture
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            last_awake_at: 5_000,
+            unassigned_since: None,
+            updated_at: 5_000,
+            ..seeded.clone()
+        })
+        .await
+        .unwrap();
+    let stale_read = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale_read.unassigned_since, None);
+    fixture
+        .store
+        .record_computer_unassigned(computer, 6_000)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 7_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(6_000));
+    assert_eq!(row.last_awake_at, 7_000);
+    assert_eq!(row.updated_at, 7_000);
+    assert_eq!(row.object_key, seeded.object_key);
+    assert_eq!(row.sha256, seeded.sha256);
+    assert_eq!(row.bytes, seeded.bytes);
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(6_000).unwrap())
+    );
+
+    // Policy off is a no-op; a missing row is also false and never creates one.
+    fixture.store.set_workspace_archive_idle_days(0);
+    assert!(
+        !fixture
+            .store
+            .record_workspace_activity(computer, 8_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.last_awake_at, 7_000);
+    assert_eq!(row.updated_at, 7_000);
+    assert_eq!(fixture.store.earliest_archive_due_at().await.unwrap(), None);
+    fixture.store.set_workspace_archive_idle_days(7);
+    let absent = Id::new();
+    assert!(
+        !fixture
+            .store
+            .record_workspace_activity(absent, 9_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .computer_workspace_archive(absent)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert_ne!(first.store.space_scope(), second.store.space_scope());
+    assert!(first.store.background_processes_ready().await.unwrap());
+    assert!(
+        first
+            .store
+            .background_processes_all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let computer = Id::new();
+    let other_computer = Id::new();
+    let foreign_computer = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+    let chat = Id::new();
+    let thread_chat = Id::new();
+    let thread = Id::new();
+    let owned = background_row(computer, bot, chat, "owner-a");
+    first
+        .store
+        .insert_background_process(owned.clone())
+        .await
+        .unwrap();
+    let mut threaded = background_row(other_computer, bot, thread_chat, "owner-b");
+    threaded.thread_id = Some(thread);
+    threaded.session_id = "ps-threaded".to_owned();
+    threaded.created_at = 2_000;
+    threaded.updated_at = 2_000;
+    first
+        .store
+        .insert_background_process(threaded.clone())
+        .await
+        .unwrap();
+    let mut foreign = background_row(foreign_computer, other_bot, chat, "owner-a");
+    foreign.session_id = "ps-foreign".to_owned();
+    first
+        .store
+        .insert_background_process(foreign.clone())
+        .await
+        .unwrap();
+    // Another Space must never see rows that belong to this one, even when
+    // every business key matches.
+    assert_eq!(
+        second
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        second
+            .store
+            .background_processes_all()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every column survives the round trip through the portable shape.
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        Some(owned.clone())
+    );
+    let for_owner = first
+        .store
+        .background_processes_for_owner(bot, "owner-a".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(for_owner, vec![owned.clone()]);
+    assert_eq!(
+        first
+            .store
+            .background_processes_for_bot(bot)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        first
+            .store
+            .background_processes_for_computer(computer)
+            .await
+            .unwrap(),
+        vec![owned.clone()]
+    );
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap().len(),
+        3
+    );
+
+    // Rehydration from the Computer's answer replaces the row instead of
+    // keeping a stale owner, label, or watch.
+    let mut replaced = owned.clone();
+    replaced.label = "reconnected".to_owned();
+    replaced.watch_id = Some(7);
+    replaced.watch_idle_secs = Some(30);
+    replaced.watch_max_secs = Some(600);
+    replaced.updated_at = 1_500;
+    first
+        .store
+        .insert_background_process(replaced.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        Some(replaced)
+    );
+
+    first
+        .store
+        .update_background_process_watch(
+            computer,
+            "ps-session".to_owned(),
+            Some(9),
+            Some(20),
+            Some(300),
+        )
+        .await
+        .unwrap();
+    let armed = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (armed.watch_id, armed.watch_idle_secs, armed.watch_max_secs),
+        (Some(9), Some(20), Some(300))
+    );
+    // A late fired frame for the old generation must not disarm a newer watch.
+    first
+        .store
+        .update_background_process_watch(
+            computer,
+            "ps-session".to_owned(),
+            Some(10),
+            Some(40),
+            Some(900),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .clear_background_process_watch(computer, "ps-session".to_owned(), 9)
+            .await
+            .unwrap(),
+        0,
+        "an older generation changes no row"
+    );
+    let rearmed = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            rearmed.watch_id,
+            rearmed.watch_idle_secs,
+            rearmed.watch_max_secs
+        ),
+        (Some(10), Some(40), Some(900)),
+        "the newer watch survives the late frame"
+    );
+    assert_eq!(
+        first
+            .store
+            .clear_background_process_watch(computer, "ps-session".to_owned(), 10)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        first
+            .store
+            .bump_background_process_auto_wakes(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        first
+            .store
+            .bump_background_process_auto_wakes(computer, "ps-session".to_owned())
+            .await
+            .unwrap(),
+        2
+    );
+    // The first exit observation fixes the instant; a later report without a
+    // code keeps the recorded one, while a code that arrives later still lands.
+    first
+        .store
+        .mark_background_process_exited(computer, "ps-session".to_owned(), Some(7), 5_000)
+        .await
+        .unwrap();
+    first
+        .store
+        .mark_background_process_exited(computer, "ps-session".to_owned(), None, 6_000)
+        .await
+        .unwrap();
+    let exited = first
+        .store
+        .background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exited.status, BackgroundProcessStatus::Exited);
+    assert_eq!(exited.exit_code, Some(7));
+    assert_eq!(exited.exited_at, Some(5_000));
+
+    // A row is removed by its own identity, and another Computer's row stays.
+    first
+        .store
+        .delete_background_process(computer, "ps-session".to_owned())
+        .await
+        .unwrap();
+    first
+        .store
+        .delete_background_process(other_computer, "ps-threaded".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.background_processes_all().await.unwrap(),
+        vec![foreign.clone()]
+    );
+    first
+        .store
+        .delete_background_process(foreign_computer, "ps-foreign".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .background_process(foreign_computer, "ps-foreign".to_owned())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+macro_rules! contract_tests {
+    ($module:ident, $fixture:ty) => {
+        mod $module {
+            use super::*;
+
+            fn skip_reason() -> Option<&'static str> {
+                <$fixture as ContractFixture>::skip_reason()
+            }
+
+            macro_rules! contract_case {
+                ($name:ident) => {
+                    #[tokio::test]
+                    async fn $name() {
+                        if let Some(reason) = skip_reason() {
+                            eprintln!("skipping PostgreSQL contract: {reason}");
+                            return;
+                        }
+                        super::$name::<$fixture>().await;
+                    }
+                };
+            }
+
+            contract_case!(command_idempotency_and_fingerprint_conflicts);
+
+            contract_case!(claimed_commands_settle_once);
+
+            contract_case!(sequence_allocation_is_monotonic_and_unique);
+
+            contract_case!(vault_and_event_changes_roll_back_together);
+
+            contract_case!(reasoning_and_metadata_commit_with_the_reply);
+
+            contract_case!(oversized_reasoning_rows_are_not_returned);
+
+            contract_case!(reasoning_and_metadata_roll_back_with_the_append);
+
+            contract_case!(reasoning_and_metadata_survive_finish_and_rebuild);
+
+            contract_case!(secrets_for_batches_duplicates_chunks_and_isolates_spaces);
+
+            contract_case!(secret_writes_commit_skip_replay_and_roll_back_atomically);
+
+            contract_case!(append_quota_policy_write_commits_skips_replay_and_rolls_back);
+
+            contract_case!(command_quota_writes_commit_replay_conflict_and_roll_back);
+
+            contract_case!(master_key_first_write_converges);
+
+            contract_case!(push_subscription_replacement_is_atomic);
+
+            contract_case!(channel_connections_round_trip_and_unique_user);
+
+            contract_case!(channel_connection_upsert_replaces_every_field);
+
+            contract_case!(channel_reconnect_retires_the_previous_row_and_its_auxiliary_rows);
+
+            contract_case!(channel_settings_update_target_and_mode_together);
+
+            contract_case!(channel_terminal_run_origin_can_be_removed);
+
+            contract_case!(channel_run_origin_is_idempotent_and_deleted_with_connection);
+
+            contract_case!(channel_connection_claim_respects_lease);
+
+            contract_case!(channel_poll_release_requires_the_owner_and_generation);
+
+            contract_case!(channel_narrow_updates_respect_generation_and_track_inbound);
+
+            contract_case!(channel_inbound_stale_inflight_can_be_reclaimed);
+
+            contract_case!(delete_channel_connections_for_user_removes_rows);
+
+            contract_case!(background_processes_round_trip_and_cascade_deletes);
+
+            contract_case!(workspace_archive_ledger_round_trips_and_gates_transitions);
+
+            contract_case!(workspace_archive_restore_failure_is_one_cas);
+
+            contract_case!(workspace_archive_activity_preserves_unassigned_since);
+
+            contract_case!(history_search_holds_every_word_author_time_and_cursor);
+
+            contract_case!(history_window_reads_around_after_before_and_the_cutoff);
+
+            contract_case!(history_search_matches_a_file_name_on_its_carrier);
+
+            contract_case!(history_thread_activity_stops_at_the_cutoff);
+
+            contract_case!(unsynced_deployment_spend_tracks_only_unsynced_deployment_rows);
+
+            contract_case!(billing_ledger_aggregates_and_quota_configuration);
+
+            contract_case!(compute_ledger_merges_monthly_and_unsynced_spend);
+
+            contract_case!(projection_reads_serve_the_recorded_corpus);
+
+            contract_case!(search_messages_and_files_respect_escapes_and_filters);
+
+            contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+
+            contract_case!(int4_projections_preload_metadata_and_aux_parity);
+        }
+    };
+}
+
+contract_tests!(sqlite, sqlite_fixture::SqliteFixture);
+#[cfg(feature = "postgres")]
+contract_tests!(postgres, postgres_fixture::PostgresFixture);

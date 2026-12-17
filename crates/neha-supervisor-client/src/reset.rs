@@ -5,7 +5,6 @@
 //! settle-before-release lease.
 
 use neha::cluster::ResetState;
-use neha::id::Id;
 
 /// A reset outcome the Space can classify as safe or still unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,17 +31,6 @@ pub enum ResetStatusError {
 
 #[derive(Clone, Debug)]
 pub struct ResetTracking {
-    pub op_id: Id,
-    pub computer: Id,
-    /// The command whose answer this reset still owes.
-    ///
-    /// When recovery confirms the Supervisor completed, it settles this
-    /// command's row with `result` before releasing the Computer, so a same-id
-    /// retry replays the recorded answer instead of clearing the Workspace
-    /// again after Runs resumed.
-    pub command: Id,
-    /// The result the original command records once the reset is confirmed.
-    pub result: serde_json::Value,
     pub before: u64,
     pub target: Option<u64>,
     pub started: tokio::time::Instant,
@@ -53,11 +41,22 @@ pub struct ResetTracking {
     /// the short lost window instead of waiting for the whole running limit.
     pub not_found_since: Option<tokio::time::Instant>,
     pub saw_running: bool,
-    pub foreground: bool,
-    /// Set once the Supervisor has confirmed this reset complete, so a retry
-    /// of a failed `settle_command` still settles the row even if the
-    /// Supervisor later restarts and loses its in-memory reset status.
-    pub confirmed_complete: bool,
+}
+
+impl ResetTracking {
+    /// Starts polling state for a Worker reset observed at `before`.
+    #[must_use]
+    pub fn new(before: u64) -> Self {
+        Self {
+            before,
+            target: None,
+            started: tokio::time::Instant::now(),
+            unreadable_since: None,
+            none_since: None,
+            not_found_since: None,
+            saw_running: false,
+        }
+    }
 }
 
 #[derive(Debug)]

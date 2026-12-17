@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -157,15 +157,15 @@ pub struct PostgresStore {
     last_persisted_wakeup: std::sync::Mutex<Option<Option<Timestamp>>>,
     #[cfg(test)]
     wakeup_write_count: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_appends: std::sync::Mutex<Vec<String>>,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
     refused_push_saves: AtomicU32,
     /// Raw fixtures bypass the production marker gate unless a test explicitly
     /// enforces it. Production builds have no such bypass.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     marker_guard_bypass: AtomicBool,
 }
 
@@ -338,13 +338,13 @@ impl PostgresStore {
                 last_persisted_wakeup: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 refused_appends: std::sync::Mutex::new(Vec::new()),
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
                 #[cfg(any(test, feature = "test-support"))]
                 refused_push_saves: AtomicU32::new(0),
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 marker_guard_bypass: AtomicBool::new(true),
             })
         }
@@ -426,7 +426,7 @@ impl PostgresStore {
     }
 
     /// Makes the next append fail just before commit.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn refuse_next_append_before_commit_for_test(&self, prefix: impl Into<String>) {
         self.refused_appends_before_commit
             .lock()
@@ -438,7 +438,7 @@ impl PostgresStore {
     ///
     /// Test-support entry point over [`auxiliary::invalidate_restored_credentials_in`];
     /// the caller owns the transaction and its fencing assertion.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn invalidate_restored_credentials_in(
         transaction: &mut PgConnection,
         space_id: Id,
@@ -516,11 +516,11 @@ impl PostgresStore {
     }
 
     fn marker_enforced(&self) -> bool {
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             true
         }
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         {
             !self.marker_guard_bypass.load(Ordering::SeqCst)
         }
@@ -671,9 +671,9 @@ impl PostgresStore {
         Ok(())
     }
 
-    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     fn take_refuse_before_commit(&self, fingerprint: &str) -> bool {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
             return refused
                 .iter()
@@ -690,7 +690,7 @@ impl PostgresStore {
         planner: Option<AppendPlanner>,
     ) -> Result<PlannedAppend, SqlError> {
         super::append_rules::validate(&request)?;
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused
                 .iter()
@@ -1012,6 +1012,9 @@ impl RecordBackend for PostgresStore {
         names: &'a [String],
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
         Box::pin(async move {
+            if names.is_empty() {
+                return Ok(HashMap::new());
+            }
             (async move {
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let value = auxiliary::secrets_for(&mut tx.exec(), names).await?;
@@ -2609,7 +2612,7 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn refuse_next_append_matching_for_test(&self, prefix: String) {
         self.refused_appends
             .lock()
@@ -3229,12 +3232,12 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
         self.refuse_next_append_before_commit_for_test(prefix);
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn enforce_projection_marker_guard_for_test(&self) {
         self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }
@@ -3299,12 +3302,12 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move { self.settle_handoff(now).await.map_err(StoreError::from) })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move { self.lease.release().await.map_err(StoreError::from) })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn set_next_wakeup_for_test(
         &self,
         at: Option<Timestamp>,
@@ -3332,7 +3335,7 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.lease.suppress_drop_release_for_test();

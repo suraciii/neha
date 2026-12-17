@@ -2,15 +2,14 @@
 //!
 //! This module owns the request loop, completion writes, and the recovery
 //! actions around an execution. Prompt and history projection live in
-//! [`super::prompt`]. The command surface supplies its MCP launch capabilities,
-//! recovery planner, and Computer runtime through narrow traits so this module
-//! never depends on command handlers.
+//! [`super::prompt`]. The command surface supplies its Computer runtime and
+//! reasoning redaction through narrow traits so this module never depends on
+//! command handlers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use futures_util::future::BoxFuture;
 use neha::computer::{Action, ComputerRuntime, Picture};
 use neha::id::Id;
 use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
@@ -25,7 +24,7 @@ use crate::runtime::SharedRuntime;
 use neha::diagnostics::scrub_error;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::conversation::route::resolve_message_mentions;
-use neha_record::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView};
+use neha_record::state::{ActionView, ComputerView, ModelView, ProviderView, RunStatus};
 use neha_record::store::{AppendRequest, ProjectedStore};
 
 use super::RunQueue;
@@ -39,19 +38,6 @@ use super::prompt::{
     prompt_for_with_previews,
 };
 
-/// The recovery replanning a run needs after verifying an unknown action.
-pub trait RunRecoveryPlanner: Send + Sync {
-    /// Rebuilds the recovery plan from the record and the run's tool catalog.
-    fn prepare_recovery<'a>(
-        &'a self,
-        store: &'a ProjectedStore,
-        state: neha_record::state::StateRef<'a>,
-        run: &'a RunView,
-        mcp: &'a McpCatalog,
-        pictures: &'a HashMap<String, Picture>,
-    ) -> BoxFuture<'a, Result<RecoveryPlan, String>>;
-}
-
 /// The action capabilities the execution loop needs from its Computer adapter.
 pub trait RunActionRuntime: ComputerRuntime + neha_loop::run::Runtime + Send + Sync {
     /// Returns the Vault values a recovered action's output must be scrubbed with.
@@ -60,13 +46,7 @@ pub trait RunActionRuntime: ComputerRuntime + neha_loop::run::Runtime + Send + S
     ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
 
     /// Builds the text scrubber for one recovered action's values.
-    fn scrubbed<'a>(&'a self, values: &'a [String]) -> impl ActionScrubber + Send + 'a;
-}
-
-/// The text scrubber one recovered action uses before its result is recorded.
-pub trait ActionScrubber {
-    /// Returns one text with every applicable secret removed.
-    fn text(&self, text: &str) -> String;
+    fn scrubbed(&self, values: &[String]) -> super::redaction::Scrubbed;
 }
 
 /// The prepared inputs and capabilities one Model execution uses.
@@ -88,7 +68,6 @@ pub struct RunExecution<'a, R> {
     pub log: RunLog<'a>,
     pub reasoning_redactor: &'a dyn ReasoningRedactor,
     pub runtime: R,
-    pub planner: &'a dyn RunRecoveryPlanner,
     pub provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, BotError>,
     pub meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
 }
@@ -865,7 +844,7 @@ pub fn unrecoverable_action_reply(detail: &str) -> String {
 
 /// Records the verified result of one action that started before a stop.
 #[allow(clippy::too_many_arguments)]
-pub async fn record_recovered_action<S: ActionScrubber + Send>(
+pub async fn record_recovered_action(
     store: &ProjectedStore,
     _state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
@@ -873,7 +852,7 @@ pub async fn record_recovered_action<S: ActionScrubber + Send>(
     output: String,
     error: Option<String>,
     status: RecordedActionStatus,
-    scrubbed: S,
+    scrubbed: super::redaction::Scrubbed,
 ) -> Result<(), BotError> {
     let drafts = vec![
         EventDraft::new(
@@ -948,7 +927,6 @@ async fn steered_continuation(
     computer: &dyn BotComputerPort,
     pending: &PendingRun,
     mcp: &McpCatalog,
-    planner: &dyn RunRecoveryPlanner,
 ) -> Result<Option<SteeredContinuation>, BotError> {
     let current = state
         .read()
@@ -963,8 +941,7 @@ async fn steered_continuation(
         return Ok(None);
     }
     let pictures = replay_pictures(blobs, computer, &current).await;
-    let plan = planner
-        .prepare_recovery(store, state, &current, mcp, &pictures)
+    let plan = super::recovery::prepare_recovery_snapshot(store, state, &current, mcp, &pictures)
         .await
         .map_err(BotError::internal)?;
     let RecoveryPlan::Continue(plan) = plan else {
@@ -1366,7 +1343,6 @@ pub async fn execute_run<R: RunActionRuntime>(
         mut log,
         reasoning_redactor,
         runtime,
-        planner,
         provider_protocol,
         meter,
     } = execution;
@@ -1421,9 +1397,14 @@ pub async fn execute_run<R: RunActionRuntime>(
                             .cloned()
                             .ok_or_else(|| BotError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, computer, &current).await;
-                        match planner
-                            .prepare_recovery(store, state, &current, &offered.mcp, &pictures)
-                            .await
+                        match super::recovery::prepare_recovery_snapshot(
+                            store,
+                            state,
+                            &current,
+                            &offered.mcp,
+                            &pictures,
+                        )
+                        .await
                         {
                             Ok(RecoveryPlan::Continue(plan)) if plan.unknown.is_none() => {
                                 let ContinuePlan {
@@ -1476,7 +1457,6 @@ pub async fn execute_run<R: RunActionRuntime>(
                                             computer,
                                             &pending,
                                             &offered.mcp,
-                                            planner,
                                         )
                                         .await?
                                         else {
@@ -1732,16 +1712,9 @@ pub async fn execute_run<R: RunActionRuntime>(
                 // steer for this step's boundary. The Run keeps the Bot's
                 // execution place while this continuation works, so a second
                 // Message sent during it steers the same Run.
-                let Some(next) = steered_continuation(
-                    store,
-                    state,
-                    blobs,
-                    computer,
-                    &pending,
-                    &offered.mcp,
-                    planner,
-                )
-                .await?
+                let Some(next) =
+                    steered_continuation(store, state, blobs, computer, &pending, &offered.mcp)
+                        .await?
                 else {
                     return Ok(Finished::Cancelled);
                 };

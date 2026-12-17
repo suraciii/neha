@@ -28,6 +28,7 @@ use crate::bot::run::{
     build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
     finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
 };
+use crate::commands::plane::CommandPlane;
 use crate::commands::runs::{
     McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
     ssh_runtime,
@@ -42,7 +43,6 @@ use crate::state::RunStatus;
 use crate::store::ProjectedStore;
 use crate::workers::DemandKind;
 
-use super::recovery::CommandRecovery;
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
 
 /// Builds the lazy Computer authority for one Run.
@@ -50,14 +50,13 @@ use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
 /// The connector owns the billing, Worker, queue, and cancel seams; the
 /// Runtime that wraps it binds only when a tool first needs the machine.
 fn lazy_connector(
-    deps: &RunDeps,
+    plane: &CommandPlane,
     pending: &PendingRun,
     computer: Id,
     owner: Id,
     hosted: bool,
     reason: &'static str,
 ) -> Arc<RemoteConnector> {
-    let plane = crate::commands::bot_ports::command_plane(deps);
     let budget = plane.state.read().ok().and_then(|state| {
         state
             .runs
@@ -87,10 +86,10 @@ fn lazy_connector(
 /// only record effects are one Action (plus its possible Approval) and the run's
 /// terminal event: no Message, Conversation activity, or push.
 pub(crate) async fn finish_quiet_run(
+    plane: &CommandPlane,
     deps: &RunDeps,
     pending: PendingRun,
 ) -> Result<Finished, ApiError> {
-    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -199,7 +198,7 @@ pub(crate) async fn finish_quiet_run(
                 .as_ref()
                 .map_or(pending.acting, |view| view.owner);
             let mut runtime = RemoteRuntime::lazy(
-                lazy_connector(deps, &pending, pending.computer, owner, hosted, "watcher"),
+                lazy_connector(plane, &pending, pending.computer, owner, hosted, "watcher"),
                 pending.bot.id,
                 links.ids(),
                 tool_timeout.saturating_add(TIMEOUT_GRACE),
@@ -241,12 +240,7 @@ pub(crate) async fn finish_quiet_run(
                     .with_timeout(tool_timeout)
                     // This Computer runs inside the Space, so its managed
                     // sessions live in the Space's own registry.
-                    .with_process_manager(
-                        crate::commands::bot_ports::local_process_manager(
-                            &plane.process_sessions().manager(pending.computer),
-                        )
-                        .expect("the Space injects its process manager factory"),
-                    )
+                    .with_process_manager(plane.local_process_manager(pending.computer))
                     .with_env(system_env.clone()),
             )
         }
@@ -315,7 +309,7 @@ pub(crate) async fn finish_quiet_run(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
-        plane: Some(crate::commands::bot_ports::command_plane_arc(deps)),
+        plane: Some(plane),
     };
     // A quiet check reads no history: its own shell result taints it while it
     // runs, and a recorded Action rebuilds that from the record. The record
@@ -621,10 +615,9 @@ async fn finish_quiet_cancelled(
 /// the approval request is already recorded and the run finishes after the
 /// acting User answers.
 fn build_run_usage_meter(
-    deps: &RunDeps,
+    plane: &CommandPlane,
     pending: &PendingRun,
 ) -> Arc<crate::billing::RunUsageMeter> {
-    let plane = crate::commands::bot_ports::command_plane(deps);
     let (space_id, delegated_models) = match plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
         // A single-Space deployment has no delegated seam but still carries
@@ -657,8 +650,11 @@ fn build_run_usage_meter(
     Arc::new(meter)
 }
 
-pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
-    let plane = crate::commands::bot_ports::command_plane(deps);
+pub(crate) async fn finish_run(
+    plane: &CommandPlane,
+    deps: &RunDeps,
+    pending: PendingRun,
+) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -740,7 +736,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             None => Ok(()),
         }
     };
-    let meter = build_run_usage_meter(deps, &pending);
+    let meter = build_run_usage_meter(plane, &pending);
     let cache_key = cache_key_for_run(state, pending.run);
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget)
@@ -761,6 +757,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
     Box::pin(finish_run_with(
+        plane,
         deps,
         FinishInput {
             pending,
@@ -798,6 +795,7 @@ pub(crate) struct FinishInput {
 }
 
 pub(crate) async fn finish_run_with(
+    plane: &CommandPlane,
     deps: &RunDeps,
     input: FinishInput,
 ) -> Result<Finished, ApiError> {
@@ -813,7 +811,6 @@ pub(crate) async fn finish_run_with(
         offered,
         meter,
     } = input;
-    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -913,7 +910,7 @@ pub(crate) async fn finish_run_with(
                 .map_or(pending.acting, |view| view.owner);
             RunRuntime::Remote({
                 let mut runtime = RemoteRuntime::lazy(
-                    lazy_connector(deps, &pending, computer, owner, hosted, "action"),
+                    lazy_connector(plane, &pending, computer, owner, hosted, "action"),
                     pending.bot.id,
                     links.ids(),
                     tool_timeout.saturating_add(TIMEOUT_GRACE),
@@ -991,12 +988,7 @@ pub(crate) async fn finish_run_with(
                 Ok(runtime) => RunRuntime::Managed(
                     runtime
                         .with_timeout(tool_timeout)
-                        .with_process_manager(
-                            crate::commands::bot_ports::local_process_manager(
-                                &plane.process_sessions().manager(pending.computer),
-                            )
-                            .expect("the Space injects its process manager factory"),
-                        )
+                        .with_process_manager(plane.local_process_manager(pending.computer))
                         .with_env(system_env.clone()),
                 ),
                 Err(error) => {
@@ -1074,9 +1066,9 @@ pub(crate) async fn finish_run_with(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
-        plane: Some(crate::commands::bot_ports::command_plane_arc(deps)),
+        plane: Some(plane),
     };
-    let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
+    let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));
     Box::pin(execute_run(RunExecution {
         store,
         state,
@@ -1095,7 +1087,6 @@ pub(crate) async fn finish_run_with(
         log,
         reasoning_redactor: &reasoning_redactor,
         runtime,
-        planner: &CommandRecovery,
         provider_protocol,
         meter: Some(meter),
     }))

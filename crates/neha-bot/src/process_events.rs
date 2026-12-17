@@ -1186,7 +1186,7 @@ pub async fn startup_reconcile(
     plane: &Arc<PlaneHolder>,
 ) -> Result<(), neha_record::store::StoreError> {
     let rows = plane.store.background_processes_all().await?;
-    let local_hosted = plane.local_hosted && !plane.workers;
+    let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
     for row in rows {
         if row.status == BackgroundProcessStatus::Exited {

@@ -569,4 +569,114 @@ mod tests {
         assert!(!active.load(Ordering::Acquire));
         assert_eq!(router.active_connection_count(), 0);
     }
+
+    #[test]
+    fn evicted_group_run_finished_routes_via_commit_routing_meta_without_leaking_to_outsider() {
+        use crate::store::Projection as _;
+        use serde_json::json;
+
+        let owner = Id::new();
+        let member = Id::new();
+        let outsider = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let finished_run = Id::new();
+        let mut hot = crate::state::HotControlState::default();
+        let mut apply = |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| {
+            hot.apply(&Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author,
+                acting: None,
+                command: None,
+                data,
+            })
+            .unwrap();
+        };
+        apply(
+            1,
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Owner", "is_admin": false}),
+        );
+        apply(
+            2,
+            EventKind::UserJoined,
+            Author::User(member),
+            json!({"display_name": "Member", "is_admin": false}),
+        );
+        apply(
+            3,
+            EventKind::UserJoined,
+            Author::User(outsider),
+            json!({"display_name": "Outsider", "is_admin": false}),
+        );
+        apply(
+            4,
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Team"}),
+        );
+        apply(
+            5,
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({"group": group, "member": {"kind": "user", "id": member}, "added_by": owner}),
+        );
+        // The terminal Run is already evicted from Hot state; only CommitRoutingMeta names its Group.
+        assert!(!hot.runs.contains_key(&finished_run));
+
+        let state = crate::state::SharedState::from_state(hot);
+        let router = FanoutRouter::default();
+        let (internal, _) = broadcast::channel(8);
+        let member_conn = ConnectionId::new();
+        let outsider_conn = ConnectionId::new();
+        router.register(member_conn, member, Id::new(), Arc::default());
+        router.register(outsider_conn, outsider, Id::new(), Arc::default());
+        let mut member_queue = router.subscribe(member_conn, Arc::default()).unwrap();
+        let mut outsider_queue = router.subscribe(outsider_conn, Arc::default()).unwrap();
+
+        let finish_seq = Seq::from_i64(6).unwrap();
+        let finish_event = Event {
+            seq: finish_seq,
+            kind: EventKind::RunFinished,
+            version: 1,
+            at: Timestamp::UNIX_EPOCH,
+            author: Author::Bot(bot),
+            acting: Some(owner),
+            command: None,
+            data: json!({"run": finished_run, "status": "succeeded"}),
+        };
+        let mut routing = crate::commit::CommitRoutingMeta::default();
+        routing.runs.insert(
+            finished_run,
+            crate::commit::RunRoutingMeta {
+                chat: group,
+                acting: owner,
+                computer: None,
+                thread_id: None,
+                subagent_title: None,
+            },
+        );
+        let routing = Arc::new(routing);
+
+        publish_with_routing(&internal, &state, &router, &[finish_event], Some(&routing));
+
+        assert!(
+            matches!(
+                member_queue.receiver.try_recv(),
+                Ok(LiveItem::Event(event, Some(_))) if event.seq == finish_seq
+            ),
+            "group member must receive RunFinished routed via CommitRoutingMeta"
+        );
+        assert!(
+            matches!(
+                outsider_queue.receiver.try_recv(),
+                Ok(LiveItem::Skipped(seq)) if seq == finish_seq
+            ),
+            "outsider must not receive group RunFinished via Space-wide fallback"
+        );
+    }
 }

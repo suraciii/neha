@@ -7908,16 +7908,13 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
     save_runtime_entry(&space, owner, Id::new(), "process-label-key", secret).await;
     let computer = space.plane.state.read().unwrap().bots[&bot].computer;
     let workspace = tempfile::tempdir().unwrap();
-    let manager = crate::commands::bot_ports::local_process_manager(
-        &space.plane.process_sessions().manager(computer),
-    )
-    .expect("the test Space builds a real process manager");
+    let manager = space.plane.local_process_manager(computer);
     let local = neha_computer::LocalRuntime::new(workspace.path())
         .unwrap()
         .with_process_manager(Arc::clone(&manager));
     let mut runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
     runtime.inner = Arc::new(crate::commands::runs::RunRuntime::Managed(local));
-    runtime.plane = Some(Arc::clone(&space.plane));
+    runtime.plane = Some(&space.plane);
     runtime.deps = Some(space.deps());
 
     let redactor = super::super::VaultReasoningRedactor::new(

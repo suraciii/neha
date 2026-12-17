@@ -1,40 +1,37 @@
 //! Recovery behavior through the real ProjectedStore open/append entry points.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha_record::projection::ProjectionTable;
 use serde_json::json;
 use sqlx::Row;
 use sqlx::{Value, ValueRef};
 use tempfile::tempdir;
 
 use super::{AppendRequest, ProjectedStore, Store, StoreError};
-use crate::home::Home;
-use crate::projection::ProjectionTable;
 
 const REPLAY_AUTHORITY_EVENTS: usize = 260;
 
-async fn sqlite_fixture() -> (tempfile::TempDir, Home, Arc<Store>, Arc<ProjectedStore>) {
+fn sqlite_db_path(directory: &Path) -> PathBuf {
+    directory.join("space.db")
+}
+
+async fn sqlite_fixture() -> (tempfile::TempDir, PathBuf, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
-    let record = Arc::new(Store::open(&home).await.unwrap());
+    let db = sqlite_db_path(directory.path());
+    let record = Arc::new(Store::open(&db).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    (directory, home, record, projected)
+    (directory, db, record, projected)
 }
 
 async fn sqlite_pool(directory: &tempfile::TempDir) -> sqlx::SqlitePool {
-    let url = format!(
-        "sqlite://{}",
-        directory
-            .path()
-            .join("db")
-            .join(crate::SPACE_DATABASE_FILE)
-            .display()
-    );
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
     sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&url)
@@ -1407,7 +1404,7 @@ async fn sqlite_standalone_board_deletion_cascades_tasks_and_waits_and_hydrates_
     );
     assert_eq!(
         state.boards[&surviving_board].deleted_bots,
-        vec![crate::state::BotTombstone {
+        vec![neha_record::state::BotTombstone {
             bot: doomed_bot,
             name: "TempBot".to_owned(),
         }],
@@ -1597,7 +1594,7 @@ async fn sqlite_manifest_one_upgrade_rebuilds_subagent_projection_and_answers() 
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let child: SqliteSubagentRunRow = sqlx::query_as(
         "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
@@ -1707,7 +1704,7 @@ async fn sqlite_manifest_two_rebuilds_both_file_projections() {
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let scoped: (String, String) = sqlx::query_as("SELECT name, sha256 FROM proj_file_scopes")
         .fetch_one(&pool)
@@ -1820,7 +1817,7 @@ async fn sqlite_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     pool.close().await;
     // The rebuilt writer continues on the new manifest.
@@ -1871,7 +1868,7 @@ async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
     let pool = sqlite_pool(&directory).await;
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     let catches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?",
@@ -1909,7 +1906,7 @@ async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
     assert!(!metadata.additive_projections_present);
     assert!(matches!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Rebuild(_)
+        neha_record::projection::ProjectionTrust::Rebuild(_)
     ));
     drop(connection);
 
@@ -2417,7 +2414,7 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     };
     assert_eq!(
         marker_after_rebuild.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     projected
         .append(AppendRequest::new(
@@ -2574,7 +2571,10 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
                 .fetch_one(tx.conn_mut())
                 .await
                 .unwrap();
-                assert_eq!(manifest, crate::projection::HOT_STATE_MANIFEST_VERSION);
+                assert_eq!(
+                    manifest,
+                    neha_record::projection::HOT_STATE_MANIFEST_VERSION
+                );
                 let rebuilt: Vec<(String, String, i64)> = sqlx::query_as(
                     "SELECT message_id, text, seq FROM proj_message_cursors \
                      WHERE space_id = $1 ORDER BY seq",
@@ -2929,7 +2929,7 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         );
         assert_eq!(
             marker(&pool, "hot_state_manifest_version").await.as_deref(),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
+            Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION),
             "{case}"
         );
         let sentinel_rows: i64 = sqlx::query_scalar(
@@ -3135,7 +3135,7 @@ async fn sqlite_interrupted_rebuild_retry_restores_file_scopes() {
     assert_eq!(scoped, 1, "the retry did not converge");
     assert_eq!(
         marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(crate::projection::HOT_STATE_MANIFEST_VERSION)
+        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
     );
     close_sqlite(record, projected).await;
     pool.close().await;
@@ -3201,7 +3201,7 @@ async fn sqlite_raw_append_invalidates_marker_and_rebuild_restores_trust() {
 #[tokio::test]
 async fn sqlite_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor() {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
+    let home = sqlite_db_path(directory.path());
     let record = Store::open(&home).await.unwrap();
     let pool = sqlite_pool(&directory).await;
     for index in 0..REPLAY_AUTHORITY_EVENTS {
@@ -3274,7 +3274,7 @@ async fn sqlite_rebuild_allows_presentation_gaps_across_pages_and_marks_cursor()
 #[tokio::test]
 async fn sqlite_rebuild_rejects_a_missing_physical_authority_row() {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
+    let home = sqlite_db_path(directory.path());
     let record = Store::open(&home).await.unwrap();
     for index in 0..3 {
         record
@@ -3308,7 +3308,7 @@ async fn sqlite_rebuild_rejects_a_missing_physical_authority_row() {
 #[tokio::test]
 async fn sqlite_all_unknown_presentation_rebuild_writes_settings_once() {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
+    let home = sqlite_db_path(directory.path());
     let record = Store::open(&home).await.unwrap();
     record.close().await.unwrap();
     let pool = sqlite_pool(&directory).await;
@@ -3359,7 +3359,7 @@ async fn sqlite_all_unknown_presentation_rebuild_writes_settings_once() {
 #[tokio::test]
 async fn sqlite_rebuild_rejects_extra_tail_before_appending_future_state() {
     let directory = tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
+    let home = sqlite_db_path(directory.path());
     let record = Store::open(&home).await.unwrap();
     for index in 0..2 {
         record
@@ -3934,7 +3934,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let rows = metadata.entities.as_deref().unwrap();
     let hot = metadata.hot_projections.as_ref().unwrap();
@@ -3997,7 +3997,7 @@ async fn sqlite_trusted_reopen_hydrates_hot_control_state_and_wakeup_identically
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let after = crate::entities::hydrate_hot_state(
         metadata.entities.as_deref().unwrap(),
@@ -4044,7 +4044,7 @@ async fn postgres_trusted_reopen_hydrates_hot_control_state_and_wakeup_identical
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let hydrated = crate::entities::hydrate_hot_state(
         metadata.entities.as_deref().unwrap(),
@@ -4236,7 +4236,7 @@ async fn sqlite_deleted_groups_after_failed_runs_clear_chat_runs_and_pass_truste
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     close_sqlite(record, reopened).await;
@@ -4505,7 +4505,7 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
         assert!(
             matches!(
                 metadata.trust(crate::schema::build_schema_version()),
-                crate::projection::ProjectionTrust::Rebuild(ref reason)
+                neha_record::projection::ProjectionTrust::Rebuild(ref reason)
                     if reason.contains(expected_reason)
             ),
             "{case} must fail closed to Rebuild naming {expected_reason}, got {:?}",
@@ -4684,7 +4684,7 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     assert!(
@@ -4728,19 +4728,19 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
     let metadata = record.projection_metadata().await.unwrap();
     assert_eq!(
         metadata.trust(crate::schema::build_schema_version()),
-        crate::projection::ProjectionTrust::Trusted
+        neha_record::projection::ProjectionTrust::Trusted
     );
     let hydrated = crate::entities::hydrate_hot_state(
         metadata.entities.as_deref().unwrap(),
         metadata.hot_projections.as_ref().unwrap(),
     )
     .unwrap();
-    let mut replayed = crate::state::State::default();
+    let mut replayed = neha_record::state::State::default();
     record.replay(&mut replayed).await.unwrap();
 
     let revived = &hydrated.runs[&run];
     let expected = &replayed.runs[&run];
-    assert_eq!(revived.status, crate::state::RunStatus::Running);
+    assert_eq!(revived.status, neha_record::state::RunStatus::Running);
     assert_eq!(revived.status, expected.status);
     assert_eq!(revived.steps.len(), 1);
     assert_eq!(revived.steps[0].skipped.len(), 1);

@@ -44,6 +44,10 @@ use crate::store::ProjectedStorePostgresExt as _;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
+/// Outbound Worker Computer channel routes that must always use the direct TCP
+/// peer and never trust `X-Forwarded-For` or internal Gateway control signatures.
+const WORKER_PROXY_EXEMPT_PATHS: &[&str] = &["/api/computer/socket", "/api/computer/screen"];
+
 use super::client::shell_recovery;
 use super::sessions::logout_space;
 use super::*;
@@ -843,13 +847,14 @@ impl SpaceServer {
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
         let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        let local_process_managers =
+            Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
-            .set_manager_factory(Arc::new(
-                crate::commands::bot_ports::SpaceProcessManagerFactory,
-            ));
+            .set_manager_factory(Arc::clone(&local_process_managers)
+                as Arc<dyn crate::bot::ports::BotProcessManagerFactory>);
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&bot_runtime);
@@ -1013,6 +1018,7 @@ impl SpaceServer {
                 state: state.clone(),
                 runtime: Arc::clone(&runtime),
                 bot_runtime: Arc::clone(&bot_runtime),
+                local_process_managers,
                 secrets: Arc::clone(&secrets),
                 catalog,
                 events,
@@ -1077,7 +1083,7 @@ impl SpaceServer {
             session_cookie,
             external_origin,
             browser_authority: Mutex::new(None),
-            proxy,
+            proxy: proxy.with_exempt_paths(WORKER_PROXY_EXEMPT_PATHS),
             push,
             channels,
             provisioning: tokio::sync::Mutex::new(()),
@@ -1085,7 +1091,7 @@ impl SpaceServer {
         server
             .plane
             .standing
-            .install_host(crate::commands::bot_ports::plane_host(&server.plane));
+            .install_host(crate::commands::bot_ports::weak_plane_host(&server.plane));
         if shared.is_some() {
             server
                 .links
@@ -1484,8 +1490,8 @@ impl SpaceServer {
             )
             .route("/api/shell", get(shell_recovery))
             .route("/api/socket", get(socket))
-            .route("/api/computer/socket", get(computer_socket))
-            .route("/api/computer/screen", get(computer_screen))
+            .route(WORKER_PROXY_EXEMPT_PATHS[0], get(computer_socket))
+            .route(WORKER_PROXY_EXEMPT_PATHS[1], get(computer_screen))
             .route("/api/screens/{bot}", get(screen))
             .route("/api/computer/ticket", post(computer_ticket))
             .route("/api/computer/pair", post(computer_pair))
@@ -3492,5 +3498,52 @@ mod cluster_fencing_ready_tests {
         crate::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod worker_proxy_exempt_tests {
+    use super::*;
+    use axum::http::header::HeaderName;
+    use axum::http::{HeaderMap, HeaderValue, Method, Uri};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[tokio::test]
+    async fn space_server_exempts_worker_channel_paths_from_proxy_trust() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path().join("space")).unwrap();
+        let proxy = ProxyConfig::from_env_lookup(DeploymentMode::Local, |key| {
+            (key == "NEHA_TRUSTED_PROXIES").then(|| std::ffi::OsString::from("10.0.0.0/8"))
+        })
+        .unwrap();
+        let mut options = SpaceOptions::from_env(home).unwrap();
+        options.proxy = proxy;
+        let server = SpaceServer::open_with(options).await.unwrap();
+        let peer = IpAddr::V4(Ipv4Addr::new(10, 1, 2, 3));
+        let forwarded = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-forwarded-for"),
+            HeaderValue::from_static("203.0.113.7"),
+        );
+
+        assert_eq!(
+            server.proxy.client_ip(
+                peer,
+                &Method::GET,
+                &Uri::from_static("/api/space"),
+                &headers
+            ),
+            forwarded,
+            "ordinary routes use the trusted proxy's X-Forwarded-For header"
+        );
+        for path in WORKER_PROXY_EXEMPT_PATHS {
+            let uri = Uri::from_static(path);
+            assert_eq!(
+                server.proxy.client_ip(peer, &Method::GET, &uri, &headers),
+                peer,
+                "worker channel {path} must ignore X-Forwarded-For"
+            );
+        }
     }
 }

@@ -849,14 +849,11 @@ impl ProjectionFixture {
         let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
-        let record = Arc::new(Store::from_backend(
-            Arc::new(
-                crate::store::postgres::PostgresStore::open((*pool).clone(), space)
-                    .await
-                    .unwrap(),
-            ),
-            None,
-        ));
+        let record = Arc::new(Store::from_backend(Arc::new(
+            crate::store::postgres::PostgresStore::open((*pool).clone(), space)
+                .await
+                .unwrap(),
+        )));
         let projected = ProjectedStore::open(record).await.unwrap();
         Some(Self::Postgres {
             _directory: directory,

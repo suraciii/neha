@@ -23,7 +23,7 @@ impl PostgresFixture {
                 .await
                 .unwrap(),
         );
-        let store = Arc::new(Store::from_backend(record, None));
+        let store = Arc::new(Store::from_backend(record));
         let identity = Arc::new(
             Identity::open_postgres_fenced(
                 (**pool).clone(),

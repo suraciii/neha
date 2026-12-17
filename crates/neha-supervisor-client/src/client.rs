@@ -757,21 +757,7 @@ impl SupervisorClient {
                 ));
             }
         };
-        let mut tracking = ResetTracking {
-            op_id: Id::new(),
-            computer,
-            command: Id::new(),
-            result: serde_json::json!({}),
-            before,
-            target: None,
-            started: tokio::time::Instant::now(),
-            unreadable_since: None,
-            none_since: None,
-            not_found_since: None,
-            saw_running: false,
-            foreground: true,
-            confirmed_complete: false,
-        };
+        let mut tracking = ResetTracking::new(before);
         match self.post_reset(computer, epoch).await {
             ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
             ResetPostOutcome::Rejected(error) => return Err(error),
