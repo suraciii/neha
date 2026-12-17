@@ -61,7 +61,7 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Update a Space before the machines paired to it: a Space accepts Computer channel versions 18 through 22, so a newer daemon connects only after the Space update.
+Update a Space before the machines paired to it: a Space accepts Computer channel versions 18 through 23, so a newer daemon connects only after the Space update.
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 
@@ -599,7 +599,7 @@ Computer MCP is separate from Space MCP. A Space MCP server runs on the Space ho
 
 The owner's plain Ask and Allow rules can also name a Computer MCP tool: the rule command discovers the tools the Bot can reach, including its Computer's servers. A matching Ask rule asks every time, an Allow rule lets an untainted call run under the owner's `Ask every` policy, and a tie keeps the Ask; a rule bound to another Computer does not cover this one. A call the user denied stays refused for the rest of that Run. A Run that already read external content always asks before a non-read-only Computer MCP call, even under an Allow rule.
 
-The Space can list and call these servers, never change them. Only this machine can write its configuration; there is no remote write command or frame. The Computer's Settings detail page shows the servers its owner's connected Computer last reported, read-only: each name, state, and last known tool count. The list is unknown while the Computer is offline, its daemon is older than channel version 22, or the viewer is not the Computer's owner; a connected owner's Computer with no configured servers shows an empty list.
+The Space can list and call these servers, never change them. Only this machine can write its configuration; there is no remote write command or frame. The Computer's Settings detail page shows the servers its owner's connected Computer last reported, read-only: each name, state, and last known tool count. The list is unknown while the Computer is offline, its daemon is older than channel version 23, or the viewer is not the Computer's owner; a connected owner's Computer with no configured servers shows an empty list.
 
 ### Configuration
 

@@ -1272,6 +1272,7 @@ pub struct ProcessInfo {
 /// [`COMPUTER_MCP_VERSION`], and a Space accepts versions 18 through 23 during
 /// a rolling upgrade.
 pub const CHANNEL_VERSION: u32 = 23;
+
 /// The oldest Computer channel version this Space still accepts.
 ///
 /// A version 17 daemon is refused before it can claim the Computer, so it never

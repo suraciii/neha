@@ -1,6 +1,6 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 22. Every accepted
+//! A Space accepts Worker channel versions 18 through 23. Every accepted
 //! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
@@ -14,11 +14,11 @@
 //! refusal; version 21 adds the Run's working directory to `HostFrame::Write`
 //! so relative File deliveries resolve inside it, and the Hosted Computer screen
 //! size: the acknowledged `SetScreenGeometry` request and the reconnect
-//! `ScreenGeometry` restatement. Version 22 adds Computer-local MCP:
+//! `ScreenGeometry` restatement. Version 23 adds Computer-local MCP:
 //! `HostFrame::McpList` and `HostFrame::McpCall`, answered by
 //! `DeviceFrame::McpTools` and `DeviceFrame::McpResult`, and the configured
 //! server names in `DeviceFrame::Hello`. A Space sends no MCP frame to a
-//! version 21 or older Computer: that daemon would close the channel on the
+//! version 22 or older Computer: that daemon would close the channel on the
 //! unknown frame, so the request is refused with an upgrade message instead.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
@@ -2582,7 +2582,7 @@ mod version_tests {
     }
 
     #[test]
-    fn a_version_twenty_one_computer_never_receives_a_mcp_frame() {
+    fn a_version_twenty_two_computer_never_receives_a_mcp_frame() {
         let list = HostFrame::McpList {
             id: 1,
             server: "chrome-devtools".to_owned(),
@@ -2594,8 +2594,8 @@ mod version_tests {
             tool: "take_screenshot".to_owned(),
             arguments: serde_json::json!({}),
         };
-        assert_eq!(COMPUTER_MCP_VERSION, 22);
-        assert_eq!(CHANNEL_VERSION, 22);
+        assert_eq!(COMPUTER_MCP_VERSION, 23);
+        assert_eq!(CHANNEL_VERSION, 23);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2808,9 +2808,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v22() {
+    fn the_supported_channel_window_includes_v18_through_v23() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 22);
+        assert_eq!(CHANNEL_VERSION, 23);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));

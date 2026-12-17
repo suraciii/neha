@@ -7314,7 +7314,7 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     assert!(old.is_empty());
     assert!(
         old_incoming.try_recv().is_err(),
-        "a version 21 daemon never receives McpList"
+        "a version 22 daemon never receives McpList"
     );
     // A server whose listing fails is reported by a static reason only: the
     // daemon's raw error text is neither logged, shown, nor kept in the
@@ -7416,7 +7416,7 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
         tool_count: None,
     }]);
     let reported = computer_mcp_snapshot("local", computer, &space.plane.links)
-        .expect("a connected owner's v22 Computer reports a list");
+        .expect("a connected owner's v23 Computer reports a list");
     assert_eq!(reported.len(), 1);
     let owner_view = viewed_computer_for(
         &view,
@@ -7605,7 +7605,7 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
         computer,
         &old_links,
     )
-    .expect("a version 21 channel is refused");
+    .expect("a version 22 channel is refused");
     assert!(reason.contains("channel version"), "{reason}");
 
     let picture = neha_computer::picture::encode_picture(&[200_u8; 4 * 4 * 3], 4, 4).expect("JPEG");

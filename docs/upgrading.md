@@ -70,6 +70,7 @@ A Local Computer is not part of this home. On its machine, back up its pairing f
 | Space record schema | 46 | A newer record refuses an older build |
 | Client-Space Protocol | 38 | The Space serves versions 33 through 38 from a client |
 | Computer channel | 23 | The Space accepts versions 18 through 23 from a Computer |
+
 The build migrates the Host database and every Space record in one step at start. It keeps no copy of the earlier schema, and there is no downgrade command.
 
 The Space serves its own browser client. A client whose Client-Space Protocol is outside versions 33 through 38 is refused and must load the build the Space serves, so keep the binary and its client directory from the same release. A client inside the window connects at the version it names. A desktop or Android shell loads the served client; updating the shell alone does not change the record, and updating the Space does not require reinstalling the shell.

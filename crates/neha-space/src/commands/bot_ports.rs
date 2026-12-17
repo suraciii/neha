@@ -502,7 +502,6 @@ impl BotLinksPort for CommandPlane {
     }
 }
 
-
 /// Reads the Space's reset gate, failing closed when the runtime lock is
 /// poisoned: an unreadable runtime keeps Runs off the Computer.
 fn runtime_resetting(runtime: &crate::state::SharedRuntime, computer: Id) -> bool {

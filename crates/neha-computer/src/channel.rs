@@ -1111,7 +1111,8 @@ mod tests {
     #[test]
     fn the_channel_is_pinned_to_version_twenty_three_and_a_64_mib_frame() {
         assert_eq!(CHANNEL_VERSION, 23);
-        assert_eq!(COMPUTER_MCP_VERSION, 23);        assert_eq!(MIN_CHANNEL_VERSION, 18);
+        assert_eq!(COMPUTER_MCP_VERSION, 23);
+        assert_eq!(MIN_CHANNEL_VERSION, 18);
         assert_eq!(APP_OBSERVE_VERSION, 22);
         assert_eq!(PERMISSION_REQUEST_VERSION, 22);
         assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
