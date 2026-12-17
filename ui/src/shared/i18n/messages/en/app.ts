@@ -1510,6 +1510,7 @@ const app = {
   "runDetails.calls": "{count} calls",
   "runDetails.calls.one": "{count} call",
   "runDetails.cost.unpriced": "Unpriced",
+  "runDetails.copyInput": "Copy input",
   "runDetails.empty": "No steps to show.",
   "runDetails.exit": "exit {code}",
   "runDetails.failed": "Run failed",

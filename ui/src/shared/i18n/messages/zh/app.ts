@@ -1460,6 +1460,7 @@ const app: Record<AppKey, string> = {
   "runDetails.calls": "{count} 次调用",
   "runDetails.calls.one": "{count} 次调用",
   "runDetails.cost.unpriced": "未定价",
+  "runDetails.copyInput": "复制输入",
   "runDetails.empty": "暂无步骤。",
   "runDetails.exit": "退出码 {code}",
   "runDetails.failed": "运行失败",
