@@ -2374,6 +2374,8 @@ pub(crate) async fn existing_outcome(
         Some(_) => await_completion(store, command_id).await?,
         None => await_completion(store, command_id).await?,
     };
+    let mut result = result;
+    settle_retired_policy(&mut result);
 
     Ok(Outcome {
         // `record_command_result` stores zero when a command wrote no event.
@@ -2384,6 +2386,34 @@ pub(crate) async fn existing_outcome(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Folds a retired execution-policy value in a replayed command result.
+///
+/// A result recorded before Paused was removed can still carry
+/// `execution_policy: "disabled"`. Every view the Space answers with names
+/// only the current policies, so a replayed result reads as the same
+/// `ask_every` the record itself folds to.
+fn settle_retired_policy(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("execution_policy").and_then(Value::as_str) == Some("disabled") {
+                map.insert(
+                    "execution_policy".to_owned(),
+                    Value::String("ask_every".to_owned()),
+                );
+            }
+            for child in map.values_mut() {
+                settle_retired_policy(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                settle_retired_policy(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Returns a recorded command's outcome, but only to the User who ran it.

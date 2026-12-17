@@ -155,6 +155,35 @@ async fn the_removed_paused_policy_is_refused_without_changing_state() {
 }
 
 #[tokio::test]
+async fn a_replayed_result_folds_the_removed_paused_policy() {
+    let (space, _owner, laptop, _hosted) = setup().await;
+    let context = space.context();
+    let record = crate::store::CommandRecord {
+        fingerprint: "old-policy".to_owned(),
+        last_seq: neha::seq::Seq::ZERO,
+        result: Some(json!({
+            "computers": [
+                {"id": laptop, "execution_policy": "disabled"},
+                {"id": "00000000-0000-7000-8000-000000000002", "execution_policy": "ask_first"},
+            ],
+            "execution_policy": "disabled",
+        })),
+    };
+    let outcome = crate::commands::existing_outcome(context.store, Id::new(), record)
+        .await
+        .expect("a recorded command result replays");
+    assert_eq!(
+        outcome.result["computers"][0]["execution_policy"],
+        "ask_every"
+    );
+    assert_eq!(
+        outcome.result["computers"][1]["execution_policy"],
+        "ask_first"
+    );
+    assert_eq!(outcome.result["execution_policy"], "ask_every");
+}
+
+#[tokio::test]
 async fn a_member_cannot_change_another_owners_policy() {
     let (space, _owner, laptop, _hosted) = setup().await;
     let member = account(false);

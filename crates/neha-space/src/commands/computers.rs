@@ -197,7 +197,11 @@ pub(crate) async fn computer_add(
 
     // A User who already has a Primary Bot on another Computer grants it this
     // new one in the same append, so the Bot can use the machine as soon as it
-    // appears in the Computer list.
+    // appears in the Computer list. The decisions lock holds that Primary Bot
+    // choice still from the read through the append: a concurrent Primary
+    // switch or Bot deletion must not point the grant at a Bot that no longer
+    // qualifies, nor fail the pairing after the claim was finalized.
+    let decisions = context.locks.approvals().await;
     let primary = {
         let state = context
             .state
@@ -317,6 +321,7 @@ pub(crate) async fn computer_add(
             return Err(error);
         }
     };
+    drop(decisions);
     if appended.existing {
         // A replayed command already recorded its Computer; this claim cannot
         // be the one the record names, so give it back.
