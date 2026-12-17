@@ -13,7 +13,7 @@ import { permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   computerDisplayName,
   isCurrentComputer,
-  isWindowsPlatform,
+  isWindowsComputer,
 } from "@/shared/lib/computerIdentity";
 import {
   type HostedWorkerState,
@@ -1096,7 +1096,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </dl>
                     <Show
                       when={
-                        isWindowsPlatform() &&
+                        isWindowsComputer(target().computer) &&
                         (target().computer.permissions ?? []).some((permission) =>
                           canGuidePermission(permission),
                         )

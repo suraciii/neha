@@ -5,6 +5,7 @@ import {
   botDisplayName,
   computerDisplayName,
   computerNameOf,
+  isWindowsComputer,
   isWindowsPlatform,
 } from "./computerIdentity";
 
@@ -71,6 +72,25 @@ describe("Computer identities", () => {
     expect(isWindowsPlatform()).toBe(true);
     agent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
     expect(isWindowsPlatform()).toBe(false);
+  });
+
+  it("judges a target Computer by its own path_style before falling back to the viewer platform", () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Macintosh)");
+    // A Mac viewer inspecting a Windows Computer sees Windows.
+    expect(isWindowsComputer({ path_style: "windows" })).toBe(true);
+    // A Windows viewer inspecting a POSIX Computer does not see Windows.
+    platform.mockReturnValue("Win32");
+    agent.mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+    expect(isWindowsComputer({ path_style: "posix" })).toBe(false);
+    // Older records that omit path_style fall back to the viewer's platform.
+    expect(isWindowsComputer({ path_style: undefined })).toBe(true);
+    expect(isWindowsComputer({ path_style: null })).toBe(true);
+    platform.mockReturnValue("Linux x86_64");
+    agent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    expect(isWindowsComputer({ path_style: undefined })).toBe(false);
   });
 
   it("distinguishes matching Bots by Home or by their own identity if Home is not enough", () => {

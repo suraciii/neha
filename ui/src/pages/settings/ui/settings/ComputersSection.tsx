@@ -17,7 +17,7 @@ import {
   botDisplayName,
   computerDisplayName,
   isCurrentComputer,
-  isWindowsPlatform,
+  isWindowsComputer,
 } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
@@ -622,8 +622,9 @@ export default function ComputersSection(
   // the User can remove. `space` covers the server's default record; the shell
   // id covers a paired record written before that flag.
   const localSpaceOwn = (computer: Computer) =>
+    localSpacePage() &&
     computer.kind === "local" &&
-    ((localSpacePage() && computer.space === true) || isThisComputer(computer));
+    (computer.space === true || isThisComputer(computer));
   // Once the Space lists the same id, its `online` is the current truth. The
   // shell's one-shot pairing state must not outlive that record: a daemon that
   // went offline after connecting would otherwise read online forever.
@@ -2062,7 +2063,7 @@ export default function ComputersSection(
                 </ul>
                 <Show
                   when={
-                    isWindowsPlatform() &&
+                    isWindowsComputer(computer) &&
                     (computer.permissions ?? []).some((permission) =>
                       canGuidePermission(computer, permission),
                     )
@@ -2427,7 +2428,14 @@ export default function ComputersSection(
                 <Badge>{t("settings.computers.thisComputer")}</Badge>
               </Show>
             </div>
-            <Show when={computer.kind === "local" && !computer.online && !localSpaceOwn(computer)}>
+            <Show
+              when={
+                computer.kind === "local" &&
+                !computer.online &&
+                !localSpaceOwn(computer) &&
+                !isThisComputer(computer)
+              }
+            >
               <p class="row__meta computer-device__meta">
                 {onlineCommands(t("settings.computers.detail.offline.before"))}
               </p>
@@ -2959,7 +2967,9 @@ export default function ComputersSection(
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
-        <p class="settings-section__meta">{t("settings.computers.intro")}</p>
+        <Show when={!addOpen() && selected() === null}>
+          <p class="settings-section__meta">{t("settings.computers.intro")}</p>
+        </Show>
         <Show
           when={addOpen()}
           fallback={
