@@ -19,8 +19,8 @@ use crate::server::SpaceServer;
 use crate::state::RunStatus;
 
 use crate::workers::{
-    CreateOutcome, DrainCode, ERROR_BACKOFF_MAX, StartError, WARN_REPEAT_INTERVAL, WorkerConfig,
-    WorkerPhase, WorkerRuntime,
+    CreateOutcome, DrainCode, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF, StartError,
+    WARN_REPEAT_INTERVAL, WorkerConfig, WorkerPhase, WorkerRuntime,
 };
 
 pub(crate) mod archive;
@@ -510,7 +510,6 @@ impl ManagerState {
         let always_on = manager.config.always_on;
         let idle = manager.config.idle;
         let watcher_idle = manager.config.watcher_idle;
-        let start_retry_backoff = manager.config.start_retry_backoff;
         let server = Arc::clone(manager.server);
         let runtime = Arc::clone(manager.runtime);
         let handle = tasks.spawn(async move {
@@ -552,7 +551,6 @@ impl ManagerState {
                 always_on,
                 idle,
                 watcher_idle,
-                start_retry_backoff,
             };
             let mut outcome = run_computer_tick(server, Arc::clone(&runtime), tick).await;
             // Publish the phase while the lifecycle lock is still held. A
@@ -756,9 +754,6 @@ struct ComputerTick {
     idle: Duration,
     /// The idle window a Worker that only a silent Watcher check woke keeps.
     watcher_idle: Duration,
-    /// The least time between `start` retries for a running Worker whose
-    /// channel is not up yet.
-    start_retry_backoff: Duration,
 }
 
 /// What one Computer's reconcile tick decided, applied by the manager loop.
@@ -1087,7 +1082,6 @@ async fn run_computer_tick(
         always_on,
         idle,
         watcher_idle,
-        start_retry_backoff,
     } = tick;
     // Interactive work can arrive and finish between two manager passes (a
     // 50ms command, a screen look, a background process registration): its
@@ -1391,7 +1385,7 @@ async fn run_computer_tick(
                 phase = Some(WorkerPhase::Awake);
             } else if !running
                 || last_start
-                    .is_none_or(|attempt| now.duration_since(attempt) >= start_retry_backoff)
+                    .is_none_or(|attempt| now.duration_since(attempt) >= START_RETRY_BACKOFF)
             {
                 if let Some(refusal) = compute_admission(&server, &runtime, computer).await {
                     refuse_compute_start(&runtime, computer, refusal);

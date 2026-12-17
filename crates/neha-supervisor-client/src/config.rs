@@ -57,9 +57,6 @@ pub struct WorkerConfig {
     pub compute_drain_grace: Duration,
     /// How often an idle pass re-reads the clock and retries a failed stop.
     pub reconcile_interval: Duration,
-    /// The least time between `start` retries for a running Worker whose
-    /// channel is not up yet.
-    pub start_retry_backoff: Duration,
     /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
     pub(crate) connect_retry: ConnectRetryPolicy,
     /// The polling, timeout, and retry budget of Workspace archive and restore.
@@ -84,7 +81,6 @@ impl std::fmt::Debug for WorkerConfig {
             .field("compute_settle", &self.compute_settle)
             .field("compute_drain_grace", &self.compute_drain_grace)
             .field("reconcile_interval", &self.reconcile_interval)
-            .field("start_retry_backoff", &self.start_retry_backoff)
             .field("connect_retry", &self.connect_retry)
             .field("workspace_archive", &self.workspace_archive)
             .finish()
@@ -296,7 +292,6 @@ impl WorkerConfig {
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
-            start_retry_backoff: START_RETRY_BACKOFF,
             connect_retry: ConnectRetryPolicy::production(),
             workspace_archive: WorkspaceArchiveTimings::production(),
         }
@@ -327,10 +322,6 @@ impl WorkerConfig {
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: TEST_RECONCILE_INTERVAL,
-            // Keep the production start retry: a fake Supervisor accepts
-            // `start` without opening a channel, so a fast retry would add
-            // unrelated start calls to tests that count them.
-            start_retry_backoff: START_RETRY_BACKOFF,
             connect_retry: ConnectRetryPolicy::for_test(),
             workspace_archive: WorkspaceArchiveTimings::production(),
         }
@@ -373,15 +364,6 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reconcile_interval(mut self, interval: Duration) -> Self {
         self.reconcile_interval = interval;
-        self
-    }
-
-    /// Sets how long a running Worker that is not online waits before another
-    /// start request in a test.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn with_start_retry_backoff(mut self, backoff: Duration) -> Self {
-        self.start_retry_backoff = backoff;
         self
     }
 

@@ -123,13 +123,20 @@ impl Identity {
         let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(crate::identity::database)?;
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut connection)
-            .await
-            .map_err(crate::identity::database)?;
-        if version != crate::schema::SCHEMA_VERSION {
+        if !schema::verify_current_reader(&mut connection).await? {
             schema::migrate(&mut connection).await?;
         }
+        Ok(connection)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn connect_from_template(
+        db_path: &Path,
+    ) -> Result<sqlx::SqliteConnection, IdentityError> {
+        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
+            .await
+            .map_err(crate::identity::database)?;
+        crate::schema::sqlite_template::verify_copy(&mut connection).await?;
         Ok(connection)
     }
 
@@ -144,22 +151,20 @@ impl Identity {
         } else {
             crate::schema::sqlite_template::copy_to(&db_path).await
         };
-        let connection = match Self::connect_and_migrate(&db_path).await {
-            Ok(connection) => connection,
-            Err(error) => {
-                #[cfg(any(test, feature = "test-support"))]
-                if used_template {
+        #[cfg(any(test, feature = "test-support"))]
+        let connection = if used_template {
+            match Self::connect_from_template(&db_path).await {
+                Ok(connection) => connection,
+                Err(_) => {
                     crate::schema::sqlite_template::remove_database_files(&db_path);
                     Self::connect_and_migrate(&db_path).await?
-                } else {
-                    return Err(error);
-                }
-                #[cfg(not(any(test, feature = "test-support")))]
-                {
-                    return Err(error);
                 }
             }
+        } else {
+            Self::connect_and_migrate(&db_path).await?
         };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let connection = Self::connect_and_migrate(&db_path).await?;
         drop(connection);
 
         let options = Self::connect_options(&db_path);
@@ -748,5 +753,44 @@ pub mod test_support {
         ) -> Result<bool, IdentityError> {
             self.reserve_pairing_at(now, code, owner, computer).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{SCHEMA_VERSION, SchemaError};
+
+    #[tokio::test]
+    async fn identity_open_refuses_a_newer_min_reader_version_at_current_schema() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let _initial = Identity::open(&home).await.unwrap();
+
+        let mut connection =
+            sqlx::SqliteConnection::connect_with(&Identity::connect_options(&home.db_path()))
+                .await
+                .unwrap();
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind((SCHEMA_VERSION + 1).to_string())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+
+        let error = match Identity::open(&home).await {
+            Ok(_) => panic!("Identity::open must refuse a newer min_reader_version"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(
+                error,
+                IdentityError::Schema(SchemaError::ReaderTooNew {
+                    found,
+                    supported,
+                }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+            ),
+            "expected ReaderTooNew, got {error:?}"
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! The Space speaks one protocol to a Provider, streams the reply, and
 //! records the usage the Provider reports in one normalized form.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -275,8 +275,11 @@ impl Default for RetryPolicy {
 
 /// A client for Model providers.
 pub struct ModelClient {
-    http: Arc<reqwest::Client>,
-    deployment_http: Arc<reqwest::Client>,
+    /// Built on first request so a Space that never calls a Model does not
+    /// initialize TLS roots and connection pools at startup.
+    http: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    deployment_http: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    unrestricted: bool,
     policy: RetryPolicy,
     security: neha_net::net::SecurityPolicy,
 }
@@ -291,38 +294,63 @@ fn base_http_builder() -> reqwest::ClientBuilder {
 impl ModelClient {
     /// Builds the client under the deployment's egress policy.
     pub fn new(security: neha_net::net::SecurityPolicy) -> Result<Self, ModelError> {
-        let map_build_error = |error: reqwest::Error| ModelError::Transport {
-            kind: TransportKind::Other,
-            detail: error.to_string(),
-        };
+        if let Some(proxy_url) = security.outbound_proxy.as_deref() {
+            reqwest::Proxy::all(proxy_url).map_err(|error| ModelError::Transport {
+                kind: TransportKind::Other,
+                detail: error.to_string(),
+            })?;
+        }
         let unrestricted = private_endpoints_for_test()
             || (security.allow_private_endpoints && security.outbound_proxy.is_none());
-        let (http, deployment_http) = if unrestricted {
-            let pool = Arc::new(base_http_builder().build().map_err(map_build_error)?);
-            (Arc::clone(&pool), pool)
-        } else {
-            let tenant_pool = Arc::new(
-                neha_net::net::apply_outbound_policy(base_http_builder(), &security, false)
-                    .map_err(map_build_error)?
-                    .build()
-                    .map_err(map_build_error)?,
-            );
-            let deployment_pool = Arc::new(base_http_builder().build().map_err(map_build_error)?);
-            (tenant_pool, deployment_pool)
-        };
 
         Ok(Self {
-            http,
-            deployment_http,
+            http: OnceLock::new(),
+            deployment_http: OnceLock::new(),
+            unrestricted,
             policy: RetryPolicy::default(),
             security,
+        })
+    }
+
+    fn tenant_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.http.get_or_init(|| {
+            let builder = if self.unrestricted {
+                base_http_builder()
+            } else {
+                neha_net::net::apply_outbound_policy(base_http_builder(), &self.security, false)
+                    .map_err(|error| error.to_string())?
+            };
+            builder
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
+        })
+    }
+
+    fn deployment_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        if self.unrestricted {
+            return self.tenant_http();
+        }
+        let cell = self.deployment_http.get_or_init(|| {
+            base_http_builder()
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
         })
     }
 
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
-        &self.http
+        self.tenant_http().expect("the Model HTTP pool")
     }
 
     /// Opens one Space-scoped Provider request after checking an address literal.
@@ -345,7 +373,7 @@ impl ModelClient {
             detail: "the Provider address is not a valid URL".to_owned(),
         })?;
         if scope == ProviderScope::Deployment {
-            return Ok(self.deployment_http.post(url));
+            return Ok(self.deployment_http()?.post(url));
         }
         if !private_endpoints_for_test()
             && !neha_net::net::endpoint_is_allowed(
@@ -360,7 +388,7 @@ impl ModelClient {
                     .to_owned(),
             });
         }
-        Ok(self.http.post(url))
+        Ok(self.tenant_http()?.post(url))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2560,8 +2588,12 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+        assert!(
+            client.http.get().is_none(),
+            "ModelClient::new must not initialize its TLS pool until first use"
+        );
         let error = client
-            .http
+            .http_for_test()
             .get(format!("http://{address}/ssl/v1/chat"))
             .send()
             .await
@@ -2578,6 +2610,25 @@ mod tests {
         );
         assert!(!detail.contains(&address.to_string()), "{detail}");
         drop(reserved);
+    }
+
+    #[test]
+    fn model_client_validates_outbound_proxy_eagerly_without_building_tls_pool() {
+        let valid = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        assert!(valid.http.get().is_none());
+        assert!(valid.deployment_http.get().is_none());
+
+        let invalid = ModelClient::new(neha_net::net::SecurityPolicy {
+            outbound_proxy: Some(Arc::from("http://[::1")),
+            ..Default::default()
+        });
+        assert!(matches!(
+            invalid,
+            Err(ModelError::Transport {
+                kind: TransportKind::Other,
+                ..
+            })
+        ));
     }
 
     /// One SSE reply for a scripted Provider.

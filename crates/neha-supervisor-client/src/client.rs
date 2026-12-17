@@ -42,16 +42,23 @@ pub struct SupervisorClient {
 
 /// Reads the bounded Retry-After wait from a Supervisor answer.
 ///
-/// The header is whole seconds on the wire; fractional seconds are accepted so
-/// a test Supervisor can exercise a sub-second retry window.
+/// Production follows RFC 9110 integer delay-seconds; test builds also accept
+/// fractional seconds so a fake Supervisor can exercise a sub-second retry window.
 fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = headers
         .get(reqwest::header::RETRY_AFTER)?
         .to_str()
         .ok()?
         .trim();
-    let seconds = value.parse::<f64>().ok()?;
-    Duration::try_from_secs_f64(seconds).ok()
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let seconds = value.parse::<f64>().ok()?;
+        Duration::try_from_secs_f64(seconds).ok()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        value.parse::<u64>().ok().map(Duration::from_secs)
+    }
 }
 
 /// Transport error produced before any HTTP status arrives from the Supervisor.

@@ -1865,9 +1865,7 @@ mod archive_tests {
         recorded_operations, run_manager_tick, test_archive_timings,
     };
     use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
-    use crate::workers::{
-        START_RETRY_BACKOFF, WorkerConfig, WorkerPhase, WorkerRuntime, WorkspaceArchiveTimings,
-    };
+    use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime, WorkspaceArchiveTimings};
 
     use super::super::{ComputerTick, ComputerTickOutcome, ManagerSpawn, ManagerState};
 
@@ -1940,7 +1938,6 @@ mod archive_tests {
                 always_on: false,
                 idle: Duration::from_secs(600),
                 watcher_idle: Duration::from_secs(60),
-                start_retry_backoff: START_RETRY_BACKOFF,
             };
             crate::space::workers::archive::tick(&self.server, &self.runtime, &tick).await
         }
@@ -3795,7 +3792,6 @@ mod archive_tests {
             always_on: false,
             idle: std::time::Duration::from_secs(60),
             watcher_idle: std::time::Duration::from_secs(60),
-            start_retry_backoff: START_RETRY_BACKOFF,
         };
         crate::space::workers::archive::tick(&fixture.server, &fixture.runtime, &tick)
             .await

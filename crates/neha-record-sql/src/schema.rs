@@ -868,8 +868,9 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_FIVE_STATEMENTS,
     &VERSION_FORTY_SIX_STATEMENTS,
 ];
-/// Creates or upgrades the Space database.
-pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+async fn read_version_and_gate(
+    connection: &mut SqliteConnection,
+) -> Result<(i64, Option<i64>), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
         .await
@@ -888,6 +889,24 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             supported: SCHEMA_VERSION,
         });
     }
+    Ok((version, stored_min_reader_version))
+}
+
+/// Checks whether an existing SQLite database is already at [`SCHEMA_VERSION`]
+/// and readable by this build, without opening a write transaction.
+///
+/// Rejects databases that are newer than [`SCHEMA_VERSION`] or require a newer
+/// reader (`min_reader_version > SCHEMA_VERSION`). Returns `Ok(false)` when
+/// the caller must run [`migrate`] to upgrade the schema or record
+/// `min_reader_version`.
+pub async fn verify_current_reader(connection: &mut SqliteConnection) -> Result<bool, SchemaError> {
+    let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
+    Ok(version == SCHEMA_VERSION && stored_min_reader_version.is_some())
+}
+
+/// Creates or upgrades the Space database.
+pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
     if version == SCHEMA_VERSION {
         let mut transaction = connection
             .begin()
@@ -1819,9 +1838,24 @@ pub mod sqlite_template {
 
     use sqlx::Connection as _;
     use sqlx::SqliteConnection;
-    use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 
-    use super::{SCHEMA_VERSION, migrate};
+    use super::{SCHEMA_VERSION, SchemaError, migrate, schema_database};
+
+    const fn schema_fingerprint() -> u64 {
+        // Hash the full schema module source so any change to MIGRATIONS,
+        // ensure_v37_columns indexes/columns, or meta markers invalidates the
+        // template file automatically without manual lists that can drift.
+        let bytes = include_bytes!("schema.rs");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut index = 0;
+        while index < bytes.len() {
+            hash ^= bytes[index] as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            index += 1;
+        }
+        hash
+    }
 
     static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
     static BYPASS: AtomicBool = AtomicBool::new(false);
@@ -1847,12 +1881,28 @@ pub mod sqlite_template {
         TemplateBypass(())
     }
 
-    /// The name of the template for this build's schema version.
+    /// The name of the template for this build's schema version and SQL.
     #[must_use]
     pub fn path() -> PathBuf {
+        const FINGERPRINT: u64 = schema_fingerprint();
         std::env::temp_dir().join(format!(
-            "neha-test-sqlite-template-v{SCHEMA_VERSION}.sqlite3"
+            "neha-test-sqlite-template-v{SCHEMA_VERSION}-{FINGERPRINT:016x}.sqlite3"
         ))
+    }
+
+    /// Confirms a copied template connection is readable at [`SCHEMA_VERSION`]
+    /// so test fixtures can skip the redundant `ensure_v37_columns` write pass.
+    pub async fn verify_copy(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+        if version != SCHEMA_VERSION {
+            return Err(SchemaError::Database(format!(
+                "template user_version {version} did not match {SCHEMA_VERSION}"
+            )));
+        }
+        Ok(())
     }
 
     fn temp_sibling(template: &Path) -> PathBuf {
@@ -1887,13 +1937,25 @@ pub mod sqlite_template {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Off);
         let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
             return false;
         };
         let migrated = migrate(&mut connection).await.is_ok();
+        let checkpointed = migrated
+            && sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(&mut connection)
+                .await
+                .is_ok_and(|(busy, _, _)| busy == 0);
         let closed = connection.close().await.is_ok();
-        migrated && closed
+        if !checkpointed || !closed {
+            return false;
+        }
+        // Only publish a self-contained single-file template: a leftover
+        // non-empty WAL sidecar would mean the checkpoint did not flush.
+        let wal = PathBuf::from(format!("{}-wal", path.as_os_str().to_string_lossy()));
+        !wal.exists()
     }
 
     async fn publish_template(template: &Path) -> bool {
