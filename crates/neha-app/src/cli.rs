@@ -1012,7 +1012,7 @@ impl ApprovalCard {
         if self.tool == "app_type_secret" {
             return true;
         }
-        if self.tool != "screen_act" {
+        if self.tool != "screen_act" && self.tool != "app_act" {
             return false;
         }
         serde_json::from_value::<ScreenActArgs>(self.arguments.clone()).is_ok_and(|parsed| {

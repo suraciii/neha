@@ -1051,6 +1051,20 @@ pub fn screens_offered_in(
     links.offers_screen(computer.id, &computer.kind) && model.reads_images
 }
 
+/// Which application tool family a Local Run offers its Model.
+///
+/// The daemon's negotiated channel version decides this at Run start: a
+/// daemon older than `APP_OBSERVE_VERSION` keeps the seven legacy tools so an
+/// upgraded Space does not take its application control away, while a current
+/// daemon receives the three fluent tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppToolsOffer {
+    #[default]
+    None,
+    Legacy,
+    Current,
+}
+
 /// The model tool family permitted on the run's Computer.
 #[derive(Clone, Copy, Default)]
 pub enum ScreenOffer {
@@ -1060,7 +1074,7 @@ pub enum ScreenOffer {
         takeover: bool,
     },
     Local {
-        apps: bool,
+        app_tools: AppToolsOffer,
         takeover: bool,
     },
 }
@@ -1074,13 +1088,25 @@ pub fn screens_offered(
         return ScreenOffer::None;
     };
     match state.computers.get(&pending.computer) {
-        Some(view) if view.kind == "local" => ScreenOffer::Local {
-            apps: links.offers_apps(view, pending.acting),
-            takeover: pending.bot.owner == pending.acting
-                && pending.acting == view.owner
-                && matches!(pending.chat, neha_record::state::ConversationView::Chat(_))
-                && links.supports_local_control(view.id),
-        },
+        Some(view) if view.kind == "local" => {
+            let app_tools = if links.offers_apps(view, pending.acting) {
+                match links.channel_version(view.id) {
+                    Some(version) if version < neha::computer::APP_OBSERVE_VERSION => {
+                        AppToolsOffer::Legacy
+                    }
+                    _ => AppToolsOffer::Current,
+                }
+            } else {
+                AppToolsOffer::None
+            };
+            ScreenOffer::Local {
+                app_tools,
+                takeover: pending.bot.owner == pending.acting
+                    && pending.acting == view.owner
+                    && matches!(pending.chat, neha_record::state::ConversationView::Chat(_))
+                    && links.supports_local_control(view.id),
+            }
+        }
         Some(view) if screens_offered_in(&pending.model, view, links) => ScreenOffer::Hosted {
             takeover: pending.bot.owner == pending.acting,
         },

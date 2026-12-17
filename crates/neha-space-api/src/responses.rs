@@ -88,6 +88,7 @@ macro_rules! with_command_results {
             "computer_create" => $crate::state::ComputerView,
             "computer_update" => $crate::state::ComputerView,
             "computer_execution_policy_set" => $crate::state::ComputerView,
+            "computer_permission_request" => $crate::responses::ComputerPermissionRequestResult,
             "computer_rename" => $crate::state::ComputerView,
             "computer_reset" => $crate::responses::ComputerResetResult,
             "computer_revoke" => $crate::state::ComputerView,
@@ -2205,6 +2206,14 @@ pub struct ComputerCapability {
     pub compute_paused: Option<bool>,
 }
 
+/// What a `computer_permission_request` opened on a Local Computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerPermissionRequestResult {
+    /// The readable outcome the Local Computer returned.
+    pub message: String,
+}
+
 /// The Desktop a reset cleared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3654,6 +3663,11 @@ mod tests {
                     result_type("computer_execution_policy_set")
                         .expect("the map answers computer_execution_policy_set");
                     "computer_execution_policy_set"
+                }
+                CommandCall::ComputerPermissionRequest { .. } => {
+                    result_type("computer_permission_request")
+                        .expect("the map answers computer_permission_request");
+                    "computer_permission_request"
                 }
                 CommandCall::ComputerRename { .. } => {
                     result_type("computer_rename").expect("the map answers computer_rename");

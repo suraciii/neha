@@ -2081,10 +2081,13 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         .approval(approval)
         .unwrap()
         .clone();
-    assert_eq!(card.reason, neha::record::ApprovalReason::FirstAppControl);
+    // First use of the Local Computer keeps the unified FirstUseLocal card,
+    // which now also covers application control; no separate app-control
+    // wall is stacked on an already consented machine.
+    assert_eq!(card.reason, neha::record::ApprovalReason::FirstUseLocal);
     assert_eq!(
         card.lasting_scope,
-        Some(neha::record::ApprovalScope::AppControl {
+        Some(neha::record::ApprovalScope::LocalComputer {
             computer: runtime.computer
         })
     );
@@ -2094,7 +2097,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         &space.context(),
         &user,
         Id::new(),
-        "app-control-answer".into(),
+        "local-first-use-answer".into(),
         approval,
         true,
         true,
@@ -2103,23 +2106,11 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     .unwrap();
     {
         let state = space.plane.state.read().unwrap();
-        let rules = state.rules_of(bot);
-        assert_eq!(rules.len(), neha_loop::tools::APP_NAMES.len());
-        assert!(
-            rules
-                .iter()
-                .all(|r| r.app_computer == Some(runtime.computer)
-                    && !r.screen
-                    && r.user == owner
-                    && neha_loop::tools::APP_NAMES.contains(&r.tool.as_str()))
-        );
-        assert!(!state.first_use_allowed(bot, owner, runtime.computer));
+        // The unified first-use answer records the owner's machine consent
+        // and policy rather than minting per-tool app-control rules.
+        assert!(state.first_use_allowed(bot, owner, runtime.computer));
+        assert!(state.rules_of(bot).is_empty());
         assert!(!state.screen_run_allowed(run));
-        assert!(
-            crate::bot::approval::screen_answer_rules(&state, bot, owner, Some(Id::new()))
-                .iter()
-                .all(|(_, tool)| tool.is_some())
-        );
     }
     // Replay dispatch directly, as after a prior approval. Changing ownership
     // or moving to Hosted must still stop the action before the inner runtime.

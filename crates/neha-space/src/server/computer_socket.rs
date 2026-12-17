@@ -472,6 +472,17 @@ fn process_frame_reaches(version: u32, frame: &HostFrame) -> bool {
     !matches!(frame, HostFrame::ProcessStopScope { .. }) || version >= PROCESS_BACKGROUND_VERSION
 }
 
+/// Whether one permission-guide request may reach a Computer of `version`.
+///
+/// The frame arrived in channel version 22; an older daemon closes its
+/// channel on an unknown `HostFrame`. The permission command refuses an
+/// older Computer before building the request, and this final guard keeps a
+/// frame that bypassed that check off the wire.
+fn permission_request_reaches(version: u32, frame: &HostFrame) -> bool {
+    !matches!(frame, HostFrame::PermissionRequest { .. })
+        || version >= neha_computer::channel::PERMISSION_REQUEST_VERSION
+}
+
 /// Whether one screen-size frame may reach a Computer of `version`.
 ///
 /// A version 20 daemon closes the whole channel on a frame it does not know,
@@ -858,6 +869,7 @@ async fn handle_computer_socket(
                             permissions,
                             origin,
                             connection,
+                            app_control_driver: _,
                         }) => Some((
                             version,
                             named,
@@ -1252,6 +1264,12 @@ async fn handle_computer_socket(
                             // unknown frame; the resolution change itself is
                             // refused before it is recorded, so dropping a
                             // restatement loses nothing.
+                            continue;
+                        }
+                        if !permission_request_reaches(version, &frame) {
+                            // The permission command already refuses an older
+                            // Computer; never let the new frame close a v21
+                            // channel if a caller bypassed that check.
                             continue;
                         }
                         // A version N - 1 Computer would silently ignore the
@@ -2295,9 +2313,10 @@ mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_control_frame_for_version, guard_process_frame_for_version,
-        guard_write_frame_for_version, process_frame_reaches, screen_declaration,
-        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
-        supported_channel_version, version_accepts_recorded_geometry,
+        guard_write_frame_for_version, permission_request_reaches, process_frame_reaches,
+        screen_declaration, screen_geometry_reaches, serialize_host_frame,
+        strip_unsupported_secret_files, supported_channel_version,
+        version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
@@ -2713,13 +2732,25 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v21() {
+    fn the_supported_channel_window_includes_v18_through_v22() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 21);
+        assert_eq!(CHANNEL_VERSION, 22);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
         assert!(!supported_channel_version(CHANNEL_VERSION + 1));
+    }
+
+    #[test]
+    fn a_permission_request_frame_reaches_only_version_22_and_newer() {
+        let request = HostFrame::PermissionRequest {
+            id: 1,
+            permission: "accessibility".to_owned(),
+            open_settings: false,
+        };
+        assert!(!permission_request_reaches(21, &request));
+        assert!(permission_request_reaches(22, &request));
+        assert!(permission_request_reaches(18, &HostFrame::Ping));
     }
 
     fn write(path: &str, working_dir: Option<&str>, fallback: bool) -> HostFrame {

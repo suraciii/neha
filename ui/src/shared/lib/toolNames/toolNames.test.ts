@@ -71,6 +71,9 @@ describe("built-in tool names", () => {
       process_list: "List processes",
       list_computers: "List computers",
       transfer_file: "Transfer file",
+      app_windows: "List app windows",
+      app_observe: "Observe app",
+      app_act: "Act in app",
     };
     for (const [tool, name] of Object.entries(expected)) {
       expect(isBuiltInTool(tool)).toBe(true);

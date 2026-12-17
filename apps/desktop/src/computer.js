@@ -6,6 +6,7 @@
 // shared ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const { ensureDshCua, MANIFEST: DSH_CUA_MANIFEST, supportsDshCua } = require("./dsh-cua");
 const { messages: desktopMessages } = require("./i18n");
 
 /**
@@ -413,8 +414,23 @@ function installDriver(controller) {
   ctx.driverTask = ctx.driverTask.then(async () => {
     const manifest = app.isPackaged ? path.join(process.resourcesPath, MANIFEST)
       : path.join(ctx.REPO_ROOT, "eng", "agent-desktop", MANIFEST);
+    const dshCuaManifest = app.isPackaged ? path.join(process.resourcesPath, DSH_CUA_MANIFEST)
+      : path.join(ctx.REPO_ROOT, "eng", "dsh-cua", DSH_CUA_MANIFEST);
     try {
-      const changed = await ensureAgentDesktop(ctx.computerHome(), manifest, { log: ctx.log });
+      let changed;
+      if (supportsDshCua()) {
+        try {
+          changed = await ensureDshCua(ctx.computerHome(), dshCuaManifest, { log: ctx.log });
+          if (changed) ctx.log("installed the DSH Computer Use native helper");
+        } catch (error) {
+          // Keep the existing app control driver available if the upstream
+          // helper cannot be installed on this machine.
+          ctx.log("could not install the DSH Computer Use native helper:", error.message);
+          changed = await ensureAgentDesktop(ctx.computerHome(), manifest, { log: ctx.log });
+        }
+      } else {
+        changed = await ensureAgentDesktop(ctx.computerHome(), manifest, { log: ctx.log });
+      }
       controller.driverState = "installed";
       // A daemon that was already running advertised its old capabilities.
       // Wait for that exact child to exit before starting its replacement.

@@ -511,6 +511,42 @@
     text-align: end;
   }
 
+  .computer__permission-line {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .computer__permission-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .computer__permission-action {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .computer__permission-action:hover:not(:disabled),
+  .computer__permission-action:focus-visible {
+    color: var(--ink-2);
+  }
+
+  .computer__permission-action:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
   .computer__fact--workspace {
     align-items: center;
   }

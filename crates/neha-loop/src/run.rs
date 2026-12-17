@@ -918,6 +918,7 @@ fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
             | tools::Call::Space(
                 tools::SpaceCall::Script { .. }
                     | tools::SpaceCall::ScreenAct(_)
+                    | tools::SpaceCall::AppAct(_)
                     | tools::SpaceCall::AppTypeSecret { .. }
             ))
     )

@@ -84,9 +84,17 @@ pub const SCREEN_ACT: &str = "screen_act";
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The built-in tool that blindly types a Vault secret into a Local app control.
 pub const APP_TYPE_SECRET: &str = "app_type_secret";
-/// The Local Computer's window and accessibility-ref tools, in offer order.
-pub const APP_NAMES: [&str; 7] = [
-    "app_windows",
+/// Lists the Local Computer's targetable applications and windows.
+pub const APP_WINDOWS: &str = "app_windows";
+/// Reads an application or window accessibility tree as qualified element refs.
+pub const APP_OBSERVE: &str = "app_observe";
+/// Runs an ordered batch of accessibility and input actions on a Local app.
+pub const APP_ACT: &str = "app_act";
+/// The Local Computer's application-control tools, in offer order.
+pub const APP_NAMES: [&str; 3] = [APP_WINDOWS, APP_OBSERVE, APP_ACT];
+/// The retired Local application tools, kept so historical records and
+/// replayed calls still name the screen family.
+pub const LEGACY_APP_NAMES: [&str; 6] = [
     "app_snapshot",
     "app_click",
     "app_type",
@@ -212,20 +220,49 @@ pub fn is_subagent(name: &str) -> bool {
 /// and the next decision, not the deliberate observation the resumed run owes.
 #[must_use]
 pub fn clears_observation(name: &str) -> bool {
-    name == SCREENSHOT || name == "app_snapshot"
+    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot"
 }
 
 /// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs
-/// recorded pixels. A Local app snapshot carries its observation as text.
+/// recorded pixels. A Local app observation carries its observation as text,
+/// with optional pixels when `app_observe` asked for a screenshot.
 #[must_use]
 pub fn observes_screen(name: &str, has_picture: bool) -> bool {
-    (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture) || name == "app_snapshot"
+    (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture)
+        || name == APP_OBSERVE
+        || name == "app_snapshot"
+}
+
+/// Whether a tool is one of the current Local application-control tools.
+#[must_use]
+pub fn is_app(name: &str) -> bool {
+    APP_NAMES.contains(&name)
+}
+
+/// Whether a tool is a current or retired Local application-control tool.
+///
+/// Approval classification, record replay, and screen predicates use this so
+/// a recorded legacy `app_*` call keeps its screen semantics.
+#[must_use]
+pub fn is_app_tool(name: &str) -> bool {
+    APP_NAMES.contains(&name) || LEGACY_APP_NAMES.contains(&name)
+}
+
+/// Whether an application tool only observes the desktop and changes nothing.
+///
+/// `app_windows` and `app_observe` are the current reads; `app_snapshot` is
+/// the legacy read offered to a daemon older than `APP_OBSERVE_VERSION`.
+/// Approval classification uses this so a legacy snapshot keeps the read path
+/// while every other application action rides the machine's mutation policy.
+#[must_use]
+pub fn is_app_read(name: &str) -> bool {
+    matches!(name, APP_WINDOWS | APP_OBSERVE | "app_snapshot")
 }
 
 /// Returns whether a tool works a Computer's screen.
 #[must_use]
 pub fn is_screen(name: &str) -> bool {
-    SCREEN_NAMES.contains(&name) || APP_NAMES.contains(&name)
+    SCREEN_NAMES.contains(&name) || is_app_tool(name)
 }
 
 /// Parses the arguments of a `plan` call into the whole list it writes.

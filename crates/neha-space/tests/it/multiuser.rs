@@ -637,6 +637,7 @@ async fn group_fixture_with_presence(
     device
         .send(Message::Text(
             serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
+                app_control_driver: Default::default(),
                 version: neha_computer::channel::CHANNEL_VERSION,
                 computer: computer.to_string(),
                 workspace: "/home/ada/.neha/workspace".to_owned(),

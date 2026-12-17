@@ -164,6 +164,10 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
         tools::SKILL => single_line_summary(argument_str(arguments, "name")),
         tools::SHELL => shell_summary(argument_str(arguments, "command")),
         tools::SCREEN_ACT => screen_act_summary(arguments),
+        tools::APP_OBSERVE => app_observe_summary(arguments),
+        tools::APP_ACT => app_act_summary(arguments),
+        "app_snapshot" => app_snapshot_summary(arguments),
+        "app_click" | "app_type" | "app_set_value" | "app_scroll" => app_target_summary(arguments),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -377,6 +381,91 @@ fn screen_summary_from_kinds(kinds: &[&str]) -> Option<String> {
         parts.push("…".to_owned());
     }
     Some(clipped(&one_line(&parts.join(" → ")), SUMMARY_CHARS))
+}
+
+/// Summarizes an `app_act` batch by its first action kinds only, matching
+/// `screen_act`: coordinates, typed text, targets, and Vault entry or field
+/// names never enter a Run summary.
+fn app_act_summary(arguments: &Value) -> Option<String> {
+    let actions = arguments.get("actions")?.as_array()?;
+    if actions.is_empty() {
+        return None;
+    }
+    let kinds: Vec<&str> = actions
+        .iter()
+        .take(4)
+        .map(|action| {
+            action
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut parts: Vec<String> = kinds
+        .iter()
+        .take(3)
+        .filter_map(|kind| {
+            let kind = kind.trim();
+            (!kind.is_empty()).then(|| app_action_kind(kind).to_owned())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if kinds.get(3).is_some_and(|kind| !kind.trim().is_empty()) {
+        parts.push("…".to_owned());
+    }
+    Some(clipped(&one_line(&parts.join(" → ")), SUMMARY_CHARS))
+}
+
+/// Maps one `app_act` action kind to its readable verb.
+fn app_action_kind(kind: &str) -> &str {
+    match kind {
+        "double_click" => "double click",
+        "right_click" => "right click",
+        "type_secret" => "type secret",
+        "set_value" => "set value",
+        "select_text" => "select text",
+        "perform_action" => "perform action",
+        other => other,
+    }
+}
+
+/// Summarizes an `app_observe` call by its observed app and window refs.
+fn app_observe_summary(arguments: &Value) -> Option<String> {
+    let app = argument_str(arguments, "app")
+        .map(str::trim)
+        .filter(|app| !app.is_empty());
+    let window = argument_str(arguments, "window")
+        .map(str::trim)
+        .filter(|window| !window.is_empty());
+    let text = match (app, window) {
+        (Some(app), Some(window)) => format!("{app} window {window}"),
+        (Some(app), None) => app.to_owned(),
+        (None, Some(window)) => format!("window {window}"),
+        (None, None) => return None,
+    };
+    Some(clipped(&one_line(&text), SUMMARY_CHARS))
+}
+
+/// Summarizes a legacy `app_snapshot` call by its observed window ref.
+fn app_snapshot_summary(arguments: &Value) -> Option<String> {
+    let window = argument_str(arguments, "window")
+        .map(str::trim)
+        .filter(|window| !window.is_empty())?;
+    Some(clipped(
+        &one_line(&format!("window {window}")),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Summarizes a legacy per-action call by its element target ref only; typed
+/// text and replacement values never enter the summary.
+fn app_target_summary(arguments: &Value) -> Option<String> {
+    let target = argument_str(arguments, "target")
+        .map(str::trim)
+        .filter(|target| !target.is_empty())?;
+    Some(clipped(&one_line(target), SUMMARY_CHARS))
 }
 
 /// Maps one `screen_act` action kind to its readable verb.
@@ -1064,6 +1153,104 @@ mod tests {
     }
 
     #[test]
+    fn app_summaries_name_kinds_and_targets_without_secret_or_input_text() {
+        let state = State::default();
+        let batch = action(
+            "app_act",
+            json!({
+                "app": "app-1",
+                "actions": [
+                    {"kind": "click", "target": "@obs-1:e4"},
+                    {"kind": "type_secret", "entry": "vault-entry", "field": "password"},
+                    {"kind": "set_value", "target": "@obs-1:e5", "value": "typed-secret"},
+                    {"kind": "key", "key": "s"}
+                ]
+            }),
+        );
+        let text = summary(&state, &batch).unwrap();
+        assert_eq!(text, "click → type secret → set value → …");
+        for leaked in [
+            "vault-entry",
+            "password",
+            "typed-secret",
+            "@obs-1:e4",
+            "@obs-1:e5",
+        ] {
+            assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+        }
+        assert_eq!(
+            summary(
+                &state,
+                &action("app_observe", json!({"app": "app-1", "window": "w1"}))
+            )
+            .as_deref(),
+            Some("app-1 window w1")
+        );
+        assert_eq!(
+            summary(&state, &action("app_observe", json!({"window": "w1"}))).as_deref(),
+            Some("window w1")
+        );
+        assert_eq!(
+            summary(&state, &action("app_observe", json!({"app": "app-1"}))).as_deref(),
+            Some("app-1")
+        );
+        assert_eq!(
+            summary(&state, &action("app_act", json!({"actions": []}))),
+            None
+        );
+        assert_eq!(
+            summary(&state, &action("app_act", json!({"actions": "x"}))),
+            None
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "app_act",
+                    json!({"actions": [
+                        {"kind": "double_click"},
+                        {"kind": "type_secret", "entry": "e"},
+                        {"kind": "perform_action"}
+                    ]})
+                )
+            )
+            .as_deref(),
+            Some("double click → type secret → perform action")
+        );
+
+        // Legacy per-action tools stay summarized by refs/kinds only.
+        assert_eq!(
+            summary(&state, &action("app_snapshot", json!({"window": "w1"}))).as_deref(),
+            Some("window w1")
+        );
+        for tool in ["app_click", "app_type", "app_set_value", "app_scroll"] {
+            let arguments = json!({
+                "target": "@snap-1:e1",
+                "text": "typed-secret",
+                "value": "typed-secret",
+                "direction": "down",
+                "amount": 2
+            });
+            assert_eq!(
+                summary(&state, &action(tool, arguments)).as_deref(),
+                Some("@snap-1:e1"),
+                "{tool}"
+            );
+        }
+        // Vault blind fills never name their entry or field in a Run summary.
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "app_type_secret",
+                    json!({"target": "@snap-1:e1", "entry": "vault-entry"})
+                )
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn mcp_summaries_prefer_semantic_arguments_and_fall_back_to_scalar_values() {
         let server = Id::new();
         let state = state_with_mcp(server, "Docs");
@@ -1564,6 +1751,8 @@ mod tests {
             "screenshot",
             "screen_act",
             "app_windows",
+            "app_observe",
+            "app_act",
             "app_snapshot",
             "app_click",
             "app_type",

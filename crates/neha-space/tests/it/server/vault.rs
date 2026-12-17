@@ -3549,13 +3549,13 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
-/// Blind typing into a Local desktop app (`app_type_secret`) requires a
-/// one-time `ApprovalReason::Review` confirmation for a pre-existing saved
-/// entry even after the User granted a lasting `FirstAppControl` rule on that
-/// Computer, dispatches `ScreenCommand::AppTypeSecret`, and audits
-/// `neha.vault.used` without leaking plaintext.
+/// Blind typing into a Local desktop app through `app_act` `type_secret`
+/// requires a one-time `ApprovalReason::Review` confirmation for a
+/// pre-existing saved entry even after the owner consented to the Local
+/// Computer on first use, dispatches `ScreenCommand::AppTypeSecret`, and
+/// audits `neha.vault.used` without leaking plaintext.
 #[tokio::test(flavor = "multi_thread")]
-async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_control_and_audits() {
+async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_consent_and_audits() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let secret_pass = "AppSecret-9988-NoLeak!";
@@ -3610,16 +3610,20 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
     let login_entry = id_of(&login["entry"]);
 
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
-        // Step 1: First app-control call → owner grants lasting `FirstAppControl`.
+        // Step 1: first Local use → owner consents with the unified
+        // FirstUseLocal card (lasting: true sets the machine policy).
         tool("app_windows", json!({})),
-        // Step 2: Blindly type saved secret into an app control → MUST STILL
-        // ask a one-time Review approval despite lasting app-control consent.
+        // Step 2: Blindly type a saved secret into an app element → MUST STILL
+        // ask a one-time Review approval despite machine consent.
         tool(
-            "app_type_secret",
+            "app_act",
             json!({
-                "target": "ax-password-1",
-                "entry": "desktop-login",
-                "field": "password",
+                "actions": [{
+                    "kind": "type_secret",
+                    "target": "@obs-1:e1",
+                    "entry": "desktop-login",
+                    "field": "password",
+                }],
             }),
         ),
         text("Typed into the app."),
@@ -3629,12 +3633,12 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
 
     let run = run_of(&submit(&mut socket, chat, "sign into the desktop app", None).await);
 
-    // Step 1: FirstAppControl → allow with lasting: true.
+    // Step 1: FirstUseLocal → allow with lasting: true.
     let first_wait = wait_status(&mut socket, run, "waiting").await;
     let first_approval = id_of(&first_wait["approval"]);
     let approvals = requested_approvals(&running, run).await;
     assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].data["reason"], json!("first_app_control"));
+    assert_eq!(approvals[0].data["reason"], json!("first_use_local"));
     command(
         &mut socket,
         Id::new(),
@@ -3651,7 +3655,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 id,
                 action:
                     WireAction::Screen {
-                        command: neha_computer::screen_driver::ScreenCommand::AppWindows,
+                        command: neha_computer::screen_driver::ScreenCommand::AppWindows { .. },
                         ..
                     },
                 ..
@@ -3661,8 +3665,8 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
     };
     reply_action(&mut device, app_list_id, ActionStatus::Succeeded, "[]").await;
 
-    // Step 2: `app_type_secret` must still pause with `ApprovalReason::Review`
-    // and `lasting_scope: null`.
+    // Step 2: `app_act` `type_secret` must still pause with
+    // `ApprovalReason::Review` and `lasting_scope: null`.
     let second_wait = loop {
         let status = wait_status(&mut socket, run, "waiting").await;
         if status["approval"] != json!(first_approval) {
@@ -3673,7 +3677,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
     let second_approval = id_of(&second_wait["approval"]);
     let approvals = requested_approvals(&running, run).await;
     assert_eq!(approvals.len(), 2);
-    assert_eq!(approvals[1].data["tool"], json!("app_type_secret"));
+    assert_eq!(approvals[1].data["tool"], json!("app_act"));
     assert_eq!(approvals[1].data["reason"], json!("review"));
     assert!(approvals[1].data["lasting_scope"].is_null());
 
@@ -3699,7 +3703,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                     },
                 ..
             } => {
-                assert_eq!(target, "ax-password-1");
+                assert_eq!(target, "@obs-1:e1");
                 assert_eq!(text, secret_pass);
                 break id;
             }
@@ -3720,7 +3724,11 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 && event.data["bot"] == json!(bot)
         })
         .collect();
-    assert_eq!(used.len(), 1, "app_type_secret audits neha.vault.used once");
+    assert_eq!(
+        used.len(),
+        1,
+        "app_act type_secret audits neha.vault.used once"
+    );
     let event_values: Vec<_> = events
         .iter()
         .map(|event| serde_json::to_value(event).unwrap())
@@ -3729,7 +3737,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
     let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
     assert!(
         !context.contains(secret_pass),
-        "app_type_secret never leaks secret to Model context"
+        "app_act type_secret never leaks secret to Model context"
     );
 
     device.close(None).await.unwrap();

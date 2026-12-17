@@ -54,6 +54,11 @@ pub const DOC: Guide = Guide {
             description: "Load and use the Space management tools as the acting User's Primary Bot, with their approval boundary.",
             body: include_str!("guides/primary-bot.md"),
         },
+        GuideReference {
+            name: "computer-use",
+            description: "Operate a Local Computer's apps and windows with app_windows, app_observe, and app_act, following the disruption levels and error recovery.",
+            body: include_str!("guides/computer-use.md"),
+        },
     ],
 };
 
@@ -212,7 +217,10 @@ mod tests {
             .iter()
             .map(|reference| reference.name)
             .collect();
-        assert_eq!(names, ["computers", "collaboration", "primary-bot"]);
+        assert_eq!(
+            names,
+            ["computers", "collaboration", "primary-bot", "computer-use"]
+        );
         let mut seen = HashSet::new();
         for reference in DOC.references {
             assert!(
@@ -257,6 +265,7 @@ mod tests {
             ("computers", 6144usize),
             ("collaboration", 5120),
             ("primary-bot", 5120),
+            ("computer-use", 4096),
         ] {
             let reference = get_reference(&DOC, name).expect("a named reference");
             assert!(
@@ -299,7 +308,13 @@ mod tests {
         assert_eq!(find_topic("missing"), None);
         assert_eq!(
             topic_names(),
-            ["neha:doc", "computers", "collaboration", "primary-bot"]
+            [
+                "neha:doc",
+                "computers",
+                "collaboration",
+                "primary-bot",
+                "computer-use"
+            ]
         );
     }
 

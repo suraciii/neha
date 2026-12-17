@@ -19,11 +19,12 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    AccessFrame, CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION,
-    MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal, ReadIsolationReport,
-    SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-    WRITE_WORKING_DIR_VERSION, WatchReason,
+    APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
+    CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
+    PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION,
+    ProcessReadView, ProcessSignal, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
+    SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION,
+    WatchReason,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -103,6 +104,20 @@ pub enum HostFrame {
     Welcome,
     /// Requests a fresh observation of the machine's desktop permissions.
     QueryPermissions,
+    /// Asks the Computer to show its native permission guide or open the
+    /// permission settings for one permission, and answers with a normal
+    /// Result frame naming `id`.
+    PermissionRequest {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Space's permission kind, such as `accessibility` or
+        /// `screen_recording`; the daemon maps it to the native spelling.
+        permission: String,
+        /// Whether to open the operating system's settings directly instead
+        /// of showing the guided prompt.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_settings: bool,
+    },
     /// Runs one tool action in the Bot's folder.
     Action {
         /// The id the Space assigned this request.
@@ -545,7 +560,8 @@ impl HostFrame {
             | Self::ProcessWrite { id, .. }
             | Self::ProcessStop { id, .. }
             | Self::ProcessList { id, .. }
-            | Self::SetScreenGeometry { id, .. } => Some(*id),
+            | Self::SetScreenGeometry { id, .. }
+            | Self::PermissionRequest { id, .. } => Some(*id),
             Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
@@ -794,6 +810,14 @@ pub enum DeviceFrame {
         /// before the field existed; the Space then mints its own generation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connection: Option<String>,
+        /// Which native application-control driver this Computer offers.
+        ///
+        /// Absent in a greeting written before the driver was declared; the
+        /// Space then reads only `supports_app_control`. A Local Computer
+        /// reports `dsh-cua` for the verified DSH helper, `agent-desktop`
+        /// for the legacy CLI fallback, and `none` when neither is usable.
+        #[serde(default)]
+        app_control_driver: AppControlDriver,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1024,9 +1048,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
-        HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION,
+        APP_OBSERVE_VERSION, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
+        CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
+        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
+        MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
         PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
         ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION,
         SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
@@ -1039,9 +1064,11 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_one_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 21);
+    fn the_channel_is_pinned_to_version_twenty_two_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 22);
         assert_eq!(MIN_CHANNEL_VERSION, 18);
+        assert_eq!(APP_OBSERVE_VERSION, 22);
+        assert_eq!(PERMISSION_REQUEST_VERSION, 22);
         assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
         assert_eq!(SCREEN_GEOMETRY_VERSION, 21);
         assert_eq!(CONTROL_INPUT_VERSION, 20);
@@ -1063,6 +1090,8 @@ mod tests {
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
         const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
         const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
+        const { assert!(APP_OBSERVE_VERSION <= CHANNEL_VERSION) };
+        const { assert!(PERMISSION_REQUEST_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -1952,6 +1981,7 @@ mod tests {
                     read_isolation: None,
                     origin: None,
                     connection: None,
+                    app_control_driver: AppControlDriver::None,
                 },
                 json!({
                     "type": "hello",
@@ -1963,6 +1993,7 @@ mod tests {
                     "supports_full_access": false,
                     "supports_screen": false,
                     "permissions": [],
+                    "app_control_driver": "none",
                 }),
             ),
             (
@@ -2354,11 +2385,13 @@ mod tests {
             permissions: vec![],
             origin: None,
             connection: None,
+            app_control_driver: AppControlDriver::None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
         assert_eq!(json["supports_horizontal_wheel"], true);
         assert_eq!(json["os"], "linux");
+        assert_eq!(json["app_control_driver"], "none");
         assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), hello);
         assert_eq!(serde_json::to_value(PlatformOs::Macos).unwrap(), "macos");
         assert_eq!(

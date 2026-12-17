@@ -91,7 +91,7 @@ async fn corrupt_absent_wrong_version_and_denied_drivers_fail_closed() {
     assert_eq!(screen.permissions().await, reported);
     assert!(
         screen
-            .perform_app("bot", &ScreenCommand::AppWindows)
+            .perform_app("bot", &ScreenCommand::AppWindows { query: None })
             .await
             .unwrap_err()
             .contains("permission")
@@ -115,7 +115,7 @@ async fn only_the_current_bots_verified_window_instance_receives_input() {
     // sends OS input; it only records the command line it received.
     fixture.window("notes", 1, "first", "snap1");
     let windows = screen
-        .perform_app("a", &ScreenCommand::AppWindows)
+        .perform_app("a", &ScreenCommand::AppWindows { query: None })
         .await
         .unwrap();
     assert_eq!(windows.as_array().unwrap().len(), 1);
@@ -237,4 +237,588 @@ printf '%s' '{"version":"2.7","command":"status","ok":true,"data":{}}'
     assert_eq!(unsafe { libc::waitpid(helper, &mut status, 0) }, helper);
     assert!(libc::WIFSIGNALED(status));
     assert_eq!(libc::WTERMSIG(status), libc::SIGKILL);
+}
+
+fn write_dsh_candidate(root: &Path, helper_script: &str, valid_receipt: bool) -> PathBuf {
+    let install = root.join("dsh-cua").join("0.3.0-rc.3");
+    let helper = install
+        .join("DSH Computer Use.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("dsh-cua-native");
+    fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    fs::write(&helper, helper_script).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(install.join("cua-helper.json"), "{}").unwrap();
+    let helper_hash: String = Sha256::digest(helper_script.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let helper_hash = if valid_receipt {
+        helper_hash
+    } else {
+        "0".repeat(64)
+    };
+    let manifest_hash: String = Sha256::digest(b"{}")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let receipt = format!(
+        "{manifest_hash}  cua-helper.json\n{helper_hash}  DSH Computer Use.app/Contents/MacOS/dsh-cua-native\n"
+    );
+    fs::write(install.join("SHA256SUMS"), receipt).unwrap();
+    install
+}
+
+#[tokio::test]
+async fn a_damaged_or_unreachable_dsh_helper_falls_back_to_agent_desktop() {
+    let fixture = Fixture::new();
+    // No DSH CUA installation: the legacy driver is reported.
+    let (ready, _, driver) = fixture.screen().app_ready().await;
+    assert!(ready);
+    assert_eq!(driver, real_driver_agent_desktop());
+
+    // A damaged receipt refuses the candidate without running its helper and
+    // falls back to the CLI installed under the same configuration directory.
+    let marker = fixture.root.path().join("ran-broken");
+    write_dsh_candidate(
+        fixture.root.path(),
+        &format!("#!/bin/sh\ntouch {}\nexit 0\n", marker.display()),
+        false,
+    );
+    let (ready, _, driver) = LocalApps::new(fixture.root.path()).app_ready().await;
+    assert!(ready);
+    assert_eq!(driver, real_driver_agent_desktop());
+    assert!(!marker.exists());
+
+    // A verified helper that cannot start still falls back to the CLI.
+    let marker = fixture.root.path().join("ran-unreachable");
+    let valid_root = tempfile::tempdir().unwrap();
+    write_dsh_candidate(
+        valid_root.path(),
+        &format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display()),
+        true,
+    );
+    // The fallback needs the agent-desktop installation under the same
+    // configuration directory that names the DSH candidate.
+    let agent_root = valid_root.path().join("agent-desktop").join("1.4.0");
+    fs::create_dir_all(&agent_root).unwrap();
+    let fixture_with_agent = Fixture::new();
+    for name in ["agent-desktop", "agent-desktop-linux-clipboard-owner"] {
+        fs::copy(fixture_with_agent.install.join(name), agent_root.join(name)).unwrap();
+    }
+    let permissions = fixture_with_agent.install.join("permissions.json");
+    fs::write(
+        agent_root.join("permissions.json"),
+        fs::read_to_string(permissions).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        agent_root.join("status.json"),
+        fs::read_to_string(fixture_with_agent.install.join("status.json")).unwrap(),
+    )
+    .unwrap();
+    fs::write(agent_root.join("list-windows.json"), "[]").unwrap();
+    let hex = |bytes: &[u8]| -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let receipt = hex(&fs::read(agent_root.join("agent-desktop")).unwrap());
+    let helper_receipt =
+        hex(&fs::read(agent_root.join("agent-desktop-linux-clipboard-owner")).unwrap());
+    fs::write(
+        agent_root.join("SHA256SUMS"),
+        format!(
+            "{receipt}  agent-desktop\n{helper_receipt}  agent-desktop-linux-clipboard-owner\n"
+        ),
+    )
+    .unwrap();
+    let screen = LocalApps::new(valid_root.path());
+    let (ready, _, driver) = screen.app_ready().await;
+    assert_eq!(driver, real_driver_agent_desktop());
+    assert!(ready);
+    assert!(marker.exists(), "the verified helper was attempted once");
+
+    // With neither driver usable the greeting reports none and actions fail
+    // with a readable refusal rather than silently doing nothing.
+    let only_dsh_root = tempfile::tempdir().unwrap();
+    write_dsh_candidate(only_dsh_root.path(), "#!/bin/sh\nexit 1\n", true);
+    let screen = LocalApps::new(only_dsh_root.path());
+    let (ready, _, driver) = screen.app_ready().await;
+    assert!(!ready);
+    assert_eq!(driver, neha::computer::AppControlDriver::None);
+    let error = screen
+        .perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap_err();
+    assert!(error.contains("DSH CUA helper is unavailable"), "{error}");
+}
+
+fn real_driver_agent_desktop() -> neha::computer::AppControlDriver {
+    neha::computer::AppControlDriver::AgentDesktop
+}
+
+#[tokio::test]
+async fn a_verified_dsh_cua_helper_is_preferred_over_agent_desktop() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+    use neha::computer::{AppAction, AppMouseButton};
+
+    let window = serde_json::json!({
+        "windowId": "w1",
+        "appName": "Notes",
+        "title": "Doc",
+        "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+        "isOnScreen": true,
+        "onCurrentSpace": true,
+    });
+    let helper = FakeHelper::start(move |method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": true, "screenRecording": true},
+            "sessionLocked": false,
+        })),
+        "listApps" => Ok(serde_json::json!([{
+            "id": "app-id-1",
+            "name": "Notes",
+            "identity": "/Applications/Notes.app",
+            "isRunning": true,
+        }])),
+        "getApp" => Ok(serde_json::json!({
+            "appHandle": "h1",
+            "name": "Notes",
+            "bundleId": "com.apple.Notes",
+            "running": true,
+        })),
+        "listWindows" => Ok(serde_json::json!([window])),
+        "getState" => Ok(serde_json::json!({
+            "appHandle": "h1",
+            "windowId": "w1",
+            "snapshotId": "snap-1",
+            "tree": "AX scope=window\n  - [0] AXWindow \"Doc\"\n    - [2] AXButton \"Save\"",
+            "windows": [window],
+            "elements": [
+                {"elementId": "0", "role": "AXWindow", "valueWritable": false},
+                {"elementId": "2", "role": "AXButton", "actions": ["AXPress"], "valueWritable": false}
+            ],
+            "truncated": false,
+            "hasUnreadableElements": false,
+            "focusedWindowId": "w1",
+        })),
+        "takeWindowActivity" => Ok(serde_json::json!([])),
+        "click" => Ok(serde_json::json!({"dispatched": true})),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = Fixture::new().screen();
+    screen.dsh_cua = Some(std::sync::Arc::clone(&dsh));
+
+    let (ready, permissions, driver) = screen.app_ready().await;
+    assert!(ready);
+    assert_eq!(driver, neha::computer::AppControlDriver::DshCua);
+    assert!(
+        permissions
+            .iter()
+            .any(|permission| permission.kind == "accessibility" && permission.state == "granted"),
+        "{permissions:?}"
+    );
+
+    let crate::screen_backend::ScreenOutput::Text(windows) = screen
+        .perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap()
+    else {
+        panic!("app_windows is text");
+    };
+    assert!(windows.contains("\"window_id\":\"w1\""), "{windows}");
+    assert!(windows.contains("\"app\":\"app-1\""), "{windows}");
+    let crate::screen_backend::ScreenOutput::Observation { text, picture } = screen
+        .perform(
+            "bot",
+            &ScreenCommand::AppObserve {
+                app: Some("app-1".to_owned()),
+                window: Some("w1".to_owned()),
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: None,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(text.contains("snapshot: obs-1"), "{text}");
+    assert!(text.contains("@obs-1:e2"), "{text}");
+    assert!(picture.is_none());
+    let crate::screen_backend::ScreenOutput::Text(done) = screen
+        .perform(
+            "bot",
+            &ScreenCommand::AppAct {
+                app: Some("app-1".to_owned()),
+                window: Some("w1".to_owned()),
+                action: AppAction::Click {
+                    target: Some("@obs-1:e2".to_owned()),
+                    x: None,
+                    y: None,
+                    relative: false,
+                    button: AppMouseButton::Left,
+                    count: 1,
+                    modifiers: Vec::new(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("app_act is text");
+    };
+    assert_eq!(done, "done");
+    assert!(
+        helper
+            .requests()
+            .iter()
+            .any(|(method, params)| method == "click" && params["elementId"] == "2")
+    );
+    screen.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset() {
+    use neha::computer::{AppAction, AppMouseButton};
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+
+    let crate::screen_backend::ScreenOutput::Text(observed) = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppObserve {
+                app: None,
+                window: Some("notes".into()),
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: None,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("observe is text");
+    };
+    assert!(observed.contains("window: notes"), "{observed}");
+    assert!(observed.contains("snapshot: obs-1"), "{observed}");
+    assert!(observed.contains("@snap1:e1"), "{observed}");
+
+    let click = |target: &str| ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::Click {
+            target: Some(target.to_owned()),
+            x: None,
+            y: None,
+            relative: false,
+            button: AppMouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+        },
+    };
+    let crate::screen_backend::ScreenOutput::Text(done) =
+        screen.perform("a", &click("@obs-1:e1")).await.unwrap()
+    else {
+        panic!("click is text");
+    };
+    assert_eq!(done, "done");
+    assert_eq!(
+        screen.perform("a", &click("@obs-1:e9")).await.unwrap_err(),
+        STALE
+    );
+    let type_action = ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::Type {
+            target: Some("@obs-1:e1".into()),
+            text: "hello".into(),
+        },
+    };
+    screen.perform("a", &type_action).await.unwrap();
+    let set_value = ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::SetValue {
+            target: "@obs-1:e1".into(),
+            value: "value".into(),
+        },
+    };
+    screen.perform("a", &set_value).await.unwrap();
+    let wait = ScreenCommand::AppAct {
+        app: None,
+        window: None,
+        action: AppAction::Wait { ms: 1 },
+    };
+    let crate::screen_backend::ScreenOutput::Text(done) = screen.perform("a", &wait).await.unwrap()
+    else {
+        panic!("wait is text");
+    };
+    assert_eq!(done, "done");
+    let key = ScreenCommand::AppAct {
+        app: None,
+        window: None,
+        action: AppAction::Key {
+            key: "s".into(),
+            modifiers: vec![],
+        },
+    };
+    assert!(
+        screen
+            .perform("a", &key)
+            .await
+            .unwrap_err()
+            .contains("legacy agent-desktop driver supports")
+    );
+    let actions = fs::read_to_string(fixture.install.join("delivered")).unwrap();
+    assert!(actions.contains("click\n@snap1:e1\n"), "{actions}");
+    assert!(
+        actions.contains("type\n@snap1:e1\n--stdin\nhello"),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("set-value\n@snap1:e1\n--stdin\nvalue"),
+        "{actions}"
+    );
+
+    // `app_windows` keeps its old keys and adds the readable app/window ids,
+    // and the optional query filters them.
+    let crate::screen_backend::ScreenOutput::Text(listed) = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppWindows {
+                query: Some("fixture".into()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("windows is text");
+    };
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["id"], "notes");
+    assert_eq!(listed[0]["window_id"], "notes");
+    assert_eq!(listed[0]["app"], "Fixture");
+    let crate::screen_backend::ScreenOutput::Text(empty) = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppWindows {
+                query: Some("no-such-window".into()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("windows is text");
+    };
+    assert_eq!(empty, "[]");
+
+    // Options the legacy driver cannot express are refused readably, and a
+    // failed observation still expires the previous element refs.
+    let error = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppObserve {
+                app: None,
+                window: Some("notes".into()),
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: true,
+                max_elements: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("legacy agent-desktop driver"), "{error}");
+    assert_eq!(
+        screen.perform("a", &click("@obs-1:e1")).await.unwrap_err(),
+        STALE
+    );
+}
+
+#[tokio::test]
+async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": false, "screenRecording": false},
+        })),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = fixture.screen();
+    screen.dsh_cua = Some(dsh);
+    let (ready, permissions, driver) = screen.app_ready().await;
+    assert!(ready, "the ready agent-desktop fallback keeps app control");
+    assert_eq!(driver, real_driver_agent_desktop());
+    assert!(
+        permissions.iter().any(|permission| {
+            matches!(permission.kind.as_str(), "accessibility" | "atspi")
+                && permission.state == "granted"
+        }),
+        "{permissions:?}"
+    );
+    // Application actions use the ready fallback rather than the denied helper.
+    let crate::screen_backend::ScreenOutput::Text(windows) = screen
+        .perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap()
+    else {
+        panic!("app_windows is text");
+    };
+    assert!(windows.contains("\"id\":\"notes\""), "{windows}");
+
+    // Without a ready fallback the DSH driver stays reported with its denied
+    // permission list, so the panel can offer the permission guide.
+    fixture.status("1.4.0", "denied");
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": false, "screenRecording": false},
+        })),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = fixture.screen();
+    screen.dsh_cua = Some(dsh);
+    let (ready, permissions, driver) = screen.app_ready().await;
+    assert!(!ready);
+    assert_eq!(driver, neha::computer::AppControlDriver::DshCua);
+    assert!(
+        permissions
+            .iter()
+            .any(|permission| permission.kind == "accessibility" && permission.state == "denied"),
+        "{permissions:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_permission_guide_maps_kinds_and_requires_the_dsh_helper() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install, Platform};
+
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": true, "screenRecording": true},
+        })),
+        "requestPermission" | "openPermissionSettings" => {
+            Ok(serde_json::json!({"permissions": {"accessibility": true, "screenRecording": true}}))
+        }
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = Fixture::new().screen();
+    screen.dsh_cua = Some(dsh);
+
+    let guide = screen
+        .request_permission("accessibility", false)
+        .await
+        .unwrap();
+    assert!(guide.contains("permission guide"), "{guide}");
+    let settings = screen
+        .request_permission("screen_recording", true)
+        .await
+        .unwrap();
+    assert!(settings.contains("permission settings"), "{settings}");
+    let unsupported = screen.request_permission("atspi", false).await.unwrap_err();
+    assert!(
+        unsupported.contains("unsupported permission"),
+        "{unsupported}"
+    );
+
+    let requests = helper.requests();
+    let request = requests
+        .iter()
+        .find(|(method, _)| method == "requestPermission")
+        .expect("requestPermission sent");
+    assert_eq!(request.1["permission"], "accessibility");
+    for key in [
+        "settingsMessage",
+        "instruction",
+        "backLabel",
+        "finderLabel",
+        "unavailableMessage",
+    ] {
+        assert!(
+            request
+                .1
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some(),
+            "the guide carries {key}: {}",
+            request.1
+        );
+    }
+    assert_eq!(request.1["pollIntervalMs"], 1000);
+    let open = requests
+        .iter()
+        .find(|(method, _)| method == "openPermissionSettings")
+        .expect("openPermissionSettings sent");
+    assert_eq!(open.1["permission"], "screenRecording");
+    assert!(
+        open.1
+            .get("settingsMessage")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    );
+
+    // The agent-desktop-only Computer explains that it has no guide.
+    let error = Fixture::new()
+        .screen()
+        .request_permission("accessibility", false)
+        .await
+        .unwrap_err();
+    assert!(error.contains("no DSH CUA helper"), "{error}");
+
+    // Windows has no macOS permission switches; it points at the session.
+    let mut windows = ClientConfig::platform();
+    windows.platform = Platform::Windows;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        windows,
+    ));
+    let mut screen = Fixture::new().screen();
+    screen.dsh_cua = Some(dsh);
+    let error = screen
+        .request_permission("accessibility", false)
+        .await
+        .unwrap_err();
+    assert!(error.contains("Windows desktop access"), "{error}");
 }

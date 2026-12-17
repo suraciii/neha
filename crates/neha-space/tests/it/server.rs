@@ -2843,6 +2843,7 @@ async fn send_hello_with_report(
     read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
 ) {
     let frame = DeviceFrame::Hello {
+        app_control_driver: Default::default(),
         version,
         computer: computer.to_owned(),
         workspace: MACHINE_WORKSPACE.to_owned(),
@@ -4357,6 +4358,7 @@ async fn connect_worker_version(
     send_device(
         &mut socket,
         DeviceFrame::Hello {
+            app_control_driver: Default::default(),
             version,
             computer: computer.to_string(),
             workspace: format!("workspaces/{computer}"),

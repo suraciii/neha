@@ -1157,6 +1157,15 @@ export type ComputerMachineResult = {
 computer: ComputerView, };
 
 /**
+ * What a `computer_permission_request` opened on a Local Computer.
+ */
+export type ComputerPermissionRequestResult = {
+/**
+ * The readable outcome the Local Computer returned.
+ */
+message: string, };
+
+/**
  * The Desktop a reset cleared.
  */
 export type ComputerResetResult = {
@@ -4179,6 +4188,7 @@ export type CommandResultMap = {
   computer_create: ComputerView;
   computer_update: ComputerView;
   computer_execution_policy_set: ComputerView;
+  computer_permission_request: ComputerPermissionRequestResult;
   computer_rename: ComputerView;
   computer_reset: ComputerResetResult;
   computer_revoke: ComputerView;

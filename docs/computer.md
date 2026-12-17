@@ -61,7 +61,7 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Update a Space before the machines paired to it: a Space accepts Computer channel versions 18 through 21, so a newer daemon connects only after the Space update.
+Update a Space before the machines paired to it: a Space accepts Computer channel versions 18 through 22, so a newer daemon connects only after the Space update.
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 
@@ -514,102 +514,82 @@ A paired Computer can offer its owner a live view of the Linux desktop (X11 thro
 
 ## Local application control
 
-A ready Local Computer lets its owner operate native application windows through the operating system's accessibility tree. The Bot uses refs from a snapshot instead of screen coordinates. Neha and its desktop, driver, and helper processes are not targets. Application control is independent of the Computer's pixel screen capability.
+A ready Local Computer lets its owner's Bot inspect and operate native application windows through the operating system's accessibility tree. The tools act on window and accessibility element references rather than screen pixels, so application control is independent of the Computer's pixel Screen and can be available while Screen watching is not.
 
-### Install the pinned driver
+macOS and Windows x64 prefer the pinned, integrity-checked DSH Computer Use helper (`0.3.0-rc.3`), a resident per-user service that gives each Bot its own accessibility state. Linux and Windows arm64 use the pinned `agent-desktop` 1.4.0 CLI. If the DSH helper is missing, damaged, or cannot start on macOS or Windows x64, the daemon falls back to `agent-desktop` when it is installed. If the helper starts but reports a required permission denied, the daemon also falls back to `agent-desktop` when that CLI is installed and ready; if it is not, the daemon keeps reporting the DSH driver with its denied permission list so the permission guide stays reachable. The greeting reports which driver is active as `app_control_driver` (`dsh-cua`, `agent-desktop`, or `none`).
 
-The daemon runs only the native `agent-desktop` 1.4.0 CLI from the Local Computer's configuration directory:
+Neha’s own desktop app, Electron processes, and helper processes are filtered out of every application inventory and refused as targets.
 
-| Platform | CLI daemon default installation path |
+### Install a driver
+
+Preferred DSH Computer Use helper (macOS and Windows x64): install it under the Local Computer’s configuration directory at `<computer home>/dsh-cua/0.3.0-rc.3/`.
+
+| Platform | Layout |
 | --- | --- |
-| Linux and macOS | `<absolute XDG_CONFIG_HOME>/neha/agent-desktop/1.4.0/`, or `~/.config/neha/agent-desktop/1.4.0/` when `XDG_CONFIG_HOME` is unset or relative |
-| Windows | `%LOCALAPPDATA%\Neha\computer\agent-desktop\1.4.0\` |
+| macOS | The signed `DSH Computer Use.app` bundle (the daemon runs `DSH Computer Use.app/Contents/MacOS/dsh-cua-native`), `cua-helper.json`, license files, and `SHA256SUMS`. |
+| Windows x64 | Flat `dsh-cua-windows.exe`, its DLLs, helper data and locale folders, `cua-helper.json`, `LICENSE`, and `SHA256SUMS`. |
 
-An absolute `NEHA_COMPUTER_HOME` replaces the CLI daemon's configuration directory. The target is then `$NEHA_COMPUTER_HOME/agent-desktop/1.4.0/`.
+The desktop app installs and verifies this helper automatically; `eng/dsh-cua/install.sh` and `eng/dsh-cua/install.ps1` install the same pinned package for a CLI daemon.
 
-The desktop app uses a different directory for the Local Computer it starts. It sets `NEHA_COMPUTER_HOME` to `<Electron userData>/computer`, even when the environment already names another value. For the packaged app named Neha, the usual paths are:
+Fallback `agent-desktop` 1.4.0 CLI (Linux, Windows arm64, and the macOS/Windows x64 fallback): the daemon runs the native CLI from `<computer home>/agent-desktop/1.4.0/`. The desktop app installs it in the background, and `eng/agent-desktop/install.sh` or `install.ps1` installs it for a CLI daemon.
 
-| Platform | Desktop app installation path |
-| --- | --- |
-| Linux | `$XDG_CONFIG_HOME/Neha/computer/agent-desktop/1.4.0/`, or `~/.config/Neha/computer/agent-desktop/1.4.0/` when `XDG_CONFIG_HOME` is unset or relative |
-| macOS | `~/Library/Application Support/Neha/computer/agent-desktop/1.4.0/` |
-| Windows | `%APPDATA%\Neha\computer\agent-desktop\1.4.0\` |
+On macOS the DSH helper creates its own Owner-only runtime directory at `/tmp/neha-dsh-cua-<uid>/`, separate from any user-installed DSH runtime, and connects over a Unix socket. On Windows it uses a named pipe owned by a helper connector parented to the daemon process. The daemon verifies the installation’s `SHA256SUMS` receipt once when it starts and caches the result; a missing file, unsafe path, symlink, or checksum mismatch refuses that driver instead of running it. Runtime output such as `dsh-cua-windows.log` is not part of the receipt.
 
-The desktop app always runs the bundled Local Computer with its Local Space. It checks the installed files; if the driver is missing or damaged, it installs it in the background. Pairing, shell commands, and file access can start while it downloads. A newly installed driver takes effect when the Local Computer reconnects automatically. In the desktop app’s native **Neha → Settings** menu, you can see the installation status and retry a failed download. An installed driver still needs the operating-system permissions below.
+The owner grants the operating-system permission in the machine's own settings. Windows uses UI Automation in an active, unlocked interactive session; macOS uses Accessibility (and Screen Recording for `app_observe` with `screenshot: true`); Linux uses AT-SPI2. The Computer reports the driver’s actual permission observations and offers application tools only when the required permission is granted; an empty relevant permission list does not enable application control. After granting a missing permission, reconnect the Local Computer so it renegotiates `supports_app_control`.
 
-For a CLI daemon on Windows, open PowerShell in this repository and run:
+For a denied permission, **Settings → Personal Computers** → the Local Computer (or the Chat’s Computer panel) shows each reported permission with **Request permission** and **Open settings** when the Computer is this account’s online Local Computer and the permission is Accessibility or Screen Recording. **Request permission** shows the DSH helper’s guide window and opens the matching macOS System Settings pane; **Open settings** opens the pane directly. Grant the permission there, then reconnect the Local Computer. Windows has no permission switch in the product: unlock and sign in to the desktop, then reconnect. The Linux `agent-desktop` fallback has no in-product guide; grant AT-SPI manually and reconnect.
 
-```powershell
-.\eng\agent-desktop\install.ps1
-```
-
-The script uses `NEHA_COMPUTER_HOME` or the Windows CLI default shown above. On macOS or Linux, set `NEHA_COMPUTER_HOME` to the CLI configuration directory and run:
-
-```bash
-eng/agent-desktop/install.sh "${NEHA_COMPUTER_HOME:?set NEHA_COMPUTER_HOME}/agent-desktop/1.4.0"
-```
-
-All three installers download the native v1.4.0 tarball from `vercel-labs/agent-desktop`, verify its SHA-256 against [the pinned manifest](../eng/agent-desktop/checksums-v1.4.0.txt), and install the executable with its helper where the platform archive supplies one. The upstream license is Apache-2.0. [Distribution details](../eng/agent-desktop/README.md) record the release and checksum sources.
-
-The installer writes a `SHA256SUMS` receipt beside the native files. On Unix the installation directory and native files have mode `0700`. A missing driver, a checksum mismatch, or an unready backend leaves application control unavailable.
-
-### Permissions and launch path
-
-The owner grants the operating-system permission in the machine's own settings. Windows uses UI Automation, macOS uses Accessibility, and Linux uses AT-SPI2. The Computer reports the driver's actual permission state and offers application tools only when the required permission is granted. An empty relevant permission list does not enable application control.
-
-Windows emits an `accessibility` permission only for a ready, granted UIA backend; otherwise its permission list stays empty. Other platforms report `unknown` when they cannot observe a state. The Computer panel projects `app_control` separately from `screen`, so a Local Computer can offer application tools while `screen` is false.
-
-On macOS, TCC attribution follows the responsible process that macOS identifies. The signed desktop app and a Terminal launch can name different responsible processes. Check the launch path you use, grant the process macOS names, and refresh the Computer's permissions. Neha does not promise that a grant for one process or launch path covers another.
-
-After you grant a newly missing operating-system permission, reconnect the Local Computer. Restart `neha computer run`, or restart the Local Computer from the desktop app, so the daemon probes the driver again and renegotiates `supports_app_control`. Refreshing the permission list alone does not update the greeting capability.
+The DSH helper waits for the User’s keyboard to pause before actions that can disturb them: background window restoration waits 500 ms (up to 2 s) on macOS and is off on Windows; foreground activation waits 1000 ms (up to 4 s); explicit system input waits 500 ms (up to 1 s). The recent-activity watch lasts 30 seconds.
 
 ### What the Bot can use
 
-When the driver is ready, the owner's Bot gets six tools:
+The Local Computer’s owner gets three tools while the driver is ready:
 
 | Tool | What it does |
 | --- | --- |
-| `app_windows` | Lists targetable application windows. |
-| `app_snapshot` | Reads one window's accessibility tree and returns qualified refs. |
-| `app_click` | Clicks a control from the latest snapshot. |
-| `app_type` | Types text into a control from the latest snapshot. |
-| `app_set_value` | Replaces a control value from the latest snapshot. |
-| `app_scroll` | Scrolls a control from the latest snapshot by 1 to 10 units. |
+| `app_windows` | Lists targetable application windows as JSON records (`app`, `window_id`, `id`, `title`, `app_name`, `pid`, `bundle_id`, bounds, and visibility). Optional `query` filters by app, window, title, pid, or bundle id. |
+| `app_observe` | Reads an application or window accessibility tree (`app` and/or `window` from `app_windows`). Returns element refs like `@obs-1:e5`, optional `query` filtering with ancestor context, `show_diff` for a change tree, `include_menus` for menu items, `max_elements`, and `screenshot: true` to attach one bounded window JPEG in the same result. |
+| `app_act` | Runs 1 to 24 accessibility or input actions in order on a Local application and stops at the first failure, reporting how many completed. Set `observe: true` to return fresh `app_observe` text after all steps succeed. |
 
-Shortcuts such as Enter and Ctrl+S are unavailable through `app_key`. The pinned driver’s `press` command targets an application or a live window ID. A window ID can change owners between a snapshot check and key delivery. The command cannot bind a key to the verified snapshot ref and process instance, so Neha cannot exclude its own windows on this path. Use a snapshot control such as a Submit button when the app offers one. Only the Local Computer’s owner can use the six tools.
+On Windows, observation and keyboard input need a window scope. `app_observe` with only `app` observes the first targetable owned window (on-screen first) and names it in the header; when the application has no targetable window the call fails with `WINDOW_UNAVAILABLE` and asks for a `window` from `app_windows`. `app_act` uses the newest observed window for `type`, `key`, `paste`, and `show`, and an element target keeps the window of its observation. Windows element refs hold opaque UIA RuntimeIds such as `@obs-1:e42/-7/9`; macOS refs use dense decimal ids such as `@obs-1:e5`. macOS keeps application-wide observation when only `app` is given.
 
-The first application-control action asks for approval with the reason `first_app_control`. Allow covers the rest of that run. Always allow creates Approval rules for the six application tools only, limited to the same Bot, acting User, and Local Computer. Those Approval rules do not authorize shell commands; shell Approvals and Approval rules remain separate.
+`app_act` actions are `click`, `double_click`, `right_click`, `hover`, `drag`, `scroll` (two-axis `delta_x`/`delta_y` in −10..10), `type`, `type_secret`, `set_value`, `select_text`, `key` (a key plus modifiers, so Enter, Cmd+S, and Ctrl+Shift+T work), `paste`, `invoke`, `perform_action`, `show`, `activate`, and `wait` (1–25000 ms). Element actions name a `target` ref from the latest `app_observe`; coordinate actions name `x`/`y` in the last screenshot’s pixels, or set `relative: true` for integer thousandths 0–999 of the window size. A newer `app_observe` for an app or window invalidates older element refs, and a resized window clears the screenshot pixel binding so absolute coordinates need a fresh screenshot. The helper returns accessibility text, roles, values, and bounds; `[One child could not be read.]` markers are preserved and partial results report truncation or unreadable elements.
 
-A ref is valid only for the Bot's latest snapshot generation of the same window process. Taking another snapshot replaces the old refs. If the window closes, restarts, changes process, or no longer matches the snapshot, the action fails as stale. List the windows and take a fresh snapshot before trying again.
+`show` restores a window in the background, `activate` brings an application forward, and `key`/`paste`/`type` operate on the app or observed window without moving the pointer. Blind Vault fills use `app_act` `type_secret` with `target`, `entry`, and optional `field`: the Space resolves the secret and types it into the observed element with `setValue` when the element reports a writable value, otherwise by clicking and typing. The value and its length never return to the Model, records, or logs. On Windows, `paste` types the text instead of touching the clipboard; on macOS it uses the helper’s bounded clipboard paste route.
+
+Anytime the helper detects that a User or another program touched a window since the Bot’s last look, the next action fails with `USER_ACTIVE` and asks the Bot to observe again. If a Run is cancelled, its screen is taken over, or the channel ends, the daemon asks the helper to release any keys or buttons it holds. If the helper does not confirm cleanup, further application input is blocked with `INPUT_CLEANUP_UNCONFIRMED` until the desktop is checked and the Local Computer reconnects.
+
+When the active driver is the older `agent-desktop` CLI on a version 22 daemon (Linux, Windows arm64, or a fallback), the same tool names map to the supported subset: `app_windows` (including `query`), `app_observe` with a window and without `query`/`show_diff`/`include_menus`/`screenshot`/`max_elements`, and `app_act` with `wait`, or `click`, `type`, `set_value` on an element target from the latest observation. Other options and actions return a clear refusal naming the legacy driver.
+
+A Local Computer daemon older than channel version 22 is offered the seven earlier application tools (`app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_type_secret`, `app_set_value`, `app_scroll`) for the Run, and the Space sends the matching legacy commands; the current tools are not offered to it. Historical records of the legacy names still replay, and the same approval rules, Vault blind-fill review, and refusal checks apply on both surfaces. Update the daemon to version 22 to use `app_observe`, `app_act`, filtered `app_windows`, and the permission guide.
+
+### Approvals
+
+Application control shares the Local Computer’s consent. The first use asks with the unified `first_use_local` card (Allow covers the rest of the Run; Always allow records the machine’s policy). Once the owner has consented or set the machine policy to Allow, later application observations and actions follow the same machine policy and external-taint boundary as `shell`, without an extra app-control approval card. The owner’s explicit `Ask` or `Deny` rules still win, and an unattended Run or a non-owner never receives application control. Blind typing into a saved Vault entry still asks a one-time `Review` confirmation for every use (even after a lasting Allow) and lasting approval cannot cover it.
+
+### Common errors and recovery
+
+| Message | What to do |
+| --- | --- |
+| `USER_ACTIVE` | A User or another program touched a window. Observe again with `app_observe` and reconsider the next step; ask the User if they are still working. |
+| `STALE_SNAPSHOT` | The element ref belongs to an older observation, or the element left the latest tree. Call `app_observe` again before acting. |
+| `WINDOW_CHANGED` / `WINDOW_UNAVAILABLE` | The window moved, resized, closed, or switched Space. Refresh with `app_windows` and observe again. |
+| `SCREENSHOT_REQUIRED` | Absolute pixel coordinates need a fresh `app_observe` with `screenshot: true`. Use `relative: true` or an element target instead. |
+| `WINDOW_OBSCURED` | Another window covers the point. Use an element action, choose another window, or report what is in the way; do not retry `activate` in a loop. |
+| `INPUT_GAP_TIMEOUT` / `DESKTOP_QUEUE_TIMEOUT` | The desktop was busy or the User was typing. Wait, observe, then retry once. |
+| `STALE_APP` | The helper restarted or the application handle expired. Call `app_windows` again. |
+| `INPUT_CLEANUP_UNCONFIRMED` | The helper did not confirm releasing held input. Inspect the desktop for stuck keys or buttons, then reconnect. |
+| `PERMISSION_DENIED` / `WINDOW_ON_OTHER_SPACE` | Grant the operating-system permission and reconnect, or ask the User to switch Spaces. |
 
 ### Real-machine checks
 
-No real-machine acceptance is recorded yet. Before you rely on a platform or on background operation, record the OS version, Neha launch path, signing state, driver status, and the result of each check.
+No real-machine acceptance is recorded yet for the Local application drivers. Before relying on a platform, record the OS version, Neha launch path, signing state, driver status (`app_control_driver`), permissions, and the result of each check.
 
-Use the following checklist on Windows 10 Home, Windows 11 Home, and macOS 14 or later. Record the app build, display configuration and scale, permissions, and observed result separately for each machine. Mark skipped checks as untested.
-
-1. On Windows and macOS, run a disposable shell in a working folder and check that the Bot creates, reads, and removes files there with your own account's rights. Check the same through `--cwd`.
-2. Check both the denied and granted Screen Recording and Accessibility states. Reconnect after each change. Verify Watch needs Screen Recording and Take control additionally needs Accessibility.
-3. Enable the Local Computer on a clean desktop installation. Check that **Neha → Settings** reports the pinned driver installed. Test Windows without Git Bash. Exercise the six application tools below on a disposable editor and browser, including refusal of Neha's own windows.
-4. From another device, open **Watch**, **Take control**, click and type in a disposable window, and choose **I’m done**. Verify the local application menu at each step. The local Computer panel should show status without a picture of itself. Lock the machine during a watch and check that the viewer reports capture unavailable.
-5. Open two remote viewers. Take control in one, hold a modifier key, and quit Neha on the machine. Check that the key comes up, both sessions disconnect, and the menu and Space close cleanly. See [screen limits](screen.md#what-the-panel-does-not-do-yet) for cases to record separately.
-
-| Platform | Accessibility backend | Launch-specific check |
-| --- | --- | --- |
-| Windows | UI Automation | Test the signed desktop app and each proposed Terminal or service launch path. |
-| macOS | Accessibility and TCC | Test the signed desktop app and Terminal separately; record the responsible process macOS names for each. |
-| Linux | AT-SPI2 | Test the desktop session and any proposed headless or service launch path separately; an untested path is not supported. |
-
-For each platform, verify all of the following:
-
-1. List windows, take a snapshot, and use each of `app_click`, `app_type`, `app_set_value`, and `app_scroll` on a disposable application.
-2. Repeat the actions while the target window is unfocused and another application has focus. Record any backend that refuses background input; do not describe that platform as verified for background use.
-3. Confirm that Neha, Electron, the driver, and helper windows do not appear as targets and that a direct self-target action is refused.
-4. Deny the required operating-system permission. The Computer must refuse application actions. It reports the denial where the platform exposes that state; Windows can keep the permission list empty.
-5. Close and restart the target window or process. Refs from the old snapshot must fail as stale.
-6. Confirm that a non-owner cannot use the tools and that a Hosted Computer never offers them.
-7. Confirm that `app_control` can be true while `screen` is false when the native accessibility backend is ready but no pixel screen is available.
-8. Grant a permission after an initial denial, reconnect, and confirm that `supports_app_control` is renegotiated. Confirm that `first_app_control` covers only the six app tools for the same Bot, acting User, and Local Computer.
+1. Confirm the active driver from the Computer greeting and that `app_control` can be true while `screen` is false.
+2. Check denied and granted permission states, reconnect after each change, and verify application actions are refused until the permission is granted. On macOS, trigger **Request permission** and **Open settings** from the Computer panel for a denied Accessibility and Screen Recording permission and confirm the guide and System Settings pane open.
+3. List windows, observe with and without `screenshot`, and exercise element and coordinate actions, key chords, scrolling, and `type_secret` on a disposable application. Confirm Neha, Electron, and helper windows never appear as targets.
+4. Confirm refs fail as stale after a new observation or window close, `USER_ACTIVE` appears when a person touches the window, and held input is released when control moves or the channel ends.
+5. Repeat on the fallback `agent-desktop` driver (Linux, Windows arm64) and confirm unsupported options return a readable refusal.
 
 ## Let a Bot use a second Computer
 
@@ -723,7 +703,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, stop, or set its screen size; `neha computer update <computer-id> --screen-geometry standard|hd` sets the same size from the CLI. The screen size is **Standard** (1280×800) or **HD** (1920×1080) and applies to every Bot desktop on that Computer, including the worker-backed Default Computer; a process-local Hosted Computer has no Screen and offers no size control. A change resizes the running desktops, and each Bot takes a fresh screenshot before its next screen action. The Computer must be awake and speak channel version 21: the Space records the new size only after the Computer confirms it applied it, and a refused or unanswered change keeps the previous size and reconnects the Computer so it restates that size before actions resume. Wake an offline Computer before changing its size. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section. A force stop ends the Runs working on that Computer (they are recorded cancelled) and releases its screens before the Worker stops, so the stop is not undone by their demand; it changes nothing else. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 21, and a Space accepts versions 18 through 21 during an upgrade. A version 20 or older daemon still serves existing actions, Run-bound processes, Screen viewing, unified control input where its version has it, and relative file deliveries into the Bot's own folder, but: a relative `transfer_file` destination inside a configured working folder is refused until the daemon is updated to channel version 21 and reconnects (an absolute destination still works); a Hosted Computer's screen-size change is refused and names the update until the Computer is updated; and a version 20 Worker whose Computer has a recorded HD size is refused when it reconnects, because it would keep a standard desktop while the Space expects HD, while the standard or no recorded size connects normally. Older versions also lack controls added after them: a version 19 daemon, for example, cannot receive composed text, pasted text, or horizontal wheel input, and those controls stay unavailable until the Computer is updated while physical keys and vertical scrolling keep working. If the Space refuses a daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 22, and a Space accepts versions 18 through 22 during an upgrade. Version 22 adds the three fluent Local application tools (`app_windows`, `app_observe`, `app_act`), the Local permission-guide command, and the DSH Computer Use helper client. A version 21 or older daemon still serves existing actions, the seven earlier application tools (`app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_type_secret`, `app_set_value`, `app_scroll`), Run-bound processes, Screen viewing, unified control input where its version has it, and relative file deliveries into the Bot's own folder; the Space offers that daemon the legacy application tools and never sends it the new application commands or permission frames. A version 20 or older daemon also lacks working folders: a relative `transfer_file` destination inside a configured working folder is refused until the daemon is updated to channel version 21 and reconnects (an absolute destination still works). A Hosted Computer's screen-size change is refused and names the update until the Computer is updated, and a version 20 Worker whose Computer has a recorded HD size is refused when it reconnects, because it would keep a standard desktop while the Space expects HD, while the standard or no recorded size connects normally. Older versions also lack controls added after them: a version 19 daemon, for example, cannot receive composed text, pasted text, or horizontal wheel input, and those controls stay unavailable until the Computer is updated while physical keys and vertical scrolling keep working. If the Space refuses a daemon, update both to the same release and restart `neha computer run`.
 
 A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
@@ -766,8 +746,8 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
 | A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
 | A command fails with a permission error | A Local Computer runs as your own operating-system user, so it has exactly your rights. Check the file's owner and permission, or run the same command yourself to compare. |
-| Application tools are missing | Install the pinned native driver at the Local Computer's `agent-desktop/1.4.0/` path and grant the required operating-system permission. Reconnect the Local Computer so it renegotiates `supports_app_control`; refreshing permissions alone is not enough. A Hosted Computer does not offer these tools. |
-| An application ref is stale | The window or process changed, or a newer snapshot replaced it. Run `app_windows` again and take a fresh `app_snapshot`. |
+| Application tools are missing | Install the pinned DSH Computer Use helper at `<computer home>/dsh-cua/0.3.0-rc.3/` on macOS or Windows x64, or the pinned `agent-desktop/1.4.0/` CLI on Linux, Windows arm64, or as a fallback, and grant the required operating-system permission. For a denied Accessibility or Screen Recording permission on an online owner Local Computer, use **Request permission** or **Open settings** in **Settings → Personal Computers** and then reconnect; on Windows unlock and sign in instead. Reconnect the Local Computer so it renegotiates `supports_app_control`; refreshing permissions alone is not enough once app control was unavailable. A Hosted Computer does not offer these tools. |
+| An application ref is stale | The window or process changed, or a newer `app_observe` replaced the observation. Run `app_windows` and `app_observe` again. |
 
 [Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap` for a process-local Hosted Computer.
 
@@ -785,7 +765,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - An independent human reviewer of approvals is not available.
 - A background process's terminal is a read-only snapshot. A Computer's owner can stop another User's process but cannot read its terminal, label, command, or working directory.
 - The desktop app starts this computer's Local Computer when you start **This computer** and sign in to the Local Space; its first action asks for your consent in Chat, and its [execution policy](#the-execution-policy) can pause or resume it at any time.
-- Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
+- Local application control has no completed real-machine acceptance yet for either the DSH Computer Use helper or the `agent-desktop` fallback. Background operation, macOS TCC responsible-process behavior, and the Windows named-pipe helper lifecycle must be checked on physical machines for each supported launch path.
 
 ## Use an installed coding-agent CLI
 

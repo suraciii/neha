@@ -177,6 +177,29 @@ pub fn approval_summary(
                     (!secrets.is_empty()).then(|| secrets.join(", "))
                 })
         }
+        neha::tool::APP_ACT => {
+            let secrets: Vec<String> = arguments
+                .get("actions")
+                .and_then(Value::as_array)
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .filter(|action| {
+                            action.get("kind").and_then(Value::as_str) == Some("type_secret")
+                        })
+                        .filter_map(|action| {
+                            let entry = action.get("entry").and_then(Value::as_str)?;
+                            let field = action.get("field").and_then(Value::as_str);
+                            Some(match field {
+                                Some(field) => format!("type secret \"{entry}\" ({field})"),
+                                None => format!("type secret \"{entry}\""),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (!secrets.is_empty()).then(|| secrets.join(", "))
+        }
         neha::tool::APP_TYPE_SECRET => {
             let entry = arguments
                 .get("entry")
@@ -255,6 +278,29 @@ mod tests {
         assert!(
             !hidden_approval_summary("shell", &Value::Null, PathStyle::Posix)
                 .contains("/home/ada/private")
+        );
+    }
+
+    #[test]
+    fn an_app_act_batch_summary_names_its_blind_fills_and_nothing_else() {
+        let arguments = json!({
+            "app": "app-1",
+            "actions": [
+                {"kind": "click", "target": "@obs-1:e4"},
+                {"kind": "type_secret", "target": "@obs-1:e5", "entry": "bank", "field": "password"}
+            ]
+        });
+        assert_eq!(
+            approval_summary("app_act", &arguments, None, PathStyle::Posix),
+            r#"app_act: type secret "bank" (password)"#
+        );
+        assert_eq!(
+            hidden_approval_summary(
+                "app_act",
+                &json!({"actions": [{"kind": "click", "target": "@obs-1:e4"}]}),
+                PathStyle::Posix
+            ),
+            "app_act on this Computer"
         );
     }
 }
