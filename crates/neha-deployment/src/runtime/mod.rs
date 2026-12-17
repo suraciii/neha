@@ -102,7 +102,7 @@ pub struct DeploymentRuntime {
     /// rotates through pending Spaces instead of retrying only the oldest.
     pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
-    pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Per-Space gates serializing runtime publication against orphan-opening
     /// reclamation without blocking teardown locks.
     pub(crate) publish_gates: PublishGates,

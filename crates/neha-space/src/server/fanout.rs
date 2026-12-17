@@ -44,40 +44,95 @@ impl Default for ConnectionId {
 
 /// The queue handles one subscription consumer owns.
 pub(crate) struct SubscriptionQueue {
-    /// Events queued for this connection.
-    pub(crate) receiver: mpsc::Receiver<LiveItem>,
-    /// Wakes the consumer when a publisher had to drop an event.
+    /// Candidate events queued for this connection.
+    pub(crate) receiver: mpsc::Receiver<LiveEvent>,
+    /// Wakes the consumer when a publisher had to drop an event or saw a publish gap.
     pub(crate) notify: Arc<Notify>,
     /// Whether at least one live event was dropped since the last recovery.
     pub(crate) overflow: Arc<AtomicBool>,
+    /// Whether a non-contiguous publish broke the live sequence stream since the
+    /// last recovery.
+    gap: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     subscribed_generation: u64,
+    /// The router's last contiguous published sequence when this subscription
+    /// activated. Sequences before this boundary were never filtered for this
+    /// subscription and must still recover from the record.
+    subscribed_at_seq: Seq,
 }
 
-/// One ordered live item. Skipped items advance a cursor without copying an
-/// event payload that the connection's rules or capabilities cannot show.
+/// One ordered candidate live event routed to a connection.
+///
+/// Non-candidate and capability-filtered events are never queued. Instead,
+/// `contiguous_from` records the start of the router's unbroken published
+/// sequence span reaching `event.seq`, allowing the consumer to advance past
+/// skipped sequences without hitting the Record while still failing closed on
+/// publish gaps.
 #[derive(Debug)]
-pub(crate) enum LiveItem {
-    /// A candidate event that still needs final visibility projection, plus
-    /// optional pre-eviction routing facts for Runs or Cards evicted on commit.
-    Event(Arc<Event>, Option<Arc<crate::commit::CommitRoutingMeta>>),
-    /// An event that is not a candidate for this connection.
-    Skipped(Seq),
+pub(crate) struct LiveEvent {
+    pub(crate) event: Arc<Event>,
+    pub(crate) routing: Option<Arc<crate::commit::CommitRoutingMeta>>,
+    pub(crate) contiguous_from: Seq,
 }
 
 impl SubscriptionQueue {
-    /// Takes the overflow signal left by a publisher. The caller rebuilds from
-    /// the record before consuming anything that was already buffered.
-    pub(crate) fn take_overflow(&mut self) -> bool {
-        if !self
-            .overflow
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            return false;
+    /// Takes the overflow signal left by a publisher and drains stale buffered
+    /// events.
+    ///
+    /// Returns `Some(recovery_cursor)` when overflow was signaled. While
+    /// `overflow` stays `true`, publishers drop further events instead of
+    /// enqueueing them, so every event drained from `receiver` strictly
+    /// precedes the first dropped event. When the first buffered event after
+    /// `cursor` proves that every sequence between `cursor` and
+    /// `first.event.seq` was contiguously published and skipped for this
+    /// connection (with no publish gap), `recovery_cursor` advances to
+    /// `first.event.seq - 1` so long private-event spans do not trigger false
+    /// `CursorExpired` errors. `overflow` is cleared only after `receiver` is
+    /// completely drained.
+    pub(crate) fn take_overflow(&mut self, cursor: Seq) -> Option<Seq> {
+        if !self.overflow.load(Ordering::SeqCst) {
+            return None;
         }
-        while self.receiver.try_recv().is_ok() {}
-        true
+        let had_gap = self.gap.swap(false, Ordering::AcqRel);
+        let mut first_after_cursor = None;
+        while let Ok(item) = self.receiver.try_recv() {
+            if first_after_cursor.is_none() && item.event.seq > cursor {
+                first_after_cursor = Some(item);
+            }
+        }
+        self.overflow.store(false, Ordering::SeqCst);
+        let effective = if !had_gap
+            && let Some(first) = first_after_cursor
+            && self.can_advance_past_skipped(cursor, first.event.seq, first.contiguous_from)
+        {
+            Seq::from_i64(first.event.seq.as_i64() - 1).unwrap_or(cursor)
+        } else {
+            cursor
+        };
+        Some(effective)
+    }
+
+    /// Takes the publish-gap signal left by an out-of-order or skipped publish.
+    pub(crate) fn take_gap(&self) -> bool {
+        self.gap.swap(false, Ordering::AcqRel)
+    }
+
+    /// Returns whether `event_seq` is contiguous with `cursor` given that the
+    /// router published every sequence in `[contiguous_from, event_seq]` in
+    /// order.
+    pub(crate) fn is_contiguous(&self, cursor: Seq, event_seq: Seq, contiguous_from: Seq) -> bool {
+        cursor.next().is_some_and(|next| {
+            event_seq == next
+                || (event_seq > next
+                    && self.can_advance_past_skipped(cursor, event_seq, contiguous_from))
+        })
+    }
+
+    fn can_advance_past_skipped(&self, cursor: Seq, event_seq: Seq, contiguous_from: Seq) -> bool {
+        event_seq > cursor
+            && self.subscribed_at_seq <= cursor
+            && cursor.next().is_some_and(|next| contiguous_from <= next)
     }
 
     /// Whether this queue still belongs to the connection's current subscription.
@@ -101,9 +156,10 @@ struct Connection {
     account: Id,
     session: Id,
     capabilities: Arc<HashSet<String>>,
-    sender: Option<mpsc::Sender<LiveItem>>,
+    sender: Option<mpsc::Sender<LiveEvent>>,
     notify: Arc<Notify>,
     overflow: Arc<AtomicBool>,
+    gap: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
 }
@@ -112,6 +168,34 @@ struct Connection {
 struct Registry {
     connections: HashMap<ConnectionId, Connection>,
     by_account: HashMap<Id, HashSet<ConnectionId>>,
+    contiguous_start: Option<Seq>,
+    contiguous_end: Option<Seq>,
+}
+
+impl Registry {
+    fn record_published(&mut self, seq: Seq) -> (Seq, bool) {
+        match (self.contiguous_start, self.contiguous_end) {
+            (Some(start), Some(end)) if end.next() == Some(seq) => {
+                self.contiguous_end = Some(seq);
+                (start, false)
+            }
+            (None, Some(end)) if end.next() == Some(seq) => {
+                self.contiguous_start = Some(seq);
+                self.contiguous_end = Some(seq);
+                (seq, false)
+            }
+            (None, None) => {
+                self.contiguous_start = Some(seq);
+                self.contiguous_end = Some(seq);
+                (seq, false)
+            }
+            _ => {
+                self.contiguous_start = Some(seq);
+                self.contiguous_end = Some(seq);
+                (seq, true)
+            }
+        }
+    }
 }
 
 /// The live connection registry and its non-blocking publishers.
@@ -121,6 +205,18 @@ pub struct FanoutRouter {
 }
 
 impl FanoutRouter {
+    /// Creates a router seeded with the Record's last committed sequence at
+    /// Space startup so a gap before the first post-startup publish is detected
+    /// (including a missing seq 1 on a brand-new Space seeded at `Seq::ZERO`).
+    pub(crate) fn with_last_seq(last_seq: Seq) -> Self {
+        Self {
+            registry: Mutex::new(Registry {
+                contiguous_end: Some(last_seq),
+                ..Registry::default()
+            }),
+        }
+    }
+
     /// Registers a connection after its Hello, before its first Subscribe.
     pub(crate) fn register(
         &self,
@@ -151,6 +247,7 @@ impl FanoutRouter {
                 sender: None,
                 notify: Arc::new(Notify::new()),
                 overflow: Arc::new(AtomicBool::new(false)),
+                gap: Arc::new(AtomicBool::new(false)),
                 active: Arc::new(AtomicBool::new(false)),
                 generation: Arc::new(AtomicU64::new(0)),
             },
@@ -165,20 +262,24 @@ impl FanoutRouter {
         capabilities: Arc<HashSet<String>>,
     ) -> Option<SubscriptionQueue> {
         let mut registry = self.registry.lock().expect("fanout registry");
+        let subscribed_at_seq = registry.contiguous_end.unwrap_or(Seq::ZERO);
         let connection = registry.connections.get_mut(&id)?;
-        let (sender, receiver) = mpsc::channel::<LiveItem>(CONNECTION_QUEUE_CAPACITY);
+        let (sender, receiver) = mpsc::channel::<LiveEvent>(CONNECTION_QUEUE_CAPACITY);
         let generation = connection.generation.fetch_add(1, Ordering::AcqRel) + 1;
         connection.capabilities = capabilities;
         connection.sender = Some(sender);
         connection.overflow.store(false, Ordering::Release);
+        connection.gap.store(false, Ordering::Release);
         connection.active.store(true, Ordering::Release);
         Some(SubscriptionQueue {
             receiver,
             notify: Arc::clone(&connection.notify),
             overflow: Arc::clone(&connection.overflow),
+            gap: Arc::clone(&connection.gap),
             active: Arc::clone(&connection.active),
             generation: Arc::clone(&connection.generation),
             subscribed_generation: generation,
+            subscribed_at_seq,
         })
     }
 
@@ -269,41 +370,71 @@ impl FanoutRouter {
             // would broadcast an event past its visibility rule.
             Err(_) => return,
         };
-        let event = Arc::new(event.clone());
         let mut registry = self.registry.lock().expect("fanout registry");
-        let mut closed = Vec::new();
-        for (id, connection) in &registry.connections {
-            if !connection.active.load(Ordering::Acquire) {
-                continue;
-            }
-            let candidate = match &candidates {
-                Audience::Everyone => true,
-                Audience::Accounts(accounts) => {
-                    accounts.contains(&connection.account)
-                        && registry
-                            .by_account
-                            .get(&connection.account)
-                            .is_some_and(|ids| ids.contains(id))
+        let (contiguous_from, publish_gap) = registry.record_published(event.seq);
+        if publish_gap {
+            for connection in registry.connections.values() {
+                if connection.active.load(Ordering::Acquire) {
+                    connection.gap.store(true, Ordering::Release);
+                    connection.notify.notify_one();
                 }
-                Audience::Nobody => false,
-            };
-            let admitted = neha::surface::event_capability(event.kind)
-                .is_none_or(|capability| connection.capabilities.contains(capability));
-            let item = if candidate && admitted {
-                LiveItem::Event(Arc::clone(&event), routing.cloned())
-            } else {
-                LiveItem::Skipped(event.seq)
-            };
+            }
+        }
+        let required_capability = neha::surface::event_capability(event.kind);
+        let mut shared_event: Option<Arc<Event>> = None;
+        let mut closed = Vec::new();
+        let mut deliver = |id: ConnectionId, connection: &Connection| {
+            if !connection.active.load(Ordering::Acquire) {
+                return;
+            }
+            if required_capability
+                .is_some_and(|capability| !connection.capabilities.contains(capability))
+            {
+                return;
+            }
             let Some(sender) = &connection.sender else {
-                continue;
+                return;
+            };
+            if sender.is_closed() {
+                closed.push(id);
+                return;
+            }
+            if connection.overflow.load(Ordering::SeqCst) {
+                connection.notify.notify_one();
+                return;
+            }
+            let shared = Arc::clone(shared_event.get_or_insert_with(|| Arc::new(event.clone())));
+            let item = LiveEvent {
+                event: shared,
+                routing: routing.cloned(),
+                contiguous_from,
             };
             match sender.try_send(item) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
-                    connection.overflow.store(true, Ordering::Release);
+                    connection.overflow.store(true, Ordering::SeqCst);
                     connection.notify.notify_one();
                 }
-                Err(TrySendError::Closed(_)) => closed.push(*id),
+                Err(TrySendError::Closed(_)) => closed.push(id),
+            }
+        };
+        match &candidates {
+            Audience::Nobody => {}
+            Audience::Accounts(accounts) => {
+                for account in accounts {
+                    if let Some(ids) = registry.by_account.get(account) {
+                        for &id in ids {
+                            if let Some(connection) = registry.connections.get(&id) {
+                                deliver(id, connection);
+                            }
+                        }
+                    }
+                }
+            }
+            Audience::Everyone => {
+                for (&id, connection) in &registry.connections {
+                    deliver(id, connection);
+                }
             }
         }
         for id in closed {
@@ -473,7 +604,7 @@ mod tests {
             );
             assert!(matches!(
                 fast.receiver.try_recv(),
-                Ok(LiveItem::Event(event, _)) if event.seq.as_i64() == seq
+                Ok(LiveEvent { event, .. }) if event.seq.as_i64() == seq
             ));
         }
         assert!(slow.overflow.load(Ordering::Acquire));
@@ -504,7 +635,7 @@ mod tests {
                 &[event(seq as i64, EventKind::SpaceUpdated, account)],
             );
         }
-        assert!(queue.take_overflow());
+        assert_eq!(queue.take_overflow(Seq::ZERO), Some(Seq::ZERO));
         assert!(
             queue.receiver.try_recv().is_err(),
             "record recovery must not be followed by stale buffered events"
@@ -549,13 +680,12 @@ mod tests {
             &[event(1, EventKind::NotificationMuted, account)],
         );
 
-        assert!(matches!(
-            current.receiver.try_recv(),
-            Ok(LiveItem::Event(_, _))
-        ));
+        assert!(matches!(current.receiver.try_recv(), Ok(LiveEvent { .. })));
         assert!(
-            matches!(legacy.receiver.try_recv(), Ok(LiveItem::Skipped(seq)) if seq.as_i64() == 1)
+            legacy.receiver.try_recv().is_err(),
+            "a capability-filtered event must not enqueue anything on a legacy connection"
         );
+        assert!(!legacy.overflow.load(Ordering::Acquire));
         assert!(old.receiver.try_recv().is_err());
     }
 
@@ -695,16 +825,195 @@ mod tests {
         assert!(
             matches!(
                 member_queue.receiver.try_recv(),
-                Ok(LiveItem::Event(event, Some(_))) if event.seq == finish_seq
+                Ok(LiveEvent { event, routing: Some(_), .. }) if event.seq == finish_seq
             ),
             "group member must receive RunFinished routed via CommitRoutingMeta"
         );
         assert!(
-            matches!(
-                outsider_queue.receiver.try_recv(),
-                Ok(LiveItem::Skipped(seq)) if seq == finish_seq
-            ),
+            outsider_queue.receiver.try_recv().is_err(),
             "outsider must not receive group RunFinished via Space-wide fallback"
+        );
+        assert!(!outsider_queue.overflow.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn private_events_do_not_queue_or_overflow_unrelated_connections_and_stay_contiguous() {
+        let router = FanoutRouter::default();
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let (internal, _) = broadcast::channel(8);
+        let user_a = Id::new();
+        let user_b = Id::new();
+        let conn_b = ConnectionId::new();
+        router.register(conn_b, user_b, Id::new(), Arc::default());
+        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+
+        for seq in 1..=500 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::NotificationMuted, user_a)],
+            );
+        }
+        assert!(
+            queue_b.receiver.try_recv().is_err(),
+            "500 private events for user A must queue nothing on user B"
+        );
+        assert!(!queue_b.overflow.load(Ordering::Acquire));
+        assert!(!queue_b.take_gap());
+
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(501, EventKind::SpaceUpdated, user_a)],
+        );
+        let live = queue_b.receiver.try_recv().expect("visible event arrives");
+        assert_eq!(live.event.seq.as_i64(), 501);
+        assert!(queue_b.is_contiguous(Seq::ZERO, live.event.seq, live.contiguous_from));
+    }
+
+    #[test]
+    fn overflow_after_long_private_span_advances_recovery_cursor_without_false_expiry() {
+        let router = FanoutRouter::default();
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let (internal, _) = broadcast::channel(8);
+        let user_a = Id::new();
+        let user_b = Id::new();
+        let conn_b = ConnectionId::new();
+        router.register(conn_b, user_b, Id::new(), Arc::default());
+        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+
+        for seq in 1..=2500 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::NotificationMuted, user_a)],
+            );
+        }
+        assert!(!queue_b.overflow.load(Ordering::Acquire));
+        for seq in 2501..=2800 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::SpaceUpdated, user_a)],
+            );
+        }
+        assert_eq!(
+            queue_b.take_overflow(Seq::ZERO),
+            Some(Seq::from_i64(2500).unwrap()),
+            "recovery cursor must skip the 2,500 contiguous private events"
+        );
+        assert!(queue_b.receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn publish_gap_flags_non_candidate_connections_and_blocks_skip_advance() {
+        let router = FanoutRouter::with_last_seq(Seq::from_i64(10).unwrap());
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let (internal, _) = broadcast::channel(8);
+        let user_a = Id::new();
+        let user_b = Id::new();
+        let conn_b = ConnectionId::new();
+        router.register(conn_b, user_b, Id::new(), Arc::default());
+        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        let cursor = Seq::from_i64(10).unwrap();
+
+        // Publish seq 12 (skipping seq 11) for user A only.
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(12, EventKind::NotificationMuted, user_a)],
+        );
+        assert!(
+            queue_b.take_gap(),
+            "non-candidate connection must still be woken for a publish gap"
+        );
+
+        // Even after another visible event arrives, contiguity from cursor 10 is broken.
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(13, EventKind::SpaceUpdated, user_a)],
+        );
+        let live = queue_b.receiver.try_recv().expect("event 13 arrives");
+        assert!(
+            !queue_b.is_contiguous(cursor, live.event.seq, live.contiguous_from),
+            "a publish gap at seq 11 must force record recovery instead of advancing past it"
+        );
+    }
+
+    #[test]
+    fn take_overflow_skips_stale_pre_cursor_prefix_and_keeps_unskipped_events() {
+        let router = FanoutRouter::with_last_seq(Seq::ZERO);
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let (internal, _) = broadcast::channel(8);
+        let user_a = Id::new();
+        let user_b = Id::new();
+        let conn_b = ConnectionId::new();
+        router.register(conn_b, user_b, Id::new(), Arc::default());
+        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+
+        // Simulate 5 visible events buffered while start_subscription already caught up to cursor 5.
+        for seq in 1..=5 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::SpaceUpdated, user_a)],
+            );
+        }
+        // Followed by 2,500 private events for user A and 252 visible events overflowing 256.
+        for seq in 6..=2505 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::NotificationMuted, user_a)],
+            );
+        }
+        for seq in 2506..=2757 {
+            publish(
+                &internal,
+                &state,
+                &router,
+                &[event(seq, EventKind::SpaceUpdated, user_a)],
+            );
+        }
+        assert!(queue_b.overflow.load(Ordering::SeqCst));
+        assert_eq!(
+            queue_b.take_overflow(Seq::from_i64(5).unwrap()),
+            Some(Seq::from_i64(2505).unwrap()),
+            "stale pre-cursor buffered events must not block advancing past contiguous skipped events"
+        );
+        assert!(!queue_b.overflow.load(Ordering::SeqCst));
+        assert!(queue_b.receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn with_last_seq_zero_detects_missing_seq_one_for_non_candidate() {
+        let router = FanoutRouter::with_last_seq(Seq::ZERO);
+        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let (internal, _) = broadcast::channel(8);
+        let user_a = Id::new();
+        let user_b = Id::new();
+        let conn_b = ConnectionId::new();
+        router.register(conn_b, user_b, Id::new(), Arc::default());
+        let queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+
+        publish(
+            &internal,
+            &state,
+            &router,
+            &[event(2, EventKind::NotificationMuted, user_a)],
+        );
+        assert!(
+            queue_b.take_gap(),
+            "a fresh Space seeded at Seq::ZERO must flag a missing seq 1 even for non-candidates"
         );
     }
 }

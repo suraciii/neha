@@ -845,6 +845,27 @@ impl ExpirableWait {
     }
 }
 
+/// Returns whether a `Waiting` Run's active wait has an unattended `expires_at`
+/// deadline that is already due (`expires_at <= now`).
+///
+/// An attended wait (no `expires_at`) or a future unattended wait
+/// (`expires_at > now`) returns `false`.
+#[must_use]
+pub fn run_has_due_expiry(state: &State, run: &RunView, now: Timestamp) -> bool {
+    if run.status != RunStatus::Waiting {
+        return false;
+    }
+    let expirable = match run.active_wait() {
+        Some(ActiveWait::Approval(id)) => ExpirableWait::Approval(id),
+        Some(ActiveWait::VaultRequest(id)) => ExpirableWait::Credential(id),
+        Some(ActiveWait::Question(id)) => ExpirableWait::Question(id),
+        Some(ActiveWait::Screen(_)) | None => return false,
+    };
+    expirable
+        .pending_deadline(state)
+        .is_some_and(|(at, meta)| meta.run == run.id && at <= now)
+}
+
 fn pending_meta<S: StateCollections>(
     state: &S,
     wait: ExpirableWait,

@@ -243,28 +243,92 @@ impl Locks {
     }
 }
 
+/// Weakly-tracked per-ID mutex map that reclaims idle entries when their last
+/// guard or waiter drops.
+#[derive(Debug, Default)]
+pub struct KeyedLocks {
+    locks: Arc<Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+}
+
+struct WeakMapCleanup {
+    locks: Arc<Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+    id: Id,
+}
+
+impl Drop for WeakMapCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut locks) = self.locks.lock()
+            && locks
+                .get(&self.id)
+                .is_some_and(|weak| weak.strong_count() == 0)
+        {
+            locks.remove(&self.id);
+        }
+    }
+}
+
+impl KeyedLocks {
+    /// Creates an empty keyed lock table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Acquires the per-ID mutex under `rank`, removing its map entry once the
+    /// last guard or waiter releases it (including on cancellation or panic).
+    pub async fn lock(&self, rank: Rank, id: Id) -> OwnedLockGuard<()> {
+        let lock = {
+            let mut locks = self.locks.lock().expect("keyed locks");
+            if let Some(lock) = locks.get(&id).and_then(std::sync::Weak::upgrade) {
+                lock
+            } else {
+                locks.retain(|_, weak| weak.strong_count() > 0);
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(id, Arc::downgrade(&lock));
+                lock
+            }
+        };
+        let cleanup = WeakMapCleanup {
+            locks: Arc::clone(&self.locks),
+            id,
+        };
+        OwnedLockGuard::acquire_with_cleanup(LockKey::keyed(rank, id), lock, cleanup).await
+    }
+
+    /// Returns how many live keys are currently tracked.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn tracked(&self) -> usize {
+        self.locks.lock().expect("keyed locks").len()
+    }
+
+    /// Returns whether `id`'s mutex is currently held.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn is_held(&self, id: Id) -> bool {
+        self.locks
+            .lock()
+            .expect("keyed locks")
+            .get(&id)
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|lock| lock.try_lock().is_err())
+    }
+}
+
 /// Per-Computer gates for Hosted screen-size changes.
 #[derive(Debug, Default)]
 pub struct ScreenGeometryLocks {
-    locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    locks: KeyedLocks,
 }
 
 impl ScreenGeometryLocks {
     #[cfg(any(test, feature = "test-support"))]
     fn tracked(&self) -> usize {
-        self.locks.lock().expect("screen geometry locks").len()
+        self.locks.tracked()
     }
 
     async fn lock(&self, computer: Id) -> OwnedLockGuard<()> {
-        let lock = {
-            let mut locks = self.locks.lock().expect("screen geometry locks");
-            Arc::clone(
-                locks
-                    .entry(computer)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
-        OwnedLockGuard::acquire(LockKey::keyed(Rank::ScreenGeometry, computer), lock).await
+        self.locks.lock(Rank::ScreenGeometry, computer).await
     }
 }
 
@@ -313,8 +377,11 @@ impl DerefMut for LockGuard<'_> {
 /// Public because the Run queue hands one to integration tests through
 /// `admit` and `gate`; its fields and acquisition stay inside the crate.
 pub struct OwnedLockGuard<T> {
+    // Drop order matters: release mutex (`Arc`) first, pop lock rank second,
+    // then prune dead `Weak` map entry last so `strong_count() == 0` is visible.
     guard: tokio::sync::OwnedMutexGuard<T>,
     _order: RankGuard,
+    _cleanup: Option<WeakMapCleanup>,
 }
 
 impl<T> OwnedLockGuard<T> {
@@ -326,6 +393,26 @@ impl<T> OwnedLockGuard<T> {
         Self {
             guard,
             _order: order,
+            _cleanup: None,
+        }
+    }
+
+    async fn acquire_with_cleanup(
+        key: LockKey,
+        lock: Arc<tokio::sync::Mutex<T>>,
+        cleanup: WeakMapCleanup,
+    ) -> Self {
+        // Declare `_cleanup` before `lock` so if this future is cancelled at
+        // `.await` or `RankGuard::enter` panics, `lock` drops first and
+        // `_cleanup` observes `strong_count() == 0`.
+        let _cleanup = cleanup;
+        let lock = lock;
+        let order = RankGuard::enter(key);
+        let guard = lock.lock_owned().await;
+        Self {
+            guard,
+            _order: order,
+            _cleanup: Some(_cleanup),
         }
     }
 }
@@ -347,7 +434,7 @@ impl<T> DerefMut for OwnedLockGuard<T> {
 /// Per-Group locks held across a membership decision and its record append.
 #[derive(Debug, Default)]
 pub struct GroupLocks {
-    locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    locks: KeyedLocks,
 }
 
 impl GroupLocks {
@@ -358,17 +445,15 @@ impl GroupLocks {
         ids.dedup();
         let mut guards = Vec::with_capacity(ids.len());
         for id in ids {
-            let lock = {
-                let mut locks = self.locks.lock().expect("Group locks");
-                Arc::clone(
-                    locks
-                        .entry(id)
-                        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-                )
-            };
-            guards.push(OwnedLockGuard::acquire(LockKey::keyed(Rank::Groups, id), lock).await);
+            guards.push(self.locks.lock(Rank::Groups, id).await);
         }
         guards
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn tracked_for_test(&self) -> usize {
+        self.locks.tracked()
     }
 }
 
@@ -947,5 +1032,51 @@ mod tests {
             .await
             .expect_err("the receiving root still holds its assignment rank");
         assert!(receiving.is_panic());
+    }
+
+    #[tokio::test]
+    async fn keyed_locks_reclaim_entries_on_drop_cancellation_and_rank_panic() {
+        let locks = KeyedLocks::new();
+        let id = Id::new();
+
+        // 1. Normal acquire & drop reclaims the Weak map entry immediately.
+        let guard = locks.lock(Rank::Groups, id).await;
+        assert_eq!(locks.tracked(), 1);
+        assert!(locks.is_held(id));
+
+        // 2. A contending waiter cancelled before acquisition leaves no entry
+        //    behind once the holder drops.
+        let mut waiter = Box::pin(locks.lock(Rank::Groups, id));
+        assert!(poll_once(&mut waiter).is_pending());
+        drop(waiter);
+        assert_eq!(locks.tracked(), 1);
+        drop(guard);
+        assert_eq!(locks.tracked(), 0);
+        assert!(!locks.is_held(id));
+
+        // 3. A rank-inversion panic before acquiring drops its Arc before the
+        //    cleanup guard so the map entry is still reclaimed.
+        #[cfg(debug_assertions)]
+        {
+            let panicked = tokio::spawn(command_root(async move {
+                let outer = KeyedLocks::new();
+                let key_a = Id::new();
+                let key_b = Id::new();
+                let _higher = outer.lock(Rank::ComputerAssignments, key_a).await;
+                let inner_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut fut = Box::pin(outer.lock(Rank::Groups, key_b));
+                    let _ = poll_once(&mut fut);
+                }))
+                .is_err();
+                assert!(inner_panicked, "lower rank after higher rank must panic");
+                assert_eq!(
+                    outer.tracked(),
+                    1,
+                    "the panicked key_b acquisition must not leak an entry"
+                );
+            }))
+            .await;
+            panicked.expect("rank panic cleanup check succeeded");
+        }
     }
 }
