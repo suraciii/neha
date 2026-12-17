@@ -151,7 +151,9 @@ describe("the MCP Apps host styles", () => {
         ["light", light],
         ["dark", dark],
       ] as const) {
-        expect(variables[key], `${theme}: ${key}`).toMatch(/^0 \d+px \d+px rgb\(/);
+        // Every elevation tier is a shadow-as-ring: the hairline ring first,
+        // then its lift shadow.
+        expect(variables[key], `${theme}: ${key}`).toMatch(/^0 0 0 \d+px rgb\(/);
         expect(variables[key], `${theme}: ${key}`).not.toBe("none");
       }
       expect(dark[key], `${key} changes with the theme`).not.toBe(light[key]);
@@ -214,8 +216,8 @@ describe("the MCP Apps host styles", () => {
     expect(light["--color-text-primary"]).toBe(tokens.light["--ink"]);
     expect(light["--color-border-primary"]).toBe(tokens.light["--line-strong"]);
     expect(light["--color-ring-primary"]).toBe(tokens.light["--accent"]);
-    expect(light["--shadow-md"]).toBe(tokens.light["--shadow-pop"]);
-    expect(dark["--shadow-md"]).toBe(tokens.dark["--shadow-pop"]);
+    expect(light["--shadow-md"]).toBe(tokens.light["--elev-popover"]);
+    expect(dark["--shadow-md"]).toBe(tokens.dark["--elev-popover"]);
     expect(light["--border-radius-lg"]).toBe(tokens.light["--r-lg"]);
     expect(light["--font-text-xs-size"]).toBe(tokens.light["--text-sm"]);
     expect(light["--font-heading-md-size"]).toBe(tokens.light["--text-title"]);
