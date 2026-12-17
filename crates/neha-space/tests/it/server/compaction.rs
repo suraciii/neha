@@ -7,7 +7,7 @@ async fn a_long_chat_compacts_before_the_run() {
     let (dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let rule = "Keep the deploy notes current.";
-    let long_reply = "y".repeat(3_500);
+    let long_reply = "y".repeat(2_600);
     let summary = "Earlier the owner asked to keep the deploy notes current.";
     let (base, provider_task, _gates, recorded) = gated_provider(vec![
         tool(
@@ -33,14 +33,17 @@ async fn a_long_chat_compacts_before_the_run() {
 
     let mut sent = Vec::new();
     for index in 0..3 {
-        let message = long_text(&format!("note {index}: "), 5_000);
+        let message = long_text(&format!("note {index}: "), 4_000);
         let result = send(&mut socket, chat, &message).await;
         assert_eq!(result["status"], "succeeded", "{result}");
         sent.push(message);
     }
 
     // The compacting run asked the Model for a flush, a summary, then its
-    // answer; both extra calls are separate requests to the same Model.
+    // answer; both extra calls are separate requests to the same Model. The
+    // seed text sits just over the prompt budget so the third run compacts;
+    // every added prompt and tool schema shifts that budget, so the sizes
+    // here are chosen to cross it on the third run only.
     let requests = recorded.lock().unwrap().clone();
     assert_eq!(requests.len(), 6, "two seed runs and the compacted run");
     // A private request never asks for more than the Model declared it can
