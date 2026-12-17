@@ -29,6 +29,8 @@
 //! credentials, a query, or a fragment, or outside the deployment's outbound
 //! policy) is an error.
 
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -42,7 +44,8 @@ use crate::host_suffix::{
 use crate::mcp::oauth::{canonical_identifier, protected_resource_metadata_urls};
 use crate::mcp::{McpClient, McpError, McpTool, ServerInfo};
 use crate::net::{
-    apply_outbound_policy, endpoint_is_allowed, find_policy_error, public_address, url_is_loopback,
+    EgressResolver, apply_outbound_policy, endpoint_is_allowed, find_policy_error, public_address,
+    url_is_loopback,
 };
 use crate::plugins::{AssetMediaType, MAX_SYNTHESIZED_PLUGIN_NAME_BYTES, safe_icon};
 
@@ -198,6 +201,19 @@ async fn read_details_within(
     }
 
     let http = discovery_client(security, timeout)?;
+    // A public endpoint's documents may name further addresses. Those are
+    // fetched with public-only DNS resolution even when the deployment allows
+    // private endpoints for operator-configured servers; a loopback endpoint
+    // keeps its local mock servers. A configured proxy still goes through the
+    // shared pre-flight resolution check in `fetch`.
+    let public_http = discovery_public_client(security, timeout)?;
+    let endpoint_loopback = url_is_loopback(&address);
+    let derived_http = if endpoint_loopback {
+        &http
+    } else {
+        &public_http
+    };
+    let derived_public = !endpoint_loopback;
     let mut client = McpClient::new(text, None, security.clone())
         .map_err(|_| DiscoveryError::InvalidUrl)?
         .with_timeout(timeout);
@@ -207,8 +223,16 @@ async fn read_details_within(
     // canonical resource identifier is computed from, so a root URL without a
     // trailing slash keeps the spelling its caller wrote.
     let (probe, card) = futures_util::future::join(
-        probe_mcp(&mut client, &http, &address, text, security, timeout),
-        probe_server_card(&http, &address, security),
+        probe_mcp(
+            &mut client,
+            derived_http,
+            &address,
+            text,
+            security,
+            timeout,
+            derived_public,
+        ),
+        probe_server_card(derived_http, &address, security, derived_public),
     )
     .await;
 
@@ -228,7 +252,12 @@ async fn read_details_within(
     } else {
         tokio::time::timeout(
             timeout,
-            fetch_first_icon(&http, &enrichment.icon_urls, security),
+            fetch_first_icon(
+                derived_http,
+                &enrichment.icon_urls,
+                security,
+                derived_public,
+            ),
         )
         .await
         .unwrap_or_default()
@@ -238,7 +267,7 @@ async fn read_details_within(
     if homepage_gap
         && let Some(homepage) = homepage_for(&address)
         && let Ok(Some(page)) =
-            tokio::time::timeout(timeout, read_homepage(&http, &homepage, security)).await
+            tokio::time::timeout(timeout, read_homepage(&public_http, &homepage, security)).await
     {
         let HomepageMetadata {
             title,
@@ -256,8 +285,11 @@ async fn read_details_within(
         }
         if icon.is_none()
             && !icon_urls.is_empty()
-            && let Ok(found) =
-                tokio::time::timeout(timeout, fetch_first_icon(&http, &icon_urls, security)).await
+            && let Ok(found) = tokio::time::timeout(
+                timeout,
+                fetch_first_icon(&public_http, &icon_urls, security, true),
+            )
+            .await
         {
             icon = found;
         }
@@ -344,6 +376,7 @@ async fn probe_mcp(
     endpoint_text: &str,
     security: &SecurityPolicy,
     timeout: Duration,
+    require_public: bool,
 ) -> McpProbe {
     let mut probe = McpProbe::default();
     let stage = async {
@@ -371,7 +404,7 @@ async fn probe_mcp(
     if probe.auth_required
         && let Ok(Some(metadata)) = tokio::time::timeout(
             timeout,
-            read_protected_resource(http, address, endpoint_text, security),
+            read_protected_resource(http, address, endpoint_text, security, require_public),
         )
         .await
     {
@@ -455,12 +488,21 @@ async fn read_protected_resource(
     endpoint: &Url,
     endpoint_text: &str,
     security: &SecurityPolicy,
+    require_public: bool,
 ) -> Option<ProtectedResource> {
     let metadata_urls = protected_resource_metadata_urls(endpoint).ok()?;
     let resource = canonical_identifier(endpoint_text, endpoint);
     let mut fetched = None;
     for (position, metadata_url) in metadata_urls.iter().enumerate() {
-        match fetch(client, metadata_url, MAX_PROTECTED_RESOURCE_BYTES, security).await {
+        match fetch(
+            client,
+            metadata_url,
+            MAX_PROTECTED_RESOURCE_BYTES,
+            security,
+            require_public,
+        )
+        .await
+        {
             Ok(answer) => {
                 fetched = Some(answer);
                 break;
@@ -511,14 +553,21 @@ async fn probe_server_card(
     client: &reqwest::Client,
     endpoint: &Url,
     security: &SecurityPolicy,
+    require_public: bool,
 ) -> Option<Enrichment> {
     let mut card_url = endpoint.clone();
     card_url.set_path("/.well-known/mcp/server-card.json");
     card_url.set_query(None);
     card_url.set_fragment(None);
-    let fetched = fetch(client, &card_url, MAX_SERVER_CARD_BYTES, security)
-        .await
-        .ok()?;
+    let fetched = fetch(
+        client,
+        &card_url,
+        MAX_SERVER_CARD_BYTES,
+        security,
+        require_public,
+    )
+    .await
+    .ok()?;
     let document: Value = serde_json::from_slice(&fetched.body).ok()?;
     let object = document.as_object()?;
 
@@ -633,12 +682,22 @@ async fn read_homepage(
     security: &SecurityPolicy,
 ) -> Option<HomepageMetadata> {
     let site = site_of(start.host_str()?)?;
+    // A real homepage is always a public site and must resolve publicly; a
+    // loopback homepage is the local test/local-site case and keeps its local
+    // server.
+    let require_public = !url_is_loopback(start);
     let mut current = start.clone();
     let mut redirects = 0_usize;
     loop {
-        let fetched = fetch(client, &current, MAX_HOMEPAGE_BYTES, security)
-            .await
-            .ok()?;
+        let fetched = fetch(
+            client,
+            &current,
+            MAX_HOMEPAGE_BYTES,
+            security,
+            require_public,
+        )
+        .await
+        .ok()?;
         if (300..400).contains(&fetched.status) {
             let location = fetched.location?;
             if redirects >= MAX_HOMEPAGE_REDIRECTS {
@@ -700,9 +759,11 @@ async fn fetch_first_icon(
     client: &reqwest::Client,
     candidates: &[Url],
     security: &SecurityPolicy,
+    require_public: bool,
 ) -> Option<RemoteIcon> {
     for candidate in candidates.iter().take(MAX_ICON_CANDIDATES) {
-        let Ok(fetched) = fetch(client, candidate, MAX_ICON_BYTES, security).await else {
+        let Ok(fetched) = fetch(client, candidate, MAX_ICON_BYTES, security, require_public).await
+        else {
             continue;
         };
         if let Some(media_type) = safe_icon(&fetched.body) {
@@ -1196,18 +1257,84 @@ struct Fetched {
     body: Vec<u8>,
 }
 
+/// Builds the client for addresses derived from a public document.
+///
+/// It always resolves public addresses only: the deployment's private-endpoint
+/// allowance is for servers the Operator/Admin names, not for a host a remote
+/// server card, homepage, or icon can choose. A configured outbound proxy still
+/// routes the request; `fetch` performs the same public resolution pre-flight
+/// for that path.
+fn discovery_public_client(
+    security: &SecurityPolicy,
+    timeout: Duration,
+) -> Result<reqwest::Client, DiscoveryError> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(timeout)
+        .timeout(timeout)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    if security.outbound_proxy.is_some() {
+        return apply_outbound_policy(builder, security, false)
+            .and_then(reqwest::ClientBuilder::build)
+            .map_err(|_| DiscoveryError::ClientUnavailable);
+    }
+    builder
+        .dns_resolver(Arc::new(EgressResolver::with_allowlist(
+            false,
+            Arc::from(Vec::new()),
+        )))
+        .build()
+        .map_err(|_| DiscoveryError::ClientUnavailable)
+}
+
+/// Whether a hostname used by a public document resolves only to public
+/// addresses. This pre-flight closes the proxy path and gives a precise
+/// refusal; the public client's resolver pins the same rule for the connection.
+async fn public_resolution_allowed(address: &Url) -> bool {
+    let Some(host) = address.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return public_address(ip);
+    }
+    let port = address.port_or_known_default().unwrap_or(443);
+    let Ok(Ok(addresses)) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    else {
+        return false;
+    };
+    let mut any = false;
+    for address in addresses {
+        any = true;
+        if !public_address(address.ip()) {
+            return false;
+        }
+    }
+    any
+}
+
 /// Fetches one address under the deployment's policy and a body cap.
 ///
 /// A redirect is returned, not followed: each caller decides whether its rule
 /// admits the next hop. The endpoint policy is checked before the request, and
-/// `apply_outbound_policy`'s resolver answers the same question for DNS.
+/// `apply_outbound_policy`'s resolver answers the same question for DNS. A
+/// fetch derived from a public document additionally requires every resolved
+/// address to be public, even when the deployment allows private endpoints.
 async fn fetch(
     client: &reqwest::Client,
     address: &Url,
     limit: u64,
     security: &SecurityPolicy,
+    require_public: bool,
 ) -> Result<Fetched, FetchFailure> {
     if !endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false) {
+        return Err(FetchFailure::Policy);
+    }
+    if require_public && !public_resolution_allowed(address).await {
         return Err(FetchFailure::Policy);
     }
     let response = client.get(address.clone()).send().await.map_err(|error| {

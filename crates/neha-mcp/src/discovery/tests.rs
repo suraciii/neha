@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::{
-    DiscoveryError, MAX_ICON_BYTES, MAX_NAME_BYTES, MAX_TOOL_DESCRIPTION_CHARS, MAX_TOOLS,
-    default_name_for_host, discovery_client, fetch_first_icon, homepage_for,
-    homepage_redirect_allowed, parse_homepage, parse_server_card, read_details_within,
-    read_homepage, registrable_domain, resolve_icon_url, sanitize_plugin_name,
+    DiscoveryError, FetchFailure, MAX_ICON_BYTES, MAX_NAME_BYTES, MAX_TOOL_DESCRIPTION_CHARS,
+    MAX_TOOLS, default_name_for_host, discovery_client, discovery_public_client, fetch,
+    fetch_first_icon, homepage_for, homepage_redirect_allowed, parse_homepage, parse_server_card,
+    public_resolution_allowed, read_details_within, read_homepage, registrable_domain,
+    resolve_icon_url, sanitize_plugin_name,
 };
 use crate::SecurityPolicy;
 use crate::mcp::PROTOCOL_VERSION;
@@ -664,7 +665,8 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes) in cases {
         *current.lock().unwrap() = bytes;
-        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security).await;
+        let icon =
+            fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false).await;
         assert!(icon.is_none(), "{name} was accepted as an icon");
     }
 
@@ -681,7 +683,7 @@ async fn hostile_svg_icons_are_never_an_icon() {
     ];
     for (name, bytes, expected) in accepted {
         *current.lock().unwrap() = bytes.clone();
-        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security)
+        let icon = fetch_first_icon(&client, std::slice::from_ref(&candidate), &security, false)
             .await
             .unwrap_or_else(|| panic!("{name} is a valid icon"));
         assert_eq!(icon.media_type, expected, "{name}");
@@ -925,7 +927,7 @@ async fn a_public_card_or_homepage_never_requests_a_private_icon() {
         enrichment.icon_urls
     );
     assert!(
-        fetch_first_icon(&client, &enrichment.icon_urls, &security)
+        fetch_first_icon(&client, &enrichment.icon_urls, &security, false)
             .await
             .is_none()
     );
@@ -943,7 +945,7 @@ async fn a_public_card_or_homepage_never_requests_a_private_icon() {
         homepage.icon_urls
     );
     assert!(
-        fetch_first_icon(&client, &homepage.icon_urls, &security)
+        fetch_first_icon(&client, &homepage.icon_urls, &security, true)
             .await
             .is_none()
     );
@@ -1347,4 +1349,29 @@ async fn a_slow_tool_listing_is_bounded_by_the_probe_stage_timeout() {
         "the stage timeout stops the pagination before its page cap"
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn a_public_document_cannot_resolve_a_loopback_hostname_even_with_private_endpoints_allowed()
+{
+    let security = SecurityPolicy {
+        allow_private_endpoints: true,
+        ..SecurityPolicy::default()
+    };
+    let address = reqwest::Url::parse("https://localhost/icon.png").unwrap();
+    assert!(!public_resolution_allowed(&address).await);
+
+    // The public-only resolver pins the answer at connection time; the same
+    // hostname is refused even without the pre-flight check.
+    let client = discovery_public_client(&security, Duration::from_secs(2)).unwrap();
+    let failure = fetch(&client, &address, 1024, &security, false).await;
+    assert!(
+        matches!(failure, Err(FetchFailure::Policy)),
+        "the public resolver refuses a loopback hostname"
+    );
+    let failure = fetch(&client, &address, 1024, &security, true).await;
+    assert!(
+        matches!(failure, Err(FetchFailure::Policy)),
+        "the derived-fetch pre-flight refuses it too"
+    );
 }

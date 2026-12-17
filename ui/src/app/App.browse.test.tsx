@@ -820,33 +820,35 @@ describe("Plugins Discover", () => {
   });
 
   it("marks a community directory preview and keeps its published verification", async () => {
-    space.browse = { ...space.browse, public_directory_kind: "mcp_registry" };
+    space.browse = { ...space.browse, public_directory_kind: "integrations_sh" };
     const entry = directoryEntry({
       name: "notes",
       mcp_url: "https://mcp.notes.example/mcp",
       first_party: false,
       official: false,
     });
-    space.directoryResults = [entry];
     space.urlPreviews[entry.mcp_url] = urlPluginPreview({
       plugin: { url: entry.mcp_url, name: entry.name },
     });
     const view = await boot();
+    space.directoryResults = [entry];
 
     click(button(view, "Search public MCP directory"));
     type(element<HTMLInputElement>(view, 'input[name="directory_search"]'), "notes");
     click(element<HTMLButtonElement>(view, "[data-directory-submit]"));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-directory-name="notes"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-directory-name="notes"]')).toBeTruthy(),
     );
     click(element<HTMLButtonElement>(view, `[data-directory-open="${entry.mcp_url}"]`));
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
     expect(
       element(view, '[data-package-detail] [data-directory-badge="community"]').textContent,
     ).toContain("Community registry");
-    expect(view.container.querySelector('[data-directory-badge="first-party"]')).toBeNull();
-    expect(view.container.querySelector("[data-url-preview-documentation]")).toBeNull();
+    expect(view.baseElement.querySelector('[data-directory-badge="first-party"]')).toBeNull();
+    expect(view.baseElement.querySelector("[data-url-preview-documentation]")).toBeNull();
   });
 
   describe("Coding, the built-in pure Skill package", () => {

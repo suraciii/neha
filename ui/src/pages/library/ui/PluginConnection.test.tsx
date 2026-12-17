@@ -68,7 +68,7 @@ async function openOAuth(view: View): Promise<HTMLElement> {
 
 function secretHint(view: View): HTMLElement {
   const input = element<HTMLInputElement>(view, 'input[name="oauth_client_secret_s1"]');
-  const hint = input.closest("label")?.querySelector<HTMLElement>(".field__hint");
+  const hint = input.closest(".field")?.querySelector<HTMLElement>(".field__hint");
   if (!hint) throw new Error("no secret hint");
   return hint;
 }

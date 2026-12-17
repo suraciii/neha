@@ -563,14 +563,22 @@ fn parse_v2_entry(position: usize, entry: &serde_json::Value) -> Result<IndexPac
         (false, true) => {
             let server = parse_v2_mcp(&label, fields.get("mcp"))?;
             // An inline MCP entry is synthesized into a plugin whose manifest
-            // name normalizes as the plugin name rule requires; a name that
-            // cannot become one would fail at install, so the index names no
-            // such entry. The install path still requires the spelling to
-            // already be normalized, so the entry and manifest name one key.
-            if let Err(reason) = normalize_plugin_name(&name) {
-                return Err(format!(
-                    "{label} names an inline MCP package that cannot be synthesized: {reason}"
-                ));
+            // name must already equal its normalized spelling: browse keys the
+            // package by this name, and preview/install refuse a different
+            // spelling. Rejecting it here keeps the entry from appearing in
+            // browse only to fail every install.
+            match normalize_plugin_name(&name) {
+                Ok(normalized) if normalized == name => {}
+                Ok(normalized) => {
+                    return Err(format!(
+                        "{label} names an inline MCP package that must be written as `{normalized}`"
+                    ));
+                }
+                Err(reason) => {
+                    return Err(format!(
+                        "{label} names an inline MCP package that cannot be synthesized: {reason}"
+                    ));
+                }
             }
             IndexPayload::Mcp(server)
         }

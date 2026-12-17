@@ -127,6 +127,12 @@ pub(super) enum PluginCommand {
         /// Treat the URL as a public directory result.
         #[arg(long)]
         from_public_directory: bool,
+        /// A fixed header from the directory result, as `Name: value` (repeatable).
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// The directory search query that returned the entry.
+        #[arg(long, value_name = "QUERY")]
+        directory_query: Option<String>,
     },
     /// Install one inline MCP server URL, showing what it brings first.
     ///
@@ -149,6 +155,12 @@ pub(super) enum PluginCommand {
         /// Treat the URL as a public directory result.
         #[arg(long)]
         from_public_directory: bool,
+        /// A fixed header from the directory result, as `Name: value` (repeatable).
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// The directory search query that returned the entry.
+        #[arg(long, value_name = "QUERY")]
+        directory_query: Option<String>,
         /// Install without asking for confirmation.
         #[arg(long)]
         yes: bool,
@@ -290,10 +302,23 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             url,
             name,
             from_public_directory,
+            headers,
+            directory_query,
         } => {
+            let mut headers = parse_url_headers(&headers)?;
+            let mut directory_query = directory_query;
+            if from_public_directory && headers.is_empty() {
+                (headers, directory_query) = directory_headers_for_url(
+                    &credential,
+                    &url,
+                    name.as_deref(),
+                    directory_query.as_deref(),
+                )
+                .await?;
+            }
             let preview: UrlPreviewView = client::command_typed(
                 &credential,
-                url_preview_call(url, name, from_public_directory),
+                url_preview_call(url, name, from_public_directory, headers, directory_query),
             )
             .await?;
             print!("{}", url_preview_report(&preview));
@@ -302,14 +327,27 @@ pub(super) async fn run(command: PluginCommand) -> Result<()> {
             url,
             name,
             from_public_directory,
+            headers,
+            directory_query,
             yes,
         } => {
             // Mirror `plugin install-index`: read the preview, print what the
             // package brings, ask the operator to confirm, then install the
             // exact inputs and digest the preview stated.
+            let mut headers = parse_url_headers(&headers)?;
+            let mut directory_query = directory_query;
+            if from_public_directory && headers.is_empty() {
+                (headers, directory_query) = directory_headers_for_url(
+                    &credential,
+                    &url,
+                    name.as_deref(),
+                    directory_query.as_deref(),
+                )
+                .await?;
+            }
             let preview: UrlPreviewView = client::command_typed(
                 &credential,
-                url_preview_call(url, name, from_public_directory),
+                url_preview_call(url, name, from_public_directory, headers, directory_query),
             )
             .await?;
             println!("Will install:");
@@ -626,7 +664,11 @@ fn search_lines(view: &DirectorySearchView) -> Vec<String> {
     if view.entries.is_empty() {
         return vec!["The public directory returned no matches.".to_owned()];
     }
-    let mut lines: Vec<String> = view.entries.iter().map(directory_entry_row).collect();
+    let mut lines: Vec<String> = vec![format!(
+        "Directory query: {}",
+        escape_text(view.query.trim())
+    )];
+    lines.extend(view.entries.iter().map(directory_entry_row));
     if view.truncated {
         lines.push("Some directory results are omitted.".to_owned());
     }
@@ -657,6 +699,12 @@ fn directory_entry_row(entry: &DirectoryEntryView) -> String {
     }
     row.push_str("  ");
     row.push_str(&escape_text(&entry.mcp_url));
+    if !entry.headers.is_empty() {
+        let mut names: Vec<&str> = entry.headers.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        row.push_str("  headers: ");
+        row.push_str(&escape_text(&names.join(", ")));
+    }
     if let Some(description) = entry.description.as_deref() {
         row.push_str("  ");
         row.push_str(&escape_text(description));
@@ -743,19 +791,110 @@ fn installed_update_digest(
         .map(|package| package.digest.clone())
 }
 
+/// The queries one CLI provenance lookup tries, matching the Space's own
+/// `provenance_queries` order: the search hint, the endpoint's host, and the
+/// plugin name, each long enough for a directory search and deduplicated.
+fn directory_lookup_queries(hint: Option<&str>, url: &str, name: Option<&str>) -> Vec<String> {
+    let host = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|address| address.host_str().map(str::to_owned));
+    let mut queries = Vec::new();
+    for candidate in [hint, host.as_deref(), name].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.chars().count() < 3 {
+            continue;
+        }
+        if queries
+            .iter()
+            .any(|known: &String| known.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        queries.push(trimmed.to_owned());
+        if queries.len() == 3 {
+            break;
+        }
+    }
+    queries
+}
+
+/// Resolves the fixed headers of the directory entry a URL names.
+///
+/// The Space only accepts a directory claim when the address and its fixed
+/// headers exactly match the directory's answer. The CLI reads those public
+/// headers from the directory instead of asking the reader to retype values
+/// that `plugin search` deliberately does not print. An explicit `--header`
+/// overrides this lookup; `--directory-query` supplies the search hint when
+/// the host/name do not find the entry.
+async fn directory_headers_for_url(
+    credential: &Credential,
+    url: &str,
+    name: Option<&str>,
+    hint: Option<&str>,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let wanted = neha::config::normalize_oauth_client_url(url);
+    for query in directory_lookup_queries(hint, url, name) {
+        let view: DirectorySearchView = client::command_typed(
+            credential,
+            CommandCall::PublicDirectorySearch {
+                query: query.clone(),
+            },
+        )
+        .await?;
+        if let Some(entry) = view.entries.iter().find(|entry| {
+            let known = neha::config::normalize_oauth_client_url(&entry.mcp_url);
+            known.is_some() && known == wanted
+        }) {
+            return Ok((entry.headers.clone(), Some(query)));
+        }
+    }
+    Ok((
+        BTreeMap::new(),
+        hint.map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    ))
+}
+
 /// The preview call `plugin preview-url` and `plugin install-url` send.
-fn url_preview_call(url: String, name: Option<String>, from_public_directory: bool) -> CommandCall {
+fn url_preview_call(
+    url: String,
+    name: Option<String>,
+    from_public_directory: bool,
+    headers: BTreeMap<String, String>,
+    directory_query: Option<String>,
+) -> CommandCall {
     CommandCall::PluginPreviewUrl(UrlPreviewRequest {
         url,
         name,
         version: None,
         description: None,
         homepage: None,
-        headers: BTreeMap::new(),
+        headers,
         auth_required: None,
         from_public_directory,
-        directory_query: None,
+        directory_query,
     })
+}
+
+/// Parses repeatable `--header 'Name: value'` directory provenance headers.
+fn parse_url_headers(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut headers = BTreeMap::new();
+    for line in raw {
+        let Some((name, value)) = line.split_once(':') else {
+            bail!("a directory header must be written as `Name: value`");
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || name.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            bail!("a directory header name must be a non-empty HTTP header name");
+        }
+        if value.chars().any(char::is_control) {
+            bail!("a directory header value cannot carry control characters");
+        }
+        headers.insert(name.to_owned(), value.to_owned());
+    }
+    Ok(headers)
 }
 
 /// The pinned install call one URL install makes after its preview.
@@ -904,9 +1043,9 @@ mod tests {
 
     use super::super::Cli;
     use super::{
-        PluginCommand, browse_lines, confirm_url_install, install_delta, install_index_call,
-        installed_update_digest, package_report, plugin_rows, search_lines, url_install_call,
-        url_preview_call, url_preview_report,
+        PluginCommand, browse_lines, confirm_url_install, directory_lookup_queries, install_delta,
+        install_index_call, installed_update_digest, package_report, parse_url_headers,
+        plugin_rows, search_lines, url_install_call, url_preview_call, url_preview_report,
     };
     use crate::cli::Top;
 
@@ -1084,6 +1223,7 @@ mod tests {
                     url,
                     name,
                     from_public_directory,
+                    ..
                 },
         } = parsed.command
         else {
@@ -1108,6 +1248,7 @@ mod tests {
                     name,
                     from_public_directory,
                     yes,
+                    ..
                 },
         } = parsed.command
         else {
@@ -1799,6 +1940,8 @@ mod tests {
             "https://mcp.example.com/mcp".to_owned(),
             Some("drawio".to_owned()),
             false,
+            BTreeMap::new(),
+            None,
         );
         assert_eq!(
             serde_json::to_value(&call).unwrap(),
@@ -1812,17 +1955,81 @@ mod tests {
             })
         );
 
-        let directory = url_preview_call("https://mcp.example.com/mcp".to_owned(), None, true);
+        let directory = url_preview_call(
+            "https://mcp.example.com/mcp".to_owned(),
+            None,
+            true,
+            BTreeMap::from([("X-Tenant".to_owned(), "tenant".to_owned())]),
+            Some("diagrams".to_owned()),
+        );
         assert_eq!(
             serde_json::to_value(&directory).unwrap(),
             json!({
                 "name": "plugin_preview_url",
                 "args": {
                     "url": "https://mcp.example.com/mcp",
+                    "headers": {"X-Tenant": "tenant"},
                     "from_public_directory": true,
+                    "directory_query": "diagrams",
                 }
             }),
-            "a directory result keeps its provenance flag for the server to verify"
+            "a directory result keeps its headers and query for the server to verify"
+        );
+    }
+
+    #[test]
+    fn a_directory_url_accepts_fixed_headers_and_a_query_hint() {
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "plugin",
+            "preview-url",
+            "https://mcp.example.com/mcp",
+            "--from-public-directory",
+            "--header",
+            "X-Tenant: public-tenant",
+            "--header",
+            "X-Region: eu",
+            "--directory-query",
+            "draw",
+        ])
+        .unwrap();
+        let Top::Plugin {
+            command:
+                PluginCommand::PreviewUrl {
+                    headers,
+                    directory_query,
+                    ..
+                },
+        } = parsed.command
+        else {
+            panic!("expected plugin preview-url");
+        };
+        assert_eq!(
+            parse_url_headers(&headers).unwrap(),
+            BTreeMap::from([
+                ("X-Region".to_owned(), "eu".to_owned()),
+                ("X-Tenant".to_owned(), "public-tenant".to_owned()),
+            ])
+        );
+        assert_eq!(directory_query.as_deref(), Some("draw"));
+        assert!(parse_url_headers(&["missing-colon".to_owned()]).is_err());
+        assert!(parse_url_headers(&[": value".to_owned()]).is_err());
+
+        assert_eq!(
+            directory_lookup_queries(
+                Some("  draw  "),
+                "https://mcp.drawio.example/mcp",
+                Some("drawio")
+            ),
+            vec![
+                "draw".to_owned(),
+                "mcp.drawio.example".to_owned(),
+                "drawio".to_owned()
+            ]
+        );
+        assert_eq!(
+            directory_lookup_queries(Some("draw"), "https://mcp.drawio.example/mcp", Some("draw")),
+            vec!["draw".to_owned(), "mcp.drawio.example".to_owned()]
         );
     }
 
@@ -1871,8 +2078,9 @@ mod tests {
         assert_eq!(
             lines,
             vec![
+                "Directory query: diagrams".to_owned(),
                 "drawio  1.3.0  official domain verified  sign-in required  \
-                 https://mcp.drawio.example/mcp  Create diagrams."
+                 https://mcp.drawio.example/mcp  headers: X-Tenant  Create diagrams."
                     .to_owned(),
                 "issues\\n\\u{001b}[31m  -  official publisher  \
                  https://mcp.issues.example/mcp"

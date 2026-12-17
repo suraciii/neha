@@ -1754,6 +1754,13 @@ fn inline_mcp_entries_must_be_synthesizable_and_use_record_urls() {
             "{name}: {error}"
         );
     }
+    for name in ["Draw.IO", " drawio ", "DrawIO"] {
+        let error = parse_v2(vec![mcp_entry(name)]).unwrap_err();
+        assert!(
+            error.contains("inline MCP package") && error.contains("written as"),
+            "{name}: {error}"
+        );
+    }
 
     // A normalized name, including one with a period, still parses.
     assert!(parse_v2(vec![mcp_entry("draw.io")]).is_ok());

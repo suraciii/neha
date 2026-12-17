@@ -1401,9 +1401,12 @@ fn directory_search_error(error: crate::public_directory::DirectorySearchError) 
 }
 
 /// Returns one MCP endpoint URL in the stable canonical spelling used to
-/// compare and record URL-addressed installs: lowercase host, no default port,
-/// and no trailing slash. Text that is not an address stays trimmed as written,
-/// so validation answers the same refusal it did before.
+/// compare URL-addressed installs: lowercase host, no default port, and no
+/// trailing slash. The caller's own spelling is what a preview probes and a
+/// package records, because an OAuth resource identifier is compared exactly
+/// (a root URL with a trailing slash is a different identifier). Text that is
+/// not an address stays trimmed as written, so validation answers the same
+/// refusal it did before.
 fn canonical_mcp_url(raw: &str) -> String {
     crate::config::normalize_oauth_client_url(raw).unwrap_or_else(|| raw.trim().to_owned())
 }
@@ -1418,7 +1421,9 @@ fn resolve_url_plugin(
     request: &UrlPreviewRequest,
     details: &crate::discovery::RemoteMcpDetails,
 ) -> Result<UrlPluginInput, ApiError> {
-    let url = canonical_mcp_url(&request.url);
+    // Keep the caller's spelling: the probe's OAuth resource identifier is
+    // compared exactly, and the synthesized endpoint records what was read.
+    let url = request.url.trim().to_owned();
     let name = match request
         .name
         .as_deref()
@@ -1505,7 +1510,9 @@ fn resolve_url_plugin(
 /// the index icon rule; everything else is checked by synthesis and package
 /// validation.
 fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
-    let url = canonical_mcp_url(&input.url);
+    // Preserve the caller's endpoint spelling for the same OAuth resource
+    // identity reason as the preview; identity/matching alone is canonical.
+    let url = input.url.trim().to_owned();
     let normalized = normalize_plugin_name(&input.name).map_err(|reason| {
         ApiError::invalid_argument(format!(
             "the plugin name `{}` is not usable: {reason}",
@@ -1633,7 +1640,10 @@ pub(super) async fn plugin_preview_url(
         )
         .await?;
     }
-    let url = canonical_mcp_url(&request.url);
+    // Probe the caller's exact endpoint. Canonicalization is only for
+    // comparing URL-equivalent servers; it must not rewrite a root resource
+    // identifier (for example `https://host/` vs `https://host`).
+    let url = request.url.trim().to_owned();
     let details = crate::discovery::read_remote_mcp_details(&url, &context.config.policy.security)
         .await
         .map_err(discovery_error)?;
