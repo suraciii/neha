@@ -379,14 +379,21 @@ impl SourceSpace {
                 ))
             })?;
         // Accepted schema 38 and 39 sources share the v38 projection contract.
-        // Rebuild only when the source marker is untrusted or when an early
-        // schema 38 source predates either additive projection table.
-        let rebuild_projections = schema_version < 38
-            || matches!(
-                metadata.trust(crate::schema::build_schema_version()),
-                ProjectionTrust::Rebuild(_)
-            )
-            || !file_scopes_present;
+        // Rebuild when the source marker lags (`CatchUp`) or is untrusted
+        // (`Rebuild`), or when an early schema 38 source predates either
+        // additive projection table. Fail closed on `Corrupt` (including a
+        // pruned source whose markers cannot be trusted).
+        let trust_requires_rebuild = match metadata.trust(crate::schema::build_schema_version()) {
+            ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
+            ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
+            ProjectionTrust::Corrupt(reason) => {
+                return Err(invalid(format!(
+                    "source projection metadata is corrupt: {reason}"
+                )));
+            }
+        };
+        let rebuild_projections =
+            schema_version < 38 || trust_requires_rebuild || !file_scopes_present;
         Ok(Self {
             root: root.to_path_buf(),
             id,

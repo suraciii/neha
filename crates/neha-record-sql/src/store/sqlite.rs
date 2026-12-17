@@ -1978,6 +1978,22 @@ impl RecordBackend for SqliteStore {
         })
     }
 
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        Box::pin(async move {
+            (async move {
+                self.writer
+                    .run_conn(move |conn| Box::pin(catch_up_projections(conn, state, from_seq)))
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
@@ -1986,6 +2002,14 @@ impl RecordBackend for SqliteStore {
             (async move {
                 let mut connection = self.reader.acquire().await?;
                 let mut transaction = connection.begin().await?;
+                let floor_seq =
+                    auxiliary::read_floor_seq(&mut DbExec::Sqlite(&mut transaction)).await?;
+                if floor_seq > Seq::ZERO {
+                    return Err(corrupt(format!(
+                        "cannot replay Space from seq0 after event pruning (floor_seq={})",
+                        floor_seq.as_i64()
+                    )));
+                }
                 let mut cursor = Seq::ZERO;
                 loop {
                     let page = reads::read_events_from(
@@ -2639,22 +2663,112 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
-async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State, Seq), SqlError> {
-    // This commit is the recovery boundary: every later failure leaves the
-    // marker absent, so the next open starts again from seq0.
+async fn reset_projections_batched(connection: &mut SqliteConnection) -> Result<(), SqlError> {
+    // This commit is the recovery boundary: once the marker is invalidated, no
+    // previous or partially cleared cache can be trusted on restart.
     let mut transaction = connection
         .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
         .await?;
-    crate::projection::writer::reset_projections(&mut DbExec::Sqlite(&mut transaction)).await?;
+    crate::projection::writer::invalidate_marker(&mut DbExec::Sqlite(&mut transaction)).await?;
+    auxiliary::clear_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction)).await?;
     transaction.commit().await.map_err(|error| {
-        SqlError::CommitUnknown(format!("SQLite rebuild reset failed: {error}"))
+        SqlError::CommitUnknown(format!("SQLite rebuild invalidation failed: {error}"))
     })?;
 
+    loop {
+        let mut transaction = connection
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        let deleted = projection_metadata::delete_sqlite_fts_batch(
+            &mut DbExec::Sqlite(&mut transaction),
+            projection_metadata::REBUILD_DELETE_BATCH_SIZE,
+        )
+        .await?;
+        transaction.commit().await.map_err(|error| {
+            SqlError::CommitUnknown(format!("SQLite rebuild FTS reset failed: {error}"))
+        })?;
+        if deleted == 0 {
+            break;
+        }
+    }
+
+    for table in std::iter::once("space_entities").chain(
+        crate::projection::ProjectionTable::ALL
+            .iter()
+            .map(|t| t.name()),
+    ) {
+        loop {
+            let mut transaction = connection
+                .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+                .await?;
+            let deleted = projection_metadata::delete_projection_table_batch(
+                &mut DbExec::Sqlite(&mut transaction),
+                table,
+                projection_metadata::REBUILD_DELETE_BATCH_SIZE,
+            )
+            .await?;
+            transaction.commit().await.map_err(|error| {
+                SqlError::CommitUnknown(format!("SQLite rebuild reset of {table} failed: {error}"))
+            })?;
+            if deleted == 0 {
+                break;
+            }
+        }
+    }
+
+    let mut transaction = connection
+        .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+        .await?;
+    auxiliary::write_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction), Seq::ZERO).await?;
+    transaction.commit().await.map_err(|error| {
+        SqlError::CommitUnknown(format!("SQLite rebuild cursor init failed: {error}"))
+    })?;
+    Ok(())
+}
+
+async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State, Seq), SqlError> {
+    let floor_seq = auxiliary::read_floor_seq(&mut DbExec::Sqlite(connection)).await?;
+    if floor_seq > Seq::ZERO {
+        return Err(corrupt(format!(
+            "cannot rebuild projections from seq0 after event pruning (floor_seq={})",
+            floor_seq.as_i64()
+        )));
+    }
     let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
-    let mut state = State::default();
-    let mut wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
-    let mut cursor = Seq::ZERO;
-    let mut applied_seq = Seq::ZERO;
+    let resume = auxiliary::read_rebuild_cursor(&mut DbExec::Sqlite(connection)).await?;
+
+    let (mut state, mut wakeup, mut cursor, mut applied_seq) = match resume {
+        Some(seq) if seq == Seq::ZERO => {
+            let state = State::default();
+            let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+            (state, wakeup, Seq::ZERO, Seq::ZERO)
+        }
+        Some(seq) if seq <= last => {
+            let hydrated = {
+                let mut tx = connection.begin().await?;
+                let hydrated =
+                    projection_metadata::hydrate_resume_state(&mut DbExec::Sqlite(&mut tx), seq)
+                        .await?;
+                tx.commit().await?;
+                hydrated
+            };
+            if let Some((state, wakeup)) = hydrated {
+                (state, wakeup, seq, seq)
+            } else {
+                reset_projections_batched(connection).await?;
+                let state = State::default();
+                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+                (state, wakeup, Seq::ZERO, Seq::ZERO)
+            }
+        }
+        _ => {
+            reset_projections_batched(connection).await?;
+            let state = State::default();
+            let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+            (state, wakeup, Seq::ZERO, Seq::ZERO)
+        }
+    };
+
     while cursor < last {
         let page = reads::read_raw_events_from(
             &mut DbExec::Sqlite(connection),
@@ -2672,18 +2786,30 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-            .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
+        let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+        let preload =
+            reads::read_preload_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let plan = CommitPlan::build_replay_with_preload(
+            &state,
+            applied_seq,
+            events,
+            &wakeup,
+            Timestamp::now(),
+            Some(preload),
+        )
+        .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
         let mut transaction = connection
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
         projection_metadata::write_rebuild_batch(&mut DbExec::Sqlite(&mut transaction), &plan)
             .await?;
+        auxiliary::write_rebuild_cursor(&mut DbExec::Sqlite(&mut transaction), cursor).await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite rebuild batch failed: {error}"))
         })?;
         plan.apply(applied_seq, &mut state, &mut wakeup)
             .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
+        state.evict_cold_history();
         applied_seq = next;
     }
     if cursor != last {
@@ -2706,6 +2832,139 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         SqlError::CommitUnknown(format!("SQLite rebuild marker failed: {error}"))
     })?;
     Ok((state, last))
+}
+
+async fn catch_up_projections(
+    connection: &mut SqliteConnection,
+    mut state: State,
+    from_seq: Seq,
+) -> Result<(State, Seq), SqlError> {
+    let floor_seq = auxiliary::read_floor_seq(&mut DbExec::Sqlite(connection)).await?;
+    let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
+    if floor_seq > from_seq || from_seq > last {
+        return Err(corrupt(format!(
+            "cannot catch up projections from {from_seq:?} (floor_seq={floor_seq:?}, last_seq={last:?})"
+        )));
+    }
+    if auxiliary::read_rebuild_cursor(&mut DbExec::Sqlite(connection))
+        .await?
+        .is_some()
+    {
+        return Err(corrupt(
+            "cannot catch up projections while an unfinished rebuild_cursor is present",
+        ));
+    }
+    let mut marker_q = DbExec::Sqlite(connection).sql();
+    marker_q.push(
+        "SELECT key, value FROM meta \
+         WHERE key IN ('projection_seq', 'hot_state_manifest_version')",
+    );
+    let mut stored_seq = None;
+    let mut stored_manifest = None;
+    for row in DbExec::Sqlite(connection).fetch_all(marker_q).await? {
+        let key = row.get_str("key")?;
+        let value = row.get_str("value")?;
+        match key.as_str() {
+            "projection_seq" => stored_seq = Some(value),
+            "hot_state_manifest_version" => stored_manifest = Some(value),
+            _ => {}
+        }
+    }
+    crate::projection::validate_append_marker(
+        stored_seq.as_deref(),
+        stored_manifest.as_deref(),
+        from_seq,
+    )
+    .map_err(SqlError::Corrupt)?;
+
+    let wakeup_request = neha_record::store::read::WakeupHydrationRequest::from_hot_state(&state);
+    let wakeup_data =
+        reads::read_wakeup_hydration(&mut DbExec::Sqlite(connection), wakeup_request).await?;
+    let mut wakeup =
+        WakeupState::from_hot_and_projections(&state, &wakeup_data).map_err(SqlError::Corrupt)?;
+
+    let mut cursor = from_seq;
+    let mut applied_seq = from_seq;
+    let mut marked_seq = from_seq;
+    while cursor < last {
+        let page = reads::read_raw_events_from(
+            &mut DbExec::Sqlite(connection),
+            cursor,
+            projection_metadata::REBUILD_PAGE_SIZE,
+        )
+        .await?;
+        if page.next <= cursor {
+            return Err(corrupt("projection catch-up made no progress"));
+        }
+        let next_cursor = page.next;
+        let events = page.into_events_until(cursor, last)?;
+        cursor = next_cursor;
+        if events.is_empty() {
+            continue;
+        }
+        let next = events.last().expect("nonempty event page").seq;
+        let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+        let preload =
+            reads::read_preload_unchecked(&mut DbExec::Sqlite(connection), preload_req).await?;
+        let plan = CommitPlan::build_replay_with_preload(
+            &state,
+            applied_seq,
+            events,
+            &wakeup,
+            Timestamp::now(),
+            Some(preload),
+        )
+        .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
+        let mut transaction = connection
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        projection_metadata::write_rebuild_batch(&mut DbExec::Sqlite(&mut transaction), &plan)
+            .await?;
+        crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), cursor)
+            .await?;
+        transaction.commit().await.map_err(|error| {
+            SqlError::CommitUnknown(format!("SQLite catch-up batch failed: {error}"))
+        })?;
+        marked_seq = cursor;
+        plan.apply(applied_seq, &mut state, &mut wakeup)
+            .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
+        state.evict_cold_history();
+        applied_seq = next;
+    }
+    if cursor != last {
+        return Err(corrupt(format!(
+            "projection catch-up ended at {cursor:?}, expected last_seq {last:?}"
+        )));
+    }
+    if marked_seq < last {
+        let mut transaction = connection
+            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            .await?;
+        crate::projection::writer::write_marker(&mut DbExec::Sqlite(&mut transaction), last)
+            .await?;
+        transaction.commit().await.map_err(|error| {
+            SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
+        })?;
+    }
+    Ok((state, last))
+}
+
+/// Runs full offline event-continuity and projection verification against one
+/// SQLite Space database opened read-only.
+pub async fn verify_database(
+    db_path: &Path,
+) -> Result<projection_metadata::SpaceVerifyReport, SqlError> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    let mut connection = SqliteConnection::connect_with(&options).await?;
+    let _ = crate::schema::verify_current_reader(&mut connection).await?;
+    let mut transaction = connection.begin().await?;
+    let report =
+        projection_metadata::verify_space_record(&mut DbExec::Sqlite(&mut transaction)).await?;
+    transaction.commit().await?;
+    Ok(report)
 }
 
 async fn read_standing_prompt_source(

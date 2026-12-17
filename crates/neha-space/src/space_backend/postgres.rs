@@ -80,6 +80,18 @@ async fn check_additive_projections_present(
     Ok(present)
 }
 
+fn parse_optional_meta_seq(raw: Option<String>) -> Option<Option<Seq>> {
+    match raw {
+        None => Some(None),
+        Some(text) => {
+            if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            text.parse::<i64>().ok().and_then(Seq::from_i64).map(Some)
+        }
+    }
+}
+
 async fn read_marker(
     transaction: &mut PgConnection,
     space_id: Id,
@@ -88,12 +100,14 @@ async fn read_marker(
     let row = sqlx::query(
         "WITH marker AS ( \
            SELECT c.last_seq, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, projection_seq, manifest_version, max_authority_kind_version FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -104,10 +118,18 @@ async fn read_marker(
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
+    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq")?) else {
+        return Ok(None);
+    };
+    let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
+        return Ok(None);
+    };
     let additive_projections_present =
         check_additive_projections_present(additive_cached, &mut *transaction).await?;
     Ok(Some(ProjectionMetadata {
         last_seq,
+        floor_seq: floor_seq.unwrap_or(Seq::ZERO),
+        rebuild_cursor,
         projection_seq: row.try_get("projection_seq")?,
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
@@ -125,6 +147,8 @@ struct DirectDirectory {
 
 const ROSTER_WATERMARK_SQL: &str = "SELECT \
        c.last_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'floor_seq') AS floor_seq, \
+       (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'rebuild_cursor') AS rebuild_cursor, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
@@ -139,8 +163,16 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
     let Some(last_seq) = Seq::from_i64(row.try_get("last_seq")?) else {
         return Ok(None);
     };
+    let Some(floor_seq) = parse_optional_meta_seq(row.try_get("floor_seq")?) else {
+        return Ok(None);
+    };
+    let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
+        return Ok(None);
+    };
     let metadata = ProjectionMetadata {
         last_seq,
+        floor_seq: floor_seq.unwrap_or(Seq::ZERO),
+        rebuild_cursor,
         projection_seq: row.try_get("projection_seq")?,
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
@@ -1509,7 +1541,7 @@ mod tests {
                         &fixture.pool,
                         fixture.space,
                         "hot_state_manifest_version",
-                        Some("999"),
+                        Some("31"),
                     )
                     .await;
                 }

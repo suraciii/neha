@@ -179,7 +179,7 @@ pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
         return None;
     }
     let projection_seq = Seq::from_i64(marker.parse().ok()?)?;
-    if projection_seq > metadata.last_seq {
+    if projection_seq > metadata.last_seq || projection_seq < metadata.floor_seq {
         return None;
     }
     let at_marker = ProjectionMetadata {
@@ -253,12 +253,15 @@ impl SqliteSpaceBackend {
         }
         let rows = sqlx::query(
             "SELECT key, value FROM meta WHERE key IN \
-             ('last_seq', 'projection_seq', 'hot_state_manifest_version', \
-              'max_authority_kind_version', 'space_scope', 'min_reader_version')",
+             ('last_seq', 'floor_seq', 'rebuild_cursor', 'projection_seq', \
+              'hot_state_manifest_version', 'max_authority_kind_version', \
+              'space_scope', 'min_reader_version')",
         )
         .fetch_all(&mut *connection)
         .await?;
         let mut last_seq = None;
+        let mut floor_seq = Seq::ZERO;
+        let mut rebuild_cursor = None;
         let mut projection_seq = None;
         let mut manifest_version = None;
         let mut max_authority_kind_version = None;
@@ -268,7 +271,19 @@ impl SqliteSpaceBackend {
             let key: String = row.try_get("key")?;
             let value: String = row.try_get("value")?;
             match key.as_str() {
-                "last_seq" => last_seq = value.parse::<i64>().ok().and_then(Seq::from_i64),
+                "last_seq" => last_seq = parse_ascii_seq(&value),
+                "floor_seq" => {
+                    let Some(parsed) = parse_ascii_seq(&value) else {
+                        return Ok(None);
+                    };
+                    floor_seq = parsed;
+                }
+                "rebuild_cursor" => {
+                    let Some(parsed) = parse_ascii_seq(&value) else {
+                        return Ok(None);
+                    };
+                    rebuild_cursor = Some(parsed);
+                }
                 "projection_seq" => projection_seq = Some(value),
                 "hot_state_manifest_version" => manifest_version = Some(value),
                 "max_authority_kind_version" => max_authority_kind_version = Some(value),
@@ -299,6 +314,8 @@ impl SqliteSpaceBackend {
         .await?;
         Ok(Some(ProjectionMetadata {
             last_seq,
+            floor_seq,
+            rebuild_cursor,
             projection_seq,
             manifest_version,
             max_authority_kind_version,
@@ -759,6 +776,14 @@ where
         private_pages_deleted,
         groups_needing_successor,
     }
+}
+
+/// Parses a canonical non-negative ASCII-digit sequence cursor from `meta`.
+fn parse_ascii_seq(value: &str) -> Option<Seq> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<i64>().ok().and_then(Seq::from_i64)
 }
 
 #[cfg(test)]

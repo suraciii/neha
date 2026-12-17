@@ -9,9 +9,9 @@ use sqlx::{Connection, SqliteConnection};
 use neha::search::normalize_search_character;
 
 pub use neha::schema::{
-    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION, SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -822,6 +822,17 @@ const VERSION_FORTY_FIVE_STATEMENTS: [&str; 1] =
 /// `cluster_nodes.compute_pool` and its index in `postgres::schema`.
 const VERSION_FORTY_SIX_STATEMENTS: [&str; 0] = [];
 
+/// Supports bounded retention pruning of `events` by timestamp (`at`).
+pub const V47_EVENTS_AT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_at ON events(at)";
+
+/// Version 47 adds `events_at` for bounded `events` retention pruning and
+/// gates `floor_seq` pruning semantics across Cluster rolling upgrades.
+///
+/// The index is installed by [`ensure_v37_columns`] once `events.at` is
+/// present (matching `V37_EVENT_INDEX`), so legacy restore fixtures predating
+/// the column are skipped safely.
+const VERSION_FORTY_SEVEN_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -876,6 +887,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_FOUR_STATEMENTS,
     &VERSION_FORTY_FIVE_STATEMENTS,
     &VERSION_FORTY_SIX_STATEMENTS,
+    &VERSION_FORTY_SEVEN_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1032,6 +1044,12 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .map_err(crate::schema::schema_database)?;
     if event_columns.iter().any(|column| column == "kind") {
         sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    if event_columns.iter().any(|column| column == "at") {
+        sqlx::query(V47_EVENTS_AT_INDEX)
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;

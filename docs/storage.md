@@ -472,6 +472,21 @@ If startup reports `plugin.import_failed` or `plugin.store_unavailable` for `nam
 
 A record without its objects loses the bytes of every File. Objects without the record lose the File names. Restore both.
 
+## Verify database integrity offline
+
+Hot startup checks `events` boundaries in O(1) against the primary-key index (no full-table `COUNT(*)` scan). When a projection cursor lags `last_seq` at or above `meta.floor_seq`, startup hydrates the projected state and replays only the tail incrementally (`projection_seq + 1 ..= last_seq`). Once `meta.floor_seq > 0` (after event pruning), startup refuses any `seq=0` rebuild and fails closed rather than clearing authoritative tables. For unpruned Spaces (`meta.floor_seq = 0`), a rebuild deletes rows in bounded 5,000-row transactions, evicts cold history between replay batches, and checkpoints `meta.rebuild_cursor` so an interrupted rebuild resumes cleanly.
+
+To run a full offline event-continuity (`COUNT(*)`, `MIN(seq)`, `MAX(seq)` over `(floor_seq + 1)..=last_seq`) and projection check without modifying the database:
+
+```bash
+# Single SQLite Home or Hosting root
+neha db verify --data /path/to/home
+
+# PostgreSQL deployment (all Spaces in host_spaces, or one Space)
+NEHA_DATABASE_URL=postgres://... neha db verify
+NEHA_DATABASE_URL=postgres://... neha db verify --space <space-id> --json
+```
+
 ## Run the S3 tests locally
 
 The `neha-blob`, `neha-space`, and `neha-deployment` tests include S3 tests that run against a local SeaweedFS container. Set `NEHA_TEST_S3=1` to switch them on; with the variable unset, they skip.

@@ -5,13 +5,14 @@ use std::fmt;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha_space::postgres::PostgresError;
 use neha_space::postgres::schema::{
-    CONCURRENT_INDEX_SESSION_LOCK_KEY, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
-    acquire_schema_session_lock, column_exists, configured_runtime_role,
-    drop_retired_concurrent_space_indexes, ensure_concurrent_space_indexes, event_guard_finalized,
-    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
-    quote_pg_identifier, release_schema_session_lock, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
-    v45_tables_present, v46_schema_present,
+    CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
+    OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
+    column_exists, configured_runtime_role, drop_retired_concurrent_space_indexes,
+    ensure_concurrent_space_indexes, event_guard_finalized, expand_space_in_tx,
+    finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
+    release_schema_session_lock, table_exists, v37_tables_present, v38_tables_present,
+    v40_tables_present, v42_tables_present, v44_tables_present, v45_tables_present,
+    v46_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -378,32 +379,32 @@ async fn verify_contract_objects_present(
                 .to_owned(),
         ));
     }
-    // Contract must never tighten the event ACL without the guard that owns
-    // the only supported deletion path. Resolve it in the active schema so a
-    // same-named function elsewhere cannot satisfy this check.
-    let guard: Option<bool> = sqlx::query_scalar(
-        "SELECT p.prosecdef \
-         FROM pg_catalog.pg_proc p \
-         WHERE p.oid = pg_catalog.to_regprocedure( \
-             pg_catalog.quote_ident(current_schema()) \
-             || '.neha_purge_space_events(uuid)')",
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
-    match guard {
-        None => {
-            return Err(PostgresError::Config(
-                "contract requires the owner-owned neha_purge_space_events guard; run migrate-schema --expand first"
-                    .to_owned(),
-            ));
+    // Contract must never tighten the event ACL without every owner-owned guard
+    // function in the active schema so a same-named function elsewhere cannot
+    // satisfy this check.
+    for signature in EVENT_DELETE_GUARD_SIGNATURES {
+        let guard: Option<bool> = sqlx::query_scalar(
+            "SELECT p.prosecdef \
+             FROM pg_catalog.pg_proc p \
+             WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.' || $1)",
+        )
+        .bind(signature)
+        .fetch_optional(&mut *connection)
+        .await?;
+        match guard {
+            None => {
+                return Err(PostgresError::Config(format!(
+                    "contract requires the owner-owned {signature} guard; run migrate-schema --expand first"
+                )));
+            }
+            Some(false) => {
+                return Err(PostgresError::Config(format!(
+                    "contract requires {signature} to be SECURITY DEFINER; run migrate-schema --expand first"
+                )));
+            }
+            Some(true) => {}
         }
-        Some(false) => {
-            return Err(PostgresError::Config(
-                "contract requires neha_purge_space_events to be SECURITY DEFINER; run migrate-schema --expand first"
-                    .to_owned(),
-            ));
-        }
-        Some(true) => {}
     }
     Ok(())
 }

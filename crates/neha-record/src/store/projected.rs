@@ -121,6 +121,22 @@ impl ProjectedStore {
                     .map_err(StoreError::Corrupt)?;
                 Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
             }
+            HydratedProjectionTrust::CatchUp { state, from_seq } => {
+                tracing::info!(
+                    target: "neha::startup",
+                    event = "projection.catch_up",
+                    from_seq = from_seq.as_i64(),
+                    last_seq = metadata.last_seq.as_i64(),
+                    "projection cursor lags last_seq; replaying tail incrementally"
+                );
+                let (state, seq) = record.catch_up_projections(*state, from_seq).await?;
+                let wakeup_request =
+                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
+                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
+                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
+                    .map_err(StoreError::Corrupt)?;
+                Self::from_state_and_wakeup(record, state, seq, wakeup)?
+            }
             HydratedProjectionTrust::Rebuild(reason) => {
                 tracing::warn!(
                     target: "neha::startup",
@@ -129,9 +145,22 @@ impl ProjectedStore {
                     "the projection trust markers failed; rebuilding from seq0"
                 );
                 let (mut state, seq) = record.rebuild_projections().await?;
-                let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
                 state.evict_cold_history();
+                let wakeup_request =
+                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
+                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
+                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
+                    .map_err(StoreError::Corrupt)?;
                 Self::from_state_and_wakeup(record, state, seq, wakeup)?
+            }
+            HydratedProjectionTrust::Corrupt(reason) => {
+                tracing::error!(
+                    target: "neha::startup",
+                    event = "projection.corrupt_pruned",
+                    reason = %reason,
+                    "refusing seq0 rebuild because event history has been pruned"
+                );
+                return Err(StoreError::Corrupt(reason));
             }
         };
         // One authoritative refresh at open while archiving is enabled and the
@@ -1679,6 +1708,13 @@ impl RecordBackend for ProjectedStore {
     }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.inner.record.rebuild_projections()
+    }
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        self.inner.record.catch_up_projections(state, from_seq)
     }
     fn replay<'a>(
         &'a self,

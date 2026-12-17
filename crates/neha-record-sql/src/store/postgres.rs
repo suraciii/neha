@@ -765,22 +765,98 @@ impl PostgresStore {
         Ok(planned)
     }
 
-    async fn rebuild_projections_inner(&self) -> Result<(State, Seq), SqlError> {
-        let _write = self.write_lock.lock().await;
-        let (mut tx, last) = self.begin_fenced_write().await?;
-        crate::projection::writer::reset_projections(&mut tx.exec()).await?;
+    async fn reset_projections_batched_inner(&self) -> Result<(), SqlError> {
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        crate::projection::writer::invalidate_marker(&mut tx.exec()).await?;
+        auxiliary::clear_rebuild_cursor(&mut tx.exec()).await?;
         tx.commit().await.map_err(|error| {
-            SqlError::CommitUnknown(format!("PostgreSQL rebuild reset failed: {error}"))
+            SqlError::CommitUnknown(format!("PostgreSQL rebuild invalidation failed: {error}"))
         })?;
         *self
             .last_persisted_wakeup
             .lock()
             .expect("wakeup cache lock") = None;
 
-        let mut state = State::default();
-        let mut wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
-        let mut cursor = Seq::ZERO;
-        let mut applied_seq = Seq::ZERO;
+        for table in std::iter::once("space_entities").chain(
+            crate::projection::ProjectionTable::ALL
+                .iter()
+                .map(|t| t.name()),
+        ) {
+            loop {
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                let deleted = projection_metadata::delete_projection_table_batch(
+                    &mut tx.exec(),
+                    table,
+                    projection_metadata::REBUILD_DELETE_BATCH_SIZE,
+                )
+                .await?;
+                tx.commit().await.map_err(|error| {
+                    SqlError::CommitUnknown(format!(
+                        "PostgreSQL rebuild reset of {table} failed: {error}"
+                    ))
+                })?;
+                if deleted == 0 {
+                    break;
+                }
+            }
+        }
+
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        auxiliary::write_rebuild_cursor(&mut tx.exec(), Seq::ZERO).await?;
+        tx.commit().await.map_err(|error| {
+            SqlError::CommitUnknown(format!("PostgreSQL rebuild cursor init failed: {error}"))
+        })?;
+        Ok(())
+    }
+
+    async fn rebuild_projections_inner(&self) -> Result<(State, Seq), SqlError> {
+        let _write = self.write_lock.lock().await;
+        let (last, resume) = {
+            let (mut tx, last) = self.begin_fenced_write().await?;
+            let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+            if floor_seq > Seq::ZERO {
+                return Err(corrupt(format!(
+                    "cannot rebuild projections from seq0 after event pruning (floor_seq={})",
+                    floor_seq.as_i64()
+                )));
+            }
+            let resume = auxiliary::read_rebuild_cursor(&mut tx.exec()).await?;
+            tx.commit().await?;
+            (last, resume)
+        };
+
+        let (mut state, mut wakeup, mut cursor, mut applied_seq) = match resume {
+            Some(seq) if seq == Seq::ZERO => {
+                let state = State::default();
+                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+                (state, wakeup, Seq::ZERO, Seq::ZERO)
+            }
+            Some(seq) if seq <= last => {
+                let hydrated = {
+                    let mut read_tx =
+                        ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+                    let hydrated =
+                        projection_metadata::hydrate_resume_state(&mut read_tx.exec(), seq).await?;
+                    read_tx.commit().await?;
+                    hydrated
+                };
+                if let Some((state, wakeup)) = hydrated {
+                    (state, wakeup, seq, seq)
+                } else {
+                    self.reset_projections_batched_inner().await?;
+                    let state = State::default();
+                    let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+                    (state, wakeup, Seq::ZERO, Seq::ZERO)
+                }
+            }
+            _ => {
+                self.reset_projections_batched_inner().await?;
+                let state = State::default();
+                let wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
+                (state, wakeup, Seq::ZERO, Seq::ZERO)
+            }
+        };
+
         while cursor < last {
             let page = {
                 let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
@@ -803,18 +879,34 @@ impl PostgresStore {
                 continue;
             }
             let next = events.last().expect("nonempty event page").seq;
-            let plan =
-                CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-                    .map_err(|error| {
-                        SqlError::Corrupt(format!("projection replay failed: {error}"))
-                    })?;
+            let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+            let preload = if preload_req.needs_projection_read() {
+                let mut read_tx =
+                    ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+                let batch = reads::read_preload_unchecked(&mut read_tx.exec(), preload_req).await?;
+                read_tx.commit().await?;
+                batch
+            } else {
+                PreloadBatch::empty_for_request(applied_seq, preload_req)
+            };
+            let plan = CommitPlan::build_replay_with_preload(
+                &state,
+                applied_seq,
+                events,
+                &wakeup,
+                Timestamp::now(),
+                Some(preload),
+            )
+            .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
             projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
+            auxiliary::write_rebuild_cursor(&mut tx.exec(), cursor).await?;
             tx.commit().await.map_err(|error| {
                 SqlError::CommitUnknown(format!("PostgreSQL rebuild batch failed: {error}"))
             })?;
             plan.apply(applied_seq, &mut state, &mut wakeup)
                 .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
+            state.evict_cold_history();
             applied_seq = next;
         }
         if cursor != last {
@@ -828,9 +920,8 @@ impl PostgresStore {
             .await?;
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
-        // `reset_projections` cleared the wakeup index at the start of the
-        // rebuild; restore the archive deadline here alongside the replayed
-        // projection deadline so a rebuild never drops a pending archive.
+        // Restore the archive deadline here alongside the replayed projection
+        // deadline so a rebuild never drops a pending archive.
         let next_wakeup = self
             .effective_wakeup(&mut tx.exec(), base_wakeup, now)
             .await?;
@@ -848,7 +939,153 @@ impl PostgresStore {
             .last_persisted_wakeup
             .lock()
             .expect("wakeup cache lock") = Some(next_wakeup);
-        state.prune_finished_replay_state();
+        Ok((state, last))
+    }
+
+    async fn catch_up_projections_inner(
+        &self,
+        mut state: State,
+        from_seq: Seq,
+    ) -> Result<(State, Seq), SqlError> {
+        let _write = self.write_lock.lock().await;
+        let last = {
+            let (mut tx, last) = self.begin_fenced_write().await?;
+            let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+            if floor_seq > from_seq || from_seq > last {
+                return Err(corrupt(format!(
+                    "cannot catch up projections from {from_seq:?} (floor_seq={floor_seq:?}, last_seq={last:?})"
+                )));
+            }
+            if auxiliary::read_rebuild_cursor(&mut tx.exec())
+                .await?
+                .is_some()
+            {
+                return Err(corrupt(
+                    "cannot catch up projections while an unfinished rebuild_cursor is present",
+                ));
+            }
+            let mut marker_q = tx.exec().sql();
+            marker_q
+                .push("SELECT key, value FROM meta WHERE ")
+                .where_space()
+                .push("key IN ('projection_seq', 'hot_state_manifest_version')");
+            let mut stored_seq = None;
+            let mut stored_manifest = None;
+            for row in tx.exec().fetch_all(marker_q).await? {
+                let key = row.get_str("key")?;
+                let value = row.get_str("value")?;
+                match key.as_str() {
+                    "projection_seq" => stored_seq = Some(value),
+                    "hot_state_manifest_version" => stored_manifest = Some(value),
+                    _ => {}
+                }
+            }
+            crate::projection::validate_append_marker(
+                stored_seq.as_deref(),
+                stored_manifest.as_deref(),
+                from_seq,
+            )
+            .map_err(SqlError::Corrupt)?;
+            tx.commit().await?;
+            last
+        };
+
+        let mut wakeup = {
+            let wakeup_request =
+                neha_record::store::read::WakeupHydrationRequest::from_hot_state(&state);
+            let mut read_tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+            let wakeup_data =
+                reads::read_wakeup_hydration(&mut read_tx.exec(), wakeup_request).await?;
+            read_tx.commit().await?;
+            WakeupState::from_hot_and_projections(&state, &wakeup_data)
+                .map_err(SqlError::Corrupt)?
+        };
+
+        let mut cursor = from_seq;
+        let mut applied_seq = from_seq;
+        let mut marked_seq = from_seq;
+        while cursor < last {
+            let page = {
+                let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                let page = reads::read_raw_events_from(
+                    &mut read_tx.exec(),
+                    cursor,
+                    projection_metadata::REBUILD_PAGE_SIZE,
+                )
+                .await?;
+                read_tx.commit().await?;
+                page
+            };
+            if page.next <= cursor {
+                return Err(corrupt("projection catch-up made no progress"));
+            }
+            let next_cursor = page.next;
+            let events = page.into_events_until(cursor, last)?;
+            cursor = next_cursor;
+            if events.is_empty() {
+                continue;
+            }
+            let next = events.last().expect("nonempty event page").seq;
+            let preload_req = PreloadRequest::for_events(&state, applied_seq, &events);
+            let preload = if preload_req.needs_projection_read() {
+                let mut read_tx =
+                    ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+                let batch = reads::read_preload_unchecked(&mut read_tx.exec(), preload_req).await?;
+                read_tx.commit().await?;
+                batch
+            } else {
+                PreloadBatch::empty_for_request(applied_seq, preload_req)
+            };
+            let plan = CommitPlan::build_replay_with_preload(
+                &state,
+                applied_seq,
+                events,
+                &wakeup,
+                Timestamp::now(),
+                Some(preload),
+            )
+            .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            projection_metadata::write_rebuild_batch(&mut tx.exec(), &plan).await?;
+            crate::projection::writer::write_marker(&mut tx.exec(), cursor).await?;
+            tx.commit().await.map_err(|error| {
+                SqlError::CommitUnknown(format!("PostgreSQL catch-up batch failed: {error}"))
+            })?;
+            marked_seq = cursor;
+            plan.apply(applied_seq, &mut state, &mut wakeup)
+                .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
+            state.evict_cold_history();
+            applied_seq = next;
+        }
+        if cursor != last {
+            return Err(corrupt(format!(
+                "projection catch-up ended at {cursor:?}, expected last_seq {last:?}"
+            )));
+        }
+
+        let (mut tx, _) = self.begin_fenced_write().await?;
+        if marked_seq < last {
+            crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
+        }
+        let now = Timestamp::now();
+        let base_wakeup = wakeup.next_wakeup_at(&state, now);
+        let next_wakeup = self
+            .effective_wakeup(&mut tx.exec(), base_wakeup, now)
+            .await?;
+        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup).await?;
+        if let Err(error) = tx.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(SqlError::CommitUnknown(format!(
+                "PostgreSQL catch-up marker failed: {error}"
+            )));
+        }
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = Some(next_wakeup);
         Ok((state, last))
     }
 
@@ -2676,23 +2913,45 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        Box::pin(async move {
+            self.catch_up_projections_inner(state, from_seq)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(async move {
             (async move {
+                let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, self.space_id).await?;
+                let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+                if floor_seq > Seq::ZERO {
+                    return Err(corrupt(format!(
+                        "cannot replay Space from seq0 after event pruning (floor_seq={})",
+                        floor_seq.as_i64()
+                    )));
+                }
                 let mut cursor = Seq::ZERO;
                 loop {
-                    let page = read_events(&self.pool, self.space_id, cursor, PAGE_SIZE).await?;
+                    let page = reads::read_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
                     for event in &page.events {
                         projection.apply(event).map_err(SqlError::Corrupt)?;
                     }
                     if page.next <= cursor {
-                        return Ok(cursor);
+                        break;
                     }
                     cursor = page.next;
                 }
+                tx.commit().await?;
+                Ok(cursor)
             })
             .await
             .map_err(|error: SqlError| StoreError::from(error))
@@ -3434,6 +3693,13 @@ async fn initialize_metadata(
 pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq), SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
     let last = auxiliary::read_last_seq(&mut tx.exec()).await?;
+    let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+    if floor_seq > Seq::ZERO {
+        return Err(corrupt(format!(
+            "cannot replay Space from seq0 after event pruning (floor_seq={})",
+            floor_seq.as_i64()
+        )));
+    }
     let shape = sqlx::query(
         "SELECT COUNT(*) AS event_count, MIN(seq) AS min_seq, MAX(seq) AS max_seq \
          FROM events WHERE space_id = $1",
@@ -3443,6 +3709,7 @@ pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq)
     .await?;
     projection_metadata::verify_event_continuity(
         last,
+        floor_seq,
         shape.try_get("event_count")?,
         shape.try_get("min_seq")?,
         shape.try_get("max_seq")?,
@@ -3479,6 +3746,13 @@ pub async fn read_projection_with_cursor(
     space_id: Id,
 ) -> Result<(State, Seq), SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+    if floor_seq > Seq::ZERO {
+        return Err(corrupt(format!(
+            "cannot replay Space from seq0 after event pruning (floor_seq={})",
+            floor_seq.as_i64()
+        )));
+    }
     let mut state = State::default();
     let mut cursor = Seq::ZERO;
     loop {
@@ -3494,6 +3768,123 @@ pub async fn read_projection_with_cursor(
     tx.commit().await?;
     state.prune_finished_replay_state();
     Ok((state, cursor))
+}
+
+/// Runs full offline event-continuity and projection verification for one Space
+/// inside a read-only repeatable-read PostgreSQL snapshot.
+pub async fn verify_space(
+    pool: &PgPool,
+    space_id: Id,
+) -> Result<projection_metadata::SpaceVerifyReport, SqlError> {
+    verify_space_inner(pool, space_id, false).await
+}
+
+async fn verify_space_inner(
+    pool: &PgPool,
+    space_id: Id,
+    allow_uninitialized: bool,
+) -> Result<projection_metadata::SpaceVerifyReport, SqlError> {
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let space_uuid = *space_id.as_uuid();
+    let has_cursor: Option<i64> =
+        sqlx::query_scalar("SELECT last_seq FROM space_cursors WHERE space_id = $1")
+            .bind(space_uuid)
+            .fetch_optional(tx.conn_mut())
+            .await?;
+    if has_cursor.is_none() {
+        let has_rows: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE space_id = $1) \
+                 OR EXISTS(SELECT 1 FROM meta WHERE space_id = $1)",
+        )
+        .bind(space_uuid)
+        .fetch_one(tx.conn_mut())
+        .await?;
+        tx.commit().await?;
+        if has_rows {
+            return Err(corrupt(format!(
+                "Space {space_id} is missing its space_cursors row despite having events or meta rows"
+            )));
+        }
+        if allow_uninitialized {
+            return Ok(projection_metadata::SpaceVerifyReport {
+                last_seq: 0,
+                floor_seq: 0,
+                event_count: 0,
+                min_seq: None,
+                max_seq: None,
+                pruned_residue_count: 0,
+                projection_seq: None,
+                manifest_version: None,
+                status: "uninitialized".to_owned(),
+            });
+        }
+        return Err(corrupt(format!(
+            "Space {space_id} has no space_cursors row (uninitialized or purged)"
+        )));
+    }
+    let report = projection_metadata::verify_space_record(&mut tx.exec()).await?;
+    tx.commit().await?;
+    Ok(report)
+}
+
+/// Verifies either one specified Space or every Space registered in
+/// `host_spaces` using an existing PostgreSQL pool.
+///
+/// Per-Space errors are returned alongside their Space IDs so a multi-Space
+/// scan reports every failure rather than short-circuiting on the first one.
+pub async fn verify_database_on_pool(
+    pool: &PgPool,
+    space: Option<Id>,
+) -> Result<Vec<(Id, Result<projection_metadata::SpaceVerifyReport, SqlError>)>, SqlError> {
+    let (spaces, allow_uninitialized) = if let Some(space_id) = space {
+        (vec![space_id], false)
+    } else {
+        let mut conn = pool.acquire().await?;
+        let has_host_spaces = crate::postgres::schema::table_exists(&mut conn, "host_spaces")
+            .await
+            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
+        drop(conn);
+        if !has_host_spaces {
+            return Err(SqlError::Corrupt(
+                "host_spaces table not found; pass --space <SPACE_ID> to verify one Space"
+                    .to_owned(),
+            ));
+        }
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+        let parsed = ids
+            .into_iter()
+            .map(|raw| {
+                raw.parse::<Id>().map_err(|error| {
+                    SqlError::Corrupt(format!(
+                        "host_spaces contains invalid Space id {raw:?}: {error}"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        (parsed, true)
+    };
+    let mut reports = Vec::with_capacity(spaces.len());
+    for space_id in spaces {
+        let outcome = verify_space_inner(pool, space_id, allow_uninitialized).await;
+        reports.push((space_id, outcome));
+    }
+    Ok(reports)
+}
+
+/// Verifies either one specified Space or every Space registered in
+/// `host_spaces` on a PostgreSQL deployment.
+pub async fn verify_database(
+    url: &str,
+    space: Option<Id>,
+) -> Result<Vec<(Id, Result<projection_metadata::SpaceVerifyReport, SqlError>)>, SqlError> {
+    let pool = crate::postgres::build_pool(url, None)
+        .await
+        .map_err(|error| SqlError::Corrupt(format!("cannot connect to PostgreSQL: {error}")))?;
+    let result = verify_database_on_pool(&pool, space).await;
+    pool.close().await;
+    result
 }
 
 /// Reads a cold Space projection without taking its writer lease.
@@ -4878,33 +5269,39 @@ mod tests {
             return;
         };
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let grantees: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT CASE WHEN a.grantee = 0 \
-                                   THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
-             FROM pg_proc p, \
-                  aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a \
-             WHERE p.oid = 'neha_purge_space_events(uuid)'::regprocedure \
-               AND a.privilege_type = 'EXECUTE'",
-        )
-        .fetch_all(&*pool)
-        .await
-        .unwrap();
-        assert!(
-            !grantees.iter().any(|grantee| grantee == "PUBLIC"),
-            "PUBLIC must not execute the event-delete guard: {grantees:?}"
-        );
-        assert!(
-            grantees.iter().any(|grantee| grantee == "neha_runtime"),
-            "the runtime role must execute the guard: {grantees:?}"
-        );
-        let runtime_can: bool = sqlx::query_scalar(
-            "SELECT has_function_privilege(\
-                'neha_runtime', 'neha_purge_space_events(uuid)', 'EXECUTE')",
-        )
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
-        assert!(runtime_can);
+        for signature in crate::postgres::schema::EVENT_DELETE_GUARD_SIGNATURES {
+            let grantees: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT CASE WHEN a.grantee = 0 \
+                                       THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END \
+                 FROM pg_proc p, \
+                      aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a \
+                 WHERE p.oid = to_regprocedure(quote_ident(current_schema()) || '.' || $1) \
+                   AND a.privilege_type = 'EXECUTE'",
+            )
+            .bind(signature)
+            .fetch_all(&*pool)
+            .await
+            .unwrap();
+            assert!(
+                !grantees.iter().any(|grantee| grantee == "PUBLIC"),
+                "PUBLIC must not execute {signature}: {grantees:?}"
+            );
+            assert!(
+                grantees.iter().any(|grantee| grantee == "neha_runtime"),
+                "the runtime role must execute {signature}: {grantees:?}"
+            );
+            let runtime_can: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege(\
+                    'neha_runtime', \
+                    to_regprocedure(quote_ident(current_schema()) || '.' || $1), \
+                    'EXECUTE')",
+            )
+            .bind(signature)
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+            assert!(runtime_can, "neha_runtime must execute {signature}");
+        }
         // The Gateway and catalog-reader roles are DBA-created in production.
         // Create them in their production shape with their production catalog
         // grants, then prove neither can execute the guard. A missing role must
@@ -4953,18 +5350,20 @@ mod tests {
             );
         }
         for role in ["neha_gateway", "neha_migrate_reader"] {
-            let can: bool = sqlx::query_scalar(
-                "SELECT has_function_privilege($1, p.oid, 'EXECUTE') \
-                 FROM pg_proc p \
-                 WHERE p.oid = to_regprocedure( \
-                     quote_ident(current_schema()) \
-                     || '.neha_purge_space_events(uuid)')",
-            )
-            .bind(role)
-            .fetch_one(&*pool)
-            .await
-            .unwrap();
-            assert!(!can, "{role} must not execute the event-delete guard");
+            for signature in crate::postgres::schema::EVENT_DELETE_GUARD_SIGNATURES {
+                let can: bool = sqlx::query_scalar(
+                    "SELECT has_function_privilege($1, p.oid, 'EXECUTE') \
+                     FROM pg_proc p \
+                     WHERE p.oid = to_regprocedure( \
+                         quote_ident(current_schema()) || '.' || $2)",
+                )
+                .bind(role)
+                .bind(signature)
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+                assert!(!can, "{role} must not execute {signature}");
+            }
         }
         admin.close().await;
         pool.close().await;
@@ -5705,17 +6104,18 @@ mod tests {
         // This case mutates `neha_schema`, so it needs a schema of its own.
         let (pool, schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        // This build writes schema 46, but archive persistence is gated on the
+        // This build writes schema 47, but archive persistence is gated on the
         // fixed schema 45 baseline: a reader below 45 cannot preserve an
         // archive wakeup.
-        // A reader below the fixed baseline while the archive table already
-        // exists: the gate must stay closed and skip every archive write.
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+        // Open on the supported baseline, then lower `min_reader_version` below
+        // the fixed schema 45 gate to prove archive writes stay skipped until
+        // the gate opens (mirroring the fixed schema 44 background-process test).
+        let record = open_record((*pool).clone(), space).await;
+        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
             .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
             .execute(&*pool)
             .await
             .unwrap();
-        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         assert!(
             !record.workspace_archives_ready().await.unwrap(),

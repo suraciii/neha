@@ -143,6 +143,70 @@ pub async fn write_last_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), Store
     Ok(())
 }
 
+/// Reads the Space's pruned event floor (`meta.floor_seq`), defaulting to
+/// `Seq::ZERO` when no pruning has occurred. Fails closed if corrupt.
+pub async fn read_floor_seq(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'floor_seq'");
+    let Some(text) = exec.fetch_opt_str(q).await? else {
+        return Ok(Seq::ZERO);
+    };
+    parse_meta_seq(&text, "floor_seq")
+}
+
+/// Reads an interrupted projection rebuild checkpoint (`meta.rebuild_cursor`).
+pub async fn read_rebuild_cursor(exec: &mut DbExec<'_>) -> Result<Option<Seq>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'rebuild_cursor'");
+    let Some(text) = exec.fetch_opt_str(q).await? else {
+        return Ok(None);
+    };
+    parse_meta_seq(&text, "rebuild_cursor").map(Some)
+}
+
+/// Persists the resumable projection rebuild progress checkpoint inside an
+/// active write transaction.
+pub async fn write_rebuild_cursor(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    let seq_text = seq.as_i64().to_string();
+    let mut q = exec.sql();
+    q.push("INSERT INTO meta (")
+        .push_space_col()
+        .push("key, value) VALUES (")
+        .bind_space_col()
+        .push("'rebuild_cursor', ")
+        .bind(seq_text.as_str())
+        .push(")")
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Removes the resumable projection rebuild checkpoint inside an active write
+/// transaction.
+pub async fn clear_rebuild_cursor(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM meta WHERE ")
+        .where_space()
+        .push("key = 'rebuild_cursor'");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+fn parse_meta_seq(text: &str, key: &str) -> Result<Seq, StoreError> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(corrupt(format!("{key} is not a valid cursor")));
+    }
+    text.parse::<i64>()
+        .ok()
+        .and_then(Seq::from_i64)
+        .ok_or_else(|| corrupt(format!("{key} is not a valid cursor")))
+}
+
 // ---------------------------------------------------------------------------
 // Auxiliary secrets & master key
 // ---------------------------------------------------------------------------

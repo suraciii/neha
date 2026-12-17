@@ -17,12 +17,9 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned schema 45
-// baseline, which writes Host schema 14: two Host versions behind this build.
-// The fixture represents that N-2 Host baseline after the Host 15 expand Job
-// added the Host 15 objects (it is not a fresh Host 14 baseline, which the
-// Host 16 expand gate refuses until it has upgraded through Host 15).
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
+// The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
+// 46 baseline, which already writes Host schema 16 (matching this build).
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_V39_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash));\n\
@@ -104,8 +101,8 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 45 / Host 14 baseline. A 45/45
-        // fixture is its fresh baseline; 44/44 with preserved v37/v38 objects
+        // The old binary is the pinned Space 46 / Host 16 baseline. A 46/46
+        // fixture is its fresh baseline; 45/45 with preserved v37..v46 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -115,22 +112,16 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 baseline predates the schema 46 Cluster node compute
-        // pool column/index and the Host schema 16 plugin tables; only the
-        // expand step may add them while the old binary keeps serving. The
-        // Host 14 row already carries the Host 15 compute-pool column because
-        // this is the expanded N-2 Host baseline (a fresh Host 14 baseline
-        // must upgrade through Host 15 before a Host 16 expand accepts it).
-        sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
+        // The Space N-1 (schema 46) baseline predates the schema 47 `events_at`
+        // index and the two batched `SECURITY DEFINER` event-delete guards;
+        // only the expand step may add them while the old binary keeps serving.
+        sqlx::query("DROP INDEX IF EXISTS events_at")
             .execute(&admin)
             .await?;
-        sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN IF EXISTS compute_pool")
+        sqlx::query("DROP FUNCTION IF EXISTS neha_purge_space_events_batch(UUID, INT)")
             .execute(&admin)
             .await?;
-        sqlx::query("DROP TABLE IF EXISTS host_plugin_settings")
-            .execute(&admin)
-            .await?;
-        sqlx::query("DROP TABLE IF EXISTS host_mcp_oauth_clients")
+        sqlx::query("DROP FUNCTION IF EXISTS neha_prune_space_events(UUID, BIGINT, INT)")
             .execute(&admin)
             .await?;
 
@@ -325,42 +316,33 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn host_compute_pool_present(&self) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'host_spaces' \
-               AND column_name = 'compute_pool')",
-        )
-        .fetch_one(&self.admin)
-        .await?)
-    }
-
-    async fn host_plugin_tables_present(&self) -> Result<bool> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_catalog.pg_class c \
+    async fn v47_objects_present(&self) -> Result<bool> {
+        let index: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 \
+             FROM pg_catalog.pg_index i \
+             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = current_schema() \
-               AND c.relname IN ('host_plugin_settings', 'host_mcp_oauth_clients') \
-               AND c.relkind IN ('r', 'p', 'v', 'f')",
+               AND c.relname = 'events_at' \
+               AND i.indisvalid)",
         )
         .fetch_one(&self.admin)
         .await?;
-        Ok(count == 2)
-    }
-
-    async fn cluster_compute_pool_present(&self) -> Result<bool> {
-        let column: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = 'cluster_nodes' \
-               AND column_name = 'compute_pool')",
+        let batch_purge: Option<bool> = sqlx::query_scalar(
+            "SELECT p.prosecdef FROM pg_catalog.pg_proc p \
+             WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.neha_purge_space_events_batch(uuid,integer)')",
         )
-        .fetch_one(&self.admin)
+        .fetch_optional(&self.admin)
         .await?;
-        let index: bool =
-            sqlx::query_scalar("SELECT to_regclass('cluster_nodes_compute_pool') IS NOT NULL")
-                .fetch_one(&self.admin)
-                .await?;
-        Ok(column && index)
+        let prune: Option<bool> = sqlx::query_scalar(
+            "SELECT p.prosecdef FROM pg_catalog.pg_proc p \
+             WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) || '.neha_prune_space_events(uuid,bigint,integer)')",
+        )
+        .fetch_optional(&self.admin)
+        .await?;
+        Ok(index && batch_purge == Some(true) && prune == Some(true))
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -387,16 +369,8 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.cluster_compute_pool_present().await?,
-        "the N-1 fixture must predate the schema 46 Cluster compute pool column and index"
-    );
-    assert!(
-        rollout.host_compute_pool_present().await?,
-        "the expanded Host 14 baseline already carries the Host 15 compute pool column"
-    );
-    assert!(
-        !rollout.host_plugin_tables_present().await?,
-        "the fixture must predate the Host 16 plugin tables"
+        !rollout.v47_objects_present().await?,
+        "the N-1 fixture must predate schema 47 events_at and batch event-delete guards"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -430,12 +404,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.cluster_compute_pool_present().await?,
-        "expand must add the schema 46 Cluster compute pool column and index"
-    );
-    assert!(
-        rollout.host_plugin_tables_present().await?,
-        "expand must add the Host 16 plugin tables"
+        rollout.v47_objects_present().await?,
+        "expand must add schema 47 events_at and batch SECURITY DEFINER event-delete guards"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")

@@ -227,35 +227,34 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                     .to_owned(),
             ));
         }
-        // Resolve the guard in the active schema, not through an
-        // unqualified search-path lookup that another schema could satisfy.
-        let guard: Option<(bool, bool)> = sqlx::query_as(
-            "SELECT p.prosecdef, \
-                    pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
-             FROM pg_catalog.pg_proc p \
-             WHERE p.oid = pg_catalog.to_regprocedure( \
-                 pg_catalog.quote_ident(current_schema()) \
-                 || '.neha_purge_space_events(uuid)')",
-        )
-        .fetch_optional(&mut *connection)
-        .await?;
-        let Some((security_definer, executable)) = guard else {
-            return Err(PostgresError::Config(
-                "the active PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
-                    .to_owned(),
-            ));
-        };
-        if !security_definer {
-            return Err(PostgresError::Config(
-                "the PostgreSQL event-delete guard is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
-                    .to_owned(),
-            ));
-        }
-        if !executable {
-            return Err(PostgresError::Config(
-                "the PostgreSQL runtime role cannot execute the event-delete guard; run owner-side schema setup or migrate-schema --expand"
-                    .to_owned(),
-            ));
+        // Resolve every event-delete guard function in the active schema, not
+        // through an unqualified search-path lookup that another schema could satisfy.
+        for signature in schema::EVENT_DELETE_GUARD_SIGNATURES {
+            let guard: Option<(bool, bool)> = sqlx::query_as(
+                "SELECT p.prosecdef, \
+                        pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
+                 FROM pg_catalog.pg_proc p \
+                 WHERE p.oid = pg_catalog.to_regprocedure( \
+                     pg_catalog.quote_ident(current_schema()) || '.' || $1)",
+            )
+            .bind(signature)
+            .fetch_optional(&mut *connection)
+            .await?;
+            let Some((security_definer, executable)) = guard else {
+                return Err(PostgresError::Config(format!(
+                    "the active PostgreSQL schema has no event-delete guard ({signature}); run owner-side schema setup or migrate-schema --expand"
+                )));
+            };
+            if !security_definer {
+                return Err(PostgresError::Config(format!(
+                    "the PostgreSQL event-delete guard ({signature}) is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
+                )));
+            }
+            if !executable {
+                return Err(PostgresError::Config(format!(
+                    "the PostgreSQL runtime role cannot execute the event-delete guard ({signature}); run owner-side schema setup or migrate-schema --expand"
+                )));
+            }
         }
     }
     #[cfg(any(test, feature = "test-support"))]

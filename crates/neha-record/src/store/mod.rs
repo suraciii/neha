@@ -1321,6 +1321,11 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
@@ -2584,6 +2589,13 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         (**self).rebuild_projections()
+    }
+    fn catch_up_projections(
+        &self,
+        state: State,
+        from_seq: Seq,
+    ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
+        (**self).catch_up_projections(state, from_seq)
     }
     fn replay<'a>(
         &'a self,

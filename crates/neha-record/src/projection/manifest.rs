@@ -108,6 +108,31 @@ use neha::seq::Seq;
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
 pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
 
+/// Lowest `hot_state_manifest_version` this build accepts without triggering a
+/// seq0 rebuild.
+///
+/// Starting at manifest 32, additive DTO fields use `#[serde(default)]` and
+/// `HOT_STATE_MANIFEST_VERSION` stays frozen at `"32"` until `space_entities`
+/// is retired (breaking DTO layout changes use `ENTITY_DTO_VERSION` /
+/// `min_reader_version` rather than manifest bumps so rolling N / N-1 writers
+/// never downgrade markers or ping-pong rebuilds).
+pub const MIN_COMPATIBLE_MANIFEST_VERSION: u32 = 32;
+
+/// Returns whether a stored `hot_state_manifest_version` marker is compatible
+/// with this build (canonical non-zero-padded ASCII digits representing a
+/// version `>= 32`).
+#[must_use]
+pub fn manifest_version_compatible(manifest: Option<&str>) -> bool {
+    let Some(text) = manifest else {
+        return false;
+    };
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    text.parse::<u32>()
+        .is_ok_and(|version| version >= MIN_COMPATIBLE_MANIFEST_VERSION)
+}
+
 /// The greatest authority schema version understood by the v37/1 writer.
 pub const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
 
@@ -187,6 +212,10 @@ pub struct HotProjectionRows {
 #[derive(Clone, Debug)]
 pub struct ProjectionMetadata {
     pub last_seq: Seq,
+    /// Highest pruned event sequence (`meta.floor_seq`, or `Seq::ZERO` when unpruned).
+    pub floor_seq: Seq,
+    /// Progress checkpoint from an interrupted multi-batch rebuild (`meta.rebuild_cursor`).
+    pub rebuild_cursor: Option<Seq>,
     pub projection_seq: Option<String>,
     pub manifest_version: Option<String>,
     pub max_authority_kind_version: Option<String>,
@@ -201,8 +230,15 @@ pub struct ProjectionMetadata {
 pub enum ProjectionTrust {
     /// A brand-new Space has no events and no cache rows to distrust.
     Fresh,
+    /// Markers and entity rows match `last_seq`.
     Trusted,
+    /// Markers and entity rows are valid at `from_seq` (`floor_seq <= from_seq < last_seq`);
+    /// caller hydrates at `from_seq` and incrementally replays `(from_seq + 1)..=last_seq`.
+    CatchUp(Seq),
+    /// Trust failed while `floor_seq == 0`; caller may rebuild projections from seq0.
     Rebuild(String),
+    /// Trust failed after event pruning (`floor_seq > 0`); seq0 rebuild is forbidden.
+    Corrupt(String),
 }
 
 /// Result of validating projection trust markers and hydrating Hot [`crate::state::State`]
@@ -210,11 +246,34 @@ pub enum ProjectionTrust {
 pub enum HydratedProjectionTrust {
     /// A brand-new Space has no events and no cache rows to distrust.
     Fresh,
-    /// Markers and entity rows are valid; the hydrated Hot [`crate::state::State`] is ready
-    /// for adoption without decoding `space_entities` a second time.
+    /// Markers and entity rows are valid at `last_seq`; the hydrated Hot [`crate::state::State`]
+    /// is ready for adoption without decoding `space_entities` a second time.
     Trusted(Box<crate::state::State>),
-    /// Trust failed; caller must rebuild projections from seq0.
+    /// Markers and entity rows are valid at `from_seq` (`floor_seq <= from_seq < last_seq`);
+    /// caller incrementally replays `(from_seq + 1)..=last_seq` over `state`.
+    CatchUp {
+        state: Box<crate::state::State>,
+        from_seq: Seq,
+    },
+    /// Trust failed while `floor_seq == 0`; caller must rebuild projections from seq0.
     Rebuild(String),
+    /// Trust failed after event pruning (`floor_seq > 0`); seq0 rebuild is forbidden
+    /// and the caller must fail closed without clearing authoritative tables.
+    Corrupt(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkerCursor {
+    Exact(Seq),
+    CatchUp(Seq),
+}
+
+impl MarkerCursor {
+    fn seq(self) -> Seq {
+        match self {
+            Self::Exact(seq) | Self::CatchUp(seq) => seq,
+        }
+    }
 }
 
 impl ProjectionMetadata {
@@ -222,20 +281,42 @@ impl ProjectionMetadata {
         match self.trust_and_hydrate(build_schema_version) {
             HydratedProjectionTrust::Fresh => ProjectionTrust::Fresh,
             HydratedProjectionTrust::Trusted(_) => ProjectionTrust::Trusted,
+            HydratedProjectionTrust::CatchUp { from_seq, .. } => ProjectionTrust::CatchUp(from_seq),
             HydratedProjectionTrust::Rebuild(reason) => ProjectionTrust::Rebuild(reason),
+            HydratedProjectionTrust::Corrupt(reason) => ProjectionTrust::Corrupt(reason),
+        }
+    }
+
+    fn fail_trust(&self, reason: String) -> HydratedProjectionTrust {
+        if self.floor_seq > Seq::ZERO {
+            HydratedProjectionTrust::Corrupt(format!(
+                "cannot rebuild projections from seq0 after event pruning (floor_seq={}): {reason}",
+                self.floor_seq.as_i64()
+            ))
+        } else {
+            HydratedProjectionTrust::Rebuild(reason)
         }
     }
 
     /// Validates trust markers and hydrates Hot [`crate::state::State`] from `space_entities`
     /// in a single JSON-decode pass.
     pub fn trust_and_hydrate(&self, build_schema_version: i64) -> HydratedProjectionTrust {
+        if self.floor_seq > self.last_seq {
+            return HydratedProjectionTrust::Corrupt(format!(
+                "floor_seq {} exceeds last_seq {}",
+                self.floor_seq.as_i64(),
+                self.last_seq.as_i64()
+            ));
+        }
         if !self.additive_projections_present {
             // A marker cannot certify a projection table that is not there. A
             // read-only source (the offline migrator) sees that state before
             // any schema repair; it must rebuild rather than trust the cache.
-            return HydratedProjectionTrust::Rebuild(
-                "the schema 38 additive projection tables are missing".to_owned(),
-            );
+            return self
+                .fail_trust("the schema 38 additive projection tables are missing".to_owned());
+        }
+        if self.rebuild_cursor.is_some() {
+            return self.fail_trust("previous projection rebuild did not finish".to_owned());
         }
         let fresh_candidate = self.is_fresh_candidate();
         if fresh_candidate {
@@ -249,35 +330,40 @@ impl ProjectionMetadata {
                 )
             };
         }
-        if let Some(reason) = self.marker_failure(build_schema_version) {
-            return HydratedProjectionTrust::Rebuild(reason);
-        }
+        let cursor = match self.marker_cursor(build_schema_version) {
+            Ok(cursor) => cursor,
+            Err(reason) => return self.fail_trust(reason),
+        };
         let Some(entities) = &self.entities else {
-            return HydratedProjectionTrust::Rebuild(
-                "required entity DTO rows were not loaded".to_owned(),
-            );
+            return self.fail_trust("required entity DTO rows were not loaded".to_owned());
         };
         let Some(hot_projections) = &self.hot_projections else {
-            return HydratedProjectionTrust::Rebuild(
-                "required hot projection rows were not loaded".to_owned(),
-            );
+            return self.fail_trust("required hot projection rows were not loaded".to_owned());
         };
         match crate::entities::hydrate_hot_state_checked(
             entities,
             hot_projections,
-            Some(self.last_seq),
+            Some(cursor.seq()),
         ) {
-            Ok(state) => HydratedProjectionTrust::Trusted(Box::new(state)),
-            Err(reason) => HydratedProjectionTrust::Rebuild(reason),
+            Ok(state) => match cursor {
+                MarkerCursor::Exact(_) => HydratedProjectionTrust::Trusted(Box::new(state)),
+                MarkerCursor::CatchUp(from_seq) => HydratedProjectionTrust::CatchUp {
+                    state: Box::new(state),
+                    from_seq,
+                },
+            },
+            Err(reason) => self.fail_trust(reason),
         }
     }
 
     /// Marker checks are cheap and authoritative. A failed marker sends the
-    /// Space straight to rebuild without decoding every entity or probing all
-    /// fifteen projection tables.
+    /// Space straight to rebuild (or fail-closed corruption when pruned) without
+    /// decoding every entity or probing all fifteen projection tables.
     pub fn needs_cache_validation(&self, build_schema_version: i64) -> bool {
         self.additive_projections_present
-            && (self.is_fresh_candidate() || self.marker_failure(build_schema_version).is_none())
+            && self.floor_seq <= self.last_seq
+            && self.rebuild_cursor.is_none()
+            && (self.is_fresh_candidate() || self.marker_cursor(build_schema_version).is_ok())
     }
 
     /// Whether the cold-open snapshot must read the four Hot projection tables
@@ -287,73 +373,99 @@ impl ProjectionMetadata {
     }
 
     pub fn needs_projection_presence(&self) -> bool {
-        self.additive_projections_present && self.is_fresh_candidate()
+        self.additive_projections_present
+            && self.rebuild_cursor.is_none()
+            && self.is_fresh_candidate()
     }
 
     fn is_fresh_candidate(&self) -> bool {
         self.last_seq == Seq::ZERO
+            && self.floor_seq == Seq::ZERO
+            && self.rebuild_cursor.is_none()
             && self.projection_seq.is_none()
             && self.manifest_version.is_none()
             && self.max_authority_kind_version.is_none()
     }
 
-    fn marker_failure(&self, build_schema_version: i64) -> Option<String> {
+    fn marker_cursor(&self, build_schema_version: i64) -> Result<MarkerCursor, String> {
         let Some(marker) = self.projection_seq.as_deref() else {
-            return Some("projection_seq is missing".to_owned());
+            return Err("projection_seq is missing".to_owned());
         };
         let Some(projection_seq) = parse_seq(marker) else {
-            return Some("projection_seq is not a valid cursor".to_owned());
+            return Err("projection_seq is not a valid cursor".to_owned());
         };
-        if projection_seq != self.last_seq {
-            return Some(format!(
+        if projection_seq > self.last_seq {
+            return Err(format!(
+                "projection_seq {projection_seq:?} is ahead of last_seq {:?}",
+                self.last_seq
+            ));
+        }
+        if projection_seq < self.floor_seq {
+            return Err(format!(
+                "projection_seq {projection_seq:?} is behind pruned floor_seq {:?}",
+                self.floor_seq
+            ));
+        }
+        if projection_seq == Seq::ZERO && self.last_seq > Seq::ZERO {
+            return Err(format!(
                 "projection_seq {projection_seq:?} does not match last_seq {:?}",
                 self.last_seq
             ));
         }
-        if self.manifest_version.as_deref() != Some(HOT_STATE_MANIFEST_VERSION) {
-            return Some("hot_state_manifest_version is missing or unsupported".to_owned());
+        if !manifest_version_compatible(self.manifest_version.as_deref()) {
+            return Err("hot_state_manifest_version is missing or unsupported".to_owned());
         }
         let Some(authority) = self.max_authority_kind_version.as_deref() else {
-            return Some("max_authority_kind_version is missing".to_owned());
+            return Err("max_authority_kind_version is missing".to_owned());
         };
         let Ok(authority) = authority.parse::<i64>() else {
-            return Some("max_authority_kind_version is not a number".to_owned());
+            return Err("max_authority_kind_version is not a number".to_owned());
         };
         if authority < 0 || authority > build_schema_version {
-            return Some(
+            return Err(
                 "max_authority_kind_version is outside this build's supported range".to_owned(),
             );
         }
-        None
+        if projection_seq == self.last_seq {
+            Ok(MarkerCursor::Exact(projection_seq))
+        } else {
+            Ok(MarkerCursor::CatchUp(projection_seq))
+        }
     }
 }
 
-/// A planned append may start only at the cursor and manifest the marker
-/// certifies. A missing marker is acceptable only for a brand-new seq0 Space.
+/// A planned append may start only at the cursor and a compatible manifest the
+/// marker certifies. A missing marker is acceptable only for a brand-new seq0 Space.
 ///
-/// The manifest check is what stops a build that writes the File-scope table
-/// from signing its own version over a database whose last writer certified
-/// only the older single-row projection. Such a writer must restart and
-/// rebuild instead.
+/// The manifest check rejects pre-32 legacy projections while allowing rolling
+/// N / N-1 writers sharing `>= MIN_COMPATIBLE_MANIFEST_VERSION` to append
+/// without rebuild ping-pong.
 #[cfg_attr(feature = "test-support", allow(dead_code))]
 pub fn validate_append_marker(
     marker: Option<&str>,
     manifest: Option<&str>,
     expected_seq: Seq,
 ) -> Result<(), String> {
-    validate_append_marker_at_version(marker, manifest, expected_seq, HOT_STATE_MANIFEST_VERSION)
+    validate_append_marker_with(marker, manifest, expected_seq, manifest_version_compatible)
 }
 
-/// The append gate one writer version implements.
-///
-/// Tests use an older `supported` value to prove the takeover contract: a
-/// writer that met manifest 4 refuses its own append and rebuilds instead of
-/// signing its older manifest over the cursor log.
+#[cfg(test)]
 fn validate_append_marker_at_version(
     marker: Option<&str>,
     manifest: Option<&str>,
     expected_seq: Seq,
     supported: &str,
+) -> Result<(), String> {
+    validate_append_marker_with(marker, manifest, expected_seq, |actual| {
+        actual == Some(supported)
+    })
+}
+
+fn validate_append_marker_with(
+    marker: Option<&str>,
+    manifest: Option<&str>,
+    expected_seq: Seq,
+    manifest_ok: impl FnOnce(Option<&str>) -> bool,
 ) -> Result<(), String> {
     match marker {
         None if expected_seq == Seq::ZERO && manifest.is_none() => Ok(()),
@@ -373,7 +485,7 @@ fn validate_append_marker_at_version(
                     "projection_seq {seq:?} does not match cursor {expected_seq:?}; restart to rebuild projections"
                 ));
             }
-            if manifest != Some(supported) {
+            if !manifest_ok(manifest) {
                 return Err(
                     "hot_state_manifest_version is missing or older than this writer; restart to rebuild projections"
                         .to_owned(),
@@ -469,6 +581,8 @@ mod tests {
         for marker in [None, Some("0"), Some("2"), Some("broken")] {
             let metadata = ProjectionMetadata {
                 last_seq: Seq::from_i64(1).unwrap(),
+                floor_seq: Seq::ZERO,
+                rebuild_cursor: None,
                 projection_seq: marker.map(str::to_owned),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
@@ -515,6 +629,8 @@ mod tests {
         let make_metadata =
             |rows: Vec<StoredEntityRow>, hot_projections: HotProjectionRows| ProjectionMetadata {
                 last_seq: Seq::from_i64(5).unwrap(),
+                floor_seq: Seq::ZERO,
+                rebuild_cursor: None,
                 projection_seq: Some("5".to_owned()),
                 manifest_version: Some(HOT_STATE_MANIFEST_VERSION.to_owned()),
                 max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
@@ -905,6 +1021,113 @@ mod tests {
                 if reason.contains("run_answer")
                     && reason.contains("invalid type")
                     && !reason.contains("parent active_run")
+        ));
+    }
+
+    #[test]
+    fn catch_up_and_fail_closed_floor_seq_and_forward_manifest_compat() {
+        use crate::entities::{ENTITY_DTO_VERSION, EntityChange, EntityMaterializer};
+        use crate::state::State;
+
+        let one = Seq::from_i64(1).unwrap();
+        // Forward-compatible numeric manifests >= 32 are accepted; legacy <= 31 rejected.
+        assert!(manifest_version_compatible(Some("32")));
+        assert!(manifest_version_compatible(Some("33")));
+        assert!(!manifest_version_compatible(Some("31")));
+        assert!(!manifest_version_compatible(Some("")));
+        assert!(!manifest_version_compatible(Some("broken")));
+        assert!(!manifest_version_compatible(None));
+        assert!(validate_append_marker(Some("1"), Some("33"), one).is_ok());
+        assert!(validate_append_marker(Some("1"), Some("31"), one).is_err());
+
+        let base = State::default();
+        let settings = EntityMaterializer::initial_settings(&base).unwrap();
+        let EntityChange::Upsert { data_json, .. } = settings.change else {
+            panic!("initial_settings must emit an Upsert");
+        };
+        let settings_row = |updated_seq: i64| StoredEntityRow {
+            kind: settings.kind.as_str().to_owned(),
+            entity_id: settings.entity_id.clone(),
+            dto_version: i64::from(ENTITY_DTO_VERSION),
+            data_json: data_json.clone(),
+            updated_seq,
+        };
+
+        // Valid lagging projection_seq >= floor_seq enters CatchUp instead of Rebuild.
+        let catchup = ProjectionMetadata {
+            last_seq: Seq::from_i64(10).unwrap(),
+            floor_seq: Seq::from_i64(4).unwrap(),
+            rebuild_cursor: None,
+            projection_seq: Some("6".to_owned()),
+            manifest_version: Some("33".to_owned()),
+            max_authority_kind_version: Some(MAX_AUTHORITY_KIND_VERSION.to_string()),
+            additive_projections_present: true,
+            entities: Some(vec![settings_row(6)]),
+            hot_projections: Some(HotProjectionRows::default()),
+            has_projection_rows: Some(true),
+        };
+        assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
+        assert!(catchup.needs_hot_projections(MAX_AUTHORITY_KIND_VERSION));
+        assert_eq!(
+            catchup.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::CatchUp(Seq::from_i64(6).unwrap())
+        );
+
+        // Any failure once floor_seq > 0 fails closed with Corrupt (never Rebuild).
+        let behind_floor = ProjectionMetadata {
+            projection_seq: Some("3".to_owned()),
+            ..catchup.clone()
+        };
+        assert!(!behind_floor.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
+        assert!(matches!(
+            behind_floor.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::Corrupt(ref reason) if reason.contains("floor_seq=4")
+        ));
+
+        let missing_marker_pruned = ProjectionMetadata {
+            projection_seq: None,
+            ..catchup.clone()
+        };
+        assert!(matches!(
+            missing_marker_pruned.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::Corrupt(ref reason) if reason.contains("floor_seq=4")
+        ));
+
+        let corrupt_entities_pruned = ProjectionMetadata {
+            entities: Some(Vec::new()),
+            ..catchup.clone()
+        };
+        assert!(matches!(
+            corrupt_entities_pruned.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::Corrupt(ref reason) if reason.contains("space_settings")
+        ));
+
+        assert!(!manifest_version_compatible(Some("032")));
+        assert!(!manifest_version_compatible(Some("+32")));
+
+        // Unfinished rebuild_cursor forces Rebuild when floor_seq == 0 and Corrupt when pruned.
+        let unfinished_unpruned = ProjectionMetadata {
+            floor_seq: Seq::ZERO,
+            rebuild_cursor: Some(Seq::from_i64(5).unwrap()),
+            projection_seq: None,
+            ..catchup.clone()
+        };
+        assert!(!unfinished_unpruned.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
+        assert!(matches!(
+            unfinished_unpruned.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::Rebuild(ref reason) if reason.contains("did not finish")
+        ));
+
+        let unfinished_pruned = ProjectionMetadata {
+            rebuild_cursor: Some(Seq::from_i64(5).unwrap()),
+            projection_seq: None,
+            ..catchup
+        };
+        assert!(!unfinished_pruned.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
+        assert!(matches!(
+            unfinished_pruned.trust(MAX_AUTHORITY_KIND_VERSION),
+            ProjectionTrust::Corrupt(ref reason)
+                if reason.contains("floor_seq=4") && reason.contains("did not finish")
         ));
     }
 }

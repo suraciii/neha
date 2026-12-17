@@ -24,6 +24,7 @@ mod channel;
 mod chats;
 mod computer;
 mod connect;
+mod db;
 mod deployment;
 mod guide;
 mod mcp;
@@ -149,6 +150,11 @@ enum Top {
     Deployment {
         #[command(subcommand)]
         command: deployment::DeploymentCommand,
+    },
+    /// Inspect and verify Space database integrity offline.
+    Db {
+        #[command(subcommand)]
+        command: db::DbCommand,
     },
     /// Migrate a stopped SQLite Home or deployment to PostgreSQL.
     #[cfg(feature = "postgres")]
@@ -407,6 +413,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Invitation { command } => account::invitation(command).await,
         Top::Operator { command } => operator::run(command).await,
         Top::Deployment { command } => deployment::run(command).await,
+        Top::Db { command } => db::run(command).await,
         #[cfg(feature = "postgres")]
         Top::MigrateDb(command) => migrate_db::run(command).await,
         #[cfg(feature = "postgres")]
