@@ -1348,10 +1348,19 @@ pub fn batch_chunks<T>(dialect: Dialect, items: &[T]) -> impl Iterator<Item = &[
 /// set exactly once at transaction start.
 #[cfg(feature = "postgres")]
 pub async fn set_space_config(conn: &mut PgConnection, space_id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
-        .bind(space_id.to_string())
-        .execute(conn)
-        .await?;
+    // The transaction-local statement_timeout replaces the removed startup
+    // `options=-c statement_timeout` parameter (PgBouncer transaction pooling
+    // rejects startup options); it is set in the same round trip as the RLS
+    // Space id.
+    let statement_timeout = crate::postgres::SPACE_STATEMENT_TIMEOUT_MS.to_string();
+    sqlx::query(
+        "SELECT set_config('neha.space_id', $1, true), \
+         set_config('statement_timeout', $2, true)",
+    )
+    .bind(space_id.to_string())
+    .bind(statement_timeout)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

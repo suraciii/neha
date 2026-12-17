@@ -29,8 +29,6 @@ const GATEWAY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const GATEWAY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a pooled Gateway connection may live.
 const GATEWAY_MAX_LIFETIME: Duration = Duration::from_secs(600);
-/// Server-side `statement_timeout` for Gateway sessions, in milliseconds.
-const GATEWAY_STATEMENT_TIMEOUT_MS: &str = "5000";
 
 /// Public traffic may only reach active, non-deleted Spaces. The `address`
 /// UNIQUE index keeps this a single-row read.
@@ -107,11 +105,7 @@ impl PostgresDirectory {
             .acquire_timeout(GATEWAY_ACQUIRE_TIMEOUT)
             .idle_timeout(GATEWAY_IDLE_TIMEOUT)
             .max_lifetime(GATEWAY_MAX_LIFETIME)
-            .connect_with(
-                options
-                    .statement_cache_capacity(0)
-                    .options([("statement_timeout", GATEWAY_STATEMENT_TIMEOUT_MS)]),
-            )
+            .connect_with(options.statement_cache_capacity(0))
             .await
             .map_err(|error| DirectoryError(format!("Gateway PostgreSQL connect: {error}")))?;
         let (role, superuser, bypass): (String, bool, bool) = sqlx::query_as(
