@@ -114,9 +114,18 @@ pub struct ProxyConfig {
     deployment: DeploymentMode,
     trusted: Option<TrustedProxies>,
     gateway: Option<GatewayAuth>,
+    exempt_paths: &'static [&'static str],
 }
 
 impl ProxyConfig {
+    /// Marks paths that always use the direct TCP peer (never `X-Forwarded-For`
+    /// and never admitted as internal Gateway control routes).
+    #[must_use]
+    pub fn with_exempt_paths(mut self, paths: &'static [&'static str]) -> Self {
+        self.exempt_paths = paths;
+        self
+    }
+
     /// Builds the loopback-only policy used by independently opened test runtimes.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -125,6 +134,7 @@ impl ProxyConfig {
             deployment: DeploymentMode::Local,
             trusted: None,
             gateway: None,
+            exempt_paths: &[],
         }
     }
 
@@ -136,6 +146,7 @@ impl ProxyConfig {
             deployment: DeploymentMode::Standalone,
             trusted: None,
             gateway: None,
+            exempt_paths: &[],
         }
     }
 
@@ -150,6 +161,7 @@ impl ProxyConfig {
             gateway: Some(GatewayAuth {
                 signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
             }),
+            exempt_paths: &[],
         }
     }
 
@@ -173,6 +185,7 @@ impl ProxyConfig {
             gateway: Some(GatewayAuth {
                 signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
             }),
+            exempt_paths: &[],
         })
     }
 
@@ -203,6 +216,7 @@ impl ProxyConfig {
             deployment,
             trusted,
             gateway,
+            exempt_paths: &[],
         })
     }
 
@@ -235,7 +249,7 @@ impl ProxyConfig {
         headers: &HeaderMap,
     ) -> IpAddr {
         let peer = canonical(peer);
-        if is_worker_path(uri.path()) {
+        if self.exempt_paths.contains(&uri.path()) {
             return peer;
         }
         if self
@@ -273,7 +287,7 @@ impl ProxyConfig {
         uri: &Uri,
         headers: &HeaderMap,
     ) -> bool {
-        if is_worker_path(uri.path()) {
+        if self.exempt_paths.contains(&uri.path()) {
             return false;
         }
         let Some(gateway) = &self.gateway else {
@@ -284,11 +298,6 @@ impl ProxyConfig {
             .is_some_and(|trusted| trusted.allows(canonical(peer)))
             && gateway.verifies(method, uri, headers)
     }
-}
-
-/// Returns whether a path is a Worker's outbound Computer channel.
-fn is_worker_path(path: &str) -> bool {
-    matches!(path, "/api/computer/socket" | "/api/computer/screen")
 }
 
 impl TrustedProxies {
@@ -589,6 +598,7 @@ mod tests {
             deployment: DeploymentMode::Standalone,
             trusted: trusted.cloned(),
             gateway: None,
+            exempt_paths: &[],
         }
         .client_ip(peer, &Method::GET, &Uri::from_static("/"), headers)
     }
@@ -617,6 +627,7 @@ mod tests {
             deployment: DeploymentMode::Standalone,
             trusted: Some(trusted(trusted_value)),
             gateway: Some(GatewayAuth::with_clock(secret, now)),
+            exempt_paths: &[],
         }
     }
 
@@ -626,6 +637,7 @@ mod tests {
             deployment: DeploymentMode::Cluster,
             trusted: Some(trusted("10.0.0.0/8")),
             gateway: Some(GatewayAuth::with_clock(b"gateway secret", 1_000)),
+            exempt_paths: &[],
         };
         let method = Method::GET;
         let uri = Uri::from_static("/api/login");
@@ -661,6 +673,7 @@ mod tests {
             deployment: DeploymentMode::Cluster,
             trusted: Some(trusted("10.0.0.0/8")),
             gateway: None,
+            exempt_paths: &[],
         };
         let method = Method::GET;
         let uri = Uri::from_static("/api/login");
@@ -677,6 +690,7 @@ mod tests {
             deployment: DeploymentMode::Standalone,
             trusted: Some(trusted("10.0.0.0/8")),
             gateway: None,
+            exempt_paths: &[],
         };
         let delegated = root.for_delegated_space();
         assert!(delegated.trusted.is_some());
@@ -869,10 +883,11 @@ mod tests {
     }
 
     #[test]
-    fn worker_paths_never_use_forwarded_addresses() {
-        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8");
+    fn exempt_paths_never_use_forwarded_addresses() {
+        let config = gateway_config(b"gateway secret", 1_000, "10.0.0.0/8")
+            .with_exempt_paths(&["/direct/socket", "/direct/stream"]);
         let method = Method::GET;
-        for path in ["/api/computer/socket", "/api/computer/screen"] {
+        for path in ["/direct/socket", "/direct/stream"] {
             let uri = Uri::from_static(path);
             let headers = signed_headers(b"gateway secret", 1_000, "GET", path, "neha.example");
             assert_eq!(

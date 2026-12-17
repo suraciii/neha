@@ -29,27 +29,37 @@ mod standing_work {
     /// The record seam exactly as the Space's bare SQLite test store exposed
     /// before the Bot domain moved out: appends are not applied to Hot state by
     /// the store, so Standing Operations apply them to the fixture's state.
-    impl StandingAppend for Store {
+    struct TestStandingStore(Store);
+
+    impl std::ops::Deref for TestStandingStore {
+        type Target = Store;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl StandingAppend for TestStandingStore {
         fn append_for_standing(
             &self,
             request: AppendRequest,
         ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
-            Box::pin(async move { Ok((self.append(request).await?, false)) })
+            Box::pin(async move { Ok((self.0.append(request).await?, false)) })
         }
 
         fn standing_baseline(
             &self,
             request: StandingBaselineRequest,
         ) -> BoxFuture<'_, Result<Option<neha::computer::ShellOutput>, StoreError>> {
-            Box::pin(async move { self.reader().standing_baseline(request).await })
+            Box::pin(async move { self.0.reader().standing_baseline(request).await })
         }
     }
 
-    async fn store() -> (tempfile::TempDir, Store) {
+    async fn store() -> (tempfile::TempDir, TestStandingStore) {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let store = Store::open(&home).await.unwrap();
-        (directory, store)
+        (directory, TestStandingStore(store))
     }
 
     fn daily(time: &str) -> StandingTrigger {
@@ -1858,7 +1868,7 @@ mod process_events {
     async fn startup_tombstones_in_process_hosted_rows_and_keeps_channel_rows() {
         let (_dir, running, plane) = space().await;
         assert!(
-            plane.local_hosted && !plane.workers,
+            plane.in_process_hosted,
             "the test Space runs its Hosted sandboxes in process"
         );
         let hosted = Id::new();

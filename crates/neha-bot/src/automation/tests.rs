@@ -413,10 +413,6 @@ impl BotHost for HostReset {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn runtime(&self) -> Option<crate::runtime::SharedRuntime> {
-        None
-    }
-
     fn computer_resetting(&self, _computer: Id) -> bool {
         self.0
     }

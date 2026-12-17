@@ -50,10 +50,23 @@ pub(crate) struct TestSpace {
 
 impl TestSpace {
     pub(crate) async fn open() -> Self {
-        Self::open_with(None).await
+        Self::open_with(
+            None,
+            Arc::new(crate::server::test_support::TestSessionAuthority),
+        )
+        .await
     }
 
-    async fn open_with(worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>) -> Self {
+    pub(crate) async fn open_with_authority(
+        authority: Arc<dyn crate::seam::SessionAuthority>,
+    ) -> Self {
+        Self::open_with(None, authority).await
+    }
+
+    async fn open_with(
+        worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
+        authority: Arc<dyn crate::seam::SessionAuthority>,
+    ) -> Self {
         let hosted_workers = worker_runtime.is_some();
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
@@ -64,13 +77,14 @@ impl TestSpace {
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
         let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        let local_process_managers =
+            Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
-            .set_manager_factory(Arc::new(
-                crate::commands::bot_ports::SpaceProcessManagerFactory,
-            ));
+            .set_manager_factory(Arc::clone(&local_process_managers)
+                as Arc<dyn crate::bot::ports::BotProcessManagerFactory>);
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&bot_runtime);
@@ -105,6 +119,7 @@ impl TestSpace {
             state,
             runtime,
             bot_runtime,
+            local_process_managers,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(config),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
@@ -139,7 +154,7 @@ impl TestSpace {
             package_indexes: crate::package_index::PackageIndexCache::default(),
             signins: tokio::sync::Mutex::new(HashMap::new()),
             oauth: crate::oauth::OAuthClient::new(),
-            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
+            authority,
             directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
             space_id: Id::new().to_string(),
             models: None,
@@ -152,7 +167,7 @@ impl TestSpace {
         });
         plane
             .standing
-            .install_host(crate::commands::bot_ports::plane_host(&plane));
+            .install_host(crate::commands::bot_ports::weak_plane_host(&plane));
         let deps = crate::commands::bot_ports::run_deps(
             &plane,
             Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),

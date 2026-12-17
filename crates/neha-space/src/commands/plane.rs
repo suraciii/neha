@@ -74,6 +74,8 @@ pub struct CommandPlane {
     /// The Bot domain's process-local runtime state: Run tokens, resume
     /// markers, and managed process sessions.
     pub(crate) bot_runtime: crate::bot::runtime::SharedRuntime,
+    /// Concrete in-process process managers shared with `ProcessSessions`.
+    pub(crate) local_process_managers: Arc<crate::commands::bot_ports::SpaceProcessManagers>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     /// The path root of a process-local Hosted Computer; absent when a
@@ -162,6 +164,26 @@ impl CommandPlane {
         )
     }
 
+    /// Returns the concrete in-process manager for one Computer, initializing
+    /// it through [`ProcessSessions::manager`] if needed so event attachment
+    /// and generation ids stay in lockstep.
+    #[must_use]
+    pub(crate) fn local_process_manager(&self, computer: Id) -> Arc<neha_computer::ProcessManager> {
+        let _ = self.process_sessions().manager(computer);
+        self.local_process_managers
+            .get(computer)
+            .expect("the Space injects its process manager factory")
+    }
+
+    /// Returns the concrete in-process manager for one Computer, when created.
+    #[must_use]
+    pub(crate) fn local_process_manager_if_any(
+        &self,
+        computer: Id,
+    ) -> Option<Arc<neha_computer::ProcessManager>> {
+        self.local_process_managers.get(computer)
+    }
+
     /// Returns whether the owning Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
@@ -233,6 +255,7 @@ impl CommandPlane {
             identity: &self.identity,
             links: &self.links,
             processes: self.process_sessions(),
+            local_process_managers: &self.local_process_managers,
             ssh: &self.ssh,
             screens: &self.screens,
             presence: &self.presence,

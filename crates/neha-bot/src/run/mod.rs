@@ -7,8 +7,8 @@
 //! `prompt`, `action`, `recovery`, and `canvas` build what the Model
 //! reads and answers. `redaction`, `drafts`, `naming`, `ssh_plan`, and
 //! `management_call` hold the pure rules the Run engine and the delivery layer
-//! share. The command surface supplies its MCP capabilities, recovery planner,
-//! and Computer runtime through narrow traits.
+//! share. The command surface supplies its Computer runtime and reasoning
+//! redaction through narrow traits.
 
 mod action;
 #[cfg(any(test, feature = "test-support"))]
@@ -41,10 +41,10 @@ pub use model::{check_thinking_capability, provider_protocol, selected_default_t
 
 pub use execute::Finished;
 pub use execute::{
-    ActionScrubber, RunActionRuntime, RunExecution, RunRecoveryPlanner, bot_environment,
-    cache_key_for_run, compact_history, execute_run, finish_completion, finish_recovered_final,
-    load_resume_continuation, maybe_settle_legacy_command, replay_pictures, restore_loaded_tools,
-    run_access, screens_offered,
+    RunActionRuntime, RunExecution, bot_environment, cache_key_for_run, compact_history,
+    execute_run, finish_completion, finish_recovered_final, load_resume_continuation,
+    maybe_settle_legacy_command, replay_pictures, restore_loaded_tools, run_access,
+    screens_offered,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use execute::{
@@ -104,6 +104,4 @@ pub use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
     is_plan_call, recorded_model_name,
 };
-pub use recovery::{
-    RecordedToolNames, RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
-};
+pub use recovery::{RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume};

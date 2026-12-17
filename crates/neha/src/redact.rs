@@ -2341,7 +2341,7 @@ mod proptests {
                 pending.push_str(&stream[pos..end]);
                 pos = end;
 
-                // Mirror managed session streaming (`PrefixScrubber::scrub_prefix`):
+                // Mirror managed session streaming (`Scrubbed::scrub_prefix`):
                 // match against the FULL pending buffer, never cut a match crossing
                 // `safe_end`, and emit only complete matches + plain prefix before it.
                 let hold = set.partial_suffix_len(&pending);

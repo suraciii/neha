@@ -36,9 +36,7 @@ use crate::approval::{
 };
 use crate::expiry::Expiry;
 use crate::memory::{MemoryWrite, plan_memory, plan_remember};
-use crate::ports::{
-    BotBlobPort, BotHost, BotLinksPort, BotToolFailureStatus, BotWriteGate, PlaneHolder,
-};
+use crate::ports::{BotBlobPort, BotHost, BotLinksPort, BotToolFailureStatus, PlaneHolder};
 use crate::run::RunQueue;
 use crate::run::action::{self, HistoryScope, answer as answer_history};
 use crate::run::auto_review::ApprovalGate;
@@ -298,17 +296,6 @@ pub struct RunLog<'a> {
     /// of this list, so its boundary is the entry's record cursor rather than
     /// a cursor re-derived from the projection.
     pub history_cursors: Vec<HistoryCursor>,
-}
-
-impl BotWriteGate for RunLog<'_> {
-    fn gate_write<'a>(
-        &'a self,
-        acting: Id,
-        write: bool,
-        check_member: bool,
-    ) -> futures_util::future::BoxFuture<'a, Result<(), crate::error::BotError>> {
-        Box::pin(async move { self.host().admit_write(acting, write, check_member).await })
-    }
 }
 
 impl<'a> RunLog<'a> {
@@ -2849,8 +2836,7 @@ impl Recorder for RunRecorder<'_> {
         // record already holds; it never plans a memory write. A Canvas read
         // stays inside the Space's trusted circle, so it taints nothing.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
-            return crate::run::canvas::answer(&self.log, Some(&self.log), step, call, request)
-                .await;
+            return crate::run::canvas::answer(&self.log, step, call, request).await;
         }
         // The history and Group tools read the record instead of writing
         // memory, and their answer needs the record reader, not the write

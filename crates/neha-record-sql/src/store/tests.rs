@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -9,15 +10,14 @@ use sqlx::{Connection as _, SqliteConnection, SqlitePool};
 use super::{
     AppendRequest, ContinuationWrite, Projection, RoutingIds, Store, StoreError, VaultValueWrite,
 };
-use crate::home::Home;
 use crate::schema::SCHEMA_VERSION;
 
-async fn open() -> (tempfile::TempDir, Home, Store) {
+async fn open() -> (tempfile::TempDir, PathBuf, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let db = dir.path().join("space.db");
+    let store = Store::open(&db).await.unwrap();
 
-    (dir, home, store)
+    (dir, db, store)
 }
 
 fn draft(kind: EventKind) -> EventDraft {
@@ -1081,7 +1081,7 @@ async fn vault_values_commit_and_delete_with_their_events() {
 #[tokio::test]
 async fn a_vault_write_failure_rolls_back_the_whole_append() {
     let (_dir, home, store) = open().await;
-    let mut connection = SqliteConnection::connect(home.db_path().to_string_lossy().as_ref())
+    let mut connection = SqliteConnection::connect(home.as_path().to_string_lossy().as_ref())
         .await
         .unwrap();
     sqlx::query(
@@ -1139,7 +1139,7 @@ async fn a_malformed_vault_row_does_not_hide_healthy_entries() {
         .await
         .unwrap();
 
-    let mut connection = SqliteConnection::connect(home.db_path().to_string_lossy().as_ref())
+    let mut connection = SqliteConnection::connect(home.as_path().to_string_lossy().as_ref())
         .await
         .unwrap();
     sqlx::query(
@@ -1290,10 +1290,10 @@ impl Projection for Collector {
     }
 }
 
-async fn connect_raw(home: &Home) -> sqlx::SqliteConnection {
+async fn connect_raw(home: &Path) -> sqlx::SqliteConnection {
     sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
-            .filename(home.db_path())
+            .filename(home)
             .create_if_missing(false),
     )
     .await
@@ -1539,7 +1539,7 @@ async fn a_reply_continuation_is_written_with_its_reply() {
     let run = Id::new();
     let user = Id::new();
     let bot = Id::new();
-    let continuation = neha_loop::Continuation {
+    let continuation = neha::Continuation {
         protocol: "anthropic_messages".to_owned(),
         provider: "provider".to_owned(),
         model: "model".to_owned(),
@@ -1700,7 +1700,7 @@ async fn a_reader_outlives_the_writer_without_owning_it() {
         .append(request(vec![draft(EventKind::UserJoined)]))
         .await
         .unwrap();
-    let backend = Arc::downgrade(&store.backend);
+    let backend = Arc::downgrade(&store.backend());
     let reader = store.reader();
 
     drop(store);
@@ -1734,10 +1734,10 @@ async fn insert_raw_event(
     .unwrap();
 }
 
-async fn insert_raw(home: &Home, seq: i64, kind: &str, class: &str) {
+async fn insert_raw(home: &Path, seq: i64, kind: &str, class: &str) {
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
-            .filename(home.db_path())
+            .filename(home)
             .create_if_missing(false),
     )
     .await
@@ -1758,7 +1758,7 @@ async fn insert_raw(home: &Home, seq: i64, kind: &str, class: &str) {
 #[tokio::test]
 async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
     let (_dir, home, store) = open().await;
-    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+    let pool = SqlitePool::connect(home.as_path().to_str().unwrap())
         .await
         .unwrap();
     let chat = Id::new();
@@ -1914,7 +1914,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
 #[tokio::test]
 async fn unknown_thinking_levels_do_not_fail_a_metadata_batch() {
     let (_dir, home, store) = open().await;
-    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+    let pool = SqlitePool::connect(home.as_path().to_str().unwrap())
         .await
         .unwrap();
     let known = Id::new();
@@ -1944,7 +1944,7 @@ async fn unknown_thinking_levels_do_not_fail_a_metadata_batch() {
 #[tokio::test]
 async fn reasoning_reads_bound_text_and_previews_over_their_limits() {
     let (_dir, home, store) = open().await;
-    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+    let pool = SqlitePool::connect(home.as_path().to_str().unwrap())
         .await
         .unwrap();
     let run = Id::new();
@@ -2001,7 +2001,7 @@ async fn reasoning_reads_bound_text_and_previews_over_their_limits() {
 #[tokio::test]
 async fn reasoning_previews_with_a_nul_are_not_returned() {
     let (_dir, home, store) = open().await;
-    let pool = SqlitePool::connect(home.db_path().to_str().unwrap())
+    let pool = SqlitePool::connect(home.as_path().to_str().unwrap())
         .await
         .unwrap();
     let run = Id::new();
@@ -2039,7 +2039,7 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
     let bot = Id::new();
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
-            .filename(home.db_path())
+            .filename(home.as_path())
             .create_if_missing(false),
     )
     .await

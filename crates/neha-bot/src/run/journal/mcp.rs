@@ -13,7 +13,6 @@ use neha_loop::tools::LoadToolsCall;
 use serde_json::Value;
 
 use super::MAX_TOOL_NAME_BYTES;
-use crate::run::RecordedToolNames;
 
 /// The most model-visible MCP tools a Run receives directly.
 pub const DIRECT_MCP_TOOL_LIMIT: usize = 20;
@@ -760,8 +759,10 @@ fn match_rank(terms: &[String], names: &str, description: &str) -> Option<u8> {
     })
 }
 
-impl RecordedToolNames for McpCatalog {
-    fn model_name(&self, server: Id, tool: &str) -> Option<&str> {
+impl McpCatalog {
+    /// Returns the Model-facing name for one server tool, when the catalog
+    /// still offers it.
+    pub fn model_name(&self, server: Id, tool: &str) -> Option<&str> {
         self.by_identity
             .get(&(server, tool.to_owned()))
             .map(String::as_str)

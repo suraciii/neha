@@ -247,7 +247,7 @@ pub async fn review_call(
     let arguments = arguments.as_str();
     let action = format_action(tool, server, &clip_action(arguments));
     let request = request_text(&message, &bot_name, &bot_role, &action);
-    let timeout = deps.plane.approvals.review_timeout;
+    let timeout = deps.plane.review_timeout;
     let review_meter = meter.map(|meter| {
         meter.for_review(
             target.provider.scope,

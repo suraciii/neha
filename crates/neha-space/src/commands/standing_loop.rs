@@ -495,7 +495,7 @@ impl SpaceServer {
             links: self.links.as_ref(),
             expiry: &self.expiry,
             control: &self.standing,
-            server: Some(self),
+            server: Some(self.plane.as_ref()),
             quota: Some(self.plane.as_ref()),
         }
     }

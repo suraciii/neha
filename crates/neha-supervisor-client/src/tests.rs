@@ -756,19 +756,8 @@ async fn a_newer_running_generation_keeps_the_reset_protected() {
     );
     let client = SupervisorClient::new(&config).unwrap();
     let mut tracking = ResetTracking {
-        op_id: Id::new(),
-        computer,
-        command: Id::new(),
-        result: serde_json::json!({}),
-        before: 0,
         target: Some(1),
-        started: tokio::time::Instant::now(),
-        unreadable_since: None,
-        none_since: None,
-        not_found_since: None,
-        saw_running: false,
-        foreground: false,
-        confirmed_complete: false,
+        ..ResetTracking::new(0)
     };
 
     assert!(matches!(
@@ -825,19 +814,8 @@ async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
     .with_reset_lost_window(Duration::from_millis(50));
     let client = SupervisorClient::new(&config).unwrap();
     let mut tracking = ResetTracking {
-        op_id: Id::new(),
-        computer,
-        command: Id::new(),
-        result: serde_json::json!({}),
-        before: 0,
         target: Some(1),
-        started: tokio::time::Instant::now(),
-        unreadable_since: None,
-        none_since: None,
-        not_found_since: None,
-        saw_running: false,
-        foreground: false,
-        confirmed_complete: false,
+        ..ResetTracking::new(0)
     };
 
     assert!(matches!(
@@ -885,10 +863,6 @@ async fn persistent_unreadable_reset_state_is_released_as_lost() {
     .with_reset_lost_window(Duration::from_millis(50));
     let client = SupervisorClient::new(&config).unwrap();
     let mut tracking = ResetTracking {
-        op_id: Id::new(),
-        computer,
-        command: Id::new(),
-        result: serde_json::json!({}),
         before: 0,
         target: Some(1),
         started: tokio::time::Instant::now() - Duration::from_millis(60),
@@ -896,8 +870,6 @@ async fn persistent_unreadable_reset_state_is_released_as_lost() {
         none_since: None,
         not_found_since: None,
         saw_running: false,
-        foreground: false,
-        confirmed_complete: false,
     };
 
     assert!(matches!(
@@ -945,19 +917,8 @@ async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_read
     .with_reset_running_timeout(Duration::from_millis(100));
     let client = SupervisorClient::new(&config).unwrap();
     let mut tracking = ResetTracking {
-        op_id: Id::new(),
-        computer,
-        command: Id::new(),
-        result: serde_json::json!({}),
-        before: 0,
         target: Some(1),
-        started: tokio::time::Instant::now(),
-        unreadable_since: None,
-        none_since: None,
-        not_found_since: None,
-        saw_running: false,
-        foreground: false,
-        confirmed_complete: false,
+        ..ResetTracking::new(0)
     };
 
     assert!(matches!(
@@ -1017,19 +978,8 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
     .with_reset_lost_window(Duration::from_millis(50));
     let client = SupervisorClient::new(&config).unwrap();
     let mut tracking = ResetTracking {
-        op_id: Id::new(),
-        computer,
-        command: Id::new(),
-        result: serde_json::json!({}),
-        before: 0,
         target: Some(1),
-        started: tokio::time::Instant::now(),
-        unreadable_since: None,
-        none_since: None,
-        not_found_since: None,
-        saw_running: false,
-        foreground: false,
-        confirmed_complete: false,
+        ..ResetTracking::new(0)
     };
 
     assert!(matches!(

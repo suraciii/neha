@@ -24,12 +24,13 @@ use crate::bot::run::plan_recovery;
 #[cfg(test)]
 use crate::bot::run::record_recovered_action as record_recovered_action_with;
 use crate::bot::run::{
-    ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
-    RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
-    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_resume,
-    prepare_recovery_snapshot, replay_pictures, restore_loaded_tools, resume_pending_with_billing,
-    screens_offered, subagent_history_from_snapshot,
+    ContinuePlan, Finished, McpCatalog, RecoveryInput, RecoveryPlan, RunQueue, fail_resume,
+    fail_run, finish_recovered_final, history_messages_from_snapshot, load_history_snapshot,
+    load_resume_continuation, plan_resume, prepare_recovery_snapshot, replay_pictures,
+    restore_loaded_tools, resume_pending_with_billing, screens_offered,
+    subagent_history_from_snapshot,
 };
+use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
@@ -55,11 +56,11 @@ use crate::bot::run::redaction::Scrubbed;
 /// again. A structure the record cannot resume fails the run instead of
 /// guessing.
 pub(crate) async fn resume_run(
+    plane: &CommandPlane,
     deps: &RunDeps,
     run: &crate::state::RunView,
     recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
-    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -120,7 +121,7 @@ pub(crate) async fn resume_run(
                 return Ok(Finished::Completed(events));
             }
         };
-        return finish_quiet_run(deps, pending).await;
+        return finish_quiet_run(plane, deps, pending).await;
     }
     let deployment = plane.deployment_plugins().await?;
     let resume_kind = {
@@ -199,6 +200,7 @@ pub(crate) async fn resume_run(
             return Err(ApiError::internal("the resumed step is missing"));
         };
         return Box::pin(finish_run_with(
+            plane,
             deps,
             FinishInput {
                 pending,
@@ -411,6 +413,7 @@ pub(crate) async fn resume_run(
                     }
                 };
                 return Box::pin(finish_run_with(
+                    plane,
                     deps,
                     FinishInput {
                         pending,
@@ -439,7 +442,7 @@ fn recovery_input_from_snapshot<'a>(
     snapshot: HistorySnapshot,
     state: &State,
     run: &crate::state::RunView,
-    mcp: &'a dyn RecordedToolNames,
+    mcp: &'a McpCatalog,
     prerequisite_evidence: &HashMap<Id, crate::bot::run::PrerequisiteEvidence>,
 ) -> RecoveryInput<'a> {
     let (history, history_cursors) = if run.subagent.is_some() {
@@ -506,7 +509,7 @@ pub(crate) async fn prepare_recovery(
 pub(crate) fn recovery_input<'a>(
     state: &State,
     run: &crate::state::RunView,
-    mcp: &'a dyn RecordedToolNames,
+    mcp: &'a McpCatalog,
 ) -> RecoveryInput<'a> {
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, state), state);
     recovery_input_from_snapshot(snapshot, state, run, mcp, &HashMap::new())
@@ -567,21 +570,6 @@ pub(crate) async fn record_recovered_action(
     .await
 }
 
-pub(crate) struct CommandRecovery;
-
-impl RunRecoveryPlanner for CommandRecovery {
-    fn prepare_recovery<'a>(
-        &'a self,
-        store: &'a ProjectedStore,
-        state: crate::state::StateRef<'a>,
-        run: &'a crate::state::RunView,
-        mcp: &'a McpCatalog,
-        pictures: &'a HashMap<String, neha_computer::Picture>,
-    ) -> futures_util::future::BoxFuture<'a, Result<RecoveryPlan, String>> {
-        Box::pin(async move { prepare_recovery(store, state, run, mcp, pictures).await })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
@@ -626,7 +614,7 @@ mod tests {
 
         // The Space has no Model the quiet check could continue with, which
         // is exactly the start-time refusal the old code propagated.
-        let finished = resume_run(space.deps(), &run, false)
+        let finished = resume_run(&space.plane, space.deps(), &run, false)
             .await
             .expect("a quiet resume that cannot start must not stop the pump");
 

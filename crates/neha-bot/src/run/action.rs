@@ -25,7 +25,8 @@ use neha_loop::tools::{
 };
 use serde::Serialize;
 
-use crate::run::recovery::{RecordedToolNames, recorded_call_result};
+use crate::run::McpCatalog;
+use crate::run::recovery::recorded_call_result;
 use neha_record::state::{MessageView, State};
 use neha_record::store::read::{
     HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest,
@@ -96,7 +97,7 @@ pub async fn answer(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     request: &MemoryCall,
 ) -> Result<String, LoopError> {
     // Every path checks the Conversation boundary before it reads: a Run that
@@ -787,7 +788,7 @@ async fn read(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     call: &ReadHistoryCall,
 ) -> Result<String, LoopError> {
     match call {
@@ -1141,7 +1142,7 @@ fn fit_partial_entry(
 fn recorded_result_output(
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
-    mcp: &dyn RecordedToolNames,
+    mcp: &McpCatalog,
     call: &str,
     offset: usize,
     limit: usize,

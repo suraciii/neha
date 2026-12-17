@@ -11,6 +11,7 @@
 
 mod reset;
 
+use neha_supervisor_client::ResetPoll;
 #[cfg(test)]
 pub(crate) use neha_supervisor_client::WorkspaceArchiveTimings;
 pub(crate) use neha_supervisor_client::{
@@ -22,7 +23,6 @@ pub use neha_supervisor_client::{
     CreateOutcome, ResetError, StartError, WorkerConfig, stop_space_workers,
     workers_disabled_from_env,
 };
-use neha_supervisor_client::{ResetPoll, ResetTracking};
 pub use reset::WorkerResetLease;
 
 use std::collections::hash_map::Entry;
@@ -217,7 +217,7 @@ pub struct WorkerRuntime {
     pub(crate) config: WorkerConfig,
     client: SupervisorClient,
     epoch: AtomicU64,
-    resets: Mutex<HashMap<Id, ResetTracking>>,
+    resets: Mutex<HashMap<Id, reset::TrackedReset>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Hold>>,
     /// Interactive state recorded for each Computer since its current Worker
@@ -2024,7 +2024,7 @@ impl WorkerRuntime {
             resets
                 .values()
                 .filter(|tracking| tracking.computer == computer && !tracking.foreground)
-                .max_by_key(|tracking| tracking.started)
+                .max_by_key(|tracking| tracking.poll.started)
                 .cloned()
         });
         let Some(mut tracking) = tracking else {
@@ -2036,7 +2036,7 @@ impl WorkerRuntime {
         let outcome = if tracking.confirmed_complete {
             Some(Ok(()))
         } else {
-            match self.client.poll_reset(computer, &mut tracking).await {
+            match self.client.poll_reset(computer, &mut tracking.poll).await {
                 ResetPoll::Complete => {
                     tracking.confirmed_complete = true;
                     Some(Ok(()))

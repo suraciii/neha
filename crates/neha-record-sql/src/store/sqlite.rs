@@ -4,9 +4,7 @@
 //! readers use a pool and resume from a cursor.
 
 use std::collections::HashMap;
-use std::path::Path;
-#[cfg(feature = "test-support")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -30,7 +28,7 @@ use neha_record::state::{State, WakeupState};
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background::{self, BackgroundProcessRow};
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 use super::legacy_marker_fails_for_test;
 use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
 #[cfg(any(test, feature = "test-support"))]
@@ -146,22 +144,21 @@ pub struct SqliteStore {
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
     workspace_archive_enabled: AtomicBool,
-    #[cfg(feature = "test-support")]
     database_path: PathBuf,
     /// The append fingerprints a test makes the record refuse, under
     /// `test-support`.
     ///
     /// A store failure is the one path a test cannot reach through the command
     /// surface, so this seam injects it at the append that would write.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_appends: std::sync::Mutex<Vec<String>>,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
     refused_push_saves: AtomicBool,
     /// Raw fixtures bypass the production marker gate unless a test explicitly
     /// enforces it. Production builds have no such bypass.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     marker_guard_bypass: AtomicBool,
 }
 
@@ -285,15 +282,14 @@ impl SqliteStore {
             space_scope,
             workspace_archive_idle_days: AtomicU64::new(0),
             workspace_archive_enabled: AtomicBool::new(true),
-            #[cfg(feature = "test-support")]
             database_path: db_path.to_path_buf(),
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             refused_appends: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
             #[cfg(any(test, feature = "test-support"))]
             refused_push_saves: AtomicBool::new(false),
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             marker_guard_bypass: AtomicBool::new(true),
         })
     }
@@ -309,19 +305,19 @@ impl SqliteStore {
     }
 
     fn marker_enforced(&self) -> bool {
-        #[cfg(not(feature = "test-support"))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             true
         }
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         {
             !self.marker_guard_bypass.load(Ordering::SeqCst)
         }
     }
 
-    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     fn take_refuse_before_commit(&self, fingerprint: &str) -> bool {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends_before_commit.lock() {
             return refused
                 .iter()
@@ -337,7 +333,7 @@ impl SqliteStore {
         request: AppendRequest,
         planner: Option<AppendPlanner>,
     ) -> Result<PlannedAppend, StoreError> {
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(mut refused) = self.refused_appends.lock()
             && let Some(index) = refused
                 .iter()
@@ -413,6 +409,9 @@ impl RecordBackend for SqliteStore {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+    fn database_file(&self) -> Option<&Path> {
+        Some(&self.database_path)
+    }
     fn build_schema_version(&self) -> i64 {
         crate::schema::build_schema_version()
     }
@@ -483,6 +482,9 @@ impl RecordBackend for SqliteStore {
         names: &'a [String],
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
         Box::pin(async move {
+            if names.is_empty() {
+                return Ok(HashMap::new());
+            }
             (async move {
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 auxiliary::secrets_for(&mut read.exec(), names).await
@@ -555,7 +557,7 @@ impl RecordBackend for SqliteStore {
     fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 if legacy_marker_fails_for_test(&self.database_path) {
                     return Err(corrupt("legacy import marker read failed for a test"));
                 }
@@ -1873,7 +1875,7 @@ impl RecordBackend for SqliteStore {
         })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn refuse_next_append_matching_for_test(&self, prefix: String) {
         self.refused_appends
             .lock()
@@ -2490,7 +2492,7 @@ impl RecordBackend for SqliteStore {
         })
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn refuse_next_append_before_commit_for_test(&self, prefix: String) {
         self.refused_appends_before_commit
             .lock()
@@ -2498,7 +2500,7 @@ impl RecordBackend for SqliteStore {
             .push(prefix);
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn enforce_projection_marker_guard_for_test(&self) {
         self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }

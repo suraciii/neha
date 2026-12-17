@@ -7,14 +7,13 @@
 //! [`RunDeps`](crate::run::RunDeps) carry; `commands` builds one from its
 //! `CommandPlane`, and the Bot code sees only these domain handles.
 
-use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use neha::billing::UsageMeter;
 use neha::computer::Picture;
-use neha::config::{ApprovalsConfig, LimitsConfig};
 use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::{Event, SshComputerConfig};
@@ -65,21 +64,19 @@ pub trait BotSecrets: neha_vault::VaultSealer + Send + Sync {
 }
 
 /// The managed process sessions of one local Computer, as the registry uses them.
-pub trait BotProcessManager: Send + Sync + Any {
+pub trait BotProcessManager: Send + Sync {
     /// Subscribes to the manager's session events.
     fn attach_events(&self) -> tokio::sync::mpsc::UnboundedReceiver<neha::computer::SessionEvent>;
     /// Reclaims the exited background sessions whose retention ran out.
     fn reclaim_expired_background(&self) -> usize;
     /// Ends the background sessions one owner scope names.
     fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>);
-    /// Returns the concrete manager for app-side adapters.
-    fn as_any(&self) -> &dyn Any;
 }
 
 /// Builds the process manager of one local Computer.
 pub trait BotProcessManagerFactory: Send + Sync {
-    /// Builds one manager whose session ids start with `scope`.
-    fn new_manager(&self, scope: String) -> Arc<dyn BotProcessManager>;
+    /// Builds one manager for `computer` whose session ids start with `scope`.
+    fn new_manager(&self, computer: Id, scope: String) -> Arc<dyn BotProcessManager>;
 }
 
 /// The default factory used where no app adapter injected a real manager.
@@ -87,7 +84,7 @@ pub trait BotProcessManagerFactory: Send + Sync {
 pub struct NoopManagerFactory;
 
 impl BotProcessManagerFactory for NoopManagerFactory {
-    fn new_manager(&self, scope: String) -> Arc<dyn BotProcessManager> {
+    fn new_manager(&self, _computer: Id, scope: String) -> Arc<dyn BotProcessManager> {
         Arc::new(NoopProcessManager::new(scope))
     }
 }
@@ -125,10 +122,6 @@ impl BotProcessManager for NoopProcessManager {
     }
 
     fn stop_scope(&self, _bot: &str, _owner_key: Option<&str>, _session: Option<&str>) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 /// A Bot-hosted Computer's access capabilities, as the Bot runtime reads them.
@@ -280,23 +273,10 @@ pub trait BotHost: Send + Sync {
     ) -> BoxFuture<'a, Result<(), crate::error::BotError>>;
     /// Claims the ready Board Tasks one Container settlement unlocks.
     fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
-    /// Returns the Space's ephemeral runtime state, when the host has one.
-    fn runtime(&self) -> Option<SharedRuntime>;
     /// Returns whether one Computer's Workspace is resetting, or the host
     /// cannot tell; a host that cannot read its runtime keeps Runs off the
     /// Computer.
     fn computer_resetting(&self, computer: Id) -> bool;
-}
-
-/// The write-admission port the Canvas and Memory gates use.
-pub trait BotWriteGate: Send + Sync {
-    /// Admits one Bot-originated write.
-    fn gate_write<'a>(
-        &'a self,
-        acting: Id,
-        write: bool,
-        check_member: bool,
-    ) -> BoxFuture<'a, Result<(), crate::error::BotError>>;
 }
 
 /// The quota, billing, and Hosted Compute surface a Bot asks about.
@@ -425,8 +405,7 @@ pub trait BotRunExecutor: Send + Sync {
 /// The domain handles and ports one Run pump and its Run logs share.
 ///
 /// `commands` builds this from its `CommandPlane`; the Bot code never names
-/// the command plane or the server. The `app` keepalive holds the composition
-/// root's own handle so an app-side adapter can recover its concrete plane.
+/// the command plane or the server.
 pub struct PlaneHolder {
     /// The Space's record.
     pub store: Arc<ProjectedStore>,
@@ -450,16 +429,10 @@ pub struct PlaneHolder {
     pub closed: Arc<AtomicBool>,
     /// The Space's ephemeral runtime state.
     pub runtime: SharedRuntime,
-    /// The managed process sessions this process knows about.
-    pub process_sessions: Arc<ProcessSessions>,
-    /// Limits for work that waits without its User.
-    pub limits: LimitsConfig,
-    /// How Auto review judges an action that would otherwise ask.
-    pub approvals: ApprovalsConfig,
-    /// Whether this Space has a process-local Hosted Computer root.
-    pub local_hosted: bool,
-    /// Whether this Space runs a Worker runtime.
-    pub workers: bool,
+    /// How long Auto review waits for one reviewer Model response.
+    pub review_timeout: Duration,
+    /// Whether this Space runs Hosted Computers in-process (no Worker runtime).
+    pub in_process_hosted: bool,
     /// The live Computer channels.
     pub links: Arc<dyn BotLinksPort>,
     /// The SSH capability adapter.
@@ -470,63 +443,9 @@ pub struct PlaneHolder {
     pub quota: Arc<dyn BotQuotaPort>,
     /// The Run execution entry points.
     pub executor: Arc<dyn BotRunExecutor>,
-    /// The composition root handle, kept alive for app-side consumers.
-    app: Arc<dyn Any + Send + Sync>,
 }
 
 impl PlaneHolder {
-    /// Builds one holder from the domain handles and ports `commands` owns.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        store: Arc<ProjectedStore>,
-        state: SharedState,
-        events: broadcast::Sender<Event>,
-        runs: Arc<crate::run::RunQueue>,
-        locks: Arc<Locks>,
-        blobs: Arc<dyn BotBlobPort>,
-        secrets: Arc<dyn BotSecrets>,
-        expiry: Expiry,
-        standing: Arc<StandingControl>,
-        closed: Arc<AtomicBool>,
-        runtime: SharedRuntime,
-        process_sessions: Arc<ProcessSessions>,
-        limits: LimitsConfig,
-        approvals: ApprovalsConfig,
-        local_hosted: bool,
-        workers: bool,
-        links: Arc<dyn BotLinksPort>,
-        computer: Arc<dyn BotComputerPort>,
-        host: Arc<dyn BotHost>,
-        quota: Arc<dyn BotQuotaPort>,
-        executor: Arc<dyn BotRunExecutor>,
-        app: Arc<dyn Any + Send + Sync>,
-    ) -> Self {
-        Self {
-            store,
-            state,
-            events,
-            runs,
-            locks,
-            blobs,
-            secrets,
-            expiry,
-            standing,
-            closed,
-            runtime,
-            process_sessions,
-            limits,
-            approvals,
-            local_hosted,
-            workers,
-            links,
-            computer,
-            host,
-            quota,
-            executor,
-            app,
-        }
-    }
-
     /// Returns whether the owning Space has begun closing.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
@@ -534,18 +453,12 @@ impl PlaneHolder {
 
     /// Returns the managed process sessions this process knows about.
     pub fn process_sessions(&self) -> Arc<ProcessSessions> {
-        Arc::clone(&self.process_sessions)
-    }
-
-    /// Recovers the concrete composition-root handle the app-side adapters use.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
-    pub fn app_arc<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
-        Arc::clone(&self.app).downcast::<T>().ok()
-    }
-
-    /// Borrows the concrete composition-root handle an app-side consumer holds.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
-    pub fn app_ref<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.app.as_ref().downcast_ref::<T>()
+        Arc::clone(
+            &self
+                .runtime
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .process_sessions,
+        )
     }
 }

@@ -1852,7 +1852,7 @@ pub mod test_support {
         recovered_at_takeover: bool,
     ) -> Result<(), ApiError> {
         let deps = server.run_deps();
-        crate::commands::resume_run(&deps, run, recovered_at_takeover)
+        crate::commands::resume_run(&server.plane, &deps, run, recovered_at_takeover)
             .await
             .map(|_| ())
     }

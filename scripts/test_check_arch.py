@@ -314,6 +314,58 @@ def test_forbidden_crate_deps_are_transitive_in_metadata() -> None:
     assert "via neha-space -> neha-ssh" not in joined, joined
 
 
+def test_infra_source_catches_transitive_external_forbidden_dep() -> None:
+    arch = {
+        "infra-src": ("infra", False, False),
+        "infra-base": ("infra", False, True),
+    }
+    packages = [
+        {"id": "ws:infra-src", "name": "infra-src"},
+        {"id": "ws:infra-base", "name": "infra-base"},
+        {"id": "ext:helper", "name": "helper"},
+        {"id": "ext:russh", "name": "russh"},
+        {"id": "ext:kube", "name": "kube"},
+        {"id": "ext:argon2", "name": "argon2"},
+    ]
+
+    def dep(pkg: str, kind: object = None) -> dict[str, object]:
+        return {"pkg": pkg, "dep_kinds": [{"kind": kind}]}
+
+    metadata = {
+        "workspace_members": ["ws:infra-src", "ws:infra-base"],
+        "packages": packages,
+        "resolve": {
+            "nodes": [
+                {
+                    "id": "ws:infra-src",
+                    "deps": [dep("ext:helper"), dep("ws:infra-base")],
+                },
+                {"id": "ws:infra-base", "deps": [dep("ext:russh")]},
+                {"id": "ext:helper", "deps": [dep("ext:kube")]},
+                {"id": "ext:russh", "deps": [dep("ext:argon2")]},
+                {"id": "ext:kube", "deps": []},
+                {"id": "ext:argon2", "deps": []},
+            ]
+        },
+    }
+    forbidden = {
+        "infra-src": ({"kube", "argon2"}, "infra source must not reach forbidden external crates"),
+    }
+    problems = check_arch.check_metadata_graph(
+        metadata,
+        arch,
+        frozenset(),
+        forbidden_crate_deps=forbidden,
+    )
+    joined = "\n".join(problems)
+    assert len(problems) == 1, problems
+    assert (
+        "crates/infra-src/Cargo.toml: forbidden transitive dependency `kube`" in joined
+    ), joined
+    assert "via infra-src -> helper -> kube" in joined, joined
+    assert "argon2" not in joined, joined
+
+
 def test_control_plane_isolation_including_super_and_group_imports() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1375,6 +1427,7 @@ def main() -> int:
         test_forbidden_crate_dependencies_including_renamed_packages,
         test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment,
         test_forbidden_crate_deps_are_transitive_in_metadata,
+        test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,

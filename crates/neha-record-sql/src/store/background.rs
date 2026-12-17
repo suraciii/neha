@@ -101,6 +101,12 @@ pub async fn insert_background_process(
     exec: &mut DbExec<'_>,
     row: &BackgroundProcessRow,
 ) -> Result<(), StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if super::take_refuse_background_insert_for_test() {
+        return Err(StoreError::Corrupt(
+            "a test refused this background row".to_owned(),
+        ));
+    }
     let watch_id = row
         .watch_id
         .map(|value| {

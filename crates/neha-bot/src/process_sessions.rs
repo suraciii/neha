@@ -39,48 +39,6 @@ pub enum Stream {
     Stderr,
 }
 
-/// Scrubs a prefix of one raw output window.
-///
-/// The scrubber answers the scrubbed text of as much of `raw` as it can prove
-/// whole: a secret match that crosses the safe end stops the prefix before its
-/// own first byte, so no read ever answers half a secret. The `budget` is the
-/// room the answer has for its *scrubbed* text: a whole match is always
-/// answered as its short marker, so a long secret never costs raw bytes of
-/// answer, and the result never exceeds the budget.
-pub trait PrefixScrubber {
-    /// Returns the scrubbed prefix and how many raw bytes it covers.
-    ///
-    /// `limit` is the last raw byte that may be answered this time; `budget`
-    /// is the bytes of scrubbed text the answer may contain. A match that
-    /// crosses `limit` is answered in no part, and nothing is answered beyond
-    /// what the budget holds.
-    fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize);
-
-    /// Returns how many trailing raw bytes could still become a match.
-    ///
-    /// A managed session answers output while it is still being written, so
-    /// the bytes that could start a secret must wait for its rest. Zero means
-    /// no suffix of the raw output is a prefix of any value this scrubber
-    /// matches.
-    fn partial_suffix_len(&self, raw: &str) -> usize;
-
-    /// Returns how many leading raw bytes immediately after a dropped range
-    /// (`lost_bytes > 0`) could complete a secret whose prefix was evicted.
-    fn leading_partial_len(&self, raw: &str) -> usize;
-
-    /// Returns whether post-gap `raw` bytes could still grow into a proper
-    /// suffix of an evicted secret (or a full match straddling one) and must
-    /// wait for more bytes before clearing `after_gap`.
-    fn needs_more_post_gap(&self, raw: &str) -> bool;
-
-    /// Returns the first position at or after `from` that starts outside
-    /// every match and on a character boundary.
-    ///
-    /// A window trimmed from its front must not cut a match in two: the part
-    /// left behind would be answered as plain text.
-    fn trim_point(&self, raw: &str, from: usize) -> usize;
-}
-
 /// How much raw output one session keeps before its withheld tail is answered.
 pub const MAX_WITHHELD_BYTES: usize = 512 * 1024;
 
@@ -351,7 +309,7 @@ impl ProcessSessions {
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .insert(computer, generation.clone());
-                    let manager = factory.new_manager(format!("{computer}-{generation}"));
+                    let manager = factory.new_manager(computer, format!("{computer}-{generation}"));
                     managers.insert(computer, Arc::clone(&manager));
                     (manager, true)
                 }
@@ -1273,7 +1231,7 @@ impl ProcessSessions {
         computer: Id,
         expected: Option<(u64, u64)>,
         reply: ProcessReply,
-        scrubber: &dyn PrefixScrubber,
+        scrubber: &crate::run::redaction::Scrubbed,
     ) -> Result<ProcessReply, String> {
         // A rendered screen answers no stream output and moves no cursor: its
         // text is scrubbed as a whole by the caller, and a Model with no

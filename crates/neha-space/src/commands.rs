@@ -390,6 +390,8 @@ pub struct CommandContext<'a> {
     pub links: &'a ComputerLinks,
     /// The process sessions this Space runs itself, for a Hosted Computer.
     pub(crate) processes: std::sync::Arc<crate::bot::process_sessions::ProcessSessions>,
+    /// Concrete in-process process managers, keyed by Computer.
+    pub(crate) local_process_managers: &'a crate::commands::bot_ports::SpaceProcessManagers,
     /// The Space's SSH connections, one per SSH Computer.
     pub(crate) ssh: &'a crate::ssh::SshPool,
     /// The screens clients are watching.

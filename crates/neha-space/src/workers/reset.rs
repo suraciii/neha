@@ -12,6 +12,29 @@ use neha_supervisor_client::{ResetError, ResetPostOutcome, ResetStatusError, Res
 
 use super::WorkerRuntime;
 
+/// Space-side state for one in-flight Worker reset, wrapping the protocol
+/// polling state from [`ResetTracking`].
+#[derive(Clone, Debug)]
+pub(super) struct TrackedReset {
+    pub(super) op_id: Id,
+    pub(super) computer: Id,
+    /// The command whose answer this reset still owes.
+    ///
+    /// When recovery confirms the Supervisor completed, it settles this
+    /// command's row with `result` before releasing the Computer, so a same-id
+    /// retry replays the recorded answer instead of clearing the Workspace
+    /// again after Runs resumed.
+    pub(super) command: Id,
+    /// The result the original command records once the reset is confirmed.
+    pub(super) result: serde_json::Value,
+    pub(super) poll: ResetTracking,
+    pub(super) foreground: bool,
+    /// Set once the Supervisor has confirmed this reset complete, so a retry
+    /// of a failed `settle_command` still settles the row even if the
+    /// Supervisor later restarts and loses its in-memory reset status.
+    pub(super) confirmed_complete: bool,
+}
+
 /// Holds a confirmed Worker reset's tracking entry until the caller settles
 /// its command row in the record.
 ///
@@ -88,18 +111,12 @@ impl WorkerRuntime {
             }
         };
         let op_id = Id::new();
-        let mut tracking = ResetTracking {
+        let mut tracking = TrackedReset {
             op_id,
             computer,
             command,
             result,
-            before,
-            target: None,
-            started: tokio::time::Instant::now(),
-            unreadable_since: None,
-            none_since: None,
-            not_found_since: None,
-            saw_running: false,
+            poll: ResetTracking::new(before),
             foreground: true,
             confirmed_complete: false,
         };
@@ -135,9 +152,11 @@ impl WorkerRuntime {
         };
         let result = match self.client.post_reset(computer, self.epoch()).await {
             ResetPostOutcome::Accepted(target) => {
-                tracking.target = Some(target);
+                tracking.poll.target = Some(target);
                 self.set_reset_target(op_id, target);
-                self.client.wait_for_reset(computer, &mut tracking).await
+                self.client
+                    .wait_for_reset(computer, &mut tracking.poll)
+                    .await
             }
             // The Supervisor confirmed it has no Worker and no Workspace: the
             // reset is already complete. Register the confirmed tracking
@@ -179,11 +198,11 @@ impl WorkerRuntime {
         if let Ok(mut resets) = self.resets.lock()
             && let Some(tracking) = resets.get_mut(&op_id)
         {
-            tracking.target = Some(target);
+            tracking.poll.target = Some(target);
         }
     }
 
-    pub(super) fn save_reset_tracking(&self, tracking: &ResetTracking) {
+    pub(super) fn save_reset_tracking(&self, tracking: &TrackedReset) {
         if let Ok(mut resets) = self.resets.lock()
             && let Some(current) = resets.get_mut(&tracking.op_id)
             && current.computer == tracking.computer
@@ -221,7 +240,7 @@ impl WorkerRuntime {
             resets
                 .values()
                 .filter(|tracking| tracking.computer == computer)
-                .max_by_key(|tracking| tracking.started)
+                .max_by_key(|tracking| tracking.poll.started)
                 .is_some_and(|tracking| tracking.op_id == op_id)
         })
     }
