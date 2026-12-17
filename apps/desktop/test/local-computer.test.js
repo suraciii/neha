@@ -323,6 +323,62 @@ test("Workspace roots stay disjoint by path segment", () => {
   assert.notEqual(workspaceSlug("https://acme.example.com"), workspaceSlug("https://other.example.com"));
 });
 
+test("the Workspace slug matches the Rust pairing::workspace_slug vectors", () => {
+  // The readable part drops the URL scheme; the digest still hashes the whole
+  // Space key. These are the CLI's answers for the same inputs, so the two
+  // clients cannot drift into naming one Space's default Workspace two ways.
+  assert.equal(workspaceSlug("https://acme.neha.app"), "acme-neha-app-6876f8c349b06443");
+  assert.equal(workspaceSlug("http://127.0.0.1:8080"), "127-0-0-1-8080-d30a576c03187167");
+  assert.equal(workspaceSlug("http://neha-0123456789abcdef.localhost"), "neha-0123456789abcdef-localhost-6c8b85a532fcf796");
+  assert.equal(workspaceSlug("Acme Space"), "acme-space-92071986137bf403");
+  // The scheme match is ASCII case-insensitive; the digest still distinguishes
+  // the exact key bytes.
+  assert.equal(workspaceSlug("HTTPS://Acme.Example"), "acme-example-efff7da2083175ac");
+  // The CLI's own `workspace_slug` fixtures, so both clients stay one rule.
+  assert.equal(workspaceSlug("https://neha.example.com"), "neha-example-com-3617011258ab1008");
+  assert.equal(workspaceSlug("http://nev.example.com"), "nev-example-com-1cfbd9ee85003671");
+  assert.equal(
+    workspaceSlug(`https://${"a".repeat(45)}`),
+    `${"a".repeat(40)}-1be81a33076f22ed`,
+  );
+  // A key of only punctuation and a bare scheme leave no readable part.
+  assert.equal(workspaceSlug("https://!!!--"), "space-b2433f5fe54501cd");
+  assert.equal(workspaceSlug("https://"), "space-66dfeeedabf1f022");
+  assert.equal(workspaceSlug(""), "space-e3b0c44298fc1c14");
+  // A Space named like the Local Space's folder still gets its own digest, so
+  // a Hosted Space can never collide with `~/.neha/local`.
+  assert.equal(workspaceSlug("https://local"), "local-305664bd74ef651e");
+  assert.equal(workspaceSlug("local"), "local-25bf8e1a2393f110");
+  assert.notEqual(workspaceSlug("local"), "local");
+  assert.notEqual(workspaceSlug("https://local"), "local");
+});
+
+test("an old loopback pairing migrates with the legacy Desktop Workspace default", (t) => {
+  const file = fixture(t, {
+    version: 2,
+    spaces: [
+      { space_url: "http://127.0.0.1:7337", computer: COMPUTER, token: "secret", workspace: "/old/userdata/workspace" },
+    ],
+  });
+  const migration = migrationCandidate(
+    FAKE_CLI,
+    file,
+    "http://neha-0123456789abcdef.localhost:7444",
+    ["/new/default/local", "/old/userdata/workspace"],
+  );
+  assert.equal(migration.fromKey, "http://127.0.0.1:7337");
+  assert.equal(migration.workspace, "/old/userdata/workspace");
+  // Neither the new default alone nor an empty list claims the old record.
+  assert.equal(
+    migrationCandidate(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444", ["/new/default/local"]),
+    null,
+  );
+  assert.equal(
+    migrationCandidate(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444", []),
+    null,
+  );
+});
+
 test("the pairing protocol sends secrets in the body and never in a header", async () => {
   const requests = [];
   const fetchImpl = async (url, options) => {

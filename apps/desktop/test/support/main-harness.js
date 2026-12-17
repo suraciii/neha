@@ -202,11 +202,15 @@ function loadMain(t, options = {}) {
   const ipc = new Map();
   const dialogs = [];
   const openDialogs = [];
+  const saveDialogs = [];
+  const openPaths = [];
+  const revealed = [];
   const errors = [];
   const notifications = [];
   let menu = null;
   let dialogResponse = options.dialogResponse ?? 0;
   let openDialogResult = options.openDialogResult ?? { canceled: true, filePaths: [] };
+  let saveDialogResult = options.saveDialogResult ?? { canceled: true };
   let quitCalls = 0;
   // Electron's native Notification only prepares a notice when constructed;
   // the test shell records both construction and `show()`.
@@ -278,6 +282,16 @@ function loadMain(t, options = {}) {
             : openDialogResult;
         return result ?? { canceled: true, filePaths: [] };
       },
+      showSaveDialog: async (windowOrOptions, maybeOptions) => {
+        const window = maybeOptions === undefined ? null : windowOrOptions;
+        const dialogOptions = maybeOptions ?? windowOrOptions;
+        saveDialogs.push({ window, options: dialogOptions });
+        const result =
+          typeof saveDialogResult === "function"
+            ? await saveDialogResult(dialogOptions)
+            : saveDialogResult;
+        return result ?? { canceled: true };
+      },
     },
     ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
     Menu: {
@@ -291,9 +305,19 @@ function loadMain(t, options = {}) {
     session: {
       defaultSession: {
         cookies: { get: async () => [], remove: async () => {} },
+        fetch: async () => new Response("Not found", { status: 404 }),
       },
     },
-    shell: { openExternal: async () => {}, openPath: async () => {} },
+    shell: {
+      openExternal: async () => {},
+      openPath: async (target) => {
+        openPaths.push(target);
+        return "";
+      },
+      showItemInFolder: (target) => {
+        revealed.push(target);
+      },
+    },
   };
   const logLines = [];
   const logs = {
@@ -335,6 +359,14 @@ function loadMain(t, options = {}) {
         NEHA_DESKTOP_HOME: home,
         NEHA_BIN: path.join(__dirname, "fake-neha.js"),
         NEHA_UI_DIR: FAKE_UI_DIR,
+        // New Workspaces live under the test profile, never the developer's
+        // own `~/.neha`.
+        NEHA_WORKSPACE_BASE: path.join(home, "workspaces"),
+        // The CLI's pairing table is read from the test profile too, never
+        // the developer's `~/.config/neha`.
+        XDG_CONFIG_HOME: path.join(home, "cli-config"),
+        LOCALAPPDATA: path.join(home, "cli-config"),
+        APPDATA: path.join(home, "cli-config"),
       },
       pid: process.pid,
       platform: process.platform,
@@ -369,6 +401,9 @@ function loadMain(t, options = {}) {
     ipc,
     dialogs,
     openDialogs,
+    saveDialogs,
+    openPaths,
+    revealed,
     errors,
     logLines,
     notifications,
@@ -379,6 +414,9 @@ function loadMain(t, options = {}) {
     },
     setOpenDialogResult(value) {
       openDialogResult = value;
+    },
+    setSaveDialogResult(value) {
+      saveDialogResult = value;
     },
     electron,
     quitCalls: () => quitCalls,

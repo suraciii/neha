@@ -325,13 +325,25 @@ async function refreshPairing(binaryPath, computerHome, key, spaceUrl) {
   return true;
 }
 
-/** Finds the one old loopback Local Space record this start may migrate. */
-function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspace) {
+/**
+ * Finds the one old loopback Local Space record this start may migrate.
+ *
+ * `expectedWorkspaces` may name more than one legacy default: an older
+ * Desktop saved its Local Space under `userData/workspace`, while a current
+ * one names `~/.neha/local`. A record is only a candidate when its saved
+ * Workspace is one of these.
+ */
+function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspaces) {
   const canonical = spaceKey(spaceUrl);
   if (canonical === null || !/^http:\/\/neha-[0-9a-f]{16}\.localhost$/.test(canonical)) return null;
   const pairings = readPairings(binaryPath, configFile);
   if (pairings.spaces.some((saved) => saved.space_key === canonical)) return null;
-  const workspace = resolvedPath(expectedWorkspace);
+  const workspaces = new Set(
+    (Array.isArray(expectedWorkspaces) ? expectedWorkspaces : [expectedWorkspaces])
+      .filter((value) => typeof value === "string" && value !== "")
+      .map((value) => resolvedPath(value)),
+  );
+  if (workspaces.size === 0) return null;
   const candidates = pairings.spaces.filter((saved) => {
     let host;
     try {
@@ -339,7 +351,7 @@ function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspace)
     } catch {
       return false;
     }
-    return isLoopbackHostname(host) && resolvedPath(saved.workspace) === workspace;
+    return isLoopbackHostname(host) && workspaces.has(resolvedPath(saved.workspace));
   });
   if (candidates.length !== 1) return null;
   return {
@@ -394,14 +406,20 @@ function pairingWorkspace(binaryPath, configFile, spaceUrl) {
 /**
  * A stable, readable, filesystem-safe directory name for one Space.
  *
- * The readable part keeps a path recognizable; the digest keeps two Spaces
- * whose readable parts collide in separate directories. It mirrors the CLI's
+ * A leading `http://` or `https://` is dropped before the readable part is
+ * formed, so a Space's own address never leaves its URL scheme in the name;
+ * the digest hashes the whole Space key and keeps two Spaces whose readable
+ * parts collide in separate directories. It mirrors the CLI's
  * `workspace_slug` so both sides name one Space's default Workspace the same.
  */
 function workspaceSlug(spaceKeyValue) {
+  const key = String(spaceKeyValue);
+  // ASCII-only, as Rust's `eq_ignore_ascii_case`: a look-alike Unicode letter
+  // must not make a different key strip its scheme.
+  const name = key.replace(/^[Hh][Tt][Tt][Pp][Ss]?:\/\//, "");
   let readable = "";
   let separator = false;
-  for (const character of String(spaceKeyValue)) {
+  for (const character of name) {
     if (/[A-Za-z0-9]/.test(character)) {
       if (separator && readable !== "") readable += "-";
       separator = false;
@@ -411,7 +429,7 @@ function workspaceSlug(spaceKeyValue) {
     }
   }
   readable = readable.slice(0, 40).replace(/-+$/, "");
-  const digest = createHash("sha256").update(String(spaceKeyValue)).digest("hex").slice(0, 16);
+  const digest = createHash("sha256").update(key).digest("hex").slice(0, 16);
   return readable === "" ? `space-${digest}` : `${readable}-${digest}`;
 }
 

@@ -1129,7 +1129,8 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
   closeAll(t, spawned);
   const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
-  const workspace = path.join(main.home, "workspace");
+  // A pairing this shell creates uses the new Local Space default.
+  const workspace = path.join(main.home, "workspaces", "local");
   const local = seedLocalSpace(main, origin);
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },

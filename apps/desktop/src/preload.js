@@ -5,11 +5,11 @@
 //
 // The launcher and the Spaces picker are the shell's own pages, so they may read
 // the saved Space list, act on it, and update the shell. A Space page gets only
-// its own narrow methods: it can ask for the picker, learn its own label, hear
-// how much work waits elsewhere, and open its deployment's Your Spaces page. A
-// root page gets no bridge. Every call is authorized again in the main process
-// against the view it came from.
-const { contextBridge, ipcRenderer } = require("electron");
+// its own narrow methods: it can ask for the picker, open its own working
+// directory or Files, learn its own label, hear how much work waits elsewhere,
+// and open its deployment's Your Spaces page. A root page gets no bridge. Every
+// call is authorized again in the main process against the view it came from.
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // The channel names come from the shared table at generation time: a sandboxed
 // preload cannot require a local module, so scripts/generate-preload.mjs writes
@@ -47,6 +47,10 @@ const CHANNELS = Object.freeze({
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
   pickLocalFolder: "desktop:pick-local-folder",
+  openLocalWorkspace: "desktop:open-local-workspace",
+  verifyDroppedFolder: "desktop:verify-dropped-folder",
+  openSpaceFile: "desktop:open-space-file",
+  saveSpaceFileAs: "desktop:save-space-file-as",
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
@@ -210,6 +214,41 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // Space and a Space paired to this machine can open the dialog; the main
     // process decides, and every other Space resolves null.
     pickLocalFolder: () => ipcRenderer.invoke(CHANNELS.pickLocalFolder),
+    // Open the Space's own working directory on this computer. The main
+    // process reads the saved Workspace and validates an optional bot folder;
+    // the page names no path.
+    openLocalWorkspace: (botFolder) =>
+      botFolder === undefined || botFolder === null
+        ? ipcRenderer.invoke(CHANNELS.openLocalWorkspace)
+        : ipcRenderer.invoke(CHANNELS.openLocalWorkspace, String(botFolder)),
+    // A dropped File's path comes from Electron itself and is then verified by
+    // the main process, so the page cannot name an arbitrary path.
+    resolveDroppedFolderPath: async (file) => {
+      if (typeof webUtils?.getPathForFile !== "function") return null;
+      let candidate;
+      try {
+        candidate = webUtils.getPathForFile(file);
+      } catch {
+        return null;
+      }
+      if (typeof candidate !== "string" || candidate === "") return null;
+      const verified = await ipcRenderer.invoke(CHANNELS.verifyDroppedFolder, candidate);
+      return typeof verified === "string" && verified !== "" ? verified : null;
+    },
+    // A File from this Space: the main process downloads it with this page's
+    // session from the Space's own origin, then opens or reveals it.
+    openSpaceFile: (fileId, fileName) =>
+      ipcRenderer.invoke(
+        CHANNELS.openSpaceFile,
+        typeof fileId === "string" ? fileId : "",
+        typeof fileName === "string" ? fileName : "",
+      ),
+    saveSpaceFileAs: (fileId, fileName) =>
+      ipcRenderer.invoke(
+        CHANNELS.saveSpaceFileAs,
+        typeof fileId === "string" ? fileId : "",
+        typeof fileName === "string" ? fileName : "",
+      ),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);

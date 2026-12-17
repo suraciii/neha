@@ -11,6 +11,9 @@ const {
   allowNotification,
   notificationFrom,
 } = require("./notifications");
+const nodePath = require("node:path");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -19,12 +22,133 @@ const {
  * @typedef {import("./shell-context").ShellContext} ShellContext
  */
 
+// ------------------------------------------------------- local folder safety ---
+//
+// Two narrow paths cross from a Space page into this computer: opening a
+// folder in the Space's own saved Workspace, and reading a File from the
+// Space's own origin. A page never names a local path; the main process
+// derives every path from the pairing table, the dialog result, or a File the
+// preload resolved. These pure rules are exported for tests.
+
+const MAX_BOT_FOLDER_BYTES = 128;
+/** Unicode control characters (C0, DEL, and C1), as Rust's `char::is_control`. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
+const WINDOWS_RESERVED_NAMES = new Set([
+  "con", "prn", "aux", "nul",
+  "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+  "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+]);
+/** Extensions that must never be handed to the system to open. */
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs", ".js", ".jse",
+  ".wsf", ".hta", ".app", ".dmg", ".pkg", ".command", ".sh", ".zsh", ".bash",
+  ".run", ".appimage", ".desktop", ".jar", ".lnk",
+]);
+
+/** Lowercase only ASCII letters, matching Rust's `eq_ignore_ascii_case`. */
+function asciiLower(value) {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Whether one bot-directory component is safe on every filesystem.
+ *
+ * Mirrors `neha::folder::is_safe_bot_folder_name`: non-empty, at most 128
+ * UTF-8 bytes, no `/`, `\`, NUL, or control characters, not `.` or `..`,
+ * does not begin with `.` or end with `.` or a space, is not `shared`, and
+ * does not name a Windows reserved device before its first `.`.
+ */
+function isSafeBotFolderName(name) {
+  if (typeof name !== "string" || name === "") return false;
+  if (name === "." || name === "..") return false;
+  if (name.startsWith(".") || name.endsWith(".") || name.endsWith(" ")) return false;
+  if (/[/\\]/.test(name) || CONTROL_CHARACTERS.test(name)) return false;
+  if (Buffer.byteLength(name, "utf8") > MAX_BOT_FOLDER_BYTES) return false;
+  if (asciiLower(name) === "shared") return false;
+  const stem = asciiLower(name.split(".")[0]);
+  return !WINDOWS_RESERVED_NAMES.has(stem);
+}
+
+/**
+ * One safe, single-segment file name for a downloaded File.
+ *
+ * Path separators and control characters are dropped, leading dots and
+ * trailing dots or spaces are removed, and an empty result falls back to
+ * `file`; the result never names a folder.
+ */
+function safeFileName(value) {
+  const raw = typeof value === "string" ? value : "";
+  const stripped = raw.replace(CONTROL_CHARACTERS, "").replace(/[/\\]/g, "").trim();
+  const name = stripped.replace(/^\.+/, "").trim().replace(/[. ]+$/, "");
+  return name === "" ? "file" : name;
+}
+
+/** Whether a renderer-supplied id is a canonical entity id (UUIDv7). */
+function isValidFileId(fileId) {
+  return (
+    typeof fileId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(fileId)
+  );
+}
+
+/** Whether opening this downloaded file would execute it. */
+function isBlockedExecutable(fileName) {
+  return BLOCKED_OPEN_EXTENSIONS.has(nodePath.extname(String(fileName)).toLowerCase());
+}
+
+/**
+ * The drive or mount point a Workspace path depends on, or null when the
+ * path lives on an ordinary internal directory whose parents can be recreated.
+ */
+function mountRootFor(workspace, platform) {
+  const value = typeof workspace === "string" ? workspace : "";
+  if (platform === "win32") {
+    return /^[A-Za-z]:(?:[\\/]|$)/.test(value) ? `${value.slice(0, 2)}\\` : null;
+  }
+  if (platform === "darwin") {
+    const volume = /^\/Volumes\/([^/]+)(?:\/|$)/.exec(value);
+    return volume ? `/Volumes/${volume[1]}` : null;
+  }
+  const media = /^\/media\/([^/]+)\/([^/]+)(?:\/|$)/.exec(value);
+  if (media) return `/media/${media[1]}/${media[2]}`;
+  const runMedia = /^\/run\/media\/([^/]+)\/([^/]+)(?:\/|$)/.exec(value);
+  if (runMedia) return `/run/media/${runMedia[1]}/${runMedia[2]}`;
+  const mnt = /^\/mnt\/([^/]+)(?:\/|$)/.exec(value);
+  return mnt ? `/mnt/${mnt[1]}` : null;
+}
+
+/**
+ * The message for a missing drive or mount point, or null when it is reachable.
+ *
+ * An unplugged drive must not get an empty directory created on the system
+ * disk, so this runs before any `mkdir`. `statDirectory` is injectable for
+ * tests on any host.
+ */
+function mountProblem(workspace, platform, statDirectory) {
+  const root = mountRootFor(workspace, platform);
+  if (root === null) return null;
+  try {
+    if (statDirectory(root).isDirectory()) return null;
+  } catch {
+    // A missing or unreadable root is the same refusal to the page.
+  }
+  return platform === "win32"
+    ? `The drive ${root} is not connected.`
+    : `The disk ${root} is not connected.`;
+}
+
+/** Whether `child` is `parent` or sits below it once both are resolved. */
+function isPathInside(parent, child) {
+  const relative = nodePath.relative(parent, child);
+  return relative === "" || (!relative.startsWith("..") && !nodePath.isAbsolute(relative));
+}
+
 /**
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
-module.exports = function createIpc({ ctx, electron, lib }) {
-  const { dialog, ipcMain, protocol, session, Notification } = electron;
-  const { URL, localComputerId, selection } = lib;
+function createIpc({ ctx, electron, lib }) {
+  const { dialog, ipcMain, protocol, session, shell, Notification } = electron;
+  const { URL, fs, localComputerId, os, pairingWorkspace, path, randomBytes, selection } = lib;
   // Notifications the User has not dismissed yet; the operating system may
   // collect an object the main process no longer holds. The set is bounded so
   // a page that notifies repeatedly cannot grow it.
@@ -159,6 +283,115 @@ function mayOpenFolderPickerNow(event, key) {
   if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) return false;
   if (!senderFrameBelongsToSpace(event, key)) return false;
   return mayPickLocalFolder(key);
+}
+
+/**
+ * Whether an event comes from the active Space's own main frame.
+ *
+ * File open and Save As belong to the Space the User is looking at: the
+ * frame must be that Space's own origin and the window must not show another
+ * Space or a deployment root. Pairing this machine is not required: a signed-in
+ * Hosted Space's own Files are still its own.
+ */
+function mayUseSpaceFilesNow(event, key) {
+  if (key === null || ctx.keyOf(event.sender) !== key) return false;
+  if (!isSpaceMainFrameSender(event)) return false;
+  if (ctx.activeKey !== key || ctx.rootActive) return false;
+  return senderFrameBelongsToSpace(event, key);
+}
+
+/**
+ * The Workspace the pairing table saves for one Space.
+ *
+ * A Local Space opens its default before the first pairing; every other
+ * Space must have a saved pairing, which `mayPickLocalFolder` already
+ * required. The renderer never names this path.
+ */
+function authoritativeWorkspace(key) {
+  const origin = ctx.spaceOriginFor(key);
+  if (typeof origin !== "string" || origin === "") return null;
+  for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+    if (!file) continue;
+    try {
+      const saved = pairingWorkspace(ctx.binaryPath(), file, origin);
+      if (saved !== null) return saved;
+    } catch (error) {
+      ctx.log("the saved Workspace could not be read:", error?.message || String(error));
+    }
+  }
+  return key === selection.LOCAL_KEY ? ctx.localComputerWorkspace() : null;
+}
+
+/** The private directory that holds Files opened from Spaces. */
+function openedFilesRoot() {
+  return path.join(os.tmpdir(), "neha-opened-files");
+}
+
+/**
+ * Creates `directory` as a private 0700 directory, refusing a link or a
+ * directory this user cannot secure: the shared temp root is predictable, so
+ * another local account could pre-create it.
+ */
+function ensurePrivateDirectory(directory) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stats = fs.lstatSync(directory);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error("the opened-File directory is not a directory");
+  }
+  try {
+    fs.chmodSync(directory, 0o700);
+  } catch (error) {
+    if (process.platform !== "win32") throw error;
+  }
+}
+
+/** The body of a download as a Node stream, whether web or iterable. */
+function bodyStream(body) {
+  if (body && typeof body.getReader === "function") return Readable.fromWeb(body);
+  if (body && typeof body[Symbol.asyncIterator] === "function") return body;
+  throw new Error("the download had no body");
+}
+
+/** Streams a download into a new 0600 file. */
+async function writeDownload(response, target) {
+  await pipeline(
+    bodyStream(response.body),
+    fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
+  );
+}
+
+/**
+ * Downloads one File from the Space's own origin with this page's session.
+ *
+ * The origin comes from the shell's saved Space, never from the renderer;
+ * redirects are refused so the session cookie cannot follow a cross-origin
+ * answer.
+ */
+async function downloadSpaceFile(event, key, fileId) {
+  const origin = ctx.spaceOriginFor(key);
+  if (typeof origin !== "string" || origin === "") throw new Error("this Space has no origin");
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw new Error("the Space origin is not usable");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("the Space origin is not HTTP");
+  }
+  const senderSession = event.sender?.session;
+  const fetcher =
+    senderSession && typeof senderSession.fetch === "function"
+      ? senderSession
+      : session.defaultSession;
+  const response = await fetcher.fetch(`${parsed.origin}/api/files/${fileId}`, {
+    redirect: "error",
+    headers: { accept: "*/*" },
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`the Space answered ${response.status}`);
+  }
+  return response;
 }
 
 /** The one check every preference handler applies before reading or writing. */
@@ -560,6 +793,199 @@ function registerIpc() {
     }
   });
 
+  // A Space page's limited access to this computer's folders and its own
+  // Files. The page never names a local path: `openLocalWorkspace` reads the
+  // Space's saved Workspace and only accepts one bot-directory segment;
+  // `verifyDroppedFolder` checks a path the preload resolved from a dropped
+  // File; File open and Save As reach only this page's own origin.
+  ipcMain.handle(CHANNELS.openLocalWorkspace, async (event, botFolder) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayOpenFolderPickerNow(event, key)) {
+      return { ok: false, error: "This page cannot open folders on this computer." };
+    }
+    const workspace = authoritativeWorkspace(key);
+    if (workspace === null || !path.isAbsolute(workspace)) {
+      return { ok: false, error: "This Space has no working directory on this computer." };
+    }
+    let target = workspace;
+    if (botFolder !== undefined && botFolder !== null) {
+      if (!isSafeBotFolderName(botFolder)) {
+        return { ok: false, error: "That folder name is not allowed." };
+      }
+      target = path.join(workspace, botFolder);
+    }
+    // Check the drive or mount point before creating anything: an unplugged
+    // drive must not leave an empty directory on the system disk.
+    const missing = mountProblem(workspace, process.platform, (value) => fs.statSync(value));
+    if (missing !== null) return { ok: false, error: missing };
+    let realWorkspace;
+    let realTarget;
+    try {
+      fs.mkdirSync(target, { recursive: true });
+      realWorkspace = fs.realpathSync(workspace);
+      realTarget = fs.realpathSync(target);
+    } catch (error) {
+      ctx.log("the working directory could not be opened:", error?.message || String(error));
+      return { ok: false, error: "That folder could not be opened." };
+    }
+    // A link inside the Workspace that points elsewhere would open a folder
+    // the pairing never gave this Space. Resolve both and compare.
+    if (!isPathInside(realWorkspace, realTarget)) {
+      return { ok: false, error: "That folder is outside the working directory." };
+    }
+    let stats;
+    try {
+      stats = fs.statSync(target);
+    } catch (error) {
+      ctx.log("the working directory could not be read:", error?.message || String(error));
+      return { ok: false, error: "That folder could not be opened." };
+    }
+    if (!stats.isDirectory()) {
+      return { ok: false, error: "That folder could not be opened." };
+    }
+    let openError;
+    try {
+      openError = await shell.openPath(target);
+    } catch (error) {
+      ctx.log("the working directory could not be shown:", error?.message || String(error));
+      return { ok: false, error: "That folder could not be opened." };
+    }
+    if (typeof openError === "string" && openError !== "") {
+      ctx.log("the working directory could not be shown:", openError);
+      return { ok: false, error: "That folder could not be opened." };
+    }
+    return { ok: true };
+  });
+
+  // The preload resolves a dropped File's path with `webUtils` and sends it
+  // here for verification. The answer is the path only when it is a directory
+  // this Space's page may see; every refusal is null.
+  ipcMain.handle(CHANNELS.verifyDroppedFolder, (event, candidate) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayOpenFolderPickerNow(event, key)) return null;
+    if (typeof candidate !== "string" || candidate === "") return null;
+    if (!path.isAbsolute(candidate) || CONTROL_CHARACTERS.test(candidate)) return null;
+    try {
+      return fs.statSync(candidate).isDirectory() ? candidate : null;
+    } catch {
+      return null;
+    }
+  });
+
+  // A File the Space's own session may read: `fileId` is a canonical entity id
+  // and `fileName` is only a display name. The download goes to a private
+  // temp folder and an executable is revealed, never opened.
+  ipcMain.handle(CHANNELS.openSpaceFile, async (event, fileId, fileName) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayUseSpaceFilesNow(event, key)) {
+      return { ok: false, error: "This page cannot open files from this Space." };
+    }
+    if (!isValidFileId(fileId)) {
+      return { ok: false, error: "That file is not available." };
+    }
+    const safeName = safeFileName(fileName);
+    let response;
+    try {
+      response = await downloadSpaceFile(event, key, fileId);
+    } catch (error) {
+      ctx.log("a Space File could not be downloaded:", error?.message || String(error));
+      return { ok: false, error: "That file could not be downloaded." };
+    }
+    let localPath;
+    try {
+      const root = openedFilesRoot();
+      ensurePrivateDirectory(root);
+      const directory = path.join(root, fileId);
+      ensurePrivateDirectory(directory);
+      localPath = path.join(directory, safeName);
+      const temporary = path.join(directory, `.${safeName}.${randomBytes(8).toString("hex")}.tmp`);
+      try {
+        await writeDownload(response, temporary);
+        fs.renameSync(temporary, localPath);
+      } catch (error) {
+        try { fs.rmSync(temporary, { force: true }); } catch {}
+        throw error;
+      }
+    } catch (error) {
+      ctx.log("a Space File could not be saved for opening:", error?.message || String(error));
+      return { ok: false, error: "That file could not be opened." };
+    }
+    if (isBlockedExecutable(safeName)) {
+      try {
+        shell.showItemInFolder(localPath);
+      } catch (error) {
+        ctx.log("a Space File could not be revealed:", error?.message || String(error));
+        return { ok: false, error: "That file could not be opened." };
+      }
+      return { ok: true, revealed: true };
+    }
+    let openError;
+    try {
+      openError = await shell.openPath(localPath);
+    } catch (error) {
+      ctx.log("a Space File could not be opened:", error?.message || String(error));
+      return { ok: false, error: "That file could not be opened." };
+    }
+    if (typeof openError === "string" && openError !== "") {
+      ctx.log("a Space File could not be opened:", openError);
+      return { ok: false, error: "That file could not be opened." };
+    }
+    return { ok: true };
+  });
+
+  // The same File written where the User chooses. One save dialog at a time;
+  // authorization and the id are checked again after the dialog, and the
+  // download lands in a sibling `.tmp` file that is renamed only when whole.
+  let saveDialogOpen = false;
+  ipcMain.handle(CHANNELS.saveSpaceFileAs, async (event, fileId, fileName) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayUseSpaceFilesNow(event, key)) {
+      return { ok: false, error: "This page cannot save files from this Space." };
+    }
+    if (!isValidFileId(fileId)) {
+      return { ok: false, error: "That file is not available." };
+    }
+    if (saveDialogOpen) {
+      return { ok: false, error: "Another save is already in progress." };
+    }
+    saveDialogOpen = true;
+    try {
+      const options = { defaultPath: safeFileName(fileName) };
+      const result = ctx.mainWindow
+        ? await dialog.showSaveDialog(ctx.mainWindow, options)
+        : await dialog.showSaveDialog(options);
+      if (!result || result.canceled || typeof result.filePath !== "string" || result.filePath === "") {
+        return { ok: true, canceled: true };
+      }
+      // The dialog is a long await: the page may have switched Space or
+      // navigated while it was open. Check the same sender again before a
+      // byte crosses.
+      if (!mayUseSpaceFilesNow(event, key) || !isValidFileId(fileId)) {
+        return { ok: false, error: "This page can no longer save that file." };
+      }
+      const target = result.filePath;
+      const temporary = path.join(
+        path.dirname(target),
+        `.${path.basename(target)}.${randomBytes(8).toString("hex")}.tmp`,
+      );
+      try {
+        const response = await downloadSpaceFile(event, key, fileId);
+        await writeDownload(response, temporary);
+        fs.renameSync(temporary, target);
+      } catch (error) {
+        try { fs.rmSync(temporary, { force: true }); } catch {}
+        ctx.log("a Space File could not be saved:", error?.message || String(error));
+        return { ok: false, error: "That file could not be saved." };
+      }
+      return { ok: true };
+    } catch (error) {
+      ctx.log("the Save As dialog could not open:", error?.message || String(error));
+      return { ok: false, error: "That file could not be saved." };
+    } finally {
+      saveDialogOpen = false;
+    }
+  });
+
   // The shell update never crosses into a Space or deployment-root page.
   ipcMain.handle(CHANNELS.updaterState, (event) => {
     if (!ctx.isUpdaterSender(event)) return null;
@@ -606,4 +1032,14 @@ function registerIpc() {
 /** What the updater must stop and what its consent dialog may warn about. */
 
   return { isTrustedPage, isTrustedUiSender, isUpdaterSender, keyOf, pickerRoot, registerIpc, rootForSender };
-};
+}
+
+module.exports = createIpc;
+Object.assign(module.exports, {
+  isSafeBotFolderName,
+  safeFileName,
+  isValidFileId,
+  isBlockedExecutable,
+  mountRootFor,
+  mountProblem,
+});

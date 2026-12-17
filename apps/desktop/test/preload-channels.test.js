@@ -29,6 +29,7 @@ function load(kind, protocol = "https:") {
         on: (name, listener) => listeners.set(name, listener),
         removeListener: () => {},
       },
+      webUtils: { getPathForFile: () => "/projects/dropped" },
     }),
     process: { argv: [`--neha-${kind}`], platform: "linux" },
     window: { location: { protocol } },
@@ -161,6 +162,16 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.retryLocalComputer();
   await page.exposed.nehaDesktop.localComputerStatus();
   await page.exposed.nehaDesktop.pickLocalFolder();
+  await page.exposed.nehaDesktop.openLocalWorkspace("Neha");
+  await page.exposed.nehaDesktop.resolveDroppedFolderPath({});
+  await page.exposed.nehaDesktop.openSpaceFile(
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "Report.pdf",
+  );
+  await page.exposed.nehaDesktop.saveSpaceFileAs(
+    "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "Report.pdf",
+  );
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
   await page.exposed.nehaDesktop.getPreferences();
@@ -177,6 +188,10 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.localComputerRetry,
       CHANNELS.localComputerStatus,
       CHANNELS.pickLocalFolder,
+      CHANNELS.openLocalWorkspace,
+      CHANNELS.verifyDroppedFolder,
+      CHANNELS.openSpaceFile,
+      CHANNELS.saveSpaceFileAs,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
       CHANNELS.getPreferences,

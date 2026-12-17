@@ -627,8 +627,12 @@ async function writeTicketFile(origin, ticket) {
 
 async function runPairing(controller, spaceUrl, ticketFile, signal) {
   if (signal.aborted) return false;
+  // A saved pairing for this Space already names the Workspace the User
+  // chose; pairing again must not move Bots to the default because the
+  // controller cached that default before the Space was paired.
+  const workspace = ctx.computerWorkspaceFor(controller);
   fs.mkdirSync(ctx.computerHome(), { recursive: true });
-  fs.mkdirSync(controller.workspace, { recursive: true });
+  fs.mkdirSync(workspace, { recursive: true });
   const args = [
     "computer",
     "pair",
@@ -638,7 +642,7 @@ async function runPairing(controller, spaceUrl, ticketFile, signal) {
     "--ticket-file",
     ticketFile,
     "--workspace",
-    controller.workspace,
+    workspace,
   ];
   const invocation = cliInvocation(ctx.binaryPath(), args);
   const child = spawn(invocation.command, invocation.args, {
@@ -742,7 +746,10 @@ async function startLocalComputer(controller, origin, cookie, signal, { rePair =
     // An older shell paired this Local Space by its loopback port. Move that
     // record to the stable canonical key instead of pairing the Space twice.
     try {
-      const migration = migrationCandidate(ctx.binaryPath(), controller.configFile, origin, controller.workspace);
+      const migration = migrationCandidate(ctx.binaryPath(), controller.configFile, origin, [
+        controller.workspace,
+        ctx.legacyLocalComputerWorkspace?.() ?? "",
+      ]);
       if (migration !== null) {
         paired = await migratePairing(ctx.binaryPath(), controller.home, migration);
         if (paired) ctx.log("moved the Local Computer pairing to this Space's stable address");

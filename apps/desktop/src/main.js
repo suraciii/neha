@@ -270,14 +270,27 @@ function computerHome() {
   return path.join(ctx.userDataDir(), "computer");
 }
 
-/** The Local Space keeps the Workspace older releases gave it. */
+/**
+ * The root under which every new Workspace lives. `NEHA_WORKSPACE_BASE` keeps
+ * tests and E2E runs out of the developer's own `~/.neha`.
+ */
+function workspaceBaseDir() {
+  return process.env.NEHA_WORKSPACE_BASE || path.join(os.homedir(), ".neha");
+}
+
+/** The Local Space's default Workspace, the same on every client. */
 function localComputerWorkspace() {
-  return path.join(ctx.userDataDir(), "workspace");
+  return path.join(workspaceBaseDir(), "local");
 }
 
 /** A Hosted Space's Workspace is a sibling of the Local Space's, never below it. */
 function hostedComputerWorkspace(key) {
-  return path.join(ctx.userDataDir(), "workspaces", workspaceSlug(key));
+  return path.join(workspaceBaseDir(), workspaceSlug(key));
+}
+
+/** The Workspace older Desktop releases saved for the Local Space. */
+function legacyLocalComputerWorkspace() {
+  return path.join(ctx.userDataDir(), "workspace");
 }
 
 function computerConfigFile() {
@@ -2314,6 +2327,7 @@ const shellFunctions = {
   invalidateCleanup,
   labelFor,
   legacyAccountFile,
+  legacyLocalComputerWorkspace,
   localComputerWorkspace,
   log,
   logLoadError,

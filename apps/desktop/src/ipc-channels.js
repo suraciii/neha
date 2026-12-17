@@ -50,6 +50,12 @@ const CHANNELS = Object.freeze({
   // A Space page's native folder picker. The main process authorizes the
   // Space on every call.
   pickLocalFolder: "desktop:pick-local-folder",
+  // A Space page's narrow Workspace and File bridge. The main process
+  // authorizes every call against the page's own Space.
+  openLocalWorkspace: "desktop:open-local-workspace",
+  verifyDroppedFolder: "desktop:verify-dropped-folder",
+  openSpaceFile: "desktop:open-space-file",
+  saveSpaceFileAs: "desktop:save-space-file-as",
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
