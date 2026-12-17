@@ -1468,6 +1468,7 @@ async function finishLocalComputerPairing(session, computer) {
   const { controller } = session;
   if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
   const record = { spaceKey: session.spaceKey, computer };
+  const wasRejected = controller.credentialRejected;
   let saved = false;
   let marked = false;
   let child = null;
@@ -1485,11 +1486,11 @@ async function finishLocalComputerPairing(session, computer) {
     // is no flag to restore and the record is still rolled back below.
     ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, true));
     marked = true;
-    ctx.refreshSpaceLists?.();
     if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
     controller.credentialRejected = false;
     controller.phase = "starting";
     controller.status = "Offline";
+    ctx.refreshSpaceLists?.();
     ctx.installMenu();
     child = await ctx.startControllerDaemon(controller, session.origin);
     if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
@@ -1501,10 +1502,10 @@ async function finishLocalComputerPairing(session, computer) {
       if (controller.daemon === child) controller.daemon = undefined;
       void stopComputerDaemon(child, { force: true, log: ctx.log });
     }
+    controller.credentialRejected = wasRejected;
     if (marked) {
       try {
         ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, false));
-        ctx.refreshSpaceLists?.();
       } catch (writeError) {
         ctx.log("could not restore the saved Space after a failed pairing:", writeError.message);
       }
@@ -1520,6 +1521,7 @@ async function finishLocalComputerPairing(session, computer) {
     }
     controller.phase = "offline";
     controller.status = "Offline";
+    ctx.refreshSpaceLists?.();
     ctx.installMenu();
     throw error;
   }
@@ -1588,7 +1590,7 @@ function computerSpaceVisibility() {
     if (key === null) continue;
     const controller = ctx.computerController(key);
     const state = ctx.pairingState(controller);
-    const paired = state.paired && state.error === null;
+    const paired = state.paired && state.error === null && !controller.credentialRejected;
     visibility[key] = {
       thisComputer: paired,
       computerOnline: Boolean(

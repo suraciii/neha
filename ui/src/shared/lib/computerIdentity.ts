@@ -75,6 +75,18 @@ export function isWindowsPlatform(): boolean {
   return /Windows/i.test(navigator.userAgent);
 }
 
+// Whether a target Computer runs Windows. Prefer the machine's own path style
+// so cross-device views (e.g. a phone inspecting a Windows PC, or a Windows
+// browser inspecting a Mac) judge the Computer, not the viewer; fall back to
+// the viewer's platform only for older servers that omit path_style.
+export function isWindowsComputer(computer: {
+  path_style?: Computer["path_style"] | null;
+}): boolean {
+  if (computer.path_style === "windows") return true;
+  if (computer.path_style === "posix") return false;
+  return isWindowsPlatform();
+}
+
 // Whether a Bot's Home Computer is a Local Computer. A Bot whose Computer this
 // reader cannot list, or whose Home is Hosted or SSH, is not called Local.
 export function botHomeIsLocal(

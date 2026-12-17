@@ -399,12 +399,13 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("offers permission guidance only on denied permissions of the owner's online Local Computer", async () => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     const command = vi.fn(async () => ({ message: "opened" }));
     const screen = view(
       {
         kind: "local",
         online: true,
+        path_style: "windows",
         permissions: [
           { kind: "accessibility", state: "denied" },
           { kind: "screen_recording", state: "denied" },
@@ -460,12 +461,14 @@ describe("ComputerPanel screen capability", () => {
       ),
     );
 
-    // macOS and Linux never see the Windows-only hint.
-    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    // macOS and Linux target Computers never see the Windows-only hint, even
+    // when viewed from a Windows browser.
+    platform.mockReturnValue("Win32");
     const mac = view(
       {
         kind: "local",
         online: true,
+        path_style: "posix",
         sandboxed: false,
         permissions: [{ kind: "accessibility", state: "denied" }],
       },

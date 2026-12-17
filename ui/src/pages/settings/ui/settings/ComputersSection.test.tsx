@@ -322,13 +322,20 @@ afterEach(() => {
 });
 
 describe("ComputersSection confirmations", () => {
-  it("explains when to choose each kind of Computer", () => {
-    const view = renderSection();
-    expect(
-      view.getByText(
-        "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.",
-      ),
-    ).toBeTruthy();
+  it("explains when to choose each kind of Computer only on the list view", () => {
+    const intro =
+      "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.";
+    const view = renderSection({ computers: [makeComputer({ kind: "local", name: "Studio" })] });
+    expect(view.getByText(intro)).toBeTruthy();
+
+    openDetail(view, "Studio");
+    expect(view.queryByText(intro)).toBeNull();
+
+    press(view.getByRole("button", { name: "Back to Computers" }));
+    expect(view.getByText(intro)).toBeTruthy();
+
+    press(view.getByRole("button", { name: "Add a computer" }));
+    expect(view.queryByText(intro)).toBeNull();
   });
 
   it.each(destructiveCases)(
@@ -591,6 +598,7 @@ describe("ComputersSection confirmations", () => {
           kind: "local",
           screen: false,
           online: true,
+          path_style: "windows",
           permissions: [
             { kind: "accessibility", state: "denied" },
             { kind: "screen_recording", state: "denied" },
@@ -632,44 +640,42 @@ describe("ComputersSection confirmations", () => {
     );
   });
 
-  it("shows the Windows permission hint only on Windows", () => {
-    const local = makeComputer({
+  it("shows the Windows permission hint from the target Computer's OS, not the viewer's", () => {
+    const base = {
       id: "local",
       name: "Local",
-      kind: "local",
+      kind: "local" as const,
       screen: false,
       online: true,
       sandboxed: false,
       permissions: [{ kind: "accessibility", state: "denied" }],
-    });
+    };
     const onRequestPermission = vi.fn(async () => "");
-    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
     const agent = vi
       .spyOn(window.navigator, "userAgent", "get")
-      .mockReturnValue("Mozilla/5.0 (Macintosh)");
-    const openPermissions = () => {
-      const view = renderSection({ computers: [local], onRequestPermission });
+      .mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+    const openPermissions = (computer: Computer) => {
+      const view = renderSection({ computers: [computer], onRequestPermission });
       const row = openDetail(view, "Local");
       press(within(row).getByRole("button", { name: /Device permissions/ }));
       return { view, row };
     };
 
-    let rendered = openPermissions();
+    // A Windows browser inspecting a macOS/Linux Computer must not see the Windows hint.
+    let rendered = openPermissions(makeComputer({ ...base, path_style: "posix" }));
     expect(rendered.row.textContent).not.toContain("If permissions stay denied");
     cleanup();
 
-    platform.mockReturnValue("Win32");
-    agent.mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
-    rendered = openPermissions();
+    // A macOS browser inspecting a Windows Computer still sees the Windows hint.
+    platform.mockReturnValue("MacIntel");
+    agent.mockReturnValue("Mozilla/5.0 (Macintosh)");
+    rendered = openPermissions(makeComputer({ ...base, path_style: "windows" }));
     expect(rendered.row.textContent).toContain("If permissions stay denied");
     cleanup();
 
-    // The desktop shell's platform wins over the browser's own answer.
-    Object.defineProperty(window, "nehaDesktop", {
-      configurable: true,
-      value: { platform: "darwin" },
-    });
-    rendered = openPermissions();
+    // Older servers omitting path_style fall back to the viewer's platform.
+    rendered = openPermissions(makeComputer({ ...base, path_style: undefined }));
     expect(rendered.row.textContent).not.toContain("If permissions stay denied");
     cleanup();
 
@@ -677,7 +683,7 @@ describe("ComputersSection confirmations", () => {
       configurable: true,
       value: { platform: "win32" },
     });
-    rendered = openPermissions();
+    rendered = openPermissions(makeComputer({ ...base, path_style: undefined }));
     expect(rendered.row.textContent).toContain("If permissions stay denied");
   });
 
@@ -1511,6 +1517,10 @@ describe("ComputersSection confirmations", () => {
     expect(
       view.queryByRole("button", { name: /Connect this computer|Add this computer/ }),
     ).toBeNull();
+    // Even without `space: true`, a legacy Local Space machine identified by
+    // the shell id cannot be removed.
+    openDetail(view, "Mine");
+    expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
   });
 
   it("shows the remote account's read-only flag as an SSH Bot's access", () => {
@@ -2302,6 +2312,39 @@ describe("ComputersSection pages", () => {
     expect(detail?.textContent).toContain("Scout");
     expect(detail?.textContent).not.toContain("Offline · Paired");
     expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
+  });
+
+  it("hides CLI online commands and keeps Remove on an offline desktop-managed remote This computer", async () => {
+    desktopPage.local = false;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        platform: "darwin",
+        localComputerId: async () => "this-1",
+      }),
+    });
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "this-1",
+          kind: "local",
+          name: "Ada's MacBook",
+          online: false,
+          paired: true,
+        }),
+      ],
+    });
+    openDetail(view, "Ada's MacBook");
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail .badge")?.textContent).toBe(
+        "This computer",
+      ),
+    );
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    expect(detail?.textContent).not.toContain("neha computer service install");
+    expect(detail?.textContent).not.toContain("neha computer run");
+    expect(view.getByRole("button", { name: "Remove from Acme Ada's MacBook" })).toBeTruthy();
   });
 
   it("renames a Local Computer on the Server and never writes a browser alias", async () => {

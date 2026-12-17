@@ -107,6 +107,16 @@ test("the Chinese native menus use the same Space term as the rest of the produc
   assert.equal(chinese.menuYourSpaces, "你的 Space");
 });
 
+test("native pairing dialogs use Add wording in both locales", () => {
+  const english = messages("en-US");
+  assert.equal(english.pairConnect, "Add this computer");
+  assert.equal(english.pairMessage, "Add this computer to this Space?");
+
+  const chinese = messages("zh-CN");
+  assert.equal(chinese.pairConnect, "添加这台电脑");
+  assert.equal(chinese.pairMessage, "将这台电脑添加到这个 Space？");
+});
+
 test("native dialog failures use calm user-facing copy", () => {
   const stringKeys = [
     "archiveTitle",

@@ -298,8 +298,8 @@ const MESSAGES = Object.freeze({
       "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
     portConflictOpenSettings: "Open Remote Access settings",
     portConflictDismiss: "Not now",
-    pairConnect: "Connect this computer",
-    pairMessage: "Connect this computer to this Space?",
+    pairConnect: "Add this computer",
+    pairMessage: "Add this computer to this Space?",
     pairDetail: (origin, workspace) =>
       [
         `Space: ${origin}`,
@@ -410,8 +410,8 @@ const MESSAGES = Object.freeze({
       "另一个程序正在监听这个端口。请停止该程序、在远程访问设置中选择其他端口，或关闭远程访问。Neha 不会自行切换端口。",
     portConflictOpenSettings: "打开远程访问设置",
     portConflictDismiss: "暂不",
-    pairConnect: "连接这台电脑",
-    pairMessage: "将这台电脑连接到这个 Space？",
+    pairConnect: "添加这台电脑",
+    pairMessage: "将这台电脑添加到这个 Space？",
     pairDetail: (origin, workspace) =>
       [
         `Space: ${origin}`,
