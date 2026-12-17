@@ -674,7 +674,7 @@ impl StdioClient {
             .get("protocolVersion")
             .and_then(Value::as_str)
             .ok_or_else(|| protocol_error(mcp::VERSION_MISSING))?;
-        if negotiated != mcp::PROTOCOL_VERSION {
+        if mcp::supported_protocol_version(negotiated).is_none() {
             // A server that speaks another revision cannot be used for this
             // client's remaining lifetime; the sandboxed process is stopped.
             self.kill().await;

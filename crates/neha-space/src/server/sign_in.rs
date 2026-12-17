@@ -17,6 +17,13 @@ use crate::commands::{
 
 use super::{SpaceServer, browser_session, cookie_token, request_origin};
 
+/// The fixed refusal of a Client ID Metadata Document request.
+///
+/// A request on an origin that cannot be a client metadata origin, or for a
+/// key that is not an issuer key, learns nothing: the answer names no origin,
+/// no key, and no authorization metadata.
+const NO_CLIENT_METADATA: &str = "no such OAuth client metadata";
+
 /// The prefix of the cookie that binds a browser flow to its browser.
 ///
 /// The sign-in's id is appended to the name (see [`sign_in_cookie_name`]), so
@@ -457,6 +464,60 @@ pub(super) async fn mcp_sign_in_callback(
         // delivery that still owns this flow clears its binding cookie.
         Err(failure) => sign_in_failed_response(secure, pending.sign_in, failure.owned),
     }
+}
+
+/// Serves this Space's stateless Client ID Metadata Document for one issuer.
+///
+/// The document's `client_id` is its own URL, its `client_uri` is the Space's
+/// origin, and its `redirect_uris` name exactly the issuer-keyed browser
+/// callback on that origin. An authorization server fetches the document
+/// without a Space session, so the route is unauthenticated; its only input is
+/// the public issuer key, and it carries no secret, query, or per-flow state.
+///
+/// Only a public HTTPS origin can be a client metadata origin: an HTTP,
+/// loopback, or private origin answers the uniform refusal. The origin comes
+/// from the same request-origin helper the callback uses, which only admits a
+/// Host this Space serves; forwarded headers are not read.
+pub(super) async fn oauth_client_metadata(
+    State(server): State<Arc<SpaceServer>>,
+    PathParams(document): PathParams<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(key) = document.strip_suffix(".json").filter(|key| {
+        key.len() == 16
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) else {
+        return crate::error::ApiError::not_found(NO_CLIENT_METADATA).into_response();
+    };
+    let origin = request_origin(&server, &headers);
+    let Some(origin) = crate::oauth::public_https_origin(&origin) else {
+        return crate::error::ApiError::not_found(NO_CLIENT_METADATA).into_response();
+    };
+    let client_id = format!("{origin}{}/{key}.json", crate::oauth::CLIENT_METADATA_PATH);
+    let redirect_uri = format!(
+        "{origin}{}/{key}/callback",
+        crate::commands::SIGN_IN_CALLBACK_PATH
+    );
+    let document = serde_json::json!({
+        "client_id": client_id,
+        "client_name": "Neha",
+        "client_uri": origin,
+        "redirect_uris": [redirect_uri],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    });
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "application/json"),
+            (CACHE_CONTROL, "public, max-age=300"),
+        ],
+        document.to_string(),
+    )
+        .into_response()
 }
 
 /// Answers a browser callback whose exchange produced no credential.

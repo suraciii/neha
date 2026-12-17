@@ -2,8 +2,11 @@
 //!
 //! A package is data: a `plugin.json` manifest, skills under `skills/`, and
 //! MCP servers in `mcp.json`. This module reads a package without running
-//! anything from it, validates it against the Agent Plugins 1.0.0 rules, and
-//! returns what the Space may register.
+//! anything from it, validates it against the Agent Plugins 1.0.0 and 1.1.0
+//! rules, and returns what the Space may register. A package with no root
+//! `plugin.json` may name its manifest in `.claude-plugin/plugin.json` or
+//! `.cursor-plugin/plugin.json`; those host manifests are read as data only,
+//! and their host-only files are reported and ignored.
 //!
 //! Two readers produce the same thing — a map of package-relative paths to
 //! their bytes — so one validator serves every source: [`fetch_archive`] reads
@@ -36,13 +39,17 @@
 //! platform, macOS among them, refuses one with [`PluginError::Read`] before
 //! opening anything, and a repository source installs the same package.
 //!
-//! [`validate()`] reads that map against the Agent Plugins 1.0.0 specification at
-//! <https://agent-plugins.org/>. The manifest is fatal: a `plugin.json` that
-//! breaks the closed schema of §5 rejects the whole package. Whatever the
-//! specification isolates to one component — a `mcp.json` that breaks its
-//! top-level rules, an invalid skill, an invalid or unsupported MCP server
-//! entry — is reported in [`Package::skipped`] and the rest of the package
-//! still loads, as §7.2.2 and §11.3 require.
+//! [`validate()`] reads that map against the Agent Plugins 1.0.0 and 1.1.0
+//! specifications at <https://agent-plugins.org/>. A package with no root
+//! `plugin.json` may name a `.claude-plugin/plugin.json` or
+//! `.cursor-plugin/plugin.json` manifest instead; its conventional fields are
+//! mapped into the same [`Manifest`], and its unsupported fields and host-only
+//! files are reported in [`Package::skipped`] and never executed. The manifest
+//! is fatal: a `plugin.json` that breaks the closed schema of §5 rejects the
+//! whole package. Whatever the specification isolates to one component — a
+//! `mcp.json` that breaks its top-level rules, an invalid skill, an invalid or
+//! unsupported MCP server entry — is reported in [`Package::skipped`] and the
+//! rest of the package still loads, as §7.2.2 and §11.3 require.
 //!
 //! Three readings of the specification are narrowed here:
 //!
@@ -84,7 +91,7 @@ pub use archive::{
 pub use source::read_directory;
 pub use source::{
     MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, Source,
-    authorize_source, digest, extract_archive, fetch_archive, parse_source,
+    authorize_source, digest, extract_archive, extract_archive_subdir, fetch_archive, parse_source,
     read_authorized_directory, read_installed_package, repository_archive_url,
 };
 pub use synthesize::{
@@ -94,8 +101,9 @@ pub use synthesize::{
 pub(crate) use validate::check_http_server;
 pub use validate::{
     AssetMediaType, CLIENT_EXTENSION, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, MCP_SCHEMA,
-    Manifest, PLUGIN_SCHEMA, Package, PackageAsset, PackageScript, PackageServer, PackageSkill,
-    PackageTransport, asset_media_type_of, neha_version, safe_homepage, safe_icon, validate,
+    MCP_SCHEMAS, Manifest, PLUGIN_SCHEMA, PLUGIN_SCHEMAS, Package, PackageAsset, PackageScript,
+    PackageServer, PackageSkill, PackageTransport, asset_media_type_of, neha_version,
+    safe_homepage, safe_icon, validate,
 };
 
 /// Returns the typed identity of one external package index.
@@ -108,6 +116,20 @@ pub fn index_source_identity(base: &str) -> String {
 #[must_use]
 pub fn repository_source_identity(url: &str) -> String {
     format!("repository:{url}")
+}
+
+/// Returns the typed identity of one package directory in a repository.
+///
+/// A repository root package keeps the [`repository_source_identity`] the
+/// record has always kept, and a `#<subdir>` package adds its subdirectory, so
+/// a root package and a package in a subdirectory of the same repository are
+/// separate installed packages and never update each other.
+#[must_use]
+pub fn repository_subdir_source_identity(url: &str, subdir: Option<&str>) -> String {
+    match subdir {
+        Some(subdir) => format!("repository:{url}#{subdir}"),
+        None => repository_source_identity(url),
+    }
 }
 
 /// Returns the typed identity of one package directory.
@@ -162,6 +184,9 @@ pub enum PluginError {
     /// The bytes are not a readable gzipped tarball.
     #[error("the package archive is not a gzipped tarball: {0}")]
     Archive(String),
+    /// The archive holds no package under the subdirectory the source names.
+    #[error("the package archive holds no package under the subdirectory `{0}`")]
+    Subdir(String),
     /// A package path leaves the plugin root.
     #[error("a package path leaves the plugin root: {0}")]
     Escape(String),

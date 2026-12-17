@@ -822,6 +822,8 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
         client_id: "client-1".to_owned(),
         client_secret: Some(VaultSecret::from(sentinel.to_owned())),
         scopes: Some("mail.read mail.send".to_owned()),
+        auth_method: Some(crate::record::OAuthTokenAuthMethod::ClientSecretPost),
+        send_resource: Some(false),
     };
     let text = serde_json::to_string(&set).unwrap();
     // The wire names are pinned: serde's snake_case would spell the acronym
@@ -848,8 +850,14 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
             client_id: "client-2".to_owned(),
             client_secret: None,
             scopes: None,
+            auth_method: None,
+            send_resource: None,
         }
     );
+    // A caller that names the new options round-trips them, while an older
+    // caller that omits both keeps the historical defaults.
+    assert!(text.contains("\"auth_method\":\"client_secret_post\""));
+    assert!(text.contains("\"send_resource\":false"));
 
     for (command, name) in [
         (

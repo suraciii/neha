@@ -6,10 +6,12 @@ use super::open_child_file;
 use super::{
     ArchiveTooLarge, CappedReader, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES,
     MAX_PACKAGE_FILES, PluginError, Source, authorize_source, digest, extract_archive,
-    fetch_archive, fetch_archive_within, parse_source, read_authorized_directory, read_directory,
-    read_installed_package, repository_archive_url,
+    extract_archive_subdir, fetch_archive, fetch_archive_within, parse_source,
+    read_authorized_directory, read_directory, read_installed_package, repository_archive_url,
 };
-use crate::plugins::{PLUGIN_SCHEMA, validate};
+use crate::plugins::{
+    PLUGIN_SCHEMA, repository_source_identity, repository_subdir_source_identity, validate,
+};
 
 /// One commit object id: a git SHA-1 in lowercase hexadecimal.
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -83,6 +85,7 @@ fn reads_a_repository_pinned_to_a_commit() {
         Source::Repository {
             url: "https://github.com/acme/weekly-tools".to_owned(),
             commit: COMMIT.to_owned(),
+            subdir: None,
         }
     );
     // A trailing slash names the same repository.
@@ -97,6 +100,7 @@ fn reads_a_repository_pinned_to_a_commit() {
         Source::Repository {
             url: "https://github.com/acme/weekly-tools".to_owned(),
             commit: sha256.to_owned(),
+            subdir: None,
         }
     );
 }
@@ -226,6 +230,95 @@ fn refuses_a_repository_url_that_carries_a_query() {
 }
 
 #[test]
+fn reads_a_repository_pinned_to_a_subdirectory() {
+    let source = parse_source(&format!(
+        "https://github.com/acme/weekly-tools@{COMMIT}#plugins/weekly"
+    ))
+    .expect("a pinned repository with a subdirectory is a source");
+
+    assert_eq!(
+        source,
+        Source::Repository {
+            url: "https://github.com/acme/weekly-tools".to_owned(),
+            commit: COMMIT.to_owned(),
+            subdir: Some("plugins/weekly".to_owned()),
+        }
+    );
+    // A trailing slash on the URL and dot-led components are read as written.
+    assert_eq!(
+        parse_source(&format!(
+            "https://github.com/acme/weekly-tools/@{COMMIT}#.claude-plugin/plugin"
+        ))
+        .unwrap(),
+        Source::Repository {
+            url: "https://github.com/acme/weekly-tools".to_owned(),
+            commit: COMMIT.to_owned(),
+            subdir: Some(".claude-plugin/plugin".to_owned()),
+        }
+    );
+    // The repository root source is unchanged: it names no subdirectory.
+    assert_eq!(
+        parse_source(&format!("https://github.com/acme/weekly-tools@{COMMIT}")).unwrap(),
+        Source::Repository {
+            url: "https://github.com/acme/weekly-tools".to_owned(),
+            commit: COMMIT.to_owned(),
+            subdir: None,
+        }
+    );
+}
+
+#[test]
+fn refuses_a_subdirectory_that_is_not_a_safe_relative_path() {
+    for subdir in [
+        "",
+        "/plugins/weekly",
+        "../plugins",
+        "plugins/../../escape",
+        "plugins/../other",
+        ".",
+        "plugins/./weekly",
+        "plugins//weekly",
+        "plugins/weekly/",
+        "plugins\\weekly",
+        r"\plugins",
+        "plugins weekly",
+        "plugins/we@kly",
+        "plugins/weekly#extra",
+        "plugins/plugins",
+        "plugins/weekly/plugins",
+    ] {
+        let raw = format!("https://github.com/acme/weekly-tools@{COMMIT}#{subdir}");
+        let error = parse_source(&raw).unwrap_err();
+        assert!(
+            matches!(error, PluginError::InvalidSource(_)),
+            "{subdir:?} must be refused, answered {error}"
+        );
+    }
+}
+
+#[test]
+fn a_subdirectory_sets_a_distinct_source_identity() {
+    let url = "https://github.com/acme/weekly-tools";
+
+    // A repository root package keeps the identity existing packages hold.
+    assert_eq!(
+        repository_subdir_source_identity(url, None),
+        repository_source_identity(url)
+    );
+    assert_eq!(repository_source_identity(url), format!("repository:{url}"));
+    // A subdirectory package has its own identity: the root package and a
+    // package in a subdirectory never collide or update each other.
+    assert_eq!(
+        repository_subdir_source_identity(url, Some("plugins/weekly")),
+        format!("repository:{url}#plugins/weekly")
+    );
+    assert_ne!(
+        repository_subdir_source_identity(url, Some("plugins/weekly")),
+        repository_source_identity(url)
+    );
+}
+
+#[test]
 fn a_package_digest_is_stable_and_names_its_content() {
     let files = package(&[
         ("plugin.json", &plugin_json("weekly.tools")),
@@ -297,6 +390,182 @@ fn unpacks_a_gzipped_tarball_and_strips_the_shared_root() {
         files.keys().map(String::as_str).collect::<Vec<_>>(),
         ["plugin.json", "skills/summarize/SKILL.md"]
     );
+}
+
+#[test]
+fn unpacks_only_the_package_under_a_subdirectory_of_a_wrapped_archive() {
+    let bytes = tarball(&[
+        ("repo-0123456/README.md", b"the repository readme"),
+        (
+            "repo-0123456/plugins/weekly/plugin.json",
+            plugin_json("weekly.tools").as_bytes(),
+        ),
+        (
+            "repo-0123456/plugins/weekly/skills/summarize/SKILL.md",
+            skill_md("summarize", "Report.").as_bytes(),
+        ),
+        (
+            "repo-0123456/plugins/other/plugin.json",
+            plugin_json("other.tools").as_bytes(),
+        ),
+    ]);
+    let mut skipped = Vec::new();
+
+    let files = extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut skipped)
+        .expect("the package under the subdirectory unpacks");
+
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plugin.json", "skills/summarize/SKILL.md"]
+    );
+    assert_eq!(
+        validate(&files).unwrap().manifest.name,
+        "weekly.tools",
+        "the selected package is re-rooted and validates"
+    );
+}
+
+#[test]
+fn the_wrapper_root_is_stripped_before_the_subdirectory_is_selected() {
+    let bytes = tarball(&[(
+        "repo-0123456/plugins/weekly/plugin.json",
+        plugin_json("weekly.tools").as_bytes(),
+    )]);
+
+    // The wrapper root is not part of the repository path the source names:
+    // after the wrapper is stripped, the package sits under `plugins/weekly`.
+    let files = extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new())
+        .expect("the subdirectory is read below the wrapper root");
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plugin.json"]
+    );
+    // Naming the wrapper root as part of the subdirectory selects nothing.
+    let error =
+        extract_archive_subdir(&bytes, Some("repo-0123456/plugins/weekly"), &mut Vec::new())
+            .unwrap_err();
+    assert!(matches!(error, PluginError::Subdir(_)), "answered {error}");
+}
+
+#[test]
+fn unpacks_a_subdirectory_whose_archive_has_no_wrapper_root() {
+    // Two top-level entries mean no single directory wraps every file, so
+    // nothing is stripped before the subdirectory is selected.
+    let bytes = tarball(&[
+        (
+            "packages/weekly/plugin.json",
+            plugin_json("weekly.tools").as_bytes(),
+        ),
+        ("README.md", b"the repository readme"),
+    ]);
+
+    let files = extract_archive_subdir(&bytes, Some("packages/weekly"), &mut Vec::new())
+        .expect("a package tree with no wrapper root still selects its subdirectory");
+
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plugin.json"]
+    );
+}
+
+#[test]
+fn refuses_a_subdirectory_the_archive_does_not_hold() {
+    let bytes = tarball(&[(
+        "repo-0123456/plugin.json",
+        plugin_json("weekly.tools").as_bytes(),
+    )]);
+
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/absent"), &mut Vec::new()).unwrap_err();
+
+    assert!(matches!(error, PluginError::Subdir(_)), "answered {error}");
+    assert!(
+        error.to_string().contains("plugins/absent"),
+        "the refusal names the subdirectory: {error}"
+    );
+    // A directory entry alone names no package file, so the subdirectory is
+    // empty and refused whole rather than yielding a partial package.
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut directory = tar::Header::new_gnu();
+    directory.set_entry_type(tar::EntryType::Directory);
+    directory.set_size(0);
+    directory.set_mode(0o755);
+    builder
+        .append_data(
+            &mut directory,
+            "repo-0123456/plugins/empty/",
+            std::io::empty(),
+        )
+        .unwrap();
+    builder.finish().unwrap();
+    let empty = gzip(builder.into_inner().unwrap());
+    assert!(matches!(
+        extract_archive_subdir(&empty, Some("plugins/empty"), &mut Vec::new()),
+        Err(PluginError::Subdir(_))
+    ));
+}
+
+#[test]
+fn a_subdirectory_extraction_still_refuses_an_escaping_entry() {
+    // Path normalization applies to every entry of the archive, including one
+    // outside the selected subdirectory: a traversal is refused, not ignored.
+    let bytes = raw_tarball(&[
+        (b"../outside", b"escaped"),
+        (b"repo/sub/plugin.json", b"{}"),
+    ]);
+
+    let error = extract_archive_subdir(&bytes, Some("sub"), &mut Vec::new()).unwrap_err();
+
+    assert!(matches!(error, PluginError::Escape(_)), "answered {error}");
+    let bytes = raw_tarball(&[(&b"/etc/plugin.json"[..], b"{}")]);
+    let error = extract_archive_subdir(&bytes, Some("sub"), &mut Vec::new()).unwrap_err();
+    assert!(matches!(error, PluginError::Escape(_)), "answered {error}");
+}
+
+#[test]
+fn a_subdirectory_extraction_refuses_an_unsafe_subdirectory() {
+    let bytes = tarball(&[("repo-0123456/plugin.json", b"{}")]);
+
+    for subdir in ["../escape", "/absolute", "a//b", "a/a", ""] {
+        let error = extract_archive_subdir(&bytes, Some(subdir), &mut Vec::new()).unwrap_err();
+        assert!(
+            matches!(error, PluginError::InvalidSource(_)),
+            "{subdir:?} must be refused, answered {error}"
+        );
+    }
+}
+
+#[test]
+fn a_subdirectory_extraction_keeps_links_skipped() {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut regular = tar::Header::new_gnu();
+    regular.set_entry_type(tar::EntryType::Regular);
+    regular.set_size(2);
+    regular.set_mode(0o644);
+    builder
+        .append_data(&mut regular, "repo/sub/plugin.json", &b"{}"[..])
+        .unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    link.set_mode(0o777);
+    builder
+        .append_link(&mut link, "repo/sub/linked.md", "../outside.md")
+        .unwrap();
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    let mut skipped = Vec::new();
+
+    let files = extract_archive_subdir(&bytes, Some("sub"), &mut skipped)
+        .expect("a link is skipped, not fatal");
+
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plugin.json"]
+    );
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].contains("linked.md"), "{skipped:?}");
 }
 
 #[test]
@@ -859,6 +1128,7 @@ fn repository(url: &str) -> Source {
     Source::Repository {
         url: url.to_owned(),
         commit: COMMIT.to_owned(),
+        subdir: None,
     }
 }
 
@@ -1029,6 +1299,30 @@ fn authorizes_a_repository_source_at_or_below_an_allowed_url() {
             &["http://example.com/acme/".to_owned()]
         )
         .is_err()
+    );
+}
+
+#[test]
+fn authorizes_a_subdirectory_source_by_its_repository_url() {
+    let source = Source::Repository {
+        url: "https://github.com/acme/reports".to_owned(),
+        commit: COMMIT.to_owned(),
+        subdir: Some("plugins/weekly".to_owned()),
+    };
+    // Authorization stays on the repository URL: the subdirectory is inside
+    // the archive the allowed URL already covers.
+    assert!(
+        authorize_source(&source, &["https://github.com/acme/".to_owned()]).is_ok(),
+        "the repository's allowed prefix covers a package in its subdirectory"
+    );
+    assert!(matches!(
+        authorize_source(&source, &["https://github.com/other/".to_owned()]),
+        Err(PluginError::NotAllowed(_))
+    ));
+    // The subdirectory does not move the archive address.
+    assert_eq!(
+        repository_archive_url(&source).unwrap().as_str(),
+        format!("https://github.com/acme/reports/archive/{COMMIT}.tar.gz")
     );
 }
 

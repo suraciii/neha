@@ -23,12 +23,16 @@ use crate::client::{self, Credential};
 pub(super) enum PluginCommand {
     /// Install a package from a source the Admin allows.
     ///
-    /// A repository source is <url>@<40-or-64-hex-commit>: the commit is the
-    /// 40- or 64-character lowercase hexadecimal object id of the commit to
-    /// read, and a branch or tag is not a commit. A directory source is a
-    /// plain path to a directory that holds plugin.json, read where it is; it
-    /// is supported only on Linux, and on any other platform, install from a
-    /// repository.
+    /// A repository source is <url>@<40-or-64-hex-commit>[#<subdir>]: the
+    /// commit is the 40- or 64-character lowercase hexadecimal object id of
+    /// the commit to read, and a branch or tag is not a commit. #<subdir>
+    /// optionally names the package directory inside the repository, such as
+    /// plugins/weekly: a relative path with no `..` component. The package is
+    /// read from that directory after the archive's wrapper directory is
+    /// stripped; a missing or empty subdirectory is refused. A directory
+    /// source is a plain path to a directory that holds plugin.json, read
+    /// where it is; it is supported only on Linux, and on any other platform,
+    /// install from a repository.
     ///
     /// The Admin lists the sources the Space allows under [plugins] sources
     /// in the Space's config.toml; a source the list does not allow is
@@ -891,6 +895,8 @@ mod tests {
             "256 KiB per file",
             "4 MiB per package",
             "<url>@<40-or-64-hex-commit>",
+            "#<subdir>",
+            "after the archive's wrapper directory is stripped",
             "40- or 64-character lowercase hexadecimal object id",
             "A directory source is a plain path",
             "supported only on Linux",

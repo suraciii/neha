@@ -12,8 +12,13 @@ use crate::mcp::{HeaderClass, header_class};
 
 use super::super::source;
 
-/// The MCP configuration schema of the Agent Plugins version this Space reads.
+/// The MCP configuration schema of Agent Plugins 1.0.0, which this Space
+/// synthesizes and reads by default.
 pub const MCP_SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+/// The MCP configuration schema of Agent Plugins 1.1.0.
+pub(super) const MCP_SCHEMA_1_1: &str = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
+/// The MCP configuration schema versions this Space reads.
+pub const MCP_SCHEMAS: [&str; 2] = [MCP_SCHEMA, MCP_SCHEMA_1_1];
 /// One MCP server a package configures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageServer {
@@ -72,9 +77,10 @@ const RESERVED_STDIO_ENV: [&str; 5] = [
 pub(super) fn read_servers(
     files: &BTreeMap<String, Vec<u8>>,
     plugin: &str,
+    expected_schema: Option<&str>,
     skipped: &mut Vec<String>,
 ) -> Vec<PackageServer> {
-    match parse_servers(files, plugin, skipped) {
+    match parse_servers(files, plugin, expected_schema, skipped) {
         Ok(servers) => servers,
         Err(reason) => {
             skipped.push(format!("mcp.json: {reason}"));
@@ -87,6 +93,7 @@ pub(super) fn read_servers(
 fn parse_servers(
     files: &BTreeMap<String, Vec<u8>>,
     plugin: &str,
+    expected_schema: Option<&str>,
     skipped: &mut Vec<String>,
 ) -> Result<Vec<PackageServer>, String> {
     let Some(bytes) = files.get("mcp.json") else {
@@ -102,13 +109,22 @@ fn parse_servers(
         return Err("it is not a JSON object".to_owned());
     };
     let schema = fields.get("$schema").and_then(serde_json::Value::as_str);
-    if schema != Some(MCP_SCHEMA) {
-        // §10.1: the MCP configuration must target the version `plugin.json`
-        // targets. `plugin.json` is already pinned to the one version this
-        // Space reads, so any other value here is a mismatch.
-        return Err(format!(
-            "its `$schema` is not {MCP_SCHEMA}, the version `plugin.json` names"
-        ));
+    // §10.1: the MCP configuration must target the version `plugin.json`
+    // targets. A host manifest pins no Agent Plugins version, so its package
+    // may use either version this Space reads.
+    match expected_schema {
+        Some(expected) if schema != Some(expected) => {
+            return Err(format!(
+                "its `$schema` is not {expected}, the version `plugin.json` names"
+            ));
+        }
+        None if !schema.is_some_and(|schema| MCP_SCHEMAS.contains(&schema)) => {
+            return Err(format!(
+                "its `$schema` is not {}, which are the versions this Space reads",
+                MCP_SCHEMAS.join(" or ")
+            ));
+        }
+        _ => {}
     }
     for field in fields.keys() {
         if !matches!(field.as_str(), "$schema" | "mcpServers") {

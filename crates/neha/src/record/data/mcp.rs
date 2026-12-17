@@ -703,6 +703,13 @@ pub struct McpOAuthClientSet {
     /// The scope the client asks for; absent asks for what discovery names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
+    /// Whether the authorization and token requests carry the RFC 8707
+    /// `resource`.
+    ///
+    /// A standard MCP authorization server requires it. A record written before
+    /// this field decodes as true, preserving the standard exchange.
+    #[serde(default = "default_send_resource")]
+    pub send_resource: bool,
     /// The account that configured it.
     pub by: Id,
     /// One identifier for this configuration write.
@@ -717,6 +724,12 @@ pub struct McpOAuthClientSet {
     /// configuration: only a Space server's client is every member's. The
     /// projection never trusts it over the server the record already holds.
     pub scope: McpScope,
+}
+
+/// The default of [`McpOAuthClientSet::send_resource`]: the RFC 8707 parameter
+/// travels unless a configuration turns it off.
+const fn default_send_resource() -> bool {
+    true
 }
 
 impl McpOAuthClientSet {
@@ -1321,6 +1334,10 @@ mod tests {
         assert!(set.has_secret);
         assert_eq!(set.auth_method, OAuthTokenAuthMethod::ClientSecretBasic);
         assert_eq!(set.scopes.as_deref(), Some("mail.read mail.send"));
+        assert!(
+            set.send_resource,
+            "an event written before the switch keeps sending the resource"
+        );
         assert_eq!(set.by, by);
         assert_eq!(set.scope, McpScope::Space);
         set.validate().unwrap();
@@ -1351,7 +1368,25 @@ mod tests {
             panic!("the data is an OAuth client configuration");
         };
         assert_eq!(public.scopes, None);
+        assert!(public.send_resource);
         assert_eq!(public.scope, McpScope::User);
+
+        // A configuration that turns the resource off round-trips its choice.
+        let mut without_resource = value.clone();
+        without_resource["send_resource"] = serde_json::json!(false);
+        let EventData::McpOAuthClientSet(without_resource) = EventKind::McpOAuthClientSet
+            .decode(&without_resource)
+            .unwrap()
+        else {
+            panic!("the data is an OAuth client configuration");
+        };
+        assert!(!without_resource.send_resource);
+        assert_eq!(
+            EventKind::McpOAuthClientSet
+                .decode(&serde_json::to_value(&without_resource).unwrap())
+                .unwrap(),
+            EventData::McpOAuthClientSet(without_resource)
+        );
 
         // The secret is not part of the payload: a writer that tries to record
         // one is refused rather than silently stripped.

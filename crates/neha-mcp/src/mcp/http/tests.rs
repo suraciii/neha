@@ -12,7 +12,8 @@ use tokio::net::TcpListener;
 
 use super::{McpClient, McpError};
 use crate::mcp::{
-    APP_MIME_TYPE, DEFAULT_APP_CSP, MAX_ANSWER_BYTES, McpContent, PROTOCOL_VERSION, UiCsp,
+    APP_MIME_TYPE, DEFAULT_APP_CSP, MAX_ANSWER_BYTES, McpContent, PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS, UiCsp,
 };
 
 /// The session id the fake server names in its handshake.
@@ -831,6 +832,41 @@ async fn an_answer_larger_than_the_limit_is_a_protocol_error() {
 }
 #[tokio::test]
 async fn a_handshake_version_this_client_does_not_speak_is_refused() {
+    for version in ["2024-11-05", "2025-04-01", "2026-01-01"] {
+        let (url, task) = server(
+            log(),
+            Arc::new(move |message: &Value, _: &HeaderMap| {
+                match message.get("method").and_then(Value::as_str) {
+                    Some("initialize") => json_response(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": message["id"],
+                            "result": {
+                                "protocolVersion": version,
+                                "capabilities": {},
+                                "serverInfo": {"name": "fake", "version": "1.0.0"},
+                            },
+                        })
+                        .to_string(),
+                    ),
+                    _ => empty(StatusCode::ACCEPTED),
+                }
+            }),
+        )
+        .await;
+        let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+
+        let error = client.open().await.unwrap_err();
+        assert!(
+            matches!(error, McpError::Protocol(ref message) if message == crate::mcp::VERSION_MISMATCH),
+            "{version}: {error}"
+        );
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_handshake_that_names_no_protocol_version_is_refused() {
     let (url, task) = server(
         log(),
         Arc::new(|message: &Value, _: &HeaderMap| {
@@ -840,7 +876,6 @@ async fn a_handshake_version_this_client_does_not_speak_is_refused() {
                         "jsonrpc": "2.0",
                         "id": message["id"],
                         "result": {
-                            "protocolVersion": "2024-11-05",
                             "capabilities": {},
                             "serverInfo": {"name": "fake", "version": "1.0.0"},
                         },
@@ -855,8 +890,78 @@ async fn a_handshake_version_this_client_does_not_speak_is_refused() {
     let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
 
     let error = client.open().await.unwrap_err();
-    assert!(matches!(error, McpError::Protocol(_)), "{error}");
+    assert!(
+        matches!(error, McpError::Protocol(ref message) if message == crate::mcp::VERSION_MISSING),
+        "{error}"
+    );
     task.abort();
+}
+
+#[tokio::test]
+async fn every_supported_protocol_version_is_accepted_and_sent_after_the_handshake() {
+    for version in SUPPORTED_PROTOCOL_VERSIONS {
+        for streamed in [false, true] {
+            let log = log();
+            let (url, task) = server(
+                log.clone(),
+                Arc::new(move |message: &Value, _: &HeaderMap| {
+                    match message.get("method").and_then(Value::as_str) {
+                        Some("initialize") => {
+                            let result = json!({
+                                "protocolVersion": version,
+                                "capabilities": {},
+                                "serverInfo": {"name": "fake", "version": "1.0.0"},
+                            });
+                            if streamed {
+                                let answer = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": message["id"],
+                                    "result": result,
+                                });
+                                event_stream(sse(&[answer]))
+                            } else {
+                                rpc_result(&message["id"], result)
+                            }
+                        }
+                        Some("notifications/initialized") => empty(StatusCode::ACCEPTED),
+                        Some("tools/list") => rpc_result(&message["id"], json!({"tools": []})),
+                        other => panic!("unexpected method: {other:?}"),
+                    }
+                }),
+            )
+            .await;
+            let mut client = McpClient::new(&url, None, crate::SecurityPolicy::default()).unwrap();
+
+            let details = client.open_details().await.unwrap();
+            assert_eq!(
+                details.protocol_version, version,
+                "{version} streamed={streamed}"
+            );
+            client.tools().await.unwrap();
+
+            let requests = received(&log);
+            assert_eq!(
+                header(&requests[0].headers, "mcp-protocol-version"),
+                None,
+                "{version}: the handshake names no revision before negotiation"
+            );
+            assert_eq!(
+                header(&requests[1].headers, "mcp-protocol-version"),
+                Some(version),
+                "{version} streamed={streamed}: the notification carries the negotiated revision"
+            );
+            let list = requests
+                .iter()
+                .find(|request| request.message["method"] == "tools/list")
+                .expect("the tools listing arrived");
+            assert_eq!(
+                header(&list.headers, "mcp-protocol-version"),
+                Some(version),
+                "{version} streamed={streamed}: a later request carries the negotiated revision"
+            );
+            task.abort();
+        }
+    }
 }
 
 #[tokio::test]

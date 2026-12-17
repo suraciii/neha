@@ -4,7 +4,7 @@
 //! walks, archive extraction, and the limits those readers enforce. Package
 //! interpretation and validation stay in the sibling `validate` module.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,6 +42,10 @@ pub enum Source {
         url: String,
         /// The commit the package is read at.
         commit: String,
+        /// The package directory inside the repository, when the source names
+        /// one with `#<subdir>`. `None` reads the package at the repository
+        /// root.
+        subdir: Option<String>,
     },
     /// A directory that already holds the package.
     Directory {
@@ -52,13 +56,16 @@ pub enum Source {
 
 /// Parses one install source.
 ///
-/// A repository source is `<url>@<commit>`: the URL is an absolute
+/// A repository source is `<url>@<commit>[#<subdir>]`: the URL is an absolute
 /// `https://` (or `http://`) address with no user information, query string,
 /// or fragment, and the commit is a git object id — 40 lowercase hexadecimal
 /// characters (SHA-1) or 64 (SHA-256). A branch or tag name is not a commit,
 /// and is refused: what the record pins is a commit, so what the package holds
-/// cannot change under it. Anything else that holds no `://` is a directory
-/// path, read as it is written.
+/// cannot change under it. `#<subdir>` optionally names the package directory
+/// inside the repository: a non-empty relative path of components of ASCII
+/// letters, digits, `.`, `_`, and `-`, with no empty, duplicate, `.`, or `..`
+/// component, no backslash, and no second `#`. Anything else that holds no
+/// `://` is a directory path, read as it is written.
 ///
 /// # Errors
 ///
@@ -82,7 +89,22 @@ pub fn parse_source(raw: &str) -> Result<Source, PluginError> {
             "a source holds no whitespace".to_owned(),
         ));
     }
-    let Some((url, commit)) = raw.rsplit_once('@') else {
+    // A source may name the package directory inside the repository with one
+    // `#<subdir>`. The subdirectory is read before the commit, so a second `#`
+    // is refused rather than kept as part of the path.
+    let (repository, subdir) = match raw.split_once('#') {
+        Some((repository, subdir)) => {
+            if subdir.contains('#') {
+                return Err(PluginError::InvalidSource(
+                    "a repository source names one `#` and one subdirectory".to_owned(),
+                ));
+            }
+            require_valid_subdir(subdir)?;
+            (repository, Some(subdir.to_owned()))
+        }
+        None => (raw, None),
+    };
+    let Some((url, commit)) = repository.rsplit_once('@') else {
         return Err(PluginError::InvalidSource(
             "a repository source is <url>@<commit>, and names a commit".to_owned(),
         ));
@@ -114,6 +136,7 @@ pub fn parse_source(raw: &str) -> Result<Source, PluginError> {
     Ok(Source::Repository {
         url: address.to_string().trim_end_matches('/').to_owned(),
         commit: commit.to_owned(),
+        subdir,
     })
 }
 
@@ -123,6 +146,46 @@ fn valid_commit(commit: &str) -> bool {
         && commit
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether the text names a package directory inside a repository safely.
+///
+/// A subdirectory is a non-empty relative path of `/`-separated components of
+/// ASCII letters, digits, `.`, `_`, and `-`; no component may be empty, `.`,
+/// or `..`, and no component may repeat. A backslash, whitespace, control
+/// character, or a leading separator is refused.
+fn valid_subdir(subdir: &str) -> bool {
+    if subdir.is_empty() || subdir.contains('\\') {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    for part in subdir.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            || !seen.insert(part)
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// Refuses a repository subdirectory that is not a safe relative path.
+fn require_valid_subdir(subdir: &str) -> Result<(), PluginError> {
+    if valid_subdir(subdir) {
+        return Ok(());
+    }
+
+    Err(PluginError::InvalidSource(
+        "a repository subdirectory is a non-empty relative path of letters, digits, `.`, `_`, \
+         or `-` components, with no empty, duplicate, `.`, or `..` component, and no backslash"
+            .to_owned(),
+    ))
 }
 
 /// Whether the address is an absolute http(s) address with no credentials.
@@ -206,7 +269,7 @@ fn authorize_resolved_directory(resolved: &Path, allowed: &[String]) -> Result<(
 /// [`PluginError::InvalidSource`] or [`PluginError::Fetch`] when the source's
 /// URL or commit is not one this module fetches.
 pub fn repository_archive_url(source: &Source) -> Result<reqwest::Url, PluginError> {
-    let Source::Repository { url, commit } = source else {
+    let Source::Repository { url, commit, .. } = source else {
         return Err(PluginError::NotFetched);
     };
     if !valid_commit(commit) {
@@ -961,6 +1024,45 @@ pub fn extract_archive(
     bytes: &[u8],
     skipped: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+    extract_archive_subdir(bytes, None, skipped)
+}
+
+/// Unpacks a `.tar.gz` into a package file map, reading the package at
+/// `subdir` when the source names one.
+///
+/// The archive wrapper's one shared leading directory is stripped first, as
+/// [`extract_archive`] does, and only then is the package under `subdir`
+/// selected: the subdirectory prefix is removed so the package's files sit at
+/// the package root. Without a subdirectory the map is that of
+/// [`extract_archive`]. When the archive holds no regular file under `subdir`,
+/// the read is refused whole: no partial package is returned.
+///
+/// # Errors
+///
+/// Returns the errors of [`extract_archive`], [`PluginError::InvalidSource`]
+/// for a subdirectory that is not a safe relative path, and
+/// [`PluginError::Subdir`] when the archive holds no package under it.
+pub fn extract_archive_subdir(
+    bytes: &[u8],
+    subdir: Option<&str>,
+    skipped: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+    if let Some(subdir) = subdir {
+        require_valid_subdir(subdir)?;
+    }
+    let files = strip_root(extract_tar_gz(bytes, skipped)?);
+
+    match subdir {
+        None => Ok(files),
+        Some(subdir) => select_subdir(files, subdir),
+    }
+}
+
+/// Extracts every regular file of a `.tar.gz` into a package file map.
+fn extract_tar_gz(
+    bytes: &[u8],
+    skipped: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
     // Each entry costs a tar header of at most a few blocks; the room is a
     // coarse bound, so a valid archive of many long names is not refused for
     // its headers alone.
@@ -1023,7 +1125,28 @@ pub fn extract_archive(
         insert(&mut files, &mut total, key, entry_bytes)?;
     }
 
-    Ok(strip_root(files))
+    Ok(files)
+}
+
+/// Selects the package files under `subdir` and re-roots them at the package
+/// root.
+fn select_subdir(
+    files: BTreeMap<String, Vec<u8>>,
+    subdir: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
+    let prefix = format!("{subdir}/");
+    let selected: BTreeMap<String, Vec<u8>> = files
+        .into_iter()
+        .filter_map(|(path, bytes)| {
+            path.strip_prefix(&prefix)
+                .map(|relative| (relative.to_owned(), bytes))
+        })
+        .collect();
+    if selected.is_empty() {
+        return Err(PluginError::Subdir(subdir.to_owned()));
+    }
+
+    Ok(selected)
 }
 
 /// A reader that refuses to yield more bytes than its cap.

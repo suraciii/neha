@@ -52,6 +52,13 @@ pub(crate) const SIGN_IN_REPLACED: &str = "a newer sign-in replaced this one";
 /// The most browser sign-ins one Space keeps at once.
 pub(crate) const MAX_PENDING_SIGN_INS: usize = 64;
 
+/// The browser callback base path under the Space's origin.
+///
+/// The OAuth client appends `/{issuer_key}/callback` to this base, and the
+/// Client ID Metadata Document this Space serves names the same callback, so
+/// the sign-in plan and the metadata document share one path.
+pub(crate) const SIGN_IN_CALLBACK_PATH: &str = "/api/mcp/signin";
+
 /// A browser sign-in the Space is waiting on.
 pub(crate) struct PendingSignIn {
     /// The command that started the flow.
@@ -742,7 +749,7 @@ pub(super) async fn mcp_sign_in_start(
         }
         None => (
             format!(
-                "{}/api/mcp/signin",
+                "{}{SIGN_IN_CALLBACK_PATH}",
                 context.browser_origin.trim_end_matches('/')
             ),
             false,
@@ -754,6 +761,7 @@ pub(super) async fn mcp_sign_in_start(
         target,
         &url,
         space_client.as_ref(),
+        (!cli).then(|| client_metadata_origin(context)).flatten(),
     )
     .await?;
     let plan = context
@@ -968,7 +976,15 @@ pub(super) async fn sign_in_client(
     space: Option<&crate::state::McpOAuthClientView>,
 ) -> Result<OAuthClientChoice, ApiError> {
     let deployment = context.deployment_plugins().await?;
-    sign_in_client_with(context, &deployment.oauth_clients, server, url, space).await
+    sign_in_client_with(
+        context,
+        &deployment.oauth_clients,
+        server,
+        url,
+        space,
+        client_metadata_origin(context),
+    )
+    .await
 }
 
 /// Resolves the OAuth client one sign-in uses from one Deployment snapshot.
@@ -978,6 +994,7 @@ async fn sign_in_client_with(
     server: Option<Id>,
     url: &str,
     space: Option<&crate::state::McpOAuthClientView>,
+    client_metadata_origin: Option<String>,
 ) -> Result<OAuthClientChoice, ApiError> {
     if let Some(space) = space {
         let client_secret = if space.has_secret {
@@ -1015,9 +1032,7 @@ async fn sign_in_client_with(
             client_secret,
             auth_method: space.auth_method,
             scopes: space.scopes.clone(),
-            // A Space-configured client follows the MCP standard, which binds
-            // the token to the resource.
-            send_resource: true,
+            send_resource: space.send_resource,
             client_source: crate::secrets::OAuthClientSource::Space,
             space_client: Some(crate::oauth::SignInSpaceClient {
                 client_id: space.client_id.clone(),
@@ -1026,6 +1041,7 @@ async fn sign_in_client_with(
                 has_secret: space.has_secret,
                 generation: space.generation,
             }),
+            client_metadata_origin: None,
         });
     }
     if let Some(client) = oauth_clients.iter().find(|client| client.matches(url)) {
@@ -1037,10 +1053,26 @@ async fn sign_in_client_with(
             send_resource: client.send_resource,
             space_client: None,
             client_source: crate::secrets::OAuthClientSource::Deployment,
+            client_metadata_origin: None,
         });
     }
 
-    Ok(OAuthClientChoice::dynamic())
+    Ok(OAuthClientChoice {
+        client_metadata_origin,
+        ..OAuthClientChoice::dynamic()
+    })
+}
+
+/// The public HTTPS origin this Space serves Client ID Metadata Documents at.
+///
+/// An authorization server fetches a Client ID Metadata Document from the
+/// Space's public address, so a Local Space's loopback origin, an HTTP origin,
+/// or a private address cannot be one. The origin is the Space's browser origin
+/// — the same base the sign-in's redirect URI is built from — because the
+/// metadata document names that redirect URI and the callback must arrive on
+/// the origin that started the flow.
+pub(crate) fn client_metadata_origin(context: &CommandContext<'_>) -> Option<String> {
+    crate::oauth::public_https_origin(&context.browser_origin)
 }
 
 /// A fresh nonce for one browser flow: 32 random bytes, base64url without

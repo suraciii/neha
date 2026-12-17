@@ -75,6 +75,35 @@ async fn set(
     client_secret: Option<&str>,
     scopes: Option<&str>,
 ) -> Result<Outcome, ApiError> {
+    set_with(
+        space,
+        account,
+        command,
+        fingerprint,
+        server,
+        client_id,
+        client_secret,
+        scopes,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Configures one server's client with explicit authentication options.
+#[allow(clippy::too_many_arguments)]
+async fn set_with(
+    space: &TestSpace,
+    account: &crate::identity::Account,
+    command: Id,
+    fingerprint: &str,
+    server: Id,
+    client_id: &str,
+    client_secret: Option<&str>,
+    scopes: Option<&str>,
+    auth_method: Option<neha::record::OAuthTokenAuthMethod>,
+    send_resource: Option<bool>,
+) -> Result<Outcome, ApiError> {
     let context = space.context();
     super::super::oauth_client::mcp_oauth_client_set(
         CommandEnvelope {
@@ -87,6 +116,8 @@ async fn set(
         client_id.to_owned(),
         client_secret.map(|secret| VaultSecret::from(secret.to_owned())),
         scopes.map(str::to_owned),
+        auth_method,
+        send_resource,
     )
     .await
 }
@@ -160,6 +191,11 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
         answer.auth_method,
         Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic)
     );
+    assert_eq!(
+        answer.send_resource,
+        Some(true),
+        "the historical default keeps sending the resource indicator"
+    );
     assert_eq!(answer.scopes.as_deref(), Some("mail.read mail.send"));
     assert_eq!(answer.source, Some(McpOAuthClientSource::Space));
     assert!(!answer.cleared);
@@ -174,6 +210,11 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
             "the projection keeps the public half"
         );
         assert!(view.has_secret);
+        assert_eq!(
+            view.auth_method,
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic
+        );
+        assert!(view.send_resource);
         assert_eq!(
             view.source,
             crate::state::McpOAuthClientSource::Space,
@@ -208,6 +249,8 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
     assert_eq!(changes[0].author, Author::User(admin.id));
     assert_eq!(changes[0].data["server"], json!(server));
     assert_eq!(changes[0].data["has_secret"], json!(true));
+    assert_eq!(changes[0].data["auth_method"], json!("client_secret_basic"));
+    assert_eq!(changes[0].data["send_resource"], json!(true));
     assert!(
         !changes[0].data.to_string().contains("shhh"),
         "the secret never enters the record"
@@ -317,6 +360,223 @@ async fn an_empty_secret_string_is_a_public_client() {
     .await
     .unwrap();
     assert!(!result(&answer).has_secret);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_into_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = discovery_server(false).await;
+    let server = connect_space_server(&space, admin.id, &discovery.url).await;
+    let configured = set_with(
+        &space,
+        &admin,
+        Id::new(),
+        "set:post",
+        server,
+        "client-post",
+        Some("shhh"),
+        Some("mail.read"),
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretPost),
+        Some(false),
+    )
+    .await
+    .unwrap();
+    let answer = result(&configured);
+    assert_eq!(
+        answer.auth_method,
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretPost)
+    );
+    assert_eq!(answer.send_resource, Some(false));
+
+    // The event records both choices.
+    let events = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let change = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::McpOAuthClientSet)
+        .expect("the configuration is recorded");
+    assert_eq!(change.data["auth_method"], json!("client_secret_post"));
+    assert_eq!(change.data["send_resource"], json!(false));
+
+    // The sealed secret's identity names the post method so a refresh can
+    // prove it presents the secret the same way the sign-in did.
+    let stored_secret = space
+        .plane
+        .secrets
+        .mcp_oauth_client_secret(server)
+        .await
+        .unwrap()
+        .expect("the secret is stored");
+    assert_eq!(stored_secret.client_id, "client-post");
+    assert_eq!(
+        stored_secret.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert_eq!(stored_secret.secret, "shhh");
+
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .unwrap()
+        .oauth_client
+        .clone()
+        .expect("the public half is projected");
+    assert_eq!(
+        view.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(!view.send_resource);
+
+    // The sign-in choice takes the switch and the method from the Space
+    // client rather than forcing the MCP standard's defaults.
+    let context = space.context();
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        Some(server),
+        &discovery.url,
+        Some(&view),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        choice.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(!choice.send_resource);
+    assert_eq!(choice.client_secret.as_deref(), Some("shhh"));
+    assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Space
+    );
+
+    // The planned flow and the credential envelope keep both choices, so a
+    // refresh repeats the exact exchange the sign-in used.
+    let plan = context
+        .oauth
+        .begin(
+            &discovery.url,
+            "http://neha-test.localhost:8080/api/mcp/signin",
+            &Default::default(),
+            &choice,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(!plan.send_resource);
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url: discovery.url.clone(),
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    super::super::complete_sign_in(
+        writes,
+        &pending,
+        &crate::oauth::OAuthTokenResponse {
+            access_token: "access".to_owned(),
+            refresh_token: Some("refresh".to_owned()),
+            expires_in: Some(3600),
+            scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stored = space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .expect("the sign-in stores a credential");
+    let credential = stored.oauth().expect("the credential is an OAuth envelope");
+    assert_eq!(
+        credential.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(
+        !credential.send_resource,
+        "the client's switch is stored on the envelope"
+    );
+}
+
+#[tokio::test]
+async fn mismatched_auth_method_and_secret_settings_are_refused_without_writing() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = connect_space_server(&space, admin.id, "https://gmail.example.com/mcp").await;
+    let cursor = space.plane.store.last_seq().await.unwrap();
+    for (method, secret) in [
+        (
+            Some(neha::record::OAuthTokenAuthMethod::ClientSecretPost),
+            None,
+        ),
+        (
+            Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic),
+            Some(""),
+        ),
+        (Some(neha::record::OAuthTokenAuthMethod::None), Some("shhh")),
+    ] {
+        let error = refused(
+            set_with(
+                &space,
+                &admin,
+                Id::new(),
+                "set:mismatch",
+                server,
+                "client-1",
+                secret,
+                None,
+                method,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    }
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .mcp(server)
+            .unwrap()
+            .oauth_client
+            .is_none()
+    );
     assert_eq!(
         space
             .plane
@@ -906,4 +1166,369 @@ async fn clearing_an_unconfigured_client_keeps_issued_credentials() {
         .unwrap()
         .expect("clearing no configuration leaves the issued credential");
     assert_eq!(stored.bearer(), "dcr-token");
+}
+
+/// An MCP server whose authorization server advertises Client ID Metadata
+/// Documents and publishes its protected-resource metadata only at the origin
+/// root. It optionally also publishes a dynamic registration endpoint.
+struct CimdDiscovery {
+    base: String,
+    url: String,
+    registrations: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CimdDiscovery {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Serves the CIMD authorization server documents on a loopback port.
+async fn cimd_discovery_server(registration: bool) -> CimdDiscovery {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::extract::State;
+    use axum::http::{StatusCode, header::CONTENT_TYPE};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+
+    #[derive(Clone)]
+    struct Documents {
+        base: String,
+        registration: bool,
+        registrations: Arc<AtomicUsize>,
+    }
+
+    async fn challenged_initialize() -> Response {
+        Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header("www-authenticate", "Bearer")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn root_metadata(State(documents): State<Documents>) -> axum::Json<serde_json::Value> {
+        axum::Json(json!({
+            "resource": format!("{}/mcp", documents.base),
+            "authorization_servers": [documents.base],
+            "scopes_supported": ["mail.read"],
+        }))
+    }
+
+    async fn authorization_server_metadata(
+        State(documents): State<Documents>,
+    ) -> axum::Json<serde_json::Value> {
+        let base = documents.base.clone();
+        let mut metadata = json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{}/authorize", documents.base),
+            "token_endpoint": format!("{}/token", documents.base),
+            "code_challenge_methods_supported": ["S256"],
+            "client_id_metadata_document_supported": true,
+        });
+        if documents.registration {
+            metadata["registration_endpoint"] = json!(format!("{}/register", documents.base));
+        }
+        axum::Json(metadata)
+    }
+
+    async fn register(State(documents): State<Documents>, body: Bytes) -> Response {
+        documents.registrations.fetch_add(1, Ordering::SeqCst);
+        let request: serde_json::Value =
+            serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+        let redirect_uris = request
+            .get("redirect_uris")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let answer = json!({
+            "client_id": "client-1",
+            "redirect_uris": redirect_uris,
+            "token_endpoint_auth_method": "none",
+        });
+        Response::builder()
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(answer.to_string()))
+            .unwrap()
+            .into_response()
+    }
+
+    async fn token() -> axum::Json<serde_json::Value> {
+        axum::Json(json!({"access_token": "access-1", "token_type": "Bearer"}))
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let registrations = Arc::new(AtomicUsize::new(0));
+    let documents = Documents {
+        base: base.clone(),
+        registration,
+        registrations: Arc::clone(&registrations),
+    };
+    let app = Router::new()
+        .route("/mcp", post(challenged_initialize))
+        .route("/.well-known/oauth-protected-resource", get(root_metadata))
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(authorization_server_metadata),
+        )
+        .route("/register", post(register))
+        .route("/token", post(token))
+        .with_state(documents);
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    CimdDiscovery {
+        url: format!("{base}/mcp"),
+        base,
+        registrations,
+        task,
+    }
+}
+
+/// A command context whose Space serves a public HTTPS browser origin.
+fn public_https_context(space: &TestSpace) -> CommandContext<'_> {
+    CommandContext {
+        browser_origin: "https://space.example".to_owned(),
+        external_origin: None,
+        ..space.context()
+    }
+}
+
+/// Reads one server's OAuth info under one context.
+async fn info_with(
+    context: &CommandContext<'_>,
+    account: &crate::identity::Account,
+    server: Id,
+) -> Result<McpOAuthInfoResult, ApiError> {
+    let outcome = super::super::oauth_client::mcp_oauth_info(context, account, server).await?;
+    serde_json::from_value(outcome.result)
+        .map_err(|_| ApiError::internal("the info answer does not fit its type"))
+}
+
+/// Starts one browser sign-in under one context.
+async fn start_sign_in(
+    context: &CommandContext<'_>,
+    account: &crate::identity::Account,
+    arguments: neha::surface::McpSignInStart,
+) -> Result<Outcome, ApiError> {
+    let call = neha::surface::CommandCall::McpSignInStart(arguments);
+    let fingerprint = super::super::fingerprint(&call).unwrap();
+    let neha::surface::CommandCall::McpSignInStart(arguments) = call else {
+        unreachable!()
+    };
+    super::super::mcp_sign_in_start(context, account, Id::new(), fingerprint, arguments).await
+}
+
+#[tokio::test]
+async fn info_reports_a_client_metadata_server_ready_on_a_public_https_origin() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(false).await;
+    let server = connect_space_server(&space, admin.id, &discovery.url).await;
+    let context = public_https_context(&space);
+
+    let answer = info_with(&context, &admin, server).await.unwrap();
+
+    assert!(!answer.registration_supported);
+    assert!(
+        answer.sign_in_ready,
+        "a CIMD server needs no configured client"
+    );
+    assert_eq!(answer.reason, None);
+    assert_eq!(answer.oauth_client, None);
+    assert_eq!(
+        answer.redirect_uri,
+        format!(
+            "https://space.example/api/mcp/signin/{}/callback",
+            crate::oauth::issuer_key(&discovery.base)
+        )
+    );
+}
+
+#[tokio::test]
+async fn info_requires_a_client_for_a_client_metadata_server_on_a_loopback_origin() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(false).await;
+    let server = connect_space_server(&space, admin.id, &discovery.url).await;
+    let context = space.context();
+
+    let answer = info_with(&context, &admin, server).await.unwrap();
+
+    assert!(!answer.registration_supported);
+    assert!(
+        !answer.sign_in_ready,
+        "a loopback origin cannot be fetched by the authorization server"
+    );
+    assert_eq!(answer.reason, Some(McpOAuthInfoReason::ClientRequired));
+}
+
+#[tokio::test]
+async fn a_sign_in_uses_a_client_metadata_document_when_the_server_registers_no_clients() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(false).await;
+    let context = public_https_context(&space);
+
+    start_sign_in(
+        &context,
+        &admin,
+        neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs".to_owned()),
+            url: Some(discovery.url.clone()),
+            scope: None,
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let key = crate::oauth::issuer_key(&discovery.base);
+    let signins = space.plane.signins.lock().await;
+    let pending = signins.values().next().expect("the sign-in is pending");
+    assert_eq!(pending.origin, "https://space.example");
+    assert_eq!(
+        pending.plan.client_id,
+        format!("https://space.example/.well-known/neha-oauth-client/{key}.json")
+    );
+    assert_eq!(
+        pending.plan.redirect_uri,
+        format!("https://space.example/api/mcp/signin/{key}/callback")
+    );
+    assert_eq!(pending.plan.client_secret, None);
+    assert_eq!(
+        pending.plan.client_source,
+        crate::secrets::OAuthClientSource::Dynamic
+    );
+    let query: std::collections::HashMap<_, _> = pending.plan.authorize_url.query_pairs().collect();
+    assert_eq!(query["client_id"], pending.plan.client_id);
+    assert_eq!(query["redirect_uri"], pending.plan.redirect_uri);
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(query["resource"], pending.plan.resource);
+    assert!(
+        discovery
+            .registrations
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0,
+        "a CIMD sign-in makes no registration request"
+    );
+}
+
+#[tokio::test]
+async fn dynamic_registration_is_preferred_when_the_server_also_supports_cimd() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(true).await;
+    let context = public_https_context(&space);
+
+    start_sign_in(
+        &context,
+        &admin,
+        neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs".to_owned()),
+            url: Some(discovery.url.clone()),
+            scope: None,
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let signins = space.plane.signins.lock().await;
+    let pending = signins.values().next().expect("the sign-in is pending");
+    assert_eq!(pending.plan.client_id, "client-1");
+    assert_eq!(
+        discovery
+            .registrations
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the registration endpoint is used when one exists"
+    );
+}
+
+#[tokio::test]
+async fn a_configured_space_client_wins_over_a_client_metadata_document() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(false).await;
+    let server = connect_space_server(&space, admin.id, &discovery.url).await;
+    set(
+        &space,
+        &admin,
+        Id::new(),
+        "set:cimd",
+        server,
+        "configured-client",
+        None,
+        Some("mail.read"),
+    )
+    .await
+    .unwrap();
+    let context = public_https_context(&space);
+
+    start_sign_in(
+        &context,
+        &admin,
+        neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: None,
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let signins = space.plane.signins.lock().await;
+    let pending = signins.values().next().expect("the sign-in is pending");
+    assert_eq!(pending.plan.client_id, "configured-client");
+    assert!(
+        discovery
+            .registrations
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 0,
+        "a configured client makes no registration request"
+    );
+}
+
+#[tokio::test]
+async fn a_client_metadata_sign_in_refuses_a_loopback_origin() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let discovery = cimd_discovery_server(false).await;
+    let context = space.context();
+
+    let error = refused(
+        start_sign_in(
+            &context,
+            &admin,
+            neha::surface::McpSignInStart {
+                server: None,
+                name: Some("docs".to_owned()),
+                url: Some(discovery.url.clone()),
+                scope: None,
+                redirect_uri: None,
+            },
+        )
+        .await,
+    );
+
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        error.message().contains("public HTTPS Space origin"),
+        "the refusal explains why no client is available: {}",
+        error.message()
+    );
+    assert!(
+        space.plane.signins.lock().await.is_empty(),
+        "a refused sign-in leaves no pending flow"
+    );
 }
