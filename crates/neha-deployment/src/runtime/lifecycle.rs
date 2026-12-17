@@ -886,6 +886,13 @@ impl DeploymentRuntime {
         }
         #[cfg(test)]
         pause_opening_admission(space.id).await;
+        // Publication and orphan reclamation share this per-Space gate. Hold
+        // it from before the opening cell is used through the serving-map
+        // insertion: an initialized cell is then never observable to
+        // reclamation without a publisher still owning the gate, and a
+        // cancelled open releases the gate with the cell left for recovery.
+        let gate = self.publish_gate(space.id).await;
+        let _gate = gate.lock().await;
         // The check and the insertion share the opening lock, so a shutdown
         // that observed both maps empty cannot be broken by an open that was
         // descheduled between its check and this insertion.
@@ -929,6 +936,8 @@ impl DeploymentRuntime {
             .await;
         match result {
             Ok(runtime) => {
+                #[cfg(test)]
+                super::pause_after_open_init(space.id).await;
                 // Re-read the host row before taking the serving-map lock: a
                 // silent database failure must never hold `spaces` while a
                 // fenced unload needs it. The read is bounded like every other
@@ -972,12 +981,9 @@ impl DeploymentRuntime {
                         StatusCode::SERVICE_UNAVAILABLE
                     });
                 }
-                // Publication and orphan reclamation share the per-Space
-                // publication gate: reclamation only aborts while holding the
-                // gate, and a runtime inserted into `spaces` under the gate is
-                // published and must never be aborted by reclamation.
-                let gate = self.publish_gate(space.id).await;
-                let _gate = gate.lock().await;
+                // The publication gate already serializes this insertion with
+                // orphan reclamation: a runtime inserted here is published and
+                // must never be aborted by reclamation.
                 let mut spaces = self.spaces.lock().await;
                 // Another request may have won the insertion while this one
                 // waited for the shared open: it is the serving runtime unless

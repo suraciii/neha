@@ -242,6 +242,53 @@ async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
 
 #[cfg(any(test, feature = "test-support"))]
 #[tokio::test]
+async fn reclamation_waits_for_an_in_flight_open_to_publish() {
+    let (directory, hosting, space) = deployment_with_space("reclaim-inflight").await;
+    let (reached, release) = crate::runtime::pause_after_open_init_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("reclaim-inflight").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open initializes its runtime and holds the publication gate");
+    let mut reclaim = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.reclaim_orphaned_opening().await })
+    };
+    // With the gate held across the whole opening-cell window, reclamation
+    // cannot abort the initialized runtime while the open is still in flight.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut reclaim)
+            .await
+            .is_err(),
+        "reclamation must wait for the publication gate"
+    );
+    release.notify_one();
+    let opened = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task")
+        .expect("the open publishes");
+    tokio::time::timeout(Duration::from_secs(5), reclaim)
+        .await
+        .expect("reclamation finishes")
+        .expect("the reclaim task");
+    assert!(!opened.is_closed(), "the in-flight open was never aborted");
+    assert!(
+        hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space.id)
+            .is_some_and(|runtime| Arc::ptr_eq(runtime, &opened)),
+        "the published runtime stays in the serving map"
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
 async fn maintenance_round_reclaims_an_initialized_orphaned_open() {
     let (directory, hosting, space) = deployment_with_space("local-orphan-open").await;
     let runtime = hosting
