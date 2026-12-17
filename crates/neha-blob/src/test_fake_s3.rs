@@ -31,6 +31,8 @@ pub struct FakeStore {
     pub stall_hits: Arc<std::sync::atomic::AtomicUsize>,
     /// How many multipart part uploads the fake accepted.
     pub part_uploads: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many multipart uploads were aborted via `DELETE ?uploadId=...`.
+    pub aborted_uploads: Arc<std::sync::atomic::AtomicUsize>,
     /// Multipart uploads in progress, keyed by upload id and part number.
     pub uploads: MultipartUploads,
     /// The next multipart upload id.
@@ -90,6 +92,17 @@ impl FakeStore {
         self.part_uploads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Returns how many multipart uploads were aborted.
+    pub fn aborted_uploads(&self) -> usize {
+        self.aborted_uploads
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns how many multipart uploads are still in progress.
+    pub fn pending_uploads(&self) -> usize {
+        self.uploads.lock().unwrap().len()
+    }
+
     /// Releases every request currently waiting in the stall.
     pub fn release_stalled(&self) {
         self.stall_release.notify_waiters();
@@ -107,6 +120,11 @@ async fn fake_s3_handler(
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == "*");
     let is_part_upload = method == Method::PUT && query.contains("partNumber=");
     if store.stall.load(std::sync::atomic::Ordering::SeqCst)
         || (is_part_upload && store.stall_parts.load(std::sync::atomic::Ordering::SeqCst))
@@ -172,17 +190,26 @@ async fn fake_s3_handler(
     if method == Method::POST
         && let Some(upload_id) = query_parameter("uploadId")
     {
-        let parts = store
-            .uploads
-            .lock()
-            .unwrap()
-            .remove(&upload_id)
-            .unwrap_or_default();
-        let mut object = Vec::new();
-        for (_, bytes) in parts {
-            object.extend(bytes);
+        {
+            let mut objects = store.objects.lock().unwrap();
+            if if_none_match && objects.contains_key(&key) {
+                // Like S3, a conditional complete that loses to an existing
+                // object returns 412 without cleaning up the incomplete
+                // multipart upload.
+                return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
+            }
+            let parts = store
+                .uploads
+                .lock()
+                .unwrap()
+                .remove(&upload_id)
+                .unwrap_or_default();
+            let mut assembled = Vec::new();
+            for (_, bytes) in parts {
+                assembled.extend(bytes);
+            }
+            objects.insert(key, assembled);
         }
-        store.objects.lock().unwrap().insert(key, object);
         let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
              <Location>http://fake/neha</Location><Bucket>neha</Bucket>\
@@ -197,6 +224,9 @@ async fn fake_s3_handler(
     if method == Method::DELETE
         && let Some(upload_id) = query_parameter("uploadId")
     {
+        store
+            .aborted_uploads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         store.uploads.lock().unwrap().remove(&upload_id);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
@@ -259,7 +289,13 @@ async fn fake_s3_handler(
             }
             return response(StatusCode::NOT_FOUND, &[], Vec::new());
         }
-        store.objects.lock().unwrap().insert(key, body.to_vec());
+        {
+            let mut objects = store.objects.lock().unwrap();
+            if if_none_match && objects.contains_key(&key) {
+                return response(StatusCode::PRECONDITION_FAILED, &[], Vec::new());
+            }
+            objects.insert(key, body.to_vec());
+        }
         return response(
             StatusCode::OK,
             &[(header::ETAG.as_str(), "\"fake\"".to_owned())],

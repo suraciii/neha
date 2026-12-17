@@ -122,6 +122,9 @@ pub(super) async fn run(
             return unknown("the remote command did not start before the time limit");
         }
         Ok(Err(error)) => {
+            if !matches!(error, russh::Error::RequestDenied) {
+                evict.arm();
+            }
             cleanup_step(channel.close()).await;
             let message = format!(
                 "cannot start the remote command: {}",
@@ -130,7 +133,6 @@ pub(super) async fn run(
             if matches!(error, russh::Error::RequestDenied) {
                 return ActionResult::failed(message);
             }
-            evict.arm();
             return unknown(message);
         }
         Ok(Ok(())) => channel,
@@ -221,7 +223,10 @@ async fn stop(
             break;
         }
     }
-    let clean = if closed || exit.is_some() {
+    let clean = if closed {
+        // The remote side already closed the channel; do not spawn a redundant
+        // detached signal task if `TERM` failed and we still need to evict.
+        shell.clear_write();
         term_sent
     } else {
         let killed = shell.kill().await;
@@ -344,6 +349,12 @@ impl RemoteShell {
         signalled && closed
     }
 
+    /// Drops the channel write half when the channel is already closed, leaving
+    /// any armed connection eviction intact.
+    fn clear_write(&mut self) {
+        self.write = None;
+    }
+
     /// Marks the channel closed, so dropping the value starts no cleanup.
     fn finish(&mut self) {
         self.write = None;
@@ -366,20 +377,21 @@ impl Drop for RemoteShell {
             }
             return;
         };
+        // Evict the doomed connection from the pool synchronously before
+        // spawning cleanup so no later action can acquire it while `TERM`,
+        // grace, and `KILL` run, and keep the transport open until the last
+        // concurrent detached cleanup on this connection finishes.
+        let disconnect_after = evictor.map(|evictor| evictor.begin_deferred_disconnect());
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            if let Some(evictor) = evictor {
-                evictor.disconnect();
-            }
+            drop(disconnect_after);
             return;
         };
         runtime.spawn(async move {
+            let _disconnect = disconnect_after;
             cleanup_step(write.signal(Sig::TERM)).await;
             tokio::time::sleep(INTERRUPT_GRACE).await;
             cleanup_step(write.signal(Sig::KILL)).await;
             cleanup_step(write.close()).await;
-            if let Some(evictor) = evictor {
-                evictor.disconnect();
-            }
         });
     }
 }

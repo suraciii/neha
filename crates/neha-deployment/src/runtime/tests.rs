@@ -2532,6 +2532,49 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
 #[tokio::test]
+async fn cluster_shutdown_exits_cluster_task_promptly_without_waiting_for_grace() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: format!("http://localhost:{}", addr.port()),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::All);
+        // A long round interval ensures the cluster task is asleep when
+        // shutdown stops the listener; ignoring the shutdown signal would
+        // stall for the full `CLUSTER_TASK_GRACE` (1s in tests).
+        runtime.cluster_round_interval = Duration::from_secs(60);
+    });
+    let running = Arc::clone(&hosting).serve(listener, addr).await.unwrap();
+    assert!(running.cluster_task.is_some());
+    // Let the first cluster round settle into its sleep.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let started = std::time::Instant::now();
+    running.shutdown().await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "normal cluster shutdown should wake cluster_task immediately instead of waiting for CLUSTER_TASK_GRACE: {elapsed:?}"
+    );
+    assert!(!hosting.is_internally_fatal());
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test]
 async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         eprintln!("skipping PostgreSQL lock-budget test: NEHA_TEST_DATABASE_URL is not set");

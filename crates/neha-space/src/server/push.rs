@@ -43,6 +43,7 @@ pub(super) async fn push_status(
     let status = server
         .push
         .status()
+        .await
         .ok_or_else(|| ApiError::unavailable("notifications are not configured"))?;
 
     let space_muted = server

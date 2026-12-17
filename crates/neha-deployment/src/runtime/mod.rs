@@ -2301,6 +2301,8 @@ impl DeploymentRuntime {
         // A stop ends the listener gracefully: short in-flight HTTP finishes
         // instead of being reset by an abort.
         let mut shutdown = self.cp.install_shutdown_signal();
+        #[cfg(feature = "postgres")]
+        let mut cluster_stop = shutdown.clone();
         let task = tokio::spawn(async move {
             let _ = axum::serve(
                 listener,
@@ -2340,6 +2342,9 @@ impl DeploymentRuntime {
                 let mut ticks = 0_u8;
                 let mut rejoin = ClusterRejoin::default();
                 loop {
+                    if *cluster_stop.borrow() {
+                        break;
+                    }
                     let Some(hosting) = cluster_hosting.upgrade() else {
                         break;
                     };
@@ -2358,11 +2363,19 @@ impl DeploymentRuntime {
                         );
                     }
                     drop(hosting);
-                    if fatal {
+                    if fatal || *cluster_stop.borrow() {
                         break;
                     }
                     ticks = ticks.wrapping_add(1);
-                    tokio::time::sleep(cluster_round_interval).await;
+                    tokio::select! {
+                        biased;
+                        changed = cluster_stop.changed() => {
+                            if changed.is_err() || *cluster_stop.borrow() {
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(cluster_round_interval) => {}
+                    }
                 }
             }))
         } else {

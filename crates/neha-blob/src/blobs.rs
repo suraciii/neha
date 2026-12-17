@@ -53,6 +53,10 @@ pub const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(45 * 60)
 /// independent, matching the object store's multipart minimum of 5 MiB.
 const S3_WRITE_CHUNK: usize = 8 * 1024 * 1024;
 
+/// How long a best-effort `AbortMultipartUpload` may take after a failed or
+/// superseded write before returning the original write outcome.
+const S3_ABORT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long opening a new S3 connection may take before failing as unavailable.
 ///
 /// The per-operation timeout layer bounds the transfer itself; this bounds
@@ -326,12 +330,21 @@ impl Blobs {
         let mut offset = 0;
         while offset < bytes.len() {
             let end = (offset + S3_WRITE_CHUNK).min(bytes.len());
-            writer
+            if let Err(error) = writer
                 .write(opendal::Buffer::from(bytes.slice(offset..end)))
-                .await?;
+                .await
+            {
+                let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                return Err(error);
+            }
             offset = end;
         }
-        writer.close().await?;
+        if let Err(error) = writer.close().await {
+            // A failed or conditional `412` complete leaves S3 multipart parts
+            // billing until explicitly aborted; single-PUT writers no-op here.
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -1871,6 +1884,23 @@ mod tests {
                 "the write used multipart parts: {}",
                 store.part_uploads()
             );
+            assert_eq!(store.pending_uploads(), 0);
+            assert_eq!(store.aborted_uploads(), 0);
+
+            // Re-uploading the same large object hits conditional `412` on
+            // `CompleteMultipartUpload` and must abort its incomplete upload.
+            let duplicate = blobs.put_slice(&payload).await.unwrap();
+            assert_eq!(duplicate, digest);
+            assert_eq!(
+                store.aborted_uploads(),
+                1,
+                "a 412 duplicate multipart upload must be aborted"
+            );
+            assert_eq!(
+                store.pending_uploads(),
+                0,
+                "no incomplete multipart upload remains after 412"
+            );
         });
     }
 
@@ -1905,6 +1935,16 @@ mod tests {
             assert!(error.is_unavailable(), "{error}");
             assert_eq!(store.part_uploads(), 0, "the stalled part never completed");
             assert!(store.stall_hits() >= 1, "the part upload reached the stall");
+            assert_eq!(
+                store.aborted_uploads(),
+                1,
+                "a timed-out multipart upload must be aborted"
+            );
+            assert_eq!(
+                store.pending_uploads(),
+                0,
+                "no incomplete multipart upload remains after a part timeout"
+            );
             store.set_part_stall(false);
             store.release_stalled();
         });

@@ -483,7 +483,12 @@ impl Push {
     }
 
     /// Returns the public key when push is configured.
-    pub(crate) fn status(&self) -> Option<Status> {
+    ///
+    /// Retries the initial load when a transient database failure left push
+    /// unloaded at Space start, so `GET /api/push` recovers as soon as the
+    /// database is reachable again.
+    pub(crate) async fn status(&self) -> Option<Status> {
+        self.ensure_loaded().await;
         if self.legacy_pending {
             return None;
         }
