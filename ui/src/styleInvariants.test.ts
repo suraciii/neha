@@ -298,12 +298,26 @@ const PAGE_HEAD_OWN_CHROME = new Set(["page-viewer__head"]);
 function pageGutterFindings(entries: FlatRule[]): string[] {
   const findings: string[] = [];
   const exactGutter = /^var\(\s*--gutter-page\s*\)$/;
+  // A selector is in the docked pane only when `--docked` is on the selector
+  // path itself, not inside `:not(...)`. The non-docked BoardThread head joins
+  // the pane's gutter with `0` on desktop and `var(--gutter-page)` on phones.
+  const dockedPane = (selector: string): boolean =>
+    normalizedSelector(selector)
+      .replace(/:not\([^)]*\)/g, "")
+      .includes(".board-view__detailpane--docked");
+  const nonDockedPane = (selector: string): boolean =>
+    normalizedSelector(selector).includes(
+      ".board-view__detailpane:not(.board-view__detailpane--docked)",
+    );
   for (const entry of entries) {
     const head = entry.selectors.some(
       (selector) =>
         targetsRole(selector, "page__head") &&
         !targetClasses(selector).includes("page__head--inline") &&
-        !normalizedSelector(selector).includes(".board-view__detailpane--docked"),
+        !dockedPane(selector),
+    );
+    const nonDockedHead = entry.selectors.some(
+      (selector) => targetsRole(selector, "page__head") && nonDockedPane(selector),
     );
     const customHead = entry.selectors.some(
       (selector) =>
@@ -342,6 +356,7 @@ function pageGutterFindings(entries: FlatRule[]): string[] {
       }
       for (const value of values) {
         if ((head || notice) && exactGutter.test(value)) continue;
+        if (nonDockedHead && value === "0") continue;
         if (customHead && !head && !notice && value.includes("--gutter-page")) continue;
         findings.push(
           `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
@@ -1138,6 +1153,13 @@ describe("the stylesheet invariants", () => {
         .automations-page__head { padding-block: 8px 6px; }
         .page-viewer__head { padding: 8px 20px; }
         .run-details__head { padding-inline: 14px; }
+        .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: 0; }
+        .board-view__detailpane--docked .board-thread .page__head { padding-inline: var(--sp-5); }
+        .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: 20px; }
+        @media (max-width: 900px) {
+          .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: var(--gutter-page); }
+          .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: var(--sp-4); }
+        }
       }
     `;
     expect(pageGutterFindings(fixtureEntries(spacing))).toEqual([
@@ -1146,6 +1168,8 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .page__head:not(.page__head--inline) padding-inline: 12px",
       "fixture.css: .page__error margin-inline-start: 22px",
       "fixture.css: .run-details__head padding-inline: 14px",
+      "fixture.css: .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head padding-inline: 20px",
+      "fixture.css: .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head padding-inline: var(--sp-4)",
     ]);
   });
 
