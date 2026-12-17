@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import {
+  type Account,
   type Bot,
   type Computer,
   type ComputerSshCreate,
@@ -186,6 +187,8 @@ export default function ComputersSection(
     onHead?: (head: SettingsSectionHead | null) => void;
     computers: Computer[];
     bots: Bot[];
+    /** The signed-in Account, which owns the Local Computers it paired. */
+    account: Account;
     computersCapability: DesktopCapability;
     /** A Local Deployment hides the priced Hosted Compute surfaces. */
     isLocalDeployment?: boolean;
@@ -204,8 +207,8 @@ export default function ComputersSection(
     onReset: (computer: string) => Promise<boolean>;
     /** Writes a Local Computer's execution policy for every Bot of its owner. */
     onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
-    /** Writes a Local Computer's default working folder for its Bots. */
-    onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<WriteOutcome>;
+    /** Writes a Local Computer's working directory for its Bots. */
+    onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
     /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
     onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
     /** Requests the native permission guide or settings pane on a Local Computer. */
@@ -273,20 +276,22 @@ export default function ComputersSection(
   // or Reset control arms so the confirmation can name what ends with the
   // machine. The map keeps the answer per Computer while the section stays open.
   const [runningProcesses, setRunningProcesses] = createSignal<Record<string, number | null>>({});
-  // A Local Computer's default working folder draft: the path typed or picked
-  // until the Space confirms it. A refusal keeps the text so it can be fixed.
-  const [workingDraft, setWorkingDraft] = createSignal<{ computer: string; value: string } | null>(
-    null,
-  );
-  const [workingError, setWorkingError] = createSignal<string | null>(null);
-  const [workingSaving, setWorkingSaving] = createSignal(false);
+  // A Local Computer's working directory draft: the path typed or picked until
+  // the Space confirms it. Its presence means the row is being edited, and a
+  // refusal keeps the text so it can be fixed.
+  const [workspaceDraft, setWorkspaceDraft] = createSignal<{
+    computer: string;
+    value: string;
+  } | null>(null);
+  const [workspaceError, setWorkspaceError] = createSignal<string | null>(null);
+  const [workspaceSaving, setWorkspaceSaving] = createSignal(false);
   const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
   const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
   createEffect(
     () => selectedComputer(),
     () => {
-      setWorkingDraft(null);
-      setWorkingError(null);
+      setWorkspaceDraft(null);
+      setWorkspaceError(null);
       setPermissionBusy(null);
       setPermissionFeedback(null);
     },
@@ -1873,126 +1878,146 @@ export default function ComputersSection(
     );
   }
 
-  // The folder the User is editing, or the Space's confirmed default.
-  function defaultWorkingDirOf(computer: Computer): string {
-    const draft = workingDraft();
+  // Only the owner of a Local Computer changes its working directory. Another
+  // User reads no path and no control for a machine they do not own.
+  const ownsComputer = (computer: Computer) => computer.owner === props.account.id;
+  const editingWorkspace = (computer: Computer) => {
+    const draft = workspaceDraft();
+    return draft !== null && draft.computer === computer.id;
+  };
+  // The path the edit form holds, or the path the Space confirmed.
+  function workspaceDraftOf(computer: Computer): string {
+    const draft = workspaceDraft();
     if (draft !== null && draft.computer === computer.id) return draft.value;
-    return computer.default_working_dir ?? "";
+    return computer.workspace;
   }
 
-  function patchWorkingDraft(computer: Computer, value: string) {
-    setWorkingDraft({ computer: computer.id, value });
-    setWorkingError(null);
+  function patchWorkspaceDraft(computer: Computer, value: string) {
+    setWorkspaceDraft({ computer: computer.id, value });
+    setWorkspaceError(null);
   }
 
-  async function saveDefaultWorkingDir(computer: Computer): Promise<void> {
-    if (props.busy || workingSaving()) return;
-    const folder = defaultWorkingDirOf(computer).trim();
-    if (folder === (computer.default_working_dir ?? "")) return;
-    setWorkingSaving(true);
-    setWorkingError(null);
+  function beginWorkspaceEdit(computer: Computer) {
+    if (computer.online !== true || props.busy) return;
+    setWorkspaceDraft({ computer: computer.id, value: computer.workspace });
+    setWorkspaceError(null);
+  }
+
+  function cancelWorkspaceEdit() {
+    setWorkspaceDraft(null);
+    setWorkspaceError(null);
+  }
+
+  async function saveWorkspace(computer: Computer): Promise<void> {
+    if (props.busy || workspaceSaving()) return;
+    const next = workspaceDraftOf(computer).trim();
+    if (next === "" || next === computer.workspace) return;
+    setWorkspaceSaving(true);
+    setWorkspaceError(null);
     props.onNote(null);
     let outcome: WriteOutcome;
     try {
-      outcome = await props.onSetDefaultWorkingDir(computer, folder === "" ? null : folder);
+      outcome = await props.onSetWorkspace(computer, next);
     } catch (reason) {
       outcome = { ok: false, error: reason };
     }
-    setWorkingSaving(false);
+    setWorkspaceSaving(false);
     if (!outcome.ok) {
-      setWorkingError(
-        invalidArgumentReason(outcome.error) ?? t("settings.computers.workingDir.error"),
+      setWorkspaceError(
+        invalidArgumentReason(outcome.error) ?? t("settings.computers.workspace.error"),
       );
       return;
     }
-    setWorkingDraft(null);
-    props.onNote(
-      folder === ""
-        ? "settings.computers.workingDir.cleared"
-        : "settings.computers.workingDir.saved",
-    );
+    setWorkspaceDraft(null);
+    // The Space answers the canonical directory; prefer it over the typed text
+    // when the refreshed list already carries it.
+    const updated = props.computers.find((known) => known.id === computer.id);
+    const saved =
+      updated !== undefined && updated.workspace !== computer.workspace ? updated.workspace : next;
+    props.onNote({
+      key: "settings.computers.workspace.saved",
+      params: { next: saved, previous: computer.workspace },
+    });
   }
 
-  async function clearDefaultWorkingDir(computer: Computer): Promise<void> {
-    if (props.busy || workingSaving()) return;
-    if ((computer.default_working_dir ?? "") === "") {
-      setWorkingDraft(null);
-      setWorkingError(null);
-      return;
-    }
-    setWorkingSaving(true);
-    setWorkingError(null);
-    props.onNote(null);
-    let outcome: WriteOutcome;
-    try {
-      outcome = await props.onSetDefaultWorkingDir(computer, null);
-    } catch (reason) {
-      outcome = { ok: false, error: reason };
-    }
-    setWorkingSaving(false);
-    if (!outcome.ok) {
-      setWorkingError(
-        invalidArgumentReason(outcome.error) ?? t("settings.computers.workingDir.error"),
-      );
-      return;
-    }
-    setWorkingDraft(null);
-    props.onNote("settings.computers.workingDir.cleared");
-  }
-
-  function renderDefaultWorkingDir(computer: Computer) {
+  function renderWorkspace(computer: Computer) {
     return (
-      <Show when={computer.kind === "local"}>
-        <form
-          class="computer-working-dir"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveDefaultWorkingDir(computer);
-          }}
-        >
-          <h3 class="computer-bots__title">{t("settings.computers.workingDir.title")}</h3>
-          <p class="computer-working-dir__hint">{t("settings.computers.workingDir.hint")}</p>
-          <FolderField
-            id={`computer-working-dir-${computer.id}`}
-            name="computer_default_working_dir"
-            ariaLabel={t("settings.computers.workingDir.title")}
-            computerId={computer.id}
-            value={defaultWorkingDirOf(computer)}
-            disabled={props.busy || workingSaving()}
-            onInput={(value) => patchWorkingDraft(computer, value)}
-          />
-          <div class="field-row">
-            <Button
-              type="submit"
-              disabled={
-                props.busy ||
-                workingSaving() ||
-                defaultWorkingDirOf(computer).trim() === (computer.default_working_dir ?? "")
-              }
+      <Show when={computer.kind === "local" && ownsComputer(computer)}>
+        <div class="computer-working-dir">
+          <h3 class="computer-bots__title">{t("settings.computers.workspace.title")}</h3>
+          <Show
+            when={editingWorkspace(computer)}
+            fallback={
+              <div class="computer-working-dir__row">
+                <span
+                  class="mono computer-working-dir__path"
+                  title={computer.workspace === "" ? undefined : computer.workspace}
+                >
+                  {computer.workspace.trim() === "" ? "—" : computer.workspace}
+                </span>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={props.busy || computer.online !== true}
+                  onClick={() => beginWorkspaceEdit(computer)}
+                >
+                  {t("settings.computers.workspace.change")}
+                </Button>
+              </div>
+            }
+          >
+            <form
+              class="computer-working-dir__edit"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveWorkspace(computer);
+              }}
             >
-              {t("folder.save")}
-            </Button>
-            <Button
-              variant="quiet"
-              disabled={
-                props.busy ||
-                workingSaving() ||
-                ((computer.default_working_dir ?? "") === "" &&
-                  defaultWorkingDirOf(computer) === "")
-              }
-              onClick={() => void clearDefaultWorkingDir(computer)}
-            >
-              {t("settings.computers.workingDir.clear")}
-            </Button>
-          </div>
-          <Show when={workingError()}>
+              <FolderField
+                id={`computer-workspace-${computer.id}`}
+                name="computer_workspace"
+                ariaLabel={t("settings.computers.workspace.title")}
+                computerId={computer.id}
+                value={workspaceDraftOf(computer)}
+                disabled={props.busy || workspaceSaving()}
+                onInput={(value) => patchWorkspaceDraft(computer, value)}
+              />
+              <div class="field-row">
+                <Button
+                  type="submit"
+                  disabled={
+                    props.busy ||
+                    workspaceSaving() ||
+                    workspaceDraftOf(computer).trim() === "" ||
+                    workspaceDraftOf(computer).trim() === computer.workspace
+                  }
+                >
+                  {t("common.save")}
+                </Button>
+                <Button
+                  variant="quiet"
+                  disabled={props.busy || workspaceSaving()}
+                  onClick={cancelWorkspaceEdit}
+                >
+                  {t("common.cancel")}
+                </Button>
+              </div>
+            </form>
+          </Show>
+          <Show when={computer.online !== true}>
+            <p class="computer-working-dir__offline" role="status">
+              {t("settings.computers.workspace.offline")}
+            </p>
+          </Show>
+          <Show when={workspaceError()}>
             {(message) => (
               <p class="field__error" role="alert">
                 {message()}
               </p>
             )}
           </Show>
-        </form>
+          <p class="computer-working-dir__hint">{t("settings.computers.workspace.hint")}</p>
+        </div>
       </Show>
     );
   }
@@ -2137,8 +2162,11 @@ export default function ComputersSection(
   }
 
   function renderFacts(computer: Computer) {
+    // A Local Computer's working directory is its own row above; Details keeps
+    // the workspace only for Hosted and SSH Computers so the path appears once.
+    const showsWorkspace = computer.kind !== "local" && computer.workspace.trim() !== "";
     return (
-      <Show when={computer.kind === "ssh" || computer.workspace.trim() !== ""}>
+      <Show when={computer.kind === "ssh" || showsWorkspace}>
         <details class="computer-device__details">
           <summary>
             <Icon name="info" size="sm" />
@@ -2146,7 +2174,7 @@ export default function ComputersSection(
             <Icon name="chevron-down" size="sm" class="computer-device__details-chevron" />
           </summary>
           <div class="computer-device__facts">
-            <Show when={computer.workspace.trim() !== ""}>
+            <Show when={showsWorkspace}>
               <DetailRow label={t("bot.computer.workspace")}>
                 <span class="mono">{workspaceOf(computer)}</span>
               </DetailRow>
@@ -2555,7 +2583,7 @@ export default function ComputersSection(
 
         {renderExecutionPolicy(computer)}
 
-        {renderDefaultWorkingDir(computer)}
+        {renderWorkspace(computer)}
 
         {renderPermission(computer)}
 

@@ -518,7 +518,7 @@ fn a_policy_change_forgets_the_consents_it_no_longer_covers() {
 }
 
 #[test]
-fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
+fn a_local_computer_workspace_replays_without_changing_sharing() {
     let owner = Id::new();
     let local = Id::new();
     let hosted = Id::new();
@@ -559,22 +559,51 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
             serde_json::json!({
                 "computer": local,
                 "sharing": "shared",
-                "default_working_dir": "/home/ada/project",
+                "workspace": "/home/ada/project",
             }),
             3,
         ))
         .unwrap();
     {
         let view = &state.computers[&local];
-        assert_eq!(
-            view.default_working_dir.as_deref(),
-            Some("/home/ada/project")
-        );
+        assert_eq!(view.workspace, "/home/ada/project");
         assert_eq!(view.sharing, ComputerSharing::Shared);
     }
 
-    // The approved parent wrote a folder-only update at version 1; it still
-    // replays on the merged record.
+    // An SSH Computer changes its default remote directory through the same
+    // field.
+    let ssh = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv/build",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": ssh,
+                "sharing": "shared",
+                "workspace": "/srv/other",
+            }),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.computers[&ssh].workspace, "/srv/other");
+
+    // Historical records carried `default_working_dir` and its clear flag at
+    // version 1; both replay cleanly and are ignored now.
     let mut legacy = event(
         EventKind::ComputerUpdated,
         Author::User(owner),
@@ -583,15 +612,10 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
             "sharing": "shared",
             "default_working_dir": "/home/ada/legacy",
         }),
-        4,
+        6,
     );
     legacy.version = 1;
     state.apply(&legacy).unwrap();
-    assert_eq!(
-        state.computers[&local].default_working_dir.as_deref(),
-        Some("/home/ada/legacy")
-    );
-
     state
         .apply(&event(
             EventKind::ComputerUpdated,
@@ -601,28 +625,25 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
                 "sharing": "shared",
                 "clear_default_working_dir": true,
             }),
-            5,
+            7,
         ))
         .unwrap();
-    assert_eq!(state.computers[&local].default_working_dir, None);
+    assert_eq!(state.computers[&local].workspace, "/home/ada/project");
 
-    // Only a Local Computer has a default working folder.
-    let error = state
+    // A Hosted Computer does not apply a workspace update from the record.
+    state
         .apply(&event(
             EventKind::ComputerUpdated,
             Author::User(owner),
             serde_json::json!({
                 "computer": hosted,
                 "sharing": "shared",
-                "default_working_dir": "/home/ada/project",
+                "workspace": "/home/ada/hosted",
             }),
-            6,
+            8,
         ))
-        .unwrap_err();
-    assert_eq!(
-        error,
-        "only a Local Computer has a default working directory"
-    );
+        .unwrap();
+    assert_eq!(state.computers[&hosted].workspace, "workspaces/hosted");
 
     // A Local Computer's sharing is fixed.
     let error = state
@@ -630,7 +651,7 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
             EventKind::ComputerUpdated,
             Author::User(owner),
             serde_json::json!({"computer": local, "sharing": "exclusive"}),
-            7,
+            9,
         ))
         .unwrap_err();
     assert_eq!(error, "a Local Computer's sharing cannot change");

@@ -718,11 +718,18 @@ pub(crate) fn random_secret() -> String {
 }
 
 /// Exchanges one local ticket for this machine's Computer and credential.
-pub async fn pair_with_ticket(space_url: &str, ticket: &str) -> Result<PairedComputer> {
+///
+/// `workspace` is the Workspace root the paired Computer serves, which the
+/// Space records with the Computer.
+pub async fn pair_with_ticket(
+    space_url: &str,
+    ticket: &str,
+    workspace: &str,
+) -> Result<PairedComputer> {
     let body: Value = accepted_pairing(
         local_pairing_client(space_url)?
             .post(pair_url(space_url))
-            .json(&pair_body(ticket))
+            .json(&pair_body(ticket, workspace))
             .send()
             .await
             .context(SPACE_UNREACHABLE)?,
@@ -748,9 +755,10 @@ fn pair_url(space_url: &str) -> String {
     format!("{}/api/computer/pair", space_url.trim_end_matches('/'))
 }
 
-/// The body a machine pairs with: the one-use ticket and nothing else.
-fn pair_body(ticket: &str) -> Value {
-    serde_json::json!({"ticket": ticket})
+/// The body a machine pairs with: the one-use ticket and the Workspace root it
+/// serves.
+fn pair_body(ticket: &str, workspace: &str) -> Value {
+    serde_json::json!({"ticket": ticket, "workspace": workspace})
 }
 
 /// Reads a string field out of a Space's answer.
@@ -1634,8 +1642,8 @@ pub mod test_support {
     }
 
     /// The body a machine pairs with.
-    pub fn pair_body(ticket: &str) -> Value {
-        super::pair_body(ticket)
+    pub fn pair_body(ticket: &str, workspace: &str) -> Value {
+        super::pair_body(ticket, workspace)
     }
 
     /// Checks one start-response pairing code against the Space's alphabet.

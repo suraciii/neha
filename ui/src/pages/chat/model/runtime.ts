@@ -691,7 +691,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     searchOpen,
     pageBotId,
     updateBot: (patch, options) => botPage.updateBot(patch, options),
-    updateBotOutcome: (patch, options) => botPage.updateBotOutcome(patch, options),
     closeBotPage: () => closeBotPage(),
     reloadPageBot: (bot) => botPage.reloadPageBot(bot),
     refreshGroups: () => refreshGroups(),
@@ -708,7 +707,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     deleteBot,
     saveBotDescription,
     saveBotInstructions,
-    saveBotWorkingDir,
     saveBotModel,
   } = bots;
 
@@ -1693,7 +1691,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     renameBot,
     saveBotDescription,
     saveBotInstructions,
-    saveBotWorkingDir,
     saveBotPicture,
     resetSession,
     resetWorkspace,

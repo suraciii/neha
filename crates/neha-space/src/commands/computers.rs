@@ -217,7 +217,6 @@ pub(crate) async fn computer_add(
         kind: "local".to_owned(),
         online: false,
         workspace,
-        default_working_dir: None,
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
@@ -562,7 +561,6 @@ fn new_hosted(
         .insert_hosted_workspace(computer, workspace.clone());
 
     Ok(ComputerView {
-        default_working_dir: None,
         id: computer,
         owner: account.id,
         kind: "hosted".to_owned(),
@@ -846,7 +844,6 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         return None;
     }
     Some(ComputerView {
-        default_working_dir: None,
         id: Id::new(),
         owner: account.id,
         kind: "local".to_owned(),
@@ -1145,6 +1142,10 @@ pub(crate) async fn computer_ssh_probe(
 /// The most SSH Computers one User may own.
 const MAX_SSH_COMPUTERS_PER_USER: usize = 20;
 
+/// How long a Local Computer's daemon has to acknowledge a working-directory
+/// change.
+const WORKSPACE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Returns which credential signs in to a Computer.
 fn ssh_auth_kind(secret: &SshSecret) -> SshAuthKind {
     match secret {
@@ -1369,7 +1370,6 @@ async fn computer_ssh_create_inner(
         sharing,
         false,
         Some(config),
-        None,
         None,
         None,
     )
@@ -1656,8 +1656,6 @@ pub(crate) async fn computer_ssh_update(
     })
 }
 
-/// Changes who may use one of the caller's Hosted Computers, the size of its
-/// Bot desktops, or a Local Computer's default working folder.
 /// Closes a Computer's channel unless the size change it carried was recorded.
 ///
 /// A size change that ends without a committed `ComputerUpdated` may have
@@ -1689,10 +1687,13 @@ impl Drop for GeometryLinkGuard<'_> {
 /// Validates one Computer update against the projection and returns its current
 /// view and the screen-size change it requests, if any.
 ///
-/// The caller runs this read-only pass before taking any lock, so an unknown,
-/// foreign, unsupported, or no-change update cannot create or contend a
-/// per-Computer screen-geometry gate. It runs the same pass again under the
-/// locks, where concurrent changes are handled.
+/// A Local Computer's update changes only its working directory; an SSH
+/// Computer changes only its default remote directory here (its connection
+/// settings have their own command); a Hosted Computer changes sharing and
+/// screen size. The caller runs this read-only pass before taking any lock, so
+/// an unknown, foreign, unsupported, or no-change update cannot create or
+/// contend a per-Computer screen-geometry gate. It runs the same pass again
+/// under the locks, where concurrent changes are handled.
 fn validate_computer_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1708,37 +1709,46 @@ fn validate_computer_update(
         return Err(ApiError::not_found("no such Computer"));
     }
     let sharing = arguments.sharing.unwrap_or(view.sharing);
-    if view.kind == "local" {
-        if arguments.screen_geometry.is_some() {
+    match view.kind.as_str() {
+        "local" => {
+            if arguments.screen_geometry.is_some() {
+                return Err(ApiError::invalid_argument(
+                    "only a Hosted Computer has a screen resolution",
+                ));
+            }
+            if sharing != ComputerSharing::Shared {
+                return Err(ApiError::invalid_argument(
+                    "a Local Computer's sharing cannot change; its owner changes only its working directory",
+                ));
+            }
+            if arguments.workspace.is_none() {
+                return Err(ApiError::invalid_argument(
+                    "a Local Computer update needs a working directory change",
+                ));
+            }
+            return Ok((view, None));
+        }
+        "ssh" => {
+            if arguments.workspace.is_none()
+                || arguments.sharing.is_some()
+                || arguments.screen_geometry.is_some()
+            {
+                return Err(ApiError::invalid_argument(
+                    "only a Hosted Computer changes its sharing or screen size; an SSH Computer changes its working directory here and its connection settings through its own command",
+                ));
+            }
+            return Ok((view, None));
+        }
+        "hosted" => {}
+        _ => {
             return Err(ApiError::invalid_argument(
-                "only a Hosted Computer has a screen resolution",
+                "only a Hosted Computer changes its sharing or screen size, and only a Local or SSH Computer changes its working directory",
             ));
         }
-        if sharing != ComputerSharing::Shared {
-            return Err(ApiError::invalid_argument(
-                "a Local Computer's sharing cannot change; its owner changes only its default working folder",
-            ));
-        }
-        if arguments.default_working_dir.is_some() && arguments.clear_default_working_dir {
-            return Err(ApiError::invalid_argument(
-                "a Computer update sets or clears its default working directory, not both",
-            ));
-        }
-        if arguments.default_working_dir.is_none() && !arguments.clear_default_working_dir {
-            return Err(ApiError::invalid_argument(
-                "a Local Computer update needs a default working directory change",
-            ));
-        }
-        return Ok((view, None));
     }
-    if view.kind != "hosted" {
+    if arguments.workspace.is_some() {
         return Err(ApiError::invalid_argument(
-            "only a Hosted Computer changes its sharing or screen size, and only a Local Computer changes its default working folder; an SSH Computer changes its settings through its own command",
-        ));
-    }
-    if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
-        return Err(ApiError::invalid_argument(
-            "only a Local Computer has a default working directory",
+            "only a Local or SSH Computer changes its working directory",
         ));
     }
     if arguments.screen_geometry.is_some() && !context.links.offers_screen(view.id, &view.kind) {
@@ -1777,7 +1787,8 @@ fn validate_computer_update(
 }
 
 /// Changes who may use one of the caller's Hosted Computers or the size of its
-/// Bot desktops, or a Local Computer's default working folder.
+/// Bot desktops, a Local Computer's working directory, or an SSH Computer's
+/// default remote directory.
 pub(crate) async fn computer_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1794,15 +1805,15 @@ pub(crate) async fn computer_update(
     // no-change update is refused here, so it never creates a per-Computer
     // gate entry or contends a real Computer's gate, and sharing-only or
     // equal-tier updates never take the geometry gate.
-    let geometry_change = {
+    let precheck = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)
     };
-    let geometry_change = match geometry_change {
-        Ok((_, geometry_change)) => geometry_change,
+    let (precheck_view, geometry_change) = match precheck {
+        Ok(found) => found,
         Err(error) => {
             // A duplicate of a command that committed while that read ran is
             // answered with its recorded outcome instead of the stale refusal.
@@ -1814,6 +1825,23 @@ pub(crate) async fn computer_update(
             return Err(error);
         }
     };
+    // A Local Computer's working-directory change goes through its daemon on
+    // the machine; an SSH Computer's default remote directory is recorded
+    // directly, like its own settings command.
+    if precheck_view.kind == "local" {
+        return local_workspace_update(
+            context,
+            account,
+            command_id,
+            fingerprint,
+            arguments,
+            precheck_view,
+        )
+        .await;
+    }
+    if precheck_view.kind == "ssh" {
+        return ssh_workspace_update(context, account, command_id, fingerprint, arguments).await;
+    }
     #[cfg(test)]
     pause_geometry_precheck(command_id).await;
     // Only a real geometry change on an authorized Hosted Computer with a
@@ -1924,37 +1952,7 @@ pub(crate) async fn computer_update(
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
     };
-    let local = current.kind == "local";
     let sharing = arguments.sharing.unwrap_or(current.sharing);
-    let default_working_dir = if local {
-        match (
-            arguments.default_working_dir.as_deref(),
-            arguments.clear_default_working_dir,
-        ) {
-            (Some(path), false) => {
-                let style = neha_bot::computer_access::computer_path_style(
-                    &current,
-                    None,
-                    context.links.declared_path_style(current.id),
-                );
-                Some(Some(crate::commands::checked_working_dir(path, style)?))
-            }
-            (None, true) => Some(None),
-            (None, false) => None,
-            (Some(_), true) => {
-                return Err(ApiError::invalid_argument(
-                    "a Computer update sets or clears its default working directory, not both",
-                ));
-            }
-        }
-    } else {
-        if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
-            return Err(ApiError::invalid_argument(
-                "only a Local Computer has a default working directory",
-            ));
-        }
-        None
-    };
     // A concurrent change between the precheck and the locks can turn an
     // equal-tier request into a real change after this call skipped the gate.
     // Refuse it so the retry takes the gate rather than changing geometry
@@ -1975,10 +1973,7 @@ pub(crate) async fn computer_update(
         ));
     }
     let mut updated = current.clone();
-    updated.sharing = if local { current.sharing } else { sharing };
-    if let Some(directory) = &default_working_dir {
-        updated.default_working_dir = directory.clone();
-    }
+    updated.sharing = sharing;
     if geometry_change.is_some() {
         updated.screen_geometry = arguments.screen_geometry;
     }
@@ -1991,19 +1986,13 @@ pub(crate) async fn computer_update(
         context.compute_meter(),
     ));
     let mut data = json!({"computer": arguments.computer, "sharing": sharing});
-    match &default_working_dir {
-        Some(Some(directory)) => data["default_working_dir"] = json!(directory),
-        Some(None) => data["clear_default_working_dir"] = json!(true),
-        None => {}
-    }
     if let Some(geometry) = geometry_change {
         data["screen_geometry"] = json!(geometry);
     }
-    // A size or working-folder update carries the newer payload; a
-    // sharing-only update keeps the event at version 1 so an older reader
-    // still replays it.
+    // A size update carries the newer payload; a sharing-only update keeps the
+    // event at version 1 so an older reader still replays it.
     let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
-    let draft = if geometry_change.is_some() || default_working_dir.is_some() {
+    let draft = if geometry_change.is_some() {
         draft.at_version(2)
     } else {
         draft
@@ -2035,6 +2024,224 @@ pub(crate) async fn computer_update(
     if let Some(guard) = geometry_guard.take() {
         guard.disarm();
     }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes a Local Computer's working directory through its daemon.
+///
+/// The owner's chosen path is checked against the Local Computer's path style
+/// first, then the daemon on the machine validates, creates, and persists the
+/// directory and answers with its canonical path. The Space records the change
+/// only after that answer, so a refusal or a lost answer leaves the record
+/// untouched. The Computer-assignment lock is held across the bounded
+/// ten-second request, so two concurrent updates cannot record different
+/// directories.
+#[allow(clippy::too_many_arguments)]
+async fn local_workspace_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerUpdate,
+    current: ComputerView,
+) -> Result<Outcome, ApiError> {
+    let path = arguments
+        .workspace
+        .as_deref()
+        .ok_or_else(|| ApiError::internal("a Local Computer update names a working directory"))?;
+    let style = neha_bot::computer_access::computer_path_style(
+        &current,
+        None,
+        context.links.declared_path_style(current.id),
+    );
+    let normalized = neha::folder::normalize_workspace_for(path, style).map_err(|error| {
+        ApiError::invalid_argument(format!("a working directory {}", error.reason()))
+    })?;
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Re-validate under the lock: ownership, kind, and any concurrent change.
+    let (current, _) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    let link = context.links.link(current.id).ok_or_else(|| {
+        ApiError::invalid_argument(
+            "This computer is offline. Connect it before changing its working directory.",
+        )
+    })?;
+    if link.channel_version() < neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION {
+        return Err(ApiError::invalid_argument(
+            "This computer speaks an older channel version and cannot change its working directory; update the Computer, then try again",
+        ));
+    }
+    let request = context.links.next_id();
+    let answer = match tokio::time::timeout(
+        WORKSPACE_CHANGE_TIMEOUT,
+        link.set_workspace(request, normalized),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            return Err(ApiError::unavailable(
+                "the Computer did not answer the working directory change in time; check that it is still connected, then try again",
+            ));
+        }
+    };
+    let canonical = match answer {
+        Answer::WorkspaceUpdated { workspace, error } => match (workspace, error) {
+            (Some(canonical), None) => canonical,
+            (_, Some(reason)) => return Err(ApiError::invalid_argument(reason)),
+            _ => {
+                return Err(ApiError::internal(
+                    "the Computer answered the working directory change with neither a directory nor a reason",
+                ));
+            }
+        },
+        Answer::Gone(_) => {
+            return Err(ApiError::invalid_argument(
+                "This computer went offline before it changed its working directory. Connect it, then try again.",
+            ));
+        }
+        Answer::Failed(reason) => {
+            return Err(ApiError::internal(format!(
+                "the Computer refused the working directory change: {reason}"
+            )));
+        }
+        _ => {
+            return Err(ApiError::internal(
+                "the Computer answered the working directory change with an unexpected frame",
+            ));
+        }
+    };
+    if canonical.trim().is_empty() {
+        return Err(ApiError::internal(
+            "the Computer named an empty working directory",
+        ));
+    }
+    link.set_reported_workspace(Some(canonical.clone()));
+    let mut updated = current.clone();
+    updated.workspace = canonical.clone();
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let data = json!({
+        "computer": current.id,
+        "sharing": current.sharing,
+        "workspace": canonical,
+    });
+    let draft =
+        EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data).at_version(2);
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes an SSH Computer's default remote directory.
+///
+/// An SSH Computer is dialed by the Space itself, so no daemon round trip is
+/// needed; the path follows the same rules as `computer ssh update`, and the
+/// cached connection is evicted so the next action dials with the new base
+/// directory.
+#[allow(clippy::too_many_arguments)]
+async fn ssh_workspace_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerUpdate,
+) -> Result<Outcome, ApiError> {
+    let raw = arguments
+        .workspace
+        .as_deref()
+        .ok_or_else(|| ApiError::internal("an SSH Computer update names a working directory"))?;
+    let workspace = normalize_ssh_workspace(raw)?;
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (current, _) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    if workspace == current.workspace {
+        return Err(ApiError::invalid_argument(
+            "the Computer already has that working directory",
+        ));
+    }
+    let mut updated = current.clone();
+    updated.workspace = workspace.clone();
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let data = json!({
+        "computer": current.id,
+        "sharing": current.sharing,
+        "workspace": workspace,
+    });
+    // The change barrier is held from before the eviction until the append has
+    // landed, so a runtime snapshot never pairs the old connection with the
+    // new directory.
+    let _changing = context.ssh.changing(current.id).await;
+    context.ssh.evict(current.id);
+    let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.links.notify_change(current.id);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -4413,9 +4620,6 @@ pub(crate) fn viewed_computer_for(
         // The owner's local MCP server names describe the owner's own machine,
         // and only its own connected daemon reports them.
         view.mcp_servers = None;
-        // A configured default working folder names a path on the owner's
-        // machine, like the Workspace it sits in.
-        view.default_working_dir = None;
         // The host, the account, the pinned key, the sign-in method, and a
         // failure detail are the owner's alone. A reader of a shared Bot sees
         // only the coarse state a grant needs.
@@ -4522,6 +4726,15 @@ pub(crate) fn viewed_computer(
     // of this Space process nothing is known, and unknown is shown as no
     // access: a control must not be offered until the machine says it works.
     if computer.kind == "local" {
+        // A connected Local daemon reports the directory it actually serves:
+        // an owner who changed it on the machine, or whose daemon opened a
+        // newer one, sees the live path before the record catches up.
+        if let Some(reported) = links
+            .link(computer.id)
+            .and_then(|link| link.reported_workspace())
+        {
+            computer.workspace = reported;
+        }
         computer.supports_local_viewing = links.supports_local_viewing(computer.id);
         computer.supports_local_control = links.supports_local_control(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
@@ -5059,8 +5272,7 @@ mod tests {
         let arguments = neha::surface::ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Exclusive),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: Some(neha::record::ScreenGeometry::Hd),
         };
         let mut update = Box::pin(computer_update(
@@ -6704,8 +6916,7 @@ mod tests {
         let update = |computer| neha::surface::ComputerUpdate {
             computer,
             sharing: Some(ComputerSharing::Shared),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: Some(ScreenGeometry::Hd),
         };
         for (computer, expected, message) in [
@@ -6783,8 +6994,7 @@ mod tests {
         let equal = |sharing| neha::surface::ComputerUpdate {
             computer,
             sharing: Some(sharing),
-            default_working_dir: None,
-            clear_default_working_dir: false,
+            workspace: None,
             screen_geometry: Some(ScreenGeometry::Standard),
         };
         let refused = match computer_update(
@@ -6840,8 +7050,7 @@ mod tests {
                 neha::surface::ComputerUpdate {
                     computer,
                     sharing: Some(ComputerSharing::Exclusive),
-                    default_working_dir: None,
-                    clear_default_working_dir: false,
+                    workspace: None,
                     screen_geometry: None,
                 },
             ),
@@ -6900,8 +7109,7 @@ mod tests {
             neha::surface::ComputerUpdate {
                 computer,
                 sharing: Some(ComputerSharing::Exclusive),
-                default_working_dir: None,
-                clear_default_working_dir: false,
+                workspace: None,
                 screen_geometry: Some(ScreenGeometry::Standard),
             },
         );
@@ -6997,8 +7205,7 @@ mod tests {
             neha::surface::ComputerUpdate {
                 computer,
                 sharing: Some(ComputerSharing::Exclusive),
-                default_working_dir: None,
-                clear_default_working_dir: false,
+                workspace: None,
                 screen_geometry: Some(ScreenGeometry::Hd),
             },
         ));
@@ -7043,6 +7250,507 @@ mod tests {
             state.computers[&computer].screen_geometry,
             Some(ScreenGeometry::Hd),
             "the acknowledged size is recorded after the assignment lock is taken"
+        );
+    }
+    /// Connects a channel for one test Computer, returning its link and the
+    /// frames the Space sends so the test can answer them.
+    fn connect_test_link(
+        links: &crate::computer_link::ComputerLinks,
+        computer: Id,
+        version: u32,
+    ) -> (
+        Arc<ComputerLink>,
+        tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>,
+    ) {
+        let (frames, outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            version,
+            None,
+        );
+        (link, outgoing)
+    }
+
+    async fn local_computer_space(workspace: &str) -> (TestSpace, Account, Id) {
+        let (space, account) = computer_space().await;
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "local-computer-setup",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": computer,
+                        "owner": account.id,
+                        "kind": "local",
+                        "workspace": workspace,
+                        "name": "Laptop",
+                        "sharing": "shared",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        (space, account, computer)
+    }
+
+    fn workspace_update(computer: Id, workspace: Option<&str>) -> neha::surface::ComputerUpdate {
+        neha::surface::ComputerUpdate {
+            computer,
+            sharing: None,
+            workspace: workspace.map(ToOwned::to_owned),
+            screen_geometry: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_workspace_change_is_recorded_only_after_the_daemon_acknowledges_it() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        let mut context = space.context();
+        context.links = &links;
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "workspace-change".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Work");
+                    id
+                }
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Neha",
+            "the record waits for the daemon's acknowledgement"
+        );
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Work".to_owned()),
+                error: None,
+            },
+        );
+        let outcome = update.await.expect("the acknowledged change commits");
+        assert_eq!(outcome.result["workspace"], "/home/ada/Work");
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Work"
+        );
+        assert_eq!(
+            link.reported_workspace().as_deref(),
+            Some("/home/ada/Work"),
+            "the live link reports the canonical directory"
+        );
+        let event = outcome.events.last().expect("the recorded event");
+        assert_eq!(event.kind, EventKind::ComputerUpdated);
+        assert_eq!(event.version, 2);
+        assert_eq!(event.data["workspace"], "/home/ada/Work");
+    }
+
+    #[tokio::test]
+    async fn a_local_workspace_change_refuses_bad_paths_offline_daemons_and_old_versions() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let mut context = space.context();
+        context.links = &links;
+
+        // Static path checks run before any daemon request, even while offline.
+        for (path, message) in [
+            ("/", "a working directory cannot be a root directory"),
+            (
+                "relative/work",
+                "a working directory must be an absolute path",
+            ),
+            (
+                "/home/ada/../etc",
+                "a working directory cannot contain `..`",
+            ),
+            (
+                "/home/ada/\u{7}work",
+                "a working directory cannot contain control characters",
+            ),
+        ] {
+            let error = computer_update(
+                &context,
+                &account,
+                Id::new(),
+                format!("invalid:{path}"),
+                workspace_update(computer, Some(path)),
+            )
+            .await
+            .err()
+            .expect("an invalid working directory is refused");
+            assert_eq!(error.code(), ErrorCode::InvalidArgument, "{path}: {error}");
+            assert!(error.message().contains(message), "{path}: {error}");
+        }
+        // A Local update that names no directory changes nothing.
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "missing-workspace".to_owned(),
+            workspace_update(computer, None),
+        )
+        .await
+        .err()
+        .expect("a Local update needs a working directory");
+        assert_eq!(
+            error.message(),
+            "a Local Computer update needs a working directory change"
+        );
+        // Offline: no daemon can apply the change.
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "offline".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        )
+        .await
+        .err()
+        .expect("an offline Local Computer refuses the change");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert_eq!(
+            error.message(),
+            "This computer is offline. Connect it before changing its working directory."
+        );
+
+        // An older daemon cannot receive the request.
+        let (old, mut old_outgoing) = connect_test_link(
+            &links,
+            computer,
+            neha_computer::channel::CHANNEL_VERSION - 1,
+        );
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "old-daemon".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        )
+        .await
+        .err()
+        .expect("an older daemon refuses the change");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert!(error.message().contains("older channel version"), "{error}");
+        assert!(
+            old_outgoing.try_recv().is_err(),
+            "no workspace frame is sent to an older daemon"
+        );
+        links.disconnect(&old);
+
+        // A Windows Local Computer uses its own path style.
+        let windows = Id::new();
+        space
+            .record(
+                Id::new(),
+                "windows-local-setup",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": windows,
+                        "owner": account.id,
+                        "kind": "local",
+                        "workspace": "C:\\Users\\Ada\\Neha",
+                        "name": "Desktop",
+                        "sharing": "shared",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "windows-root".to_owned(),
+            workspace_update(windows, Some("C:\\")),
+        )
+        .await
+        .err()
+        .expect("a drive root is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert!(
+            error.message().contains("cannot be a drive root"),
+            "{error}"
+        );
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "windows-offline".to_owned(),
+            workspace_update(windows, Some("C:\\Users\\Ada\\Work")),
+        )
+        .await
+        .err()
+        .expect("the Windows path is accepted and reaches the offline check");
+        assert!(error.message().contains("offline"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_daemons_workspace_refusal_is_passed_through_without_recording() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        let mut context = space.context();
+        context.links = &links;
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "daemon-refuses".to_owned(),
+            workspace_update(computer, Some("/mnt/usb/Neha")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, .. }) => id,
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: None,
+                error: Some(
+                    "working directory /mnt/usb/Neha is unavailable: the disk is not connected"
+                        .to_owned(),
+                ),
+            },
+        );
+        let error = update.await.err().expect("the refusal is reported");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert_eq!(
+            error.message(),
+            "working directory /mnt/usb/Neha is unavailable: the disk is not connected"
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Neha",
+            "the refused change leaves the record untouched"
+        );
+        assert_eq!(link.reported_workspace(), None);
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers() {
+        let (space, account, local) = local_computer_space("/home/ada/Neha").await;
+        let hosted = Id::new();
+        let ssh = Id::new();
+        space
+            .record(
+                Id::new(),
+                "workspace-kinds-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(account.id),
+                        json!({
+                            "computer": hosted,
+                            "owner": account.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/hosted",
+                            "name": "Hosted",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(account.id),
+                        json!({
+                            "computer": ssh,
+                            "owner": account.id,
+                            "kind": "ssh",
+                            "workspace": "/srv",
+                            "name": "Build",
+                            "sharing": "shared",
+                            "ssh": {
+                                "host": "build.example.com",
+                                "port": 22,
+                                "username": "ada",
+                                "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                                "auth_kind": "private_key",
+                                "read_only": false,
+                            },
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let mut context = space.context();
+        context.links = &links;
+
+        // Another User cannot learn or change the owner's Computer.
+        let other = Account {
+            id: Id::new(),
+            display_name: "Eve".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let error = computer_update(
+            &context,
+            &other,
+            Id::new(),
+            "foreign-workspace".to_owned(),
+            workspace_update(local, Some("/home/ada/Work")),
+        )
+        .await
+        .err()
+        .expect("a foreign update is refused");
+        assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
+        assert_eq!(error.message(), "no such Computer");
+
+        // A Hosted Computer works only in its Workspace.
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "hosted-workspace".to_owned(),
+            workspace_update(hosted, Some("/home/ada/Work")),
+        )
+        .await
+        .err()
+        .expect("a Hosted Computer refuses a workspace change");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert_eq!(
+            error.message(),
+            "only a Local or SSH Computer changes its working directory"
+        );
+
+        // An SSH Computer's default remote directory is recorded directly,
+        // with the same path rules as its own settings command.
+        let outcome = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "ssh-workspace".to_owned(),
+            workspace_update(ssh, Some("/srv/project")),
+        )
+        .await
+        .expect("an SSH workspace change commits");
+        assert_eq!(outcome.result["workspace"], "/srv/project");
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&ssh].workspace,
+            "/srv/project"
+        );
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "ssh-relative".to_owned(),
+            workspace_update(ssh, Some("project")),
+        )
+        .await
+        .err()
+        .expect("a relative SSH directory is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert!(
+            error.message().contains("must be an absolute path"),
+            "{error}"
+        );
+        // An empty value clears the default remote directory.
+        let cleared = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "ssh-clear".to_owned(),
+            workspace_update(ssh, Some("")),
+        )
+        .await
+        .expect("clearing the SSH default directory commits");
+        assert_eq!(cleared.result["workspace"], "");
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&ssh].workspace,
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connected_local_computer_shows_the_workspace_its_daemon_reports() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, _outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        let context = space.context();
+        let view = space.plane.state.read().unwrap().computers[&computer].clone();
+        let seen = viewed_computer(
+            &view,
+            context.runtime,
+            &links,
+            context.ssh,
+            context.worker,
+            context.compute_meter(),
+        );
+        assert_eq!(
+            seen.workspace, "/home/ada/Neha",
+            "without a report the record names the directory"
+        );
+
+        link.set_reported_workspace(Some("/home/ada/Live".to_owned()));
+        let seen = viewed_computer(
+            &view,
+            context.runtime,
+            &links,
+            context.ssh,
+            context.worker,
+            context.compute_meter(),
+        );
+        assert_eq!(
+            seen.workspace, "/home/ada/Live",
+            "a connected daemon's report wins over the record"
+        );
+        let other = viewed_computer_for(
+            &view,
+            context.runtime,
+            &links,
+            context.ssh,
+            context.worker,
+            context.compute_meter(),
+            account.id,
+            Id::new(),
+        );
+        assert_eq!(
+            other.workspace, "",
+            "another User never learns the owner's directory"
+        );
+
+        link.set_reported_workspace(Some(String::new()));
+        let seen = viewed_computer(
+            &view,
+            context.runtime,
+            &links,
+            context.ssh,
+            context.worker,
+            context.compute_meter(),
+        );
+        assert_eq!(
+            seen.workspace, "/home/ada/Neha",
+            "an empty report names no directory and keeps the record"
         );
     }
 }

@@ -1537,8 +1537,20 @@ pub struct ProcessInfo {
 /// Space sends no browser command or horizontal scroll to a version 23 or
 /// older Computer: an older daemon would reject the unknown command and drop
 /// the channel, and an older pointer scroll would ignore the horizontal axis.
-/// A Space accepts versions 18 through 24 during a rolling upgrade.
-pub const CHANNEL_VERSION: u32 = 24;
+/// Version 25 adds the Computer's working directory to the channel: a Bot's
+/// locked single-component folder (`bot_folder`) on `HostFrame::Action`,
+/// `HostFrame::Read`, `HostFrame::Write`, and `HostFrame::ProcessStart`, the
+/// acknowledged `HostFrame::SetWorkspace` request answered by
+/// `DeviceFrame::WorkspaceUpdated`, and the multi-Bot `shared/` request
+/// (`ensure_shared`) on `HostFrame::Action` and `HostFrame::ProcessStart`. A
+/// Space sends no `bot_folder` or `ensure_shared` field to a version 24 or
+/// older Computer, which would fall back to `<bot-id>` and never see a v25
+/// frame field it does not know; it refuses a workspace change while a
+/// version 24 or older Computer is paired or offline. A v24 daemon already
+/// ignores the optional fields, so the frames stay forward-compatible, but
+/// the Space still omits them for a peer that cannot honor them. A Space
+/// accepts versions 18 through 25 during a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 25;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1678,6 +1690,16 @@ pub const BROWSER_CDP_VERSION: u32 = 24;
 /// An older daemon ignores the `dx` field on `Pointer::Scroll`, so a Space
 /// refuses a horizontal scroll to it instead of silently turning nothing.
 pub const HORIZONTAL_SCROLL_VERSION: u32 = 24;
+
+/// The channel version that first carries a Computer's working-directory
+/// management.
+///
+/// A Space sends `HostFrame::SetWorkspace` only to a Computer that speaks this
+/// version or newer: an older daemon would reject the unknown frame and drop
+/// the channel, so the change is refused with an upgrade message instead. The
+/// same version carries the `bot_folder` field on the action, read, write, and
+/// process-start frames and the multi-Bot `shared/` request.
+pub const WORKSPACE_MANAGEMENT_VERSION: u32 = 25;
 
 /// Returns why a Computer of one channel version cannot run a process session.
 ///

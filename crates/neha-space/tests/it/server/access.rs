@@ -841,8 +841,6 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let command_id = Id::new();
     let update = CommandCall::BotUpdate(neha::surface::BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -902,8 +900,6 @@ async fn a_bot_update_sets_full_access_and_grants_for_its_owner() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -975,8 +971,6 @@ async fn turning_full_access_on_needs_the_current_answer() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let request = |consent: Option<u16>| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1079,8 +1073,6 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
                   read_add: Option<String>,
                   read_remove: Option<String>| {
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1120,8 +1112,6 @@ async fn a_read_only_grant_is_recorded_apart_from_write_grants() {
     // The same folder cannot be both writable and read-only, in either
     // direction, so a client cannot silently widen a read grant.
     let write_add = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -1175,8 +1165,6 @@ async fn a_bot_owner_renames_its_bot() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let update = |name: Option<String>| {
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1265,8 +1253,6 @@ async fn a_bot_owner_renames_its_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1355,8 +1341,6 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1401,8 +1385,6 @@ async fn only_a_bots_owner_renames_it() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,

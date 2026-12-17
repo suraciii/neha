@@ -1383,7 +1383,6 @@ mod tests {
                     None,
                     None,
                     None,
-                    None,
                 )
                 .expect("a Computer view"),
             );

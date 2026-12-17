@@ -816,7 +816,7 @@ pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
 /// home (`USERPROFILE`) is an ordinary `C:\...` path. The prefix is lexical, so
 /// folding it on every platform lets a Unix test exercise the Windows spelling;
 /// a real POSIX path has no such prefix and passes through unchanged.
-pub(super) fn normalize_dos_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_dos_path(path: &Path) -> PathBuf {
     let path = path.to_string_lossy();
     if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
         PathBuf::from(format!("\\\\{unc}"))

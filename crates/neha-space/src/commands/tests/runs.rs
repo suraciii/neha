@@ -1950,7 +1950,6 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         is_default: false,
     };
     let computer = |kind: &str| ComputerView {
-        default_working_dir: None,
         id: Id::new(),
         owner: Id::new(),
         kind: kind.to_owned(),

@@ -146,7 +146,6 @@ interface RosterProps {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
-    workingDir?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
@@ -810,8 +809,8 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
-              onCreate={(name, computer, picture, instructions, description, workingDir) =>
-                props.onCreateBot(name, computer, picture, instructions, description, workingDir)
+              onCreate={(name, computer, picture, instructions, description) =>
+                props.onCreateBot(name, computer, picture, instructions, description)
               }
               onCancel={() => {
                 setNaming(false);

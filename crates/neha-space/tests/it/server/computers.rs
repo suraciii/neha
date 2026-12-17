@@ -2518,8 +2518,6 @@ fn bot_access_update(
     grant_remove: Option<String>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -3160,6 +3158,9 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
         secret_files: Vec::new(),
         traceparent: None,
         screen_generation: None,
+
+        bot_folder: None,
+        ensure_shared: false,
     };
     let filler_count = neha_space::computer_link::FRAME_QUEUE as u64 + 1;
     assert!(link.notify(filler(0)), "the queue takes the first frame");

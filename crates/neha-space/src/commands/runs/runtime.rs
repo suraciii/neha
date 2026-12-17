@@ -3397,7 +3397,15 @@ impl RedactingRuntime<'_> {
                 .ok()
                 .and_then(|runtime| runtime.hosted_workspace(computer).cloned())
                 .unwrap_or_else(|| local.workspace_dir(computer));
-            let bot_dir = local.bot_workspace_dir(computer, self.bot);
+            let bot_view = self
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.bots.get(&self.bot).cloned());
+            let bot_dir = match &bot_view {
+                Some(bot) => local.bot_workspace_dir(computer, bot),
+                None => local.workspace_dir(computer).join(self.bot.to_string()),
+            };
             std::fs::create_dir_all(&bot_dir).map_err(|error| error.to_string())?;
             let bot_path = bot_dir.to_string_lossy().into_owned();
             let runtime = neha_computer::LocalRuntime::hosted_with_hidden(
@@ -3431,6 +3439,18 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
             .saturating_add(crate::remote::TIMEOUT_GRACE);
         let hosted = kind == "hosted";
+        let bot_folder = self.state.read().ok().and_then(|state| {
+            state
+                .bots
+                .get(&self.bot)
+                .and_then(|bot| bot.workspace_dir.clone())
+        });
+        let ensure_shared = kind == "local"
+            && self
+                .state
+                .read()
+                .map(|state| crate::commands::computers::computer_users(&state, computer).len() > 1)
+                .unwrap_or(false);
         let runtime = Arc::new(RunRuntime::Remote(
             crate::remote::RemoteRuntime::lazy(
                 self.remote_connector(plane, computer, owner, hosted, "action"),
@@ -3439,6 +3459,8 @@ impl RedactingRuntime<'_> {
                 timeout,
             )
             .with_access(neha_bot::run::run_access(&access, None))
+            .with_bot_folder(bot_folder)
+            .with_ensure_shared(ensure_shared)
             .with_env(self.system_env.clone())
             // A Hosted background start carries its lifetime limits so the
             // Worker enforces them even while the Space is unreachable.
@@ -3531,6 +3553,12 @@ impl RedactingRuntime<'_> {
             RunRuntime::Remote(remote) => remote.working_dir_config(),
             _ => (None, false),
         };
+        let bot_folder = self.state.read().ok().and_then(|state| {
+            state
+                .bots
+                .get(&self.bot)
+                .and_then(|bot| bot.workspace_dir.clone())
+        });
         let mut runtime = crate::remote::RemoteRuntime::lazy(
             self.remote_connector(plane, computer, owner, kind == "hosted", "action"),
             self.bot,
@@ -3544,6 +3572,7 @@ impl RedactingRuntime<'_> {
             current_grants: None,
             current_read_grants: None,
         })
+        .with_bot_folder(bot_folder)
         .with_env(self.system_env.clone());
         if let Some(directory) = working_dir {
             runtime = runtime.with_working_dir(directory);
@@ -4703,7 +4732,6 @@ mod tests {
     /// One Computer as the live State holds it.
     fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
         crate::state::ComputerView {
-            default_working_dir: None,
             id,
             paired: None,
             owner: Id::new(),
@@ -5022,7 +5050,6 @@ mod tests {
                     None,
                     None,
                     None,
-                    None,
                 )
                 .expect("a Local Computer view"),
             );
@@ -5037,7 +5064,6 @@ mod tests {
                     ComputerSharing::Shared,
                     false,
                     Some(ssh_config(false)),
-                    None,
                     None,
                     None,
                 )
@@ -6742,7 +6768,7 @@ mod tests {
     async fn an_older_computer_refuses_browser_tools_and_horizontal_scroll_before_sending() {
         use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
 
-        let old_version = neha_computer::channel::CHANNEL_VERSION - 1;
+        let old_version = neha_computer::channel::BROWSER_CDP_VERSION - 1;
         let (inner, mut outgoing, _link) = remote_runtime(Id::new(), Id::new(), old_version);
         let navigate = Action::Screen {
             command: neha_computer::ScreenCommand::BrowserNavigate {
@@ -6913,8 +6939,8 @@ mod tests {
         // use is recorded or a frame leaves.
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         save_environment_credential(&space, owner, "site-login", "s3cr3t-value").await;
-        let (inner, mut outgoing, _link) =
-            remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION - 1);
+        let old_version = neha_computer::channel::BROWSER_CDP_VERSION - 1;
+        let (inner, mut outgoing, _link) = remote_runtime(computer, bot, old_version);
         let old_runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
         let refused = neha_loop::run::Runtime::serve_on(
             &old_runtime,
@@ -6932,13 +6958,14 @@ mod tests {
         .expect("the runtime answers");
         assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
         assert!(
-            refused.output.text.contains(&format!(
-                "channel version {}",
-                neha_computer::channel::CHANNEL_VERSION - 1
-            )) && refused
+            refused
                 .output
                 .text
-                .contains(&neha::computer::BROWSER_CDP_VERSION.to_string()),
+                .contains(&format!("channel version {old_version}"))
+                && refused
+                    .output
+                    .text
+                    .contains(&neha::computer::BROWSER_CDP_VERSION.to_string()),
             "{}",
             refused.output.text
         );

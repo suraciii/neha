@@ -1000,7 +1000,6 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1071,8 +1070,6 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         &mut bot_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1170,7 +1167,6 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1226,8 +1222,6 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1317,7 +1311,6 @@ async fn a_provider_refresh_leaves_a_changed_model_to_the_next_run() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "GraceBot".to_owned(),
             computer: None,
@@ -1989,7 +1982,6 @@ async fn removing_the_provider_of_the_default_model_leaves_no_default() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2086,7 +2078,6 @@ async fn removing_a_provider_a_bot_uses_keeps_its_choice() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2590,7 +2581,6 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2611,7 +2601,6 @@ async fn a_legacy_provider_record_replays_its_five_levels() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2885,7 +2874,6 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2906,7 +2894,6 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2971,7 +2958,6 @@ async fn a_bot_change_answers_with_its_models_name() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2991,8 +2977,6 @@ async fn a_bot_change_answers_with_its_models_name() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -3024,8 +3008,6 @@ async fn a_bot_change_answers_with_its_models_name() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -3099,7 +3081,6 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -3214,8 +3195,6 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -3795,7 +3774,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -3829,8 +3807,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -3862,8 +3838,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -3899,7 +3873,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Default".to_owned(),
             computer: None,
@@ -3930,7 +3903,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Plain".to_owned(),
             computer: None,
@@ -4002,7 +3974,6 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -4021,7 +3992,6 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Runner".to_owned(),
             computer: None,
@@ -4103,7 +4073,6 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -4121,8 +4090,6 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
                   model: Option<Id>,
                   thinking: Option<ThinkingLevel>| {
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -4280,7 +4247,6 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -4294,8 +4260,6 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
     .await;
     let scout: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let reset = CommandCall::BotUpdate(BotUpdate {
-        working_dir: None,
-        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -4382,7 +4346,6 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -4397,8 +4360,6 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let reset = |reset_model: bool, reset_thinking: bool| {
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -4479,8 +4440,6 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,

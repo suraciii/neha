@@ -1647,7 +1647,6 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
             None,
             None,
             None,
-            None,
         )
         .expect("a Hosted Computer view"),
     );

@@ -44,7 +44,7 @@ where
             manage_bots: data.manage_bots,
             name: data.name,
             instructions: data.instructions,
-            working_dir: data.working_dir,
+            workspace_dir: data.workspace_dir,
             computer: data.computer,
             chat: data.chat,
             created: event.at,
@@ -104,9 +104,6 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
     bot.computer = data.to;
-    // A working folder is a path on the machine the Bot leaves; it must not
-    // follow the Bot to another machine.
-    bot.working_dir = None;
     // The top-level fields mirror the Home Computer's access, so a move puts
     // the new Home's entry there and leaves the old Computer's entry alone.
     bot.full_access = target_access.full_access;
@@ -201,11 +198,6 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
         bot.description = None;
     } else if let Some(description) = data.description {
         bot.description = Some(description);
-    }
-    if data.clear_working_dir {
-        bot.working_dir = None;
-    } else if let Some(working_dir) = data.working_dir {
-        bot.working_dir = Some(working_dir);
     }
     Ok(())
 }

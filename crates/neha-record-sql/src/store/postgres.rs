@@ -5157,7 +5157,7 @@ mod tests {
         state.bots.insert(
             bot,
             neha_record::state::BotView {
-                working_dir: None,
+                workspace_dir: None,
                 description: None,
                 id: bot,
                 owner: user,

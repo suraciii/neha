@@ -49,7 +49,7 @@ NEHA_HOME/
         ├── db/neha.sqlite3    The Space record
         ├── secrets/master.key The Space master key, unless a KEK seals it
         ├── config.toml        The Space's limits, catalog, plugins, and storage table
-        ├── workspaces/<computer-id>/<bot-id>/  Every Bot's files
+        ├── workspaces/<computer-id>/<bot-folder>/  Every Bot's files
         ├── blobs/             Local File bytes and installed Plugin archives
         ├── plugins/ and plugin-data/
         ├── state/
@@ -58,9 +58,9 @@ NEHA_HOME/
 
 Keep `host/host.key` for a Local or Standalone Deployment: each Member's Space subject derives from it, so replacing it makes existing membership stop resolving. A Cluster Deployment keeps the same 32-byte key in `NEHA_HOST_KEY`, so back up that secret. Keep every `spaces/<id>/secrets/master.key`, or the Deployment KEK that seals each key: the master key opens the sealed Provider keys, Vault values, push key, and Worker secrets. If the record holds sealed values but the matching master key or KEK is missing, the Space refuses to start and `neha deployment restore` refuses the snapshot; the database alone is not a recovery source.
 
-The `host.db` and each Space database are the record. The `workspaces/` tree holds every Bot's files, and `blobs/` holds local File bytes. `cache/`, `logs/`, `tmp/`, `*.pid`, and `*.sock` are runtime output; a backup does not need them.
+The `host.db` and each Space database are the record. The `workspaces/` tree holds every Bot's files under a folder named at Bot creation (or `<bot-id>` for older Bots), and `blobs/` holds local File bytes. `cache/`, `logs/`, `tmp/`, `*.pid`, and `*.sock` are runtime output; a backup does not need them.
 
-A Local Computer is not part of this home. On its machine, back up its pairing file, its `mcp.json` (Computer-local MCP servers, which may contain local environment secrets), and its Workspace root. The CLI keeps the pairing at `~/.config/neha/computer.json` on Unix, at `$XDG_CONFIG_HOME/neha/computer.json` when that variable is set, and under `NEHA_COMPUTER_HOME` when that names the configuration directory; on Windows it is `%LOCALAPPDATA%\Neha\computer\computer.json`. `mcp.json` sits beside the pairing file in that same directory. The desktop app keeps its own pairing under its Electron user data directory, at `computer/computer.json`: `$XDG_CONFIG_HOME/Neha/computer/computer.json` or `~/.config/Neha/computer/computer.json` on Linux, `~/Library/Application Support/Neha/computer/computer.json` on macOS, and `%APPDATA%\Neha\computer\computer.json` on Windows. The Workspace root is `~/.neha/computer-workspaces/<slug>` (Windows `~/Neha/computer-workspaces/<slug>`); a version 1 pairing keeps `~/.neha/workspaces`. [Computers](computer.md#the-local-computers-workspace) covers both.
+A Local Computer is not part of this home. On its machine, back up its pairing file, its `mcp.json` (Computer-local MCP servers, which may contain local environment secrets), and its Workspace root. The CLI keeps the pairing at `~/.config/neha/computer.json` on Unix, at `$XDG_CONFIG_HOME/neha/computer.json` when that variable is set, and under `NEHA_COMPUTER_HOME` when that names the configuration directory; on Windows it is `%LOCALAPPDATA%\Neha\computer\computer.json`. `mcp.json` sits beside the pairing file in that same directory. The desktop app keeps its own pairing under its Electron user data directory, at `computer/computer.json`: `$XDG_CONFIG_HOME/Neha/computer/computer.json` or `~/.config/Neha/computer/computer.json` on Linux, `~/Library/Application Support/Neha/computer/computer.json` on macOS, and `%APPDATA%\Neha\computer\computer.json` on Windows. A new pairing defaults the Local Space's Workspace root to `~/.neha/local` and any other Space's to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); a saved pairing keeps the root it recorded, including an older `~/.neha/computer-workspaces/<slug>` or version 1 `~/.neha/workspaces` root, and the desktop app keeps an earlier application-data root. [Computers](computer.md#the-local-computers-workspace) covers the layout.
 
 ## Version and data policy
 
@@ -69,13 +69,13 @@ A Local Computer is not part of this home. On its machine, back up its pairing f
 | Host database schema | 16 | A newer Host database refuses an older build |
 | Space record schema | 46 | A newer record refuses an older build |
 | Client-Space Protocol | 38 | The Space serves versions 33 through 38 from a client |
-| Computer channel | 24 | The Space accepts versions 18 through 24 from a Computer |
+| Computer channel | 25 | The Space accepts versions 18 through 25 from a Computer |
 
 The build migrates the Host database and every Space record in one step at start. It keeps no copy of the earlier schema, and there is no downgrade command.
 
 The Space serves its own browser client. A client whose Client-Space Protocol is outside versions 33 through 38 is refused and must load the build the Space serves, so keep the binary and its client directory from the same release. A client inside the window connects at the version it names. A desktop or Android shell loads the served client; updating the shell alone does not change the record, and updating the Space does not require reinstalling the shell.
 
-The Space accepts a Computer channel within its compatibility window (currently versions 18 through 24). Update the Space first, then the Local Computer daemon or the Worker image. An older daemon in the window still connects; a newer daemon is refused until the Space catches up. A Worker image must also match the Supervisor for the `auto` egress guard, so update the Space, Supervisor, and Worker images together.
+The Space accepts a Computer channel within its compatibility window (currently versions 18 through 25). Update the Space first, then the Local Computer daemon or the Worker image. An older daemon in the window still connects; a newer daemon is refused until the Space catches up. A Worker image must also match the Supervisor for the `auto` egress guard, so update the Space, Supervisor, and Worker images together.
 
 ### Beta previews
 
@@ -131,6 +131,8 @@ Install the newer build, or restore the snapshot and run the build that wrote it
 A Local Computer's daemon is not part of the Space's home. Replace its binary with the one from the Space's release, then start `neha computer run` again. The saved pairing stays; re-pair only if the ticket expired or the Space was restored from a snapshot. The Space accepts a daemon within its compatibility window, so update the Space before the machine.
 
 Local execution also changed in this build. A Local Computer no longer carries a host operating-system sandbox: after the owner consents, its Bots run commands and file tools natively as the machine's user, at any depth and through symlinks or junctions. A machine that has not been allowed starts at Ask first, so an upgrade never grants silent access. [Computers](computer.md#the-execution-policy) owns the policy, and [Computer](../specs/computer/README.md) owns the product boundary.
+
+A Local Computer now has one working directory, its Workspace root, set in **Settings → Personal Computers** or with `neha computer update <computer-id> --workspace <path>`. The per-Bot working folder and the Computer's default working folder are gone, along with `neha bot create --working-dir`, `neha bot set --working-dir` and `--clear-working-dir`, and `neha computer update --default-working-dir` and `--clear-default-working-dir`. New pairings default to `~/.neha/local` and `~/.neha/<space-slug>`, while saved pairings keep their recorded root; existing Bots keep their `<bot-id>` folders and new Bots get a readable folder locked at creation. Changing the working directory moves no files and applies to later Runs; a deleted folder is recreated, and an unreachable drive or mount point fails the Run instead of falling back. `neha chat send --cwd` still chooses a directory for one Run.
 
 A Worker-backed Hosted Computer runs from a Worker image. Use the Worker image released for the same version as the Space and Supervisor, and let the Supervisor create fresh Workers. On a container Deployment, pull the Worker image explicitly from `deploy/` with `(set -a && . ./.env && set +a && docker pull "${NEHA_IMAGE_REGISTRY:-ghcr.io/suraciii}/neha-worker:${NEHA_IMAGE_TAG:-beta}")`: the Standalone Supervisor also pulls a missing image in the background on demand, but a stopped Worker container that still exists is reused instead of being re-pulled. Remove old Worker containers before starting the new Deployment, following [Run a Space in containers](container.md#clean-up-orphan-workers). A Worker the Supervisor replaces gets the new image; a stale container keeps the old one.
 

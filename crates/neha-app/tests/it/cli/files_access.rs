@@ -120,7 +120,7 @@ async fn a_file_travels_between_a_user_and_a_bot() {
     let workspace = deployed_space_home(&home, &credential)
         .join("workspaces")
         .join(&computer)
-        .join(&bot);
+        .join("Scout");
     // The implicit download landed in the Bot's Workspace even though the
     // shell's current directory was /tmp.
     assert_eq!(
@@ -206,7 +206,7 @@ async fn a_file_travels_through_a_local_computers_cli() {
         .tempdir_in("/var/tmp")
         .expect("the File test needs a writable /var/tmp");
     let computer = local_computer(directory, &base, &script);
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
     let notes = computer.path().join("notes.txt");
     std::fs::write(&notes, "over the channel\n").unwrap();
 

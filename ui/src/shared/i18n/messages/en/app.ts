@@ -264,6 +264,8 @@ const app = {
   "bot.activity.usage.total": "All retained Runs",
   "bot.computer.hostedNote":
     "A Hosted Bot starts in its own directory inside the Computer's Workspace; its sandbox can reach the rest of that Workspace.",
+  "bot.computer.approvals": "Change in Settings → Approvals",
+  "bot.computer.folder": "Folder",
   "bot.computer.kind": "Kind",
   "bot.computer.move": "Move to another Computer",
   "bot.computer.move.action": "Move",
@@ -318,12 +320,6 @@ const app = {
   "bot.folders.remove": "Remove {path}",
   "bot.folders.removeRead": "Remove read-only access to {path}",
   "bot.folders.title": "Folders",
-  "bot.workingDir.approvals": "Change in Settings → Approvals",
-  "bot.workingDir.clear": "Use default folder",
-  "bot.workingDir.error": "The working folder was not saved. Check the path and try again.",
-  "bot.workingDir.hint":
-    "The Bot starts here on this computer. Empty uses the Computer's default folder, or the Bot's own folder when none is set.",
-  "bot.workingDir.title": "Working folder",
   "bot.fullAccess.confirm": "Turn on full access",
   "bot.fullAccess.hosted":
     "A Hosted Computer works only in its Workspace, so full access does not apply.",
@@ -585,8 +581,6 @@ const app = {
   "bots.new.noProvider":
     "This Space has no Provider yet, so it has no Model for a Bot to work with.",
   "bots.new.title": "Create new Bot",
-  "bots.new.workingDir": "Working folder (optional)",
-  "bots.new.workingDir.hint": "Leave empty to use the Computer's default folder.",
   "browse.category.communication": "Communication",
   "browse.category.design": "Design",
   "browse.category.development": "Development",
@@ -1102,7 +1096,6 @@ const app = {
   "group.waiting.you": "Waiting for you",
   "folder.choose": "Choose folder…",
   "folder.placeholder": "Folder path",
-  "folder.save": "Save folder",
   "integrations.add": "Add",
   "integrations.address": "Address",
   "integrations.bots": "Bots",
@@ -2029,14 +2022,15 @@ const app = {
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
-  "settings.computers.workingDir.clear": "Use each Bot's own folder",
-  "settings.computers.workingDir.cleared": "Default working folder cleared",
-  "settings.computers.workingDir.error":
-    "The default working folder was not saved. Check the path and try again.",
-  "settings.computers.workingDir.hint":
-    "New Runs on this Computer start here unless the Bot has its own working folder.",
-  "settings.computers.workingDir.saved": "Default working folder saved",
-  "settings.computers.workingDir.title": "Default working folder",
+  "settings.computers.workspace.change": "Change",
+  "settings.computers.workspace.error":
+    "The working directory was not saved. Check the path and try again.",
+  "settings.computers.workspace.hint":
+    "Assistants each keep their own folder here. Changing the location does not move existing files.",
+  "settings.computers.workspace.offline": "You can change this when the computer is online.",
+  "settings.computers.workspace.saved":
+    "New files will now be saved in {next}. Existing files stay in {previous}.",
+  "settings.computers.workspace.title": "Working directory",
   "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",
   "settings.general.pause.confirm": "Pause Automations",

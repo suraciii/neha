@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use neha::id::Id;
 pub use neha_mcp::local::LocalPluginRoot;
+use neha_record::state::BotView;
 
 use crate::home::Home;
 
@@ -40,9 +41,13 @@ impl LocalSandboxRoot {
     }
 
     /// Returns one Bot's directory inside a Computer's Workspace.
+    ///
+    /// A Bot recorded before folder names were locked keeps using its own
+    /// identifier, so its existing files stay where they are.
     #[must_use]
-    pub(crate) fn bot_workspace_dir(&self, computer: Id, bot: Id) -> PathBuf {
-        self.workspace_dir(computer).join(bot.to_string())
+    pub(crate) fn bot_workspace_dir(&self, computer: Id, bot: &BotView) -> PathBuf {
+        self.workspace_dir(computer)
+            .join(bot.effective_workspace_dir().as_ref())
     }
 }
 

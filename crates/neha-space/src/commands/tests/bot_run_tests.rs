@@ -69,7 +69,6 @@ mod approval {
             ssh,
             None,
             None,
-            None,
         )
         .expect("an SSH Computer view");
         {
@@ -176,7 +175,6 @@ mod approval {
                 }),
                 None,
                 None,
-                None,
             )
             .expect("a granted SSH Computer view");
             {
@@ -199,7 +197,6 @@ mod approval {
                 name.to_owned(),
                 ComputerSharing::Shared,
                 false,
-                None,
                 None,
                 None,
                 None,
@@ -3889,7 +3886,7 @@ mod lifecycle {
                 background: None,
             }),
             bot: BotView {
-                working_dir: None,
+                workspace_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -4086,10 +4083,11 @@ mod lifecycle {
         );
     }
 
-    /// The start records the configured folder in the record, before the
-    /// `RunStarted` that makes the Run readable as started.
+    /// A new Run pins only the directory the User named for it. The start
+    /// writes no configured folder; the Bot's folder inside its Computer's
+    /// Workspace is resolved at action time.
     #[tokio::test]
-    async fn a_start_records_its_configured_folder_before_the_start() {
+    async fn a_start_pins_no_configured_folder() {
         use neha::record::{Author, EventDraft, EventKind};
         use serde_json::json;
 
@@ -4133,6 +4131,9 @@ mod lifecycle {
                             "name": "Scout",
                             "computer": computer,
                             "chat": Id::new(),
+                            "workspace_dir": "Scout",
+                            // A retired field in a historical record decodes and
+                            // is ignored rather than pinned.
                             "working_dir": "/home/ada/project",
                         }),
                     ),
@@ -4165,6 +4166,8 @@ mod lifecycle {
                 state.runs[&run].clone(),
             )
         };
+        assert_eq!(bot.workspace_dir.as_deref(), Some("Scout"));
+        assert_eq!(run_view.cwd, None);
         let mut pending = pending(RunOrigin::User);
         pending.run = run;
         pending.bot = bot;
@@ -4173,6 +4176,8 @@ mod lifecycle {
         pending.acting = owner;
         pending.command = run_view.command;
         pending.message = run_view.message;
+        // Even a pending folder is not pinned at the start: only a RunContext
+        // the send recorded names a directory.
         pending.cwd = Some("/home/ada/project".to_owned());
         pending.cwd_configured = true;
 
@@ -4193,14 +4198,12 @@ mod lifecycle {
 
         let run_view = space.state.read().unwrap().runs[&run].clone();
         assert_eq!(run_view.status, RunStatus::Running);
-        assert_eq!(run_view.cwd.as_deref(), Some("/home/ada/project"));
-        assert!(run_view.cwd_configured);
-        assert!(!run_view.cwd_writable);
+        assert_eq!(run_view.cwd, None, "the start pins no configured folder");
+        assert!(!run_view.cwd_configured);
         assert_eq!(run_view.computer, Some(computer));
 
-        // Configuration and the Bot's Home moving after the start do not move
-        // the resumed Run; the approval card and the Model read the pinned
-        // folder.
+        // The resumed Run keeps no directory: it works in its Bot's folder no
+        // matter where the Bot or the Computer's Workspace points now.
         let (provider, model, provider_view, model_view) = provider_and_model(true);
         space
             .plane
@@ -4214,7 +4217,6 @@ mod lifecycle {
             state.models.insert(model, model_view);
             let bot = state.bots.get_mut(&bot_id).unwrap();
             bot.model = Some(model);
-            bot.working_dir = Some("/home/ada/later".to_owned());
             bot.computer = Id::new();
         }
         let run_view = space.state.read().unwrap().runs[&run].clone();
@@ -4228,7 +4230,140 @@ mod lifecycle {
         )
         .await
         .expect("the started Run resumes");
-        assert_eq!(resumed.cwd.as_deref(), Some("/home/ada/project"));
+        assert_eq!(resumed.cwd, None);
+        assert!(!resumed.cwd_configured);
+        assert_eq!(resumed.computer, computer);
+        assert!(!resumed.access.cwd_writable);
+    }
+
+    /// A Run whose historical record pinned a configured directory resumes
+    /// with that directory, whatever the Bot or the Computer's Workspace names
+    /// now, and needs no writable marker for it.
+    #[tokio::test]
+    async fn a_historical_configured_directory_resumes() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot_id = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let user = Author::User(owner);
+        space
+            .record(
+                Id::new(),
+                "historical-configured-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        user,
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        user,
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/local",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        user,
+                        json!({
+                            "bot": bot_id,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                            "workspace_dir": "Scout",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        user,
+                        json!({"chat": chat, "owner": owner, "bot": bot_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot_id),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot_id,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunContext,
+                        Author::Bot(bot_id),
+                        json!({
+                            "run": run,
+                            "working_dir": "/home/ada/recorded",
+                            "writable": false,
+                            "configured": true,
+                        }),
+                    )
+                    .acting(owner)
+                    .at_version(2),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot_id),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot_id,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        assert_eq!(run_view.status, RunStatus::Running);
+        assert_eq!(run_view.cwd.as_deref(), Some("/home/ada/recorded"));
+        assert!(run_view.cwd_configured);
+
+        let (provider, model, provider_view, model_view) = provider_and_model(true);
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, "sk-test")
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            state.providers.insert(provider, provider_view);
+            state.models.insert(model, model_view);
+            let bot = state.bots.get_mut(&bot_id).unwrap();
+            bot.model = Some(model);
+            bot.computer = Id::new();
+        }
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        let resumed = resume_pending_with_billing(
+            None,
+            &space.plane.state,
+            space.deps().model.as_ref(),
+            space.deps().plane.quota.as_ref(),
+            neha::time::Timestamp::now(),
+            &run_view,
+        )
+        .await
+        .expect("the started Run resumes");
+        assert_eq!(resumed.cwd.as_deref(), Some("/home/ada/recorded"));
         assert!(resumed.cwd_configured);
         assert_eq!(resumed.computer, computer);
         assert!(!resumed.access.cwd_writable);

@@ -538,9 +538,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::BOT_PICTURE_CAPABILITY,
         neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
         neha::surface::BOT_RESPONSE_CAPABILITY,
-        neha::surface::BOT_WORKING_DIR_CAPABILITY,
         neha::surface::COMPACTION_CAPABILITY,
-        neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
         neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
@@ -2683,12 +2681,9 @@ fn a_gummy_bot_picture_degrades_to_dice_without_the_capability() {
 }
 
 #[test]
-fn working_folders_follow_the_readers_capability() {
+fn locked_bot_folders_and_workspaces_need_no_reader_capability() {
     let owner = Id::new();
     let baseline = HashSet::new();
-    let bot_capable = HashSet::from([neha::surface::BOT_WORKING_DIR_CAPABILITY.to_owned()]);
-    let computer_capable =
-        HashSet::from([neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY.to_owned()]);
     let run_capable = HashSet::from([neha::surface::RUN_WORKING_DIR_CAPABILITY.to_owned()]);
 
     let created = event(
@@ -2700,34 +2695,13 @@ fn working_folders_follow_the_readers_capability() {
             "name": "Scout",
             "computer": Id::new(),
             "chat": Id::new(),
-            "working_dir": "/home/ada/project",
+            "workspace_dir": "Scout",
         }),
     );
-    assert!(
-        project_event(created.clone(), &baseline)
-            .data
-            .get("working_dir")
-            .is_none()
-    );
     assert_eq!(
-        project_event(created, &bot_capable).data["working_dir"],
-        json!("/home/ada/project")
-    );
-
-    let updated = event(
-        EventKind::BotUpdated,
-        Author::User(owner),
-        json!({"bot": Id::new(), "clear_working_dir": true}),
-    );
-    assert!(
-        project_event(updated.clone(), &baseline)
-            .data
-            .get("clear_working_dir")
-            .is_none()
-    );
-    assert_eq!(
-        project_event(updated, &bot_capable).data["clear_working_dir"],
-        json!(true)
+        project_event(created, &baseline).data["workspace_dir"],
+        json!("Scout"),
+        "the locked Bot folder is part of the base shape"
     );
 
     let computer = event(
@@ -2736,18 +2710,13 @@ fn working_folders_follow_the_readers_capability() {
         json!({
             "computer": Id::new(),
             "sharing": "shared",
-            "default_working_dir": "/home/ada/project",
+            "workspace": "/home/ada/project",
         }),
     );
-    let folded = project_event(computer.clone(), &baseline);
-    assert!(folded.data.get("default_working_dir").is_none());
     assert_eq!(
-        folded.version, 1,
-        "a folder-only update reaches an older reader as the version 1 shape"
-    );
-    assert_eq!(
-        project_event(computer, &computer_capable).data["default_working_dir"],
-        json!("/home/ada/project")
+        project_event(computer, &baseline).data["workspace"],
+        json!("/home/ada/project"),
+        "the Computer workspace is part of the base shape"
     );
 
     let mut context = event(
@@ -2785,7 +2754,6 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
             "Laptop".to_owned(),
             neha::record::ComputerSharing::Shared,
             false,
-            None,
             None,
             None,
             None,
@@ -2949,7 +2917,6 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
             None,
             None,
             None,
-            None,
         )
         .expect("a Hosted Computer view"),
     );
@@ -3002,7 +2969,6 @@ fn a_local_run_context_hides_its_directory_from_another_user() {
             "Laptop".to_owned(),
             neha::record::ComputerSharing::Shared,
             false,
-            None,
             None,
             None,
             None,
@@ -3079,7 +3045,6 @@ fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
                 "Machine".to_owned(),
                 neha::record::ComputerSharing::Shared,
                 false,
-                None,
                 None,
                 None,
                 None,

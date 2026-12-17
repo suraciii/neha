@@ -79,7 +79,6 @@ async fn serve(
                 command,
                 fingerprint,
                 BotCreate {
-                    working_dir: None,
                     name: arguments.name,
                     description: arguments.description,
                     computer: arguments.computer,
@@ -99,8 +98,6 @@ async fn serve(
                 command,
                 fingerprint,
                 BotUpdate {
-                    working_dir: None,
-                    clear_working_dir: false,
                     picture: None,
                     bot: arguments.bot,
                     computer: None,

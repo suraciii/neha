@@ -26,7 +26,8 @@ pub(crate) use pairing::{
     cli_session_name, credential_path, display_pairing_code, migrate_legacy_credential,
 };
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
@@ -96,6 +97,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     }
     // The refusal below is about the saved table, not about how many Spaces
     // this run serves.
+    let explicit_workspace = workspace.is_some();
     apply_workspace(
         &mut configs,
         space.is_some(),
@@ -146,13 +148,26 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
         let denied = denied.clone();
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
+        let store = workspace_store(&pairing_directory, &config.space_key);
+        // A multi-Space daemon restarts one Space in place; reload a changed
+        // working directory before each attempt unless --workspace overrides it.
+        let refresh = (!explicit_workspace).then(|| pairing_directory.clone());
         if total == 1 {
             tasks.spawn(async move {
-                daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+                daemon::serve_space(
+                    config,
+                    false,
+                    hidden,
+                    denied,
+                    stopped,
+                    Some(machine),
+                    Some(store),
+                )
+                .await
             });
         } else {
             tasks.spawn(serve_space_with_restarts(
-                config, hidden, denied, stopped, machine,
+                config, hidden, denied, stopped, machine, store, refresh,
             ));
         }
     }
@@ -209,19 +224,65 @@ async fn serve_space_with_restarts(
     denied: Vec<PathBuf>,
     stopped: tokio::sync::watch::Receiver<bool>,
     machine: MachineControls,
+    store: daemon::WorkspaceStore,
+    pairing_directory: Option<PathBuf>,
 ) -> Result<()> {
     let attempt_stopped = stopped.clone();
     serve_with_restarts(stopped, move || {
-        let config = config.clone();
+        let mut config = config.clone();
+        if let Some(directory) = &pairing_directory
+            && let Ok(pairings) = Pairings::load_from(&pairing::config_path_in(directory))
+            && let Some(saved) = pairings
+                .spaces()
+                .iter()
+                .find(|saved| saved.space_key == config.space_key)
+        {
+            config.workspace = saved.workspace.clone();
+        }
         let hidden = hidden.clone();
         let denied = denied.clone();
         let stopped = attempt_stopped.clone();
         let machine = machine.clone();
+        let store = Arc::clone(&store);
         async move {
-            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+            daemon::serve_space(
+                config,
+                false,
+                hidden,
+                denied,
+                stopped,
+                Some(machine),
+                Some(store),
+            )
+            .await
         }
     })
     .await
+}
+
+/// Returns the daemon hook that persists one Space's new working directory.
+///
+/// The hook captures the pairing directory this daemon read at startup and the
+/// Space it serves, so a change writes the same table the daemon was launched
+/// from and cannot touch another Space's record.
+fn workspace_store(pairing_directory: &Path, space_key: &str) -> daemon::WorkspaceStore {
+    let directory = pairing_directory.to_path_buf();
+    let space_key = space_key.to_owned();
+    Arc::new(move |candidate: &Path| {
+        // The daemon resolved its pairing table once at startup. If the
+        // environment now names another directory, refuse rather than write a
+        // table the running daemon is not serving.
+        match config_directory() {
+            Ok(current) if current == directory => {}
+            _ => {
+                return Err(
+                    "the Computer's configuration directory changed; restart `neha computer run`"
+                        .to_owned(),
+                );
+            }
+        }
+        pairing::persist_workspace(&space_key, candidate).map_err(|error| format!("{error:#}"))
+    })
 }
 
 /// Runs one Space's daemon, starting it again with exponential backoff after a

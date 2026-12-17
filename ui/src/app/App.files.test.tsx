@@ -840,7 +840,7 @@ describe("App with Computers", () => {
     await openBotTab(view, "computer");
     expect(element(view, ".bot-panel .page__body").textContent).toContain("Local Computer");
     flush(() => setLocale("zh-CN"));
-    expect(element(view, ".bot-panel .page__body").textContent).toContain("本地计算机");
+    expect(element(view, ".bot-panel .page__body").textContent).toContain("本地电脑");
   });
 
   it("names a Hosted Computer in the Bot's details panel", async () => {

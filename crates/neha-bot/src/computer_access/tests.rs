@@ -18,7 +18,7 @@ fn private_chat(bot: &BotView) -> ChatView {
 
 fn bot_view() -> BotView {
     BotView {
-        working_dir: None,
+        workspace_dir: None,
         id: Id::new(),
         owner: Id::new(),
         access: neha::record::BotAccess::OwnerOnly,
@@ -105,7 +105,6 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
     state.computers.insert(
         id,
         ComputerView {
-            default_working_dir: None,
             id,
             owner,
             kind: "local".to_owned(),

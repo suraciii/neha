@@ -4,7 +4,7 @@ This guide shows a Bot using the built-in tools to work in its own directory ins
 
 ## What the Bot has
 
-A Bot has four tools for files and processes, all starting in its own directory or its working folder:
+A Bot has four tools for files and processes, all starting in the Bot's own folder or a Run's chosen directory:
 
 | Tool | What it does |
 | --- | --- |
@@ -21,11 +21,13 @@ Files move through the Bot's shell with `neha file get` and `neha chat send --fi
 
 The loop offers these tools to the Model. When the Model asks for a tool, the Space records the action, runs it on the Bot's Computer, records the result, and gives the result back to the Model. The Bot can take several steps this way before it answers in the Chat.
 
-A Hosted Computer keeps its Workspace root in the Space's home, and the Bot starts in its own directory inside it:
+A Hosted Computer keeps its Workspace root in the Space's home, and the Bot starts in its own folder inside it:
 
 ```text
-$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
+$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>
 ```
+
+New Bots get a folder named from their name at creation; a Bot created before readable folder names keeps `<bot-id>`. A shared Hosted Computer keeps a `shared/` folder beside the Bot folders.
 
 On a Hosted Computer, the sandbox mounts the Computer's Workspace root at `/workspace` and starts the shell in the Bot's directory inside it; [Computers](computer.md#the-hosted-computer) covers the sandbox and the Workspace root it lives in.
 
@@ -163,7 +165,7 @@ The runtime enforces these limits, and an action that breaks one returns an erro
 - A process-local Hosted Computer's sandbox is not an independent machine image: it has no Screen or browser and shares the Space machine's network.
 - A worker container has a minimal operating system. It has the shell and the tools the worker image installs, not the Space host's system directories; a package the Bot needs must be in the worker image or installed in its Workspace.
 - A Hosted Computer runs its sandbox actions, including screen actions, without asking unless an Ask rule names one. [Approvals](approvals.md) covers the gate.
-- A Local Computer runs the same tools natively as its user in the Bot's own directory inside its Workspace on that machine, or in its configured working folder. The built-in file tools refuse only Neha's own configuration directories, and the shell has exactly the rights of the machine's user. [Computers](computer.md#the-local-computers-workspace) covers the directory, [working folders](computer.md#working-folders), and [offline behavior](computer.md#while-the-machine-is-offline).
+- A Local Computer runs the same tools natively as its user in the Bot's own folder inside its Workspace on that machine. The built-in file tools refuse only Neha's own configuration directories, and the shell has exactly the rights of the machine's user. [Computers](computer.md#the-local-computers-workspace) covers the directory, [the working directory](computer.md#working-directory), and [offline behavior](computer.md#while-the-machine-is-offline).
 
 ## Screen tools
 

@@ -854,8 +854,6 @@ export class Commands {
             "model_pricing",
             "provider_management",
             "cursor_expiry",
-            "bot_working_dir",
-            "computer_default_working_dir",
             "run_working_dir",
           ],
         };

@@ -428,9 +428,9 @@ With S3 File storage, archived Workspace objects under `workspaces/` are part of
 
 Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key for every KEK-enabled Space, including Standalone. Without it, the restored Vault and auxiliary-secret ciphertext cannot be opened.
 
-A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
+A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own folder inside that root, `workspaces/<computer-id>/<bot-folder>`; the folder name is locked at Bot creation from its name (a Bot created before readable folder names keeps `<bot-id>`), and a shared Computer keeps a `shared/` folder beside them. One backup copies the root and with it every Bot's files.
 
-A Local Computer is not part of a Space backup. By default, its pairing in `~/.config/neha/computer.json` and its Bots' directories under each Space's root in `~/.neha/computer-workspaces/<slug>` (a version 1 pairing keeps `~/.neha/workspaces`) sit on the machine, so back them up there.
+A Local Computer is not part of a Space backup. Its pairing in `~/.config/neha/computer.json` and its Bots' folders under each Space's working directory sit on the machine, so back them up there. A new pairing defaults the Local Space to `~/.neha/local` and another Space to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); a saved pairing keeps the root it recorded, such as `~/.neha/computer-workspaces/<slug>` or the version 1 `~/.neha/workspaces`.
 
 | Store | What to copy |
 | --- | --- |

@@ -965,8 +965,6 @@ async fn bot_update_and_move_return_the_same_fresh_usage_windows_as_bot_show() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,

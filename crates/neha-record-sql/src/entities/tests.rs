@@ -737,13 +737,32 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
     let bot: BotDto = serde_json::from_value(json!({"id": id})).unwrap();
     assert_eq!(bot.created, Timestamp::UNIX_EPOCH);
     assert_eq!(bot.access, BotAccess::OwnerOnly);
+    assert_eq!(bot.workspace_dir, None);
+    assert_eq!(ENTITY_DTO_VERSION, 1);
+    let default_computer: ComputerDto = serde_json::from_value(json!({"id": id})).unwrap();
+    assert_eq!(default_computer.workspace, None);
+    assert_eq!(
+        serde_json::from_value::<BotDto>(json!({"id": id, "working_dir": "/home/ada/legacy"}))
+            .unwrap()
+            .workspace_dir,
+        None,
+        "a stored row from before the rename still decodes"
+    );
+    assert_eq!(
+        serde_json::from_value::<ComputerDto>(
+            json!({"id": id, "default_working_dir": "/home/ada/legacy"})
+        )
+        .unwrap()
+        .workspace,
+        None,
+        "a stored row from before the retirement still decodes"
+    );
     let active: ActiveRunDto = serde_json::from_value(json!({"id": id})).unwrap();
     assert_eq!(active.usage_seq, Seq::ZERO);
     assert_eq!(active.status, RunStatus::Queued);
     assert!(!active.cwd_configured);
 
     let computer = ComputerView {
-        default_working_dir: None,
         id,
         owner: Id::new(),
         kind: "hosted".to_owned(),
@@ -801,7 +820,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         assert!(value.get(field).is_none(), "{field} must not be persisted");
     }
     let bot = BotView {
-        working_dir: None,
+        workspace_dir: None,
         description: None,
         id,
         owner: Id::new(),
@@ -2072,7 +2091,7 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
 }
 
 #[test]
-fn working_folders_survive_materialization_and_hydration() {
+fn locked_bot_folders_survive_materialization_and_hydration() {
     let (owner, computer, bot) = (Id::new(), Id::new(), Id::new());
     let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
         kind: kind.as_str().to_owned(),
@@ -2111,6 +2130,7 @@ fn working_folders_survive_materialization_and_hydration() {
                     "name": "Scout",
                     "computer": computer,
                     "chat": Id::new(),
+                    "workspace_dir": "Scout",
                     "working_dir": "/home/ada/project",
                 }),
             ),
@@ -2118,33 +2138,43 @@ fn working_folders_survive_materialization_and_hydration() {
         &HotProjectionRows::default(),
     )
     .unwrap();
-    assert_eq!(
-        state.computers[&computer].default_working_dir.as_deref(),
-        Some("/home/ada/project")
-    );
-    assert_eq!(
-        state.bots[&bot].working_dir.as_deref(),
-        Some("/home/ada/project")
-    );
+    assert_eq!(state.computers[&computer].workspace, "/home/ada/Neha");
+    assert_eq!(state.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
+    assert_eq!(state.bots[&bot].effective_workspace_dir(), "Scout");
 
-    // Materialization writes both folders into the stored entities.
+    // Materialization writes the locked Bot folder, and the retired Computer
+    // default folder is not part of the stored shape.
     let encoded = EntityPayload::Computer(ComputerDto::from(&state.computers[&computer]))
         .encode(&computer.to_string())
         .unwrap();
     let value: Value = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(value["default_working_dir"], "/home/ada/project");
+    assert_eq!(value["workspace"], "/home/ada/Neha");
+    assert!(value.get("default_working_dir").is_none(), "{value}");
     let encoded = EntityPayload::Bot(BotDto::from(&state.bots[&bot]))
         .encode(&bot.to_string())
         .unwrap();
     let value: Value = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(value["working_dir"], "/home/ada/project");
+    assert_eq!(value["workspace_dir"], "Scout");
+    assert!(value.get("working_dir").is_none(), "{value}");
 
-    // A row written before the fields existed reads without them.
-    let old_bot =
-        serde_json::from_value::<BotDto>(json!({"entity": "bot", "id": Id::new()})).unwrap();
-    assert_eq!(old_bot.working_dir, None);
-    let old_computer =
-        serde_json::from_value::<ComputerDto>(json!({"entity": "computer", "id": Id::new()}))
-            .unwrap();
-    assert_eq!(old_computer.default_working_dir, None);
+    // A row written before names were locked reads with none and falls back
+    // to the Bot's id; historical keys of either kind are ignored.
+    let old_bot = serde_json::from_value::<BotDto>(json!({
+        "entity": "bot",
+        "id": bot,
+        "working_dir": "/home/ada/legacy",
+    }))
+    .unwrap();
+    assert_eq!(old_bot.workspace_dir, None);
+    assert_eq!(
+        BotView::from(old_bot).effective_workspace_dir(),
+        bot.to_string()
+    );
+    let old_computer = serde_json::from_value::<ComputerDto>(json!({
+        "entity": "computer",
+        "id": computer,
+        "default_working_dir": "/home/ada/legacy",
+    }))
+    .unwrap();
+    assert_eq!(old_computer.workspace, None);
 }

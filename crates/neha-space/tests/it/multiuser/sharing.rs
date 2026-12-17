@@ -10,7 +10,6 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
     let created = try_command(
         &mut owner,
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "PrivateScout".to_owned(),
             computer: None,
@@ -202,8 +201,6 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     };
     let request = |picture, response_mode| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot,
@@ -498,8 +495,6 @@ async fn a_bot_owner_shares_it_with_a_member() {
         try_command(
             &mut member,
             CommandCall::BotUpdate(neha::surface::BotUpdate {
-                working_dir: None,
-                clear_working_dir: false,
                 description: None,
                 clear_description: false,
                 picture: None,

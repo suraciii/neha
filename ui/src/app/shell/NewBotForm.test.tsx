@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import NewBotForm from "./NewBotForm";
@@ -29,7 +29,6 @@ function computerOf(overrides: Partial<Computer> = {}): Computer {
 }
 
 const localOne = computerOf({ id: "p1", name: "Laptop" });
-const localTwo = computerOf({ id: "p2", name: "Studio" });
 const hostedDefault = computerOf({
   id: "p5",
   kind: "hosted",
@@ -55,18 +54,6 @@ function computerSelect(): HTMLSelectElement {
   return select;
 }
 
-function folderInput(): HTMLInputElement | null {
-  return document.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-}
-
-function chooseFolderButton(): HTMLButtonElement | null {
-  return (
-    [...document.querySelectorAll<HTMLButtonElement>(".roster-create button")].find(
-      (button) => button.textContent?.trim() === "Choose folder…",
-    ) ?? null
-  );
-}
-
 beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
@@ -74,7 +61,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, "nehaDesktop");
 });
 
-describe("NewBotForm working folder", () => {
+describe("NewBotForm Computer choice", () => {
   it("lists the Space's default Local Computer only as the default choice", () => {
     const defaultLocal = computerOf({
       id: "p9",
@@ -88,46 +75,11 @@ describe("NewBotForm working folder", () => {
     expect(values).toEqual(["", "p1"]);
     expect(values.filter((value) => value === "p9")).toEqual([]);
 
-    // Picking the other Local Computer still works and shows its folder field.
+    // Picking another owned Local Computer works and offers no per-Bot folder.
     flush(() => fireEvent.change(select, { target: { value: "p1" } }));
-    expect(folderInput()).not.toBeNull();
-  });
-
-  it("shows the picker only for this machine's paired Local Computer", async () => {
-    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
-    Object.defineProperty(window, "nehaDesktop", {
-      configurable: true,
-      value: {
-        openSpaces: () => {},
-        localComputerId,
-        pickLocalFolder: async () => "/picked/folder",
-      },
-    });
-    renderForm([localOne, localTwo, hostedDefault]);
-    const select = computerSelect();
-    expect(folderInput()).toBeNull();
-
-    flush(() => fireEvent.change(select, { target: { value: "p1" } }));
-    await waitFor(() => expect(folderInput()).toBeTruthy());
-    const choose = await waitFor(() => {
-      const found = chooseFolderButton();
-      if (!found) throw new Error("no folder picker");
-      return found;
-    });
-    flush(() => fireEvent.click(choose));
-    await waitFor(() => expect(folderInput()?.value).toBe("/picked/folder"));
-
-    // Another owned Local Computer keeps a typed folder but drops the picker,
-    // and moving the target clears the previous Computer's path.
-    flush(() => fireEvent.change(select, { target: { value: "p2" } }));
-    await waitFor(() => expect(folderInput()?.value).toBe(""));
-    await waitFor(() => expect(localComputerId).toHaveBeenCalledWith("p2"));
-    expect(chooseFolderButton()).toBeNull();
-    const input = folderInput();
-    if (!input) throw new Error("no working folder field");
-    flush(() => fireEvent.input(input, { target: { value: "/typed/path" } }));
-    expect(input.value).toBe("/typed/path");
-    expect(chooseFolderButton()).toBeNull();
+    expect(select.value).toBe("p1");
+    expect(document.querySelector('input[name="bot_working_dir"]')).toBeNull();
+    expect(document.querySelector('input[name="computer_workspace"]')).toBeNull();
   });
 });
 

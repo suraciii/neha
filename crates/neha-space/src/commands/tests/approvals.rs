@@ -147,7 +147,6 @@ async fn fixture() -> Fixture {
                     None,
                     None,
                     None,
-                    None,
                 )
                 .expect("a Computer view"),
             );

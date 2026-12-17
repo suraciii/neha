@@ -68,6 +68,7 @@ import GeneralSection from "./settings/GeneralSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
+import type { SectionNote } from "./settings/SectionProps";
 import { SettingsActionHost } from "./settings/SettingsAction";
 import SpaceComputersSection from "./settings/SpaceComputersSection";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
@@ -282,8 +283,8 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
-  /** From createSettings().setComputerDefaultWorkingDir. */
-  onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<WriteOutcome>;
+  /** From createSettings().setComputerWorkspace. */
+  onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** From createSettings().requestComputerPermission; absent in older fixtures. */
@@ -520,8 +521,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // and tell the dialog when a write replaces or clears this shared message.
   const [note, setNote] = createSignal<string | null>(null);
   function noteFor(section: SettingsSection) {
-    return (next: MessageKey | null) => {
-      if (active() === section) setNote(next === null ? null : t(next));
+    return (next: SectionNote | null) => {
+      if (active() !== section) return;
+      if (next === null) {
+        setNote(null);
+        return;
+      }
+      setNote(typeof next === "string" ? t(next) : t(next.key, next.params));
     };
   }
 
@@ -978,6 +984,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <ComputersSection
               state={sections.computers}
               shown={shown() === "computers"}
+              account={props.state.account}
               mobile={props.mobile}
               onHead={setComputersHead}
               computers={props.state.computers}
@@ -997,7 +1004,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onShare={props.actions.onShare}
               onReset={props.actions.onReset}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
-              onSetDefaultWorkingDir={props.actions.onSetDefaultWorkingDir}
+              onSetWorkspace={props.actions.onSetWorkspace}
               onSetScreenGeometry={props.actions.onSetScreenGeometry}
               onRequestPermission={props.actions.onRequestPermission}
               onRunningProcesses={props.actions.onRunningProcesses}

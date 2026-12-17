@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  Account,
   Bot,
   Computer,
   ComputerSshProbe,
@@ -37,6 +38,8 @@ const capability: DesktopCapability = {
   space_used: 1,
   always_on: false,
 };
+
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
 const bot: Bot = {
   id: "b1",
@@ -108,6 +111,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     state: createComputersSectionState(),
     computers: [],
     bots: [],
+    account,
     computersCapability: { ...capability },
     status: "ready",
     onRefresh: async () => {},
@@ -121,7 +125,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onShare: async () => true,
     onReset: async () => true,
     onSetExecutionPolicy: async () => true,
-    onSetDefaultWorkingDir: async () => ({ ok: true }),
+    onSetWorkspace: async () => ({ ok: true }),
     onSetScreenGeometry: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
@@ -1369,14 +1373,22 @@ describe("ComputersSection confirmations", () => {
     expect(row.textContent).not.toContain("A granted Local Computer lets each Bot");
   });
 
-  it("keeps Details for a named Workspace and hides it when there is none", () => {
-    const named = renderSection({ computers: [makeComputer({ kind: "local", workspace: "/w" })] });
+  it("shows a Local Workspace once and keeps Details for Hosted Workspaces", () => {
+    // A Local Computer's path is its own working-directory row, so Details
+    // does not repeat it.
+    const local = renderSection({ computers: [makeComputer({ kind: "local", workspace: "/w" })] });
+    const localDetail = openDetail(local, "Work");
+    expect(within(localDetail).queryByText("Details")).toBeNull();
+    expect(within(localDetail).getAllByText("/w")).toHaveLength(1);
+    cleanup();
+
+    const named = renderSection({ computers: [makeComputer({ workspace: "/w" })] });
     const namedDetail = openDetail(named, "Work");
     expect(within(namedDetail).getByText("Details")).toBeTruthy();
     expect(within(namedDetail).getByText("/w")).toBeTruthy();
     cleanup();
 
-    const quiet = renderSection({ computers: [makeComputer({ kind: "local", workspace: "" })] });
+    const quiet = renderSection({ computers: [makeComputer({ workspace: "" })] });
     expect(within(openDetail(quiet, "Work")).queryByText("Details")).toBeNull();
   });
 
@@ -2467,24 +2479,20 @@ describe("ComputersSection execution policy", () => {
   });
 });
 
-describe("ComputersSection default working folder", () => {
+describe("ComputersSection working directory", () => {
   const localComputer = (overrides: Partial<Computer> = {}) =>
     makeComputer({ kind: "local", name: "Work", screen: false, sandboxed: false, ...overrides });
 
-  it("shows, saves, and clears a Local Computer's default working folder", async () => {
-    const [computers, setComputers] = createSignal<Computer[]>([
-      localComputer({ default_working_dir: "/old/folder" }),
-    ]);
-    const onSetDefaultWorkingDir = vi.fn(async (computer: Computer, folder: string | null) => {
+  it("shows the path, saves a changed one, and notes where new files go", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer()]);
+    const onSetWorkspace = vi.fn(async (computer: Computer, workspace: string) => {
       setComputers((current) =>
-        current.map((known) =>
-          known.id === computer.id ? { ...known, default_working_dir: folder ?? null } : known,
-        ),
+        current.map((known) => (known.id === computer.id ? { ...known, workspace } : known)),
       );
       return { ok: true as const };
     });
     const onNote = vi.fn();
-    const props = defaults({ onSetDefaultWorkingDir, onNote });
+    const props = defaults({ onSetWorkspace, onNote });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     openDetail(view, "Work");
     const detailNow = () => {
@@ -2492,38 +2500,56 @@ describe("ComputersSection default working folder", () => {
       if (!found) throw new Error("no Computer detail");
       return found;
     };
+    // The row shows the current path with one change control and the calm
+    // explanation below it; no clear-fallback button remains.
+    expect(within(detailNow()).getByText("Working directory")).toBeTruthy();
+    expect(detailNow().textContent).toContain("/workspace/work");
+    expect(within(detailNow()).getByRole("button", { name: "Change" })).toBeTruthy();
+    expect(
+      within(detailNow()).getByText(
+        "Assistants each keep their own folder here. Changing the location does not move existing files.",
+      ),
+    ).toBeTruthy();
+    expect(detailNow().querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(detailNow().textContent).not.toContain("Use each Bot's own folder");
+
+    press(within(detailNow()).getByRole("button", { name: "Change" }));
     const field = () =>
-      detailNow().querySelector<HTMLInputElement>('input[name="computer_default_working_dir"]');
+      detailNow().querySelector<HTMLInputElement>('input[name="computer_workspace"]');
     const input = field();
-    if (!input) throw new Error("no default working folder field");
-    expect(input.value).toBe("/old/folder");
+    if (!input) throw new Error("no working directory field");
+    expect(input.value).toBe("/workspace/work");
     // No desktop bridge in this test: the text field stands alone.
     expect(within(detailNow()).queryByRole("button", { name: "Choose folder…" })).toBeNull();
 
     flush(() => fireEvent.input(input, { target: { value: "/projects/tickets" } }));
-    flush(() => fireEvent.click(within(detailNow()).getByRole("button", { name: "Save folder" })));
+    press(within(detailNow()).getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(onSetDefaultWorkingDir).toHaveBeenCalledWith(
+      expect(onSetWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({ id: "c1" }),
         "/projects/tickets",
       ),
     );
-    await waitFor(() => expect(field()?.value).toBe("/projects/tickets"));
-    expect(onNote).toHaveBeenCalledWith("settings.computers.workingDir.saved");
+    await waitFor(() => expect(field()).toBeNull());
+    expect(detailNow().textContent).toContain("/projects/tickets");
+    expect(onNote).toHaveBeenLastCalledWith({
+      key: "settings.computers.workspace.saved",
+      params: { next: "/projects/tickets", previous: "/workspace/work" },
+    });
+  });
 
-    flush(() =>
-      fireEvent.click(
-        within(detailNow()).getByRole("button", { name: "Use each Bot's own folder" }),
-      ),
-    );
-    await waitFor(() =>
-      expect(onSetDefaultWorkingDir).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: "c1" }),
-        null,
-      ),
-    );
-    await waitFor(() => expect(field()?.value).toBe(""));
-    expect(onNote).toHaveBeenLastCalledWith("settings.computers.workingDir.cleared");
+  it("cancels an edit without writing", () => {
+    const onSetWorkspace = vi.fn(async () => ({ ok: true as const }));
+    const view = renderSection({ computers: [localComputer()], onSetWorkspace });
+    const detail = openDetail(view, "Work");
+    press(within(detail).getByRole("button", { name: "Change" }));
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/typed/folder" } }));
+    press(within(detail).getByRole("button", { name: "Cancel" }));
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(detail.textContent).toContain("/workspace/work");
+    expect(onSetWorkspace).not.toHaveBeenCalled();
   });
 
   it("shows the desktop picker only with the bridge", async () => {
@@ -2538,110 +2564,100 @@ describe("ComputersSection default working folder", () => {
     });
     const view = renderSection({ computers: [localComputer()] });
     const detail = openDetail(view, "Work");
+    press(within(detail).getByRole("button", { name: "Change" }));
     const choose = await waitFor(() =>
       within(detail).getByRole<HTMLButtonElement>("button", { name: "Choose folder…" }),
     );
     flush(() => fireEvent.click(choose));
     await waitFor(() =>
       expect(
-        detail.querySelector<HTMLInputElement>('input[name="computer_default_working_dir"]')?.value,
+        detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]')?.value,
       ).toBe("/picked/folder"),
     );
     expect(localComputerId).toHaveBeenCalledWith("c1");
   });
 
-  it("keeps the typed default folder without a picker on another machine", async () => {
-    const localComputerId = vi.fn(async () => "c2");
-    Object.defineProperty(window, "nehaDesktop", {
-      configurable: true,
-      value: {
-        openSpaces: () => {},
-        localComputerId,
-        pickLocalFolder: async () => "/picked/folder",
-      },
-    });
-    const view = renderSection({ computers: [localComputer()] });
+  it("disables editing and says so while the Computer is offline", () => {
+    const view = renderSection({ computers: [localComputer({ online: false })] });
     const detail = openDetail(view, "Work");
-    const input = detail.querySelector<HTMLInputElement>(
-      'input[name="computer_default_working_dir"]',
-    );
-    if (!input) throw new Error("no default working folder field");
-    await waitFor(() => expect(localComputerId).toHaveBeenCalledWith("c1"));
-    expect(within(detail).queryByRole("button", { name: "Choose folder…" })).toBeNull();
-    flush(() => fireEvent.input(input, { target: { value: "/typed/folder" } }));
-    expect(input.value).toBe("/typed/folder");
-    await waitFor(() =>
-      expect(within(detail).queryByRole("button", { name: "Choose folder…" })).toBeNull(),
-    );
+    const change = within(detail).getByRole<HTMLButtonElement>("button", { name: "Change" });
+    expect(change.disabled).toBe(true);
+    expect(
+      within(detail).getByText("You can change this when the computer is online."),
+    ).toBeTruthy();
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBeNull();
+    press(change);
+    expect(detail.querySelector('input[name="computer_workspace"]')).toBeNull();
   });
 
-  it("keeps the typed path and says so when the write is refused", async () => {
-    const onSetDefaultWorkingDir = vi.fn(async () => ({
-      ok: false as const,
-      error: new Error("refused"),
-    }));
-    const onNote = vi.fn();
-    const view = renderSection({
-      computers: [localComputer()],
-      onSetDefaultWorkingDir,
-      onNote,
-    });
-    const detail = openDetail(view, "Work");
-    const input = detail.querySelector<HTMLInputElement>(
-      'input[name="computer_default_working_dir"]',
-    );
-    if (!input) throw new Error("no default working folder field");
-    flush(() => fireEvent.input(input, { target: { value: "/missing/folder" } }));
-    flush(() => fireEvent.click(within(detail).getByRole("button", { name: "Save folder" })));
-    await waitFor(() => expect(onSetDefaultWorkingDir).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(within(detail).getByRole("alert").textContent).toBe(
-        "The default working folder was not saved. Check the path and try again.",
-      ),
-    );
-    expect(input.value).toBe("/missing/folder");
-    expect(onNote).not.toHaveBeenCalledWith("settings.computers.workingDir.saved");
-  });
-
-  it("shows the Space's reason when the default folder is invalid", async () => {
-    const onSetDefaultWorkingDir = vi.fn(async () => ({
+  it("keeps the typed path and shows the Space's reason when the write is refused", async () => {
+    const onSetWorkspace = vi.fn(async () => ({
       ok: false as const,
       error: new ProtocolError("invalid_argument", "a working directory cannot contain `..`"),
     }));
     const onNote = vi.fn();
-    const view = renderSection({
-      computers: [localComputer()],
-      onSetDefaultWorkingDir,
-      onNote,
-    });
+    const view = renderSection({ computers: [localComputer()], onSetWorkspace, onNote });
     const detail = openDetail(view, "Work");
-    const input = detail.querySelector<HTMLInputElement>(
-      'input[name="computer_default_working_dir"]',
-    );
-    if (!input) throw new Error("no default working folder field");
+    mountChange(detail);
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
     flush(() => fireEvent.input(input, { target: { value: "/work/../etc" } }));
-    flush(() => fireEvent.click(within(detail).getByRole("button", { name: "Save folder" })));
+    press(within(detail).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSetWorkspace).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(within(detail).getByRole("alert").textContent).toBe(
         "a working directory cannot contain `..`",
       ),
     );
+    // The draft stays in the field so the path can be corrected.
     expect(input.value).toBe("/work/../etc");
-    expect(onNote).not.toHaveBeenCalledWith("settings.computers.workingDir.saved");
+    expect(onNote).not.toHaveBeenCalledWith(
+      expect.objectContaining({ key: "settings.computers.workspace.saved" }),
+    );
   });
 
-  it("keeps the default working folder out of Hosted and SSH Computers", () => {
+  it("keeps the draft and shows a plain sentence when the refusal has none", async () => {
+    const onSetWorkspace = vi.fn(async () => ({
+      ok: false as const,
+      error: new Error("refused"),
+    }));
+    const view = renderSection({ computers: [localComputer()], onSetWorkspace });
+    const detail = openDetail(view, "Work");
+    mountChange(detail);
+    const input = detail.querySelector<HTMLInputElement>('input[name="computer_workspace"]');
+    if (!input) throw new Error("no working directory field");
+    flush(() => fireEvent.input(input, { target: { value: "/missing/folder" } }));
+    press(within(detail).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(within(detail).getByRole("alert").textContent).toBe(
+        "The working directory was not saved. Check the path and try again.",
+      ),
+    );
+    expect(input.value).toBe("/missing/folder");
+  });
+
+  it("keeps the working directory to a Local Computer's owner", () => {
+    const otherOwner = renderSection({
+      computers: [localComputer({ owner: "u2" })],
+    });
+    expect(within(openDetail(otherOwner, "Work")).queryByText("Working directory")).toBeNull();
+    cleanup();
+
     const hosted = renderSection({ computers: [makeComputer()] });
     const hostedDetail = openDetail(hosted, "Work");
-    expect(hostedDetail.querySelector('input[name="computer_default_working_dir"]')).toBeNull();
-    expect(hostedDetail.textContent).not.toContain("Default working folder");
+    expect(hostedDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(within(hostedDetail).queryByText("Working directory")).toBeNull();
     cleanup();
 
     const ssh = renderSection({ computers: [sshComputer()] });
     const sshDetail = openDetail(ssh, "Build");
-    expect(sshDetail.querySelector('input[name="computer_default_working_dir"]')).toBeNull();
-    expect(sshDetail.textContent).not.toContain("Default working folder");
+    expect(sshDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
+    expect(within(sshDetail).queryByText("Working directory")).toBeNull();
   });
+
+  function mountChange(detail: HTMLElement) {
+    press(within(detail).getByRole("button", { name: "Change" }));
+  }
 });
 
 // A Hosted Computer's screen size belongs to its detail page: Standard is

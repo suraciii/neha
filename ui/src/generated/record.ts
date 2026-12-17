@@ -728,10 +728,10 @@ instructions?: string | null,
  */
 description?: string | null,
 /**
- * The folder it works in on its Local Computer; absent uses its own
- * folder on that machine.
+ * The folder name it locks inside its Computer's Workspace; absent for a
+ * Bot recorded before names were locked, which keeps using its own id.
  */
-working_dir?: string | null, };
+workspace_dir?: string | null, };
 
 /**
  * The data of `neha.bot.deleted`.
@@ -925,15 +925,7 @@ description?: string | null,
 /**
  * Whether it goes back to having no description.
  */
-clear_description?: boolean,
-/**
- * Its new working folder; absent leaves it unchanged.
- */
-working_dir?: string | null,
-/**
- * Whether it goes back to its own folder on its Local Computer.
- */
-clear_working_dir?: boolean, };
+clear_description?: boolean, };
 
 /**
  * A Card a Message shows after its text.
@@ -1155,19 +1147,11 @@ sharing: ComputerSharing,
  */
 ssh?: SshComputerConfig | null,
 /**
- * The SSH Computer's default remote directory after the change; absent
- * leaves it unchanged.
+ * The working directory after the change; a Local Computer's
+ * Computer-level workspace, or an SSH Computer's default remote
+ * directory. Absent leaves it unchanged.
  */
 workspace?: string | null,
-/**
- * A Local Computer's default working folder after the change; absent
- * leaves it unchanged.
- */
-default_working_dir?: string | null,
-/**
- * Whether the Local Computer goes back to having no default working folder.
- */
-clear_default_working_dir?: boolean,
 /**
  * The Hosted Computer's desktop resolution after the change; absent
  * leaves it unchanged.

@@ -263,50 +263,31 @@ describe("App computer management", () => {
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await openBotPanel(view);
     await openBotTab(view, "computer");
-    await waitFor(() => expect(anyPanelText(view, "What it may do")).toContain("Working folder"));
+    await waitFor(() => expect(anyPanelText(view, "What it may do")).toContain("Execution policy"));
     const panel = anyPanelText(view, "What it may do");
-    expect(panel).toContain("Execution policy");
     expect(panel).toContain("Ask once");
     expect(panel).not.toContain("Read & write folders");
     expect(panel).not.toContain("Allow writes everywhere");
     expect(panel).not.toContain("Full access is on.");
+    // The Computer section names the Bot's own folder, read-only.
+    expect(anyPanelText(view, "Computer")).toContain("/w/b1");
     await drain();
   });
 
-  it("saves and clears a native Local Bot's working folder and opens Approvals", async () => {
+  it("shows a native Local Bot's folder read-only and opens Approvals", async () => {
     space.computer.sandboxed = false;
     space.computer.supports_grants = false;
     space.computer.supports_full_access = false;
+    space.bot.workspace_dir = "Scout";
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "computer");
     const panel = element<HTMLElement>(view, ".bot-panel");
-    const input = panel.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-
-    flush(() => fireEvent.input(input, { target: { value: "/projects/tickets" } }));
-    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Save folder" })));
-    await waitFor(() =>
-      expect(space.updates.at(-1)).toMatchObject({
-        bot: "b1",
-        working_dir: "/projects/tickets",
-      }),
-    );
-    expect(space.bot.working_dir).toBe("/projects/tickets");
-    await waitFor(() => expect(input.value).toBe("/projects/tickets"));
-
-    // Emptying the folder clears the Bot's own choice so the Computer's default
-    // folder (or the Bot's own folder) applies again.
-    const clear = within(panel).getByRole<HTMLButtonElement>("button", {
-      name: "Use default folder",
-    });
-    await waitFor(() => expect(clear.disabled).toBe(false));
-    flush(() => fireEvent.click(clear));
-    await waitFor(() =>
-      expect(space.updates.at(-1)).toMatchObject({ bot: "b1", clear_working_dir: true }),
-    );
-    expect(space.bot.working_dir).toBeNull();
-    await waitFor(() => expect(input.value).toBe(""));
+    // The Bot's folder is its Computer's Workspace joined with its locked name,
+    // shown read-only: no per-Bot folder form exists.
+    await waitFor(() => expect(anyPanelText(view, "Computer")).toContain("/w/Scout"));
+    expect(panel.querySelector('input[name="bot_working_dir"]')).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Save folder" })).toBeNull();
 
     // The policy row's link lands on Settings → Approvals over the open Chat.
     flush(() =>
@@ -318,27 +299,26 @@ describe("App computer management", () => {
     expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
   });
 
-  it("keeps a refused native Local working folder typed and says why", async () => {
-    space.computer.sandboxed = false;
-    space.computer.supports_grants = false;
-    space.computer.supports_full_access = false;
-    const view = await openChat();
-    await openBotPanel(view);
-    await openBotTab(view, "computer");
-    const panel = element<HTMLElement>(view, ".bot-panel");
-    const input = panel.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-    space.refuse.bot_update = new Error("refused");
-
-    flush(() => fireEvent.input(input, { target: { value: "/missing/folder" } }));
-    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Save folder" })));
+  it("changes a Local Computer's working directory and says where new files go", async () => {
+    const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
+    // The detail page shows the Computer's path with one change control.
+    expect(detailText(view)).toContain("/w");
+    press(view, "Change");
+    type(view, "computer_workspace", "/projects/tickets");
+    press(view, "Save");
     await waitFor(() =>
-      expect(
-        within(panel).getByText("The working folder was not saved. Check the path and try again."),
-      ).toBeTruthy(),
+      expect(space.computerUpdates).toEqual([{ computer: "p1", workspace: "/projects/tickets" }]),
     );
-    expect(input.value).toBe("/missing/folder");
-    expect(space.bot.working_dir).toBeUndefined();
+    // The calm note above the pane names both directories.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".dialog__note")?.textContent).toBe(
+        "New files will now be saved in /projects/tickets. Existing files stay in /w.",
+      ),
+    );
+    expect(detailText(view)).toContain("/projects/tickets");
+    expect(view.baseElement.querySelector('input[name="computer_workspace"]')).toBeNull();
+    await drain();
   });
 
   it("creates a shared Hosted Computer and opens its details", async () => {

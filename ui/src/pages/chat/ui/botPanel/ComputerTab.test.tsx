@@ -1,9 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Bot, type Commands, type Computer, ProtocolError } from "@/shared/api";
+import type { Bot, Commands, Computer } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
-import type { WriteOutcome } from "@/shared/lib/errors";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerTab from "./ComputerTab";
 
@@ -119,14 +118,10 @@ const grantedBot: Bot = {
 function renderTab(
   shown: Bot,
   computers: Computer[] = [home, laptop, hosted],
-  options: {
-    onWorkingDir?: (folder: string | null) => Promise<WriteOutcome>;
-    onOpenApprovals?: () => void;
-  } = {},
+  options: { onOpenApprovals?: () => void } = {},
 ) {
   const command = vi.fn(async () => ({}));
   const commands = { command } as unknown as Commands;
-  const onWorkingDir = options.onWorkingDir ?? vi.fn(async () => ({ ok: true }) as WriteOutcome);
   const view = render(() => (
     <ComputerTab
       computer={() => computers.find((known) => known.id === shown.computer) ?? null}
@@ -150,11 +145,10 @@ function renderTab(
       addReadGrant={() => {}}
       onGrantRemove={() => {}}
       onReadGrantRemove={() => {}}
-      onWorkingDir={onWorkingDir}
       onOpenApprovals={options.onOpenApprovals}
     />
   ));
-  return { view, command, onWorkingDir };
+  return { view, command };
 }
 
 beforeAll(async () => {
@@ -350,15 +344,19 @@ describe("ComputerTab native Local Computer", () => {
     ...overrides,
   });
 
-  it("shows the working folder and policy instead of grants and full access", () => {
+  it("shows the Bot's own folder read-only and the policy instead of grants and full access", () => {
     const onOpenApprovals = vi.fn();
-    const { view } = renderTab({ ...bot, working_dir: "/projects/tickets" }, [nativeHome()], {
+    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()], {
       onOpenApprovals,
     });
     const text = view.container.textContent ?? "";
-    expect(elementValue(view.container, 'input[name="bot_working_dir"]')).toBe("/projects/tickets");
-    expect(text).toContain("Working folder");
+    // The Bot's folder is the Computer's Workspace joined with its locked name.
+    expect(text).toContain("/work/tickets");
+    expect(text).toContain("Folder");
     expect(text).toContain("Execution policy");
+    // No per-Bot folder form remains.
+    expect(view.container.querySelector('input[name="bot_working_dir"]')).toBeNull();
+    expect(view.queryByRole("button", { name: "Choose folder…" })).toBeNull();
     // No recorded policy means Ask once, the server's default.
     expect(text).toContain("Ask once");
     expect(text).not.toContain("Read & write folders");
@@ -373,123 +371,33 @@ describe("ComputerTab native Local Computer", () => {
     expect(onOpenApprovals).toHaveBeenCalledTimes(1);
   });
 
+  it("falls back to the Bot's id for a Bot recorded before folder names were locked", () => {
+    const { view } = renderTab(bot, [nativeHome()]);
+    expect(view.container.textContent).toContain("/work/b1");
+  });
+
+  it("joins a Windows Computer's Workspace with its own separator", () => {
+    const windows = nativeHome({
+      workspace: "C:\\Users\\ada\\Neha",
+      path_style: "windows",
+    });
+    const { view } = renderTab({ ...bot, workspace_dir: "Scout" }, [windows]);
+    expect(view.container.textContent).toContain("C:\\Users\\ada\\Neha\\Scout");
+  });
+
   it("shows the recorded execution policy when the Computer has one", () => {
     const { view } = renderTab(bot, [nativeHome({ execution_policy: "ask_every" })]);
     expect(view.container.textContent).toContain("Ask every time");
   });
 
-  it("shows Choose folder only when the desktop picker is there", async () => {
-    const first = renderTab(bot, [nativeHome()]);
-    expect(first.view.queryByRole("button", { name: "Choose folder…" })).toBeNull();
-    cleanup();
-
-    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
-    Object.defineProperty(window, "nehaDesktop", {
-      configurable: true,
-      value: {
-        openSpaces: () => {},
-        localComputerId,
-        pickLocalFolder: async () => "/picked/folder",
-      },
-    });
-    const { view } = renderTab(bot, [nativeHome()]);
-    const choose = await waitFor(() =>
-      view.getByRole<HTMLButtonElement>("button", { name: "Choose folder…" }),
-    );
-    fireEvent.click(choose);
-    await waitFor(() =>
-      expect(elementValue(view.container, 'input[name="bot_working_dir"]')).toBe("/picked/folder"),
-    );
-    expect(localComputerId).toHaveBeenCalledWith("p1");
-  });
-
-  it("keeps the typed folder but offers no picker on another owned Local Computer", async () => {
-    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
-    Object.defineProperty(window, "nehaDesktop", {
-      configurable: true,
-      value: {
-        openSpaces: () => {},
-        localComputerId,
-        pickLocalFolder: async () => "/picked/folder",
-      },
-    });
-    const other = nativeHome({ id: "p2", name: "Other machine" });
-    const { view } = renderTab({ ...bot, computer: other.id }, [nativeHome({ id: "p1" }), other]);
-    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-    await waitFor(() => expect(localComputerId).toHaveBeenCalledWith("p2"));
-    expect(view.queryByRole("button", { name: "Choose folder…" })).toBeNull();
-    flush(() => fireEvent.input(input, { target: { value: "/typed/path" } }));
-    expect(input.value).toBe("/typed/path");
-    await waitFor(() => expect(view.queryByRole("button", { name: "Choose folder…" })).toBeNull());
-  });
-
-  it("saves and clears the working folder through its callback", async () => {
-    const onWorkingDir = vi.fn(async () => ({ ok: true }) as WriteOutcome);
-    const { view } = renderTab({ ...bot, working_dir: "/old/folder" }, [nativeHome()], {
-      onWorkingDir,
-    });
-    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-    flush(() => fireEvent.input(input, { target: { value: "/new/folder" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Save folder" })));
-    await waitFor(() => expect(onWorkingDir).toHaveBeenCalledWith("/new/folder"));
-
-    const clear = view.getByRole<HTMLButtonElement>("button", { name: "Use default folder" });
-    await waitFor(() => expect(clear.disabled).toBe(false));
-    flush(() => fireEvent.click(clear));
-    await waitFor(() => expect(onWorkingDir).toHaveBeenLastCalledWith(null));
-  });
-
-  it("keeps the typed path and says so when the save is refused", async () => {
-    const onWorkingDir = vi.fn(
-      async () => ({ ok: false, error: new Error("refused") }) as WriteOutcome,
-    );
-    const { view } = renderTab(bot, [nativeHome()], { onWorkingDir });
-    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-    flush(() => fireEvent.input(input, { target: { value: "/missing/folder" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Save folder" })));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "The working folder was not saved. Check the path and try again.",
-      ),
-    );
-    expect(input.value).toBe("/missing/folder");
-  });
-
-  it("shows the Space's reason when the working folder is refused", async () => {
-    const onWorkingDir = vi.fn(
-      async () =>
-        ({
-          ok: false,
-          error: new ProtocolError(
-            "invalid_argument",
-            "a working directory must be an absolute path",
-          ),
-        }) as WriteOutcome,
-    );
-    const { view } = renderTab(bot, [nativeHome()], { onWorkingDir });
-    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
-    if (!input) throw new Error("no working folder field");
-    flush(() => fireEvent.input(input, { target: { value: "relative/folder" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Save folder" })));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "a working directory must be an absolute path",
-      ),
-    );
-    expect(input.value).toBe("relative/folder");
-  });
-
-  it("keeps the working folder and policy for an offline Local Computer that has not shaken hands", () => {
+  it("keeps the folder and policy for an offline Local Computer that has not shaken hands", () => {
     const offline = nativeHome({ online: false, sandboxed: undefined });
-    const { view } = renderTab({ ...bot, working_dir: "/projects/tickets" }, [offline], {
+    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [offline], {
       onOpenApprovals: vi.fn(),
     });
     const text = view.container.textContent ?? "";
-    expect(elementValue(view.container, 'input[name="bot_working_dir"]')).toBe("/projects/tickets");
-    expect(text).toContain("Working folder");
+    expect(text).toContain("/work/tickets");
+    expect(text).toContain("Folder");
     expect(text).toContain("Execution policy");
     expect(text).not.toContain("Read & write folders");
     expect(text).not.toContain("Read-only folders");
@@ -506,6 +414,8 @@ describe("ComputerTab native Local Computer", () => {
 
   it("keeps the legacy Local, Hosted, and SSH panels as PR-1 left them", () => {
     const legacy = renderTab(bot, [home]);
+    // A legacy Local Computer still shows the Bot's folder and its grants.
+    expect(legacy.view.container.textContent).toContain("/work/b1");
     expect(legacy.view.container.querySelector('input[name="bot_working_dir"]')).toBeNull();
     expect(legacy.view.container.textContent).toContain("Read & write folders");
     expect(legacy.view.container.textContent).toContain("Allow writes everywhere");
@@ -516,18 +426,16 @@ describe("ComputerTab native Local Computer", () => {
 
     const hostedView = renderTab({ ...bot, computer: hosted.id }, [hosted]);
     expect(hostedView.view.container.querySelector('input[name="bot_working_dir"]')).toBeNull();
+    // A Hosted Computer keeps its Workspace row and its own note.
+    expect(hostedView.view.container.textContent).toContain("/work");
     expect(hostedView.view.container.textContent).toContain(t("bot.fullAccess.hosted"));
     expect(hostedView.view.container.textContent).not.toContain("Read & write folders");
     cleanup();
 
     const sshView = renderTab({ ...bot, computer: sshHome.id }, [sshHome]);
     expect(sshView.view.container.querySelector('input[name="bot_working_dir"]')).toBeNull();
+    // An SSH Computer keeps its remote directory row.
+    expect(sshView.view.container.textContent).toContain("/srv/app");
     expect(sshView.view.container.textContent).toContain(t("bot.computer.sshNote"));
   });
 });
-
-function elementValue(root: HTMLElement, selector: string): string {
-  const found = root.querySelector<HTMLInputElement>(selector);
-  if (!found) throw new Error(`no ${selector}`);
-  return found.value;
-}

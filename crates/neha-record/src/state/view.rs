@@ -229,10 +229,10 @@ pub struct BotView {
     /// The lasting instructions its owner gave it; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// The folder it works in on its Local Computer; absent uses its own
-    /// folder on that machine.
+    /// The folder name it locks inside its Computer's Workspace; absent for a
+    /// Bot recorded before names were locked, which keeps using its own id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub working_dir: Option<String>,
+    pub workspace_dir: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.
@@ -291,6 +291,21 @@ pub struct BotView {
     pub usage: BotUsage,
 }
 
+impl BotView {
+    /// The single folder name this Bot works in inside its Computer's
+    /// Workspace.
+    ///
+    /// A Bot recorded before folder names were locked keeps using its own id
+    /// as the folder name, so its existing files stay where they are.
+    #[must_use]
+    pub fn effective_workspace_dir(&self) -> std::borrow::Cow<'_, str> {
+        match &self.workspace_dir {
+            Some(directory) => std::borrow::Cow::Borrowed(directory),
+            None => std::borrow::Cow::Owned(self.id.to_string()),
+        }
+    }
+}
+
 /// The file access a Bot's owner granted on one Computer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -347,10 +362,6 @@ pub struct ComputerView {
     pub online: bool,
     /// The Computer's workspace directory.
     pub workspace: String,
-    /// A Local Computer's default working folder for the Bots it hosts;
-    /// absent uses each Bot's own folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_working_dir: Option<String>,
     /// Its name for its owner.
     pub name: String,
     /// Who may use it.

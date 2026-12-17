@@ -98,7 +98,6 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Low".to_owned(),
             computer: None,
@@ -1041,7 +1040,6 @@ async fn a_windows_local_ticket_computer_sends_powershell_prompt_and_tools_to_th
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Windows Bot".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(computer)),

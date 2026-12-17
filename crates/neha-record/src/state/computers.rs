@@ -48,7 +48,6 @@ pub(super) fn apply_created<S: StateAccess>(
         data.ssh,
         None,
         None,
-        None,
     )
     .map_err(str::to_owned)?;
     state.insert_computer(data.computer, view);
@@ -76,17 +75,15 @@ where
         return Err("only a Local, Hosted, or SSH Computer changes its settings".to_owned());
     }
     if local {
-        // A Local Computer's sharing is fixed; its owner sets only its default
-        // working folder. A record that names the sharing it already has (as
-        // the command writes it) still applies.
+        // A Local Computer's sharing is fixed; its owner sets its working
+        // directory and execution policy. A record that names the sharing it
+        // already has (as the command writes it) still applies.
         if data.sharing != computer.sharing {
             return Err("a Local Computer's sharing cannot change".to_owned());
         }
-        if data.ssh.is_some() || data.workspace.is_some() {
+        if data.ssh.is_some() {
             return Err("only an SSH Computer changes its connection settings".to_owned());
         }
-    } else if data.default_working_dir.is_some() || data.clear_default_working_dir {
-        return Err("only a Local Computer has a default working directory".to_owned());
     }
     if data.screen_geometry.is_some() && computer.kind != "hosted" {
         return Err("only a Hosted Computer has a screen resolution".to_owned());
@@ -118,13 +115,15 @@ where
             .ok_or("an updated Computer must exist")?;
         let ssh = computer.kind == "ssh";
         computer.sharing = data.sharing;
-        if ssh {
-            if let Some(config) = data.ssh {
-                computer.ssh = Some(config);
-            }
-            if let Some(workspace) = data.workspace {
-                computer.workspace = workspace;
-            }
+        if ssh && let Some(config) = data.ssh {
+            computer.ssh = Some(config);
+        }
+        // A Local Computer's workspace and an SSH Computer's default remote
+        // directory both travel in `workspace`.
+        if (local || ssh)
+            && let Some(workspace) = data.workspace
+        {
+            computer.workspace = workspace;
         }
         // A record written before the setting existed reads the standard
         // tier, so setting the standard tier is not a change and moves no
@@ -150,15 +149,6 @@ where
         for bot in bots {
             let key = state.screen_key(data.computer, bot);
             *state.screen_generation_entry_or_default(key) += 1;
-        }
-    } else if local {
-        let computer = state
-            .computer_mut(&data.computer)
-            .ok_or("an updated Computer must exist")?;
-        if data.clear_default_working_dir {
-            computer.default_working_dir = None;
-        } else if let Some(default_working_dir) = data.default_working_dir {
-            computer.default_working_dir = Some(default_working_dir);
         }
     }
     Ok(())

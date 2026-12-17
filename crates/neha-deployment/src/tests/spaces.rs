@@ -40,7 +40,6 @@ fn multi_space_s3_uploads_are_isolated_by_space_prefix() {
                 &server,
                 &owner,
                 CommandCall::BotCreate(neha::surface::BotCreate {
-                    working_dir: None,
                     description: None,
                     name: "Uploader".to_owned(),
                     computer: None,
@@ -682,7 +681,6 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .insert(
             computer,
             neha_space::state::ComputerView {
-                default_working_dir: None,
                 id: computer,
                 owner: account.id,
                 kind: "hosted".to_owned(),
@@ -2347,7 +2345,6 @@ fn expired_space_purge_removes_only_its_s3_objects() {
                 &server,
                 &owner,
                 CommandCall::BotCreate(neha::surface::BotCreate {
-                    working_dir: None,
                     description: None,
                     name: "Uploader".to_owned(),
                     computer: None,
@@ -2859,7 +2856,6 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
             .insert(
                 computer,
                 neha_space::state::ComputerView {
-                    default_working_dir: None,
                     id: computer,
                     owner: account.id,
                     kind: "hosted".to_owned(),

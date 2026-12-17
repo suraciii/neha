@@ -25,8 +25,8 @@ pub use neha::computer::{
     McpToolInfo, McpToolResult, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
     PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView,
     ProcessSignal, ReadIsolationReport, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION,
-    SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason,
-    WirePicture,
+    SECRET_SCREEN_VERSION, SyncedProcessSession, WORKSPACE_MANAGEMENT_VERSION,
+    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -128,6 +128,22 @@ pub enum HostFrame {
         bot: String,
         /// The action to run.
         action: WireAction,
+        /// The Bot's locked single-component folder inside the Computer's
+        /// Workspace; absent uses the Bot's identifier.
+        ///
+        /// A Space sends this field only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]. An older daemon keeps using the
+        /// Bot's identifier for this run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_folder: Option<String>,
+        /// Whether this Local Computer also ensures the shared `shared/`
+        /// folder exists, because more than one Bot uses the machine.
+        ///
+        /// A Space sends it only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]. A single-Bot machine stays clean
+        /// and never receives it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ensure_shared: bool,
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
@@ -177,6 +193,12 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder the path uses.
         bot: String,
+        /// The Bot's locked single-component folder inside the Workspace.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_folder: Option<String>,
         /// The path to read.
         path: String,
         /// The directory this run works in; absent means the Bot's folder.
@@ -198,6 +220,12 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder the path uses.
         bot: String,
+        /// The Bot's locked single-component folder inside the Workspace.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_folder: Option<String>,
         /// The path to write.
         path: String,
         /// The bytes, as URL-safe base64 without padding.
@@ -235,6 +263,16 @@ pub enum HostFrame {
         id: u64,
         /// The Bot whose folder and access the session uses.
         bot: String,
+        /// The Bot's locked single-component folder inside the Workspace.
+        ///
+        /// Sent only to a Computer that speaks
+        /// [`WORKSPACE_MANAGEMENT_VERSION`]; absent uses the Bot's identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_folder: Option<String>,
+        /// Whether this Local Computer also ensures the shared `shared/`
+        /// folder exists, because more than one Bot uses the machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ensure_shared: bool,
         /// The Run that owns the session.
         run: String,
         /// The command line to run.
@@ -520,6 +558,19 @@ pub enum HostFrame {
         /// The desktop resolution tier.
         geometry: ScreenGeometry,
     },
+    /// Asks this Computer to change its working directory.
+    ///
+    /// The Computer validates the path on the machine, creates it when its
+    /// volume is reachable, persists it in the machine's pairing table, and
+    /// answers with [`DeviceFrame::WorkspaceUpdated`] naming this request.
+    /// The Space records the new directory only after that acknowledgement
+    /// succeeds. A Hosted worker refuses the change.
+    SetWorkspace {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The normalized absolute directory the owner chose.
+        workspace: String,
+    },
     /// Injects one input event a viewer sent while holding control.
     ///
     /// Only a controlled session's events reach this frame; the Space drops
@@ -593,6 +644,7 @@ impl HostFrame {
             | Self::ProcessStop { id, .. }
             | Self::ProcessList { id, .. }
             | Self::SetScreenGeometry { id, .. }
+            | Self::SetWorkspace { id, .. }
             | Self::PermissionRequest { id, .. }
             | Self::McpList { id, .. }
             | Self::McpCall { id, .. } => Some(*id),
@@ -941,6 +993,23 @@ pub enum DeviceFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Answers [`HostFrame::SetWorkspace`].
+    ///
+    /// The Computer sends it only after validating, creating, and persisting
+    /// the directory, so the Space can treat its absence as the change not
+    /// having landed. `error` carries the reason when the machine refused the
+    /// change; it is a value-free sentence a User can act on.
+    WorkspaceUpdated {
+        /// The id of the request this answers.
+        id: u64,
+        /// The canonical directory the Computer now uses; absent on failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        /// Why the Computer could not change its working directory; absent on
+        /// success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Reports that one managed session's process ended on its own.
     ///
     /// The Space stops counting the session as active work at once instead of
@@ -1104,7 +1173,8 @@ mod tests {
         PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
         PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
         SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-        WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
+        WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction,
+        WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1114,8 +1184,9 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_four_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 24);
+    fn the_channel_is_pinned_to_version_twenty_five_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 25);
+        assert_eq!(WORKSPACE_MANAGEMENT_VERSION, 25);
         assert_eq!(COMPUTER_MCP_VERSION, 23);
         assert_eq!(BROWSER_CDP_VERSION, 24);
         assert_eq!(HORIZONTAL_SCROLL_VERSION, 24);
@@ -1148,9 +1219,163 @@ mod tests {
         const { assert!(PERMISSION_REQUEST_VERSION <= CHANNEL_VERSION) };
         const { assert!(BROWSER_CDP_VERSION <= CHANNEL_VERSION) };
         const { assert!(HORIZONTAL_SCROLL_VERSION <= CHANNEL_VERSION) };
+        const { assert!(WORKSPACE_MANAGEMENT_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
+    }
+
+    #[test]
+    fn workspace_frames_round_trip_and_name_their_request() {
+        let request = HostFrame::SetWorkspace {
+            id: 31,
+            workspace: "/home/me/.neha/local".to_owned(),
+        };
+        assert_eq!(request.request_id(), Some(31));
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "type": "set_workspace", "id": 31, "workspace": "/home/me/.neha/local" })
+        );
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), request);
+
+        let updated = DeviceFrame::WorkspaceUpdated {
+            id: 31,
+            workspace: Some("/home/me/.neha/local".to_owned()),
+            error: None,
+        };
+        let wire = serde_json::to_value(&updated).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "type": "workspace_updated", "id": 31, "workspace": "/home/me/.neha/local" })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            updated
+        );
+
+        let refused = DeviceFrame::WorkspaceUpdated {
+            id: 31,
+            workspace: None,
+            error: Some("the working directory cannot be a root directory".to_owned()),
+        };
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "workspace_updated",
+                "id": 31,
+                "error": "the working directory cannot be a root directory",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            refused
+        );
+    }
+
+    #[test]
+    fn a_version_twenty_five_frame_carries_the_bot_folder_and_shared_request() {
+        let action = HostFrame::Action {
+            id: 41,
+            bot: "bot-1".to_owned(),
+            bot_folder: Some("英语备课".to_owned()),
+            ensure_shared: true,
+            action: WireAction::Shell {
+                command: "pwd".to_owned(),
+            },
+            working_dir: None,
+            working_dir_fallback: false,
+            access: super::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let wire = serde_json::to_value(&action).unwrap();
+        assert_eq!(wire["bot_folder"], "英语备课");
+        assert_eq!(wire["ensure_shared"], true);
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), action);
+
+        let read = HostFrame::Read {
+            id: 42,
+            bot: "bot-1".to_owned(),
+            bot_folder: Some("Neha".to_owned()),
+            path: "notes.txt".to_owned(),
+            working_dir: None,
+            working_dir_fallback: false,
+            access: super::AccessFrame::default(),
+        };
+        let wire = serde_json::to_value(&read).unwrap();
+        assert_eq!(wire["bot_folder"], "Neha");
+        assert!(
+            wire.get("ensure_shared").is_none(),
+            "a Read carries no ensure_shared: {wire}"
+        );
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), read);
+
+        let write = HostFrame::Write {
+            id: 43,
+            bot: "bot-1".to_owned(),
+            bot_folder: Some("Neha".to_owned()),
+            path: "notes.txt".to_owned(),
+            bytes: "aGVsbG8".to_owned(),
+            working_dir: None,
+            working_dir_fallback: false,
+            access: super::AccessFrame::default(),
+        };
+        let wire = serde_json::to_value(&write).unwrap();
+        assert_eq!(wire["bot_folder"], "Neha");
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), write);
+
+        let start = HostFrame::ProcessStart {
+            id: 44,
+            bot: "bot-1".to_owned(),
+            bot_folder: Some("Neha".to_owned()),
+            ensure_shared: true,
+            run: "run-1".to_owned(),
+            command: "pwd".to_owned(),
+            pty: false,
+            working_dir: None,
+            working_dir_fallback: false,
+            cwd: None,
+            access: super::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            wait_ms: 0,
+            background: false,
+            owner_key: None,
+            label: None,
+            notify_on_exit: false,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            max_ttl_secs: None,
+            unwatched_idle_ttl_secs: None,
+        };
+        let wire = serde_json::to_value(&start).unwrap();
+        assert_eq!(wire["bot_folder"], "Neha");
+        assert_eq!(wire["ensure_shared"], true);
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), start);
+
+        // A version 24 Space omits both optional fields; the daemon reads the
+        // defaults and keeps the Bot identifier as its folder.
+        let old: HostFrame = serde_json::from_value(json!({
+            "type": "action",
+            "id": 45,
+            "bot": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "action": { "kind": "shell", "command": "pwd" },
+        }))
+        .unwrap();
+        let HostFrame::Action {
+            bot_folder,
+            ensure_shared,
+            ..
+        } = old
+        else {
+            panic!("an old action frame decodes as an action");
+        };
+        assert!(bot_folder.is_none());
+        assert!(!ensure_shared);
     }
 
     #[test]
@@ -1337,6 +1562,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 7,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: "pwd".to_owned(),
                     },
@@ -1361,6 +1588,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 17,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: "cat \"$SSH_KEY_FILE\"".to_owned(),
                     },
@@ -1387,6 +1616,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 8,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::ReadFile {
                         path: "notes.txt".to_owned(),
                     },
@@ -1409,6 +1640,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 9,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::WriteFile {
                         path: "notes.txt".to_owned(),
                         content: "hello".to_owned(),
@@ -1432,6 +1665,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 10,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::ListFiles {
                         path: ".".to_owned(),
                     },
@@ -1454,6 +1689,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 15,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::RunScript {
                         name: "summarize.sh".to_owned(),
                         content: "#!/bin/sh\n".to_owned(),
@@ -1485,6 +1722,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 16,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Screen {
                         command: crate::screen_driver::ScreenCommand::Pointer {
                             pointer: crate::screen_driver::Pointer::Click {
@@ -1526,6 +1765,7 @@ mod tests {
                 HostFrame::Read {
                     id: 11,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
                     path: "/home/me/report.pdf".to_owned(),
                     working_dir: None,
                     working_dir_fallback: false,
@@ -1542,6 +1782,7 @@ mod tests {
                 HostFrame::Read {
                     id: 13,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
                     path: "/home/me/.config/neha/session".to_owned(),
                     working_dir: None,
                     working_dir_fallback: false,
@@ -1565,6 +1806,7 @@ mod tests {
                 HostFrame::Write {
                     id: 12,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
                     working_dir: None,
@@ -1583,6 +1825,7 @@ mod tests {
                 HostFrame::Write {
                     id: 14,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
                     working_dir: None,
@@ -1796,6 +2039,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 21,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Screen {
                         command: crate::screen_driver::ScreenCommand::Pointer {
                             pointer: crate::screen_driver::Pointer::Click {
@@ -1831,6 +2076,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 31,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "npm run dev".to_owned(),
                     pty: true,
@@ -1869,6 +2116,8 @@ mod tests {
                     working_dir_fallback: false,
                     id: 37,
                     bot: "bot-1".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "codex exec build the app".to_owned(),
                     pty: true,
@@ -2370,6 +2619,8 @@ mod tests {
             working_dir_fallback: false,
             id: 1,
             bot: "bot-1".to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Shell {
                 command: "pwd".to_owned(),
             },
@@ -2642,6 +2893,8 @@ mod working_dir_fallback_tests {
         let frame = HostFrame::Action {
             id: 2,
             bot: "bot-1".to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Shell {
                 command: "pwd".to_owned(),
             },
@@ -2680,6 +2933,7 @@ mod working_dir_fallback_tests {
         let read = HostFrame::Read {
             id: 2,
             bot: "bot-1".to_owned(),
+            bot_folder: None,
             path: "notes.txt".to_owned(),
             working_dir: Some("/tmp/project".to_owned()),
             working_dir_fallback: true,
@@ -2711,6 +2965,7 @@ mod working_dir_fallback_tests {
         let write = HostFrame::Write {
             id: 4,
             bot: "bot-1".to_owned(),
+            bot_folder: None,
             path: "notes.txt".to_owned(),
             bytes: String::new(),
             working_dir: Some("/tmp/project".to_owned()),
@@ -2726,6 +2981,7 @@ mod working_dir_fallback_tests {
         let plain = HostFrame::Read {
             id: 5,
             bot: "bot-1".to_owned(),
+            bot_folder: None,
             path: "notes.txt".to_owned(),
             working_dir: None,
             working_dir_fallback: false,

@@ -1,11 +1,4 @@
-import {
-  createEffect,
-  createSignal,
-  createTrackedEffect,
-  createUniqueId,
-  For,
-  Show,
-} from "solid-js";
+import { createSignal, createTrackedEffect, createUniqueId, For, Show } from "solid-js";
 import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
 import type { BotPicture, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -21,7 +14,6 @@ import BotAvatar, {
 } from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
-import FolderField from "@/shared/ui/FolderField";
 
 // Naming a Bot and choosing its picture in the standard dialog.
 // The form opens on a fresh random picture from the user's preferred avatar
@@ -41,7 +33,6 @@ export default function NewBotForm(props: {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
-    workingDir?: string,
   ) => Promise<string | null>;
   onCancel: () => void;
   onCreated: () => void;
@@ -55,7 +46,6 @@ export default function NewBotForm(props: {
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already hold: a paired Local Computer or their own SSH Computer.
   const [computer, setComputer] = createSignal("");
-  const [workingDir, setWorkingDir] = createSignal("");
   const [instructions, setInstructions] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [sending, setSending] = createSignal(false);
@@ -65,7 +55,6 @@ export default function NewBotForm(props: {
   const computerId = createUniqueId();
   const computerHintId = createUniqueId();
   const descriptionId = createUniqueId();
-  const workingDirId = createUniqueId();
 
   // The dialog opens on the name field; DialogShell keeps the keyboard in the
   // surface and refuses Escape while a create is on its way.
@@ -92,25 +81,6 @@ export default function NewBotForm(props: {
     computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
   const offlineHint = () =>
     machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
-  // The Computer a select choice names: the Space's own default Computer for
-  // the empty choice, or the chosen one. Only a Local Computer has a working
-  // folder; a Hosted or SSH Computer uses its own directory.
-  function computerForChoice(choice: string): Computer | null {
-    if (choice === "") return props.computers.find((known) => known.space) ?? null;
-    return props.computers.find((known) => known.id === choice) ?? null;
-  }
-  const targetComputer = () => computerForChoice(computer());
-  const localTarget = () => targetComputer()?.kind === "local";
-  // A path belongs to the Computer it was picked for. Moving the form to
-  // another target starts the folder field clean.
-  let folderTarget: string | null | undefined;
-  createEffect(
-    () => targetComputer()?.id ?? null,
-    (targetId) => {
-      if (folderTarget !== undefined && folderTarget !== targetId) setWorkingDir("");
-      folderTarget = targetId;
-    },
-  );
   const blank = () => name().trim() === "";
 
   function updatePicture(next: BotPicture, meta?: AvatarChangeMeta) {
@@ -135,7 +105,6 @@ export default function NewBotForm(props: {
     }
     setNameError(null);
     const chosen = computer();
-    const folder = workingDir().trim();
     const submittedPicture = previewPicture();
     setSending(true);
     setRefused(null);
@@ -145,7 +114,6 @@ export default function NewBotForm(props: {
       submittedPicture,
       instructions().trim() === "" ? undefined : instructions().trim(),
       description().trim() === "" ? undefined : description().trim(),
-      localTarget() && folder !== "" ? folder : undefined,
     );
     // A create the Space answered is done: the Bot is there, so the form closes
     // over a clean slate whatever the lists went on to say.
@@ -154,7 +122,6 @@ export default function NewBotForm(props: {
       savePreferredEngine(submittedPicture.engine);
       setName("");
       setComputer("");
-      setWorkingDir("");
       setInstructions("");
       setDescription("");
       setColourTouched(false);
@@ -272,23 +239,6 @@ export default function NewBotForm(props: {
             </For>
           </Select>
         </Field>
-      </Show>
-      <Show when={localTarget()}>
-        <div class="field">
-          <label class="field__label" for={workingDirId}>
-            {t("bots.new.workingDir")}
-          </label>
-          <FolderField
-            id={workingDirId}
-            name="bot_working_dir"
-            ariaLabel={t("bots.new.workingDir")}
-            computerId={targetComputer()?.id ?? null}
-            value={workingDir()}
-            disabled={sending()}
-            onInput={setWorkingDir}
-          />
-          <span class="field__hint">{t("bots.new.workingDir.hint")}</span>
-        </div>
       </Show>
     </>
   );

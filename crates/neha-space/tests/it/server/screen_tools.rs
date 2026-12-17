@@ -419,8 +419,6 @@ async fn a_text_only_model_never_reads_a_replayed_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,

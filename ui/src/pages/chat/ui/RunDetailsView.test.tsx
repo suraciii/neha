@@ -1236,7 +1236,7 @@ describe("RunDetailsView", () => {
       )?.textContent ?? "";
     expect(text("a1")).toBe("终端命令·printf hi");
     expect(text("a1").match(/终端命令/g)).toHaveLength(1);
-    expect(text("a2")).toBe("此计算机上的终端命令");
+    expect(text("a2")).toBe("此电脑上的终端命令");
     expect(text("a2").match(/终端命令/g)).toHaveLength(1);
     expect(text("a3")).toContain("printf hi");
     expect(text("a3")).toContain("exit 2");

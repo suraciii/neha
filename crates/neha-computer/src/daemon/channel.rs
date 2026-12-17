@@ -5,9 +5,9 @@
 //! and desktop lifecycle belongs to the sibling [`super::screen`] module.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use crate::channel::PlatformOs;
@@ -22,6 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::folder::{PathStyle, normalize_workspace_for};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -31,13 +32,13 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::SPACE_UNREACHABLE;
 
-use super::Config;
 use super::config::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
     Activities, ControlState, Controls, Draining, Injector, MachineControls, ScreenInput, Screens,
     apply_control_mode, close_screen, hosted_input, local_input, open_screen, shutdown_screens,
     submit_control_event, viewer_departed, wire_picture,
 };
+use super::{Config, WorkspaceStore};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -164,6 +165,9 @@ pub(super) struct FrameContext<'a> {
     pub(super) denied: &'a [PathBuf],
     /// The runtimes kept across frames, by Bot.
     pub(super) runtimes: &'a Runtimes,
+    /// The Workspace this Computer currently serves; a working-directory
+    /// change replaces its value so every later frame uses the new directory.
+    pub(super) active_workspace: &'a Arc<RwLock<PathBuf>>,
     /// The action this channel is running now, so it can be stopped.
     pub(super) current: &'a Mutex<Option<Arc<LocalRuntime>>>,
     /// The desktops this channel started.
@@ -547,6 +551,8 @@ pub(super) async fn connect_and_serve(
     acknowledged: &AtomicBool,
     stop: watch::Sender<bool>,
     machine: Option<MachineControls>,
+    active_workspace: Arc<RwLock<PathBuf>>,
+    workspace_store: Option<WorkspaceStore>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -614,10 +620,12 @@ pub(super) async fn connect_and_serve(
     // A Computer's MCP servers are its owner's local configuration in
     // `<computer_home>/mcp.json`; the greeting reports only names and state.
     let mcp = Arc::new(McpHost::open(mcp_directory(config)));
+    let hello_workspace =
+        crate::local::normalize_dos_path(&active_workspace_path(&active_workspace));
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
-        workspace: config.workspace.to_string_lossy().into_owned(),
+        workspace: hello_workspace.to_string_lossy().into_owned(),
         // A worker's container is its fence. A Local Computer executes
         // natively, so it reports that honestly and the Space governs it with
         // the owner's execution policy and its approvals instead.
@@ -643,11 +651,7 @@ pub(super) async fn connect_and_serve(
         os: platform_os(),
         read_isolation: None,
         permissions,
-        path_style: Some(if cfg!(windows) {
-            neha::folder::PathStyle::Windows
-        } else {
-            neha::folder::PathStyle::Posix
-        }),
+        path_style: Some(workspace_path_style(&hello_workspace)),
         // A worker reaches the Space on a private deployment address and
         // keeps the deployment variable for its Bot environment; a Local
         // Computer reports the origin it actually serves.
@@ -689,6 +693,8 @@ pub(super) async fn connect_and_serve(
         None,
         None,
         mcp,
+        active_workspace,
+        workspace_store,
     )
     .await;
     if !worker {
@@ -777,6 +783,8 @@ pub(super) async fn serve_channel(
     screen_input: Option<Arc<dyn ScreenInput>>,
     desktops_override: Option<Arc<Desktops>>,
     mcp: Arc<McpHost>,
+    active_workspace: Arc<RwLock<PathBuf>>,
+    workspace_store: Option<WorkspaceStore>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -979,6 +987,8 @@ pub(super) async fn serve_channel(
         let screen_hidden = hidden.to_vec();
         let screen_denied = denied.to_vec();
         let screen_runtimes = Arc::clone(&runtimes);
+        let reader_active_workspace = Arc::clone(&active_workspace);
+        let reader_workspace_store = workspace_store.clone();
         let screen_current = Arc::clone(&current);
         let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
@@ -1160,6 +1170,7 @@ pub(super) async fn serve_channel(
                                         hidden: &screen_hidden,
                                         denied: &screen_denied,
                                         runtimes: &screen_runtimes,
+                                        active_workspace: &reader_active_workspace,
                                         current: &screen_current,
                                         desktops: &desktops,
                                         local_apps: &local_apps,
@@ -1263,6 +1274,28 @@ pub(super) async fn serve_channel(
                                     ));
                                 }
                             }
+                            Ok(HostFrame::SetWorkspace { id, workspace }) => {
+                                // The working-directory change is answered
+                                // before the action queue: it must not wait
+                                // behind a long shell command, and the Space
+                                // records the new directory only after this
+                                // acknowledgement.
+                                let answer = set_workspace_answer(
+                                    id,
+                                    &workspace,
+                                    &screen_hidden,
+                                    &screen_denied,
+                                    worker,
+                                    &reader_active_workspace,
+                                    &screen_runtimes,
+                                    reader_workspace_store.as_ref(),
+                                );
+                                if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                    break Err(anyhow::anyhow!(
+                                        "the working directory answer could not be queued"
+                                    ));
+                                }
+                            }
                             // Control reaches the reader, not the action
                             // queue: a User's click must not wait behind a
                             // long command the Bot is running. A frame that is
@@ -1334,7 +1367,7 @@ pub(super) async fn serve_channel(
                             ) => {
                                 super::process::spawn(
                                     super::process::ProcessContext {
-                                        config: screen_config.clone(),
+                                        active_workspace: Arc::clone(&reader_active_workspace),
                                         hidden: screen_hidden.clone(),
                                         denied: screen_denied.clone(),
                                         runtimes: Arc::clone(&screen_runtimes),
@@ -1409,6 +1442,7 @@ pub(super) async fn serve_channel(
         let hidden = hidden.to_vec();
         let denied = denied.to_vec();
         let runtimes = Arc::clone(&runtimes);
+        let active_workspace = Arc::clone(&active_workspace);
         let current = Arc::clone(&current);
         let answers = answers.clone();
         let inbound_bytes = Arc::clone(&inbound_bytes);
@@ -1454,6 +1488,7 @@ pub(super) async fn serve_channel(
                                     hidden: &hidden,
                                     denied: &denied,
                                     runtimes: &runtimes,
+                                    active_workspace: &active_workspace,
                                     current: &current,
                                     desktops: &desktops,
                                     local_apps: &local_apps,
@@ -1689,6 +1724,252 @@ fn screen_geometry_answer(
     }
 }
 
+/// Returns the Workspace this Computer currently serves.
+fn active_workspace_path(active_workspace: &RwLock<PathBuf>) -> PathBuf {
+    active_workspace
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+/// Returns the path style a Computer's working directory speaks.
+///
+/// A Local Computer uses the style its current Workspace is written in: a
+/// drive-letter or UNC path is Windows, everything else is POSIX. That keeps
+/// the greeting's `path_style` and the change check on the same rule.
+fn workspace_path_style(workspace: &Path) -> PathStyle {
+    let text = workspace.to_string_lossy();
+    let bytes = text.as_bytes();
+    let drive_letter = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if drive_letter || text.starts_with("\\\\") {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    }
+}
+
+/// Resolves a path through the symlinks of its longest existing prefix.
+///
+/// A path that does not exist yet compares as if its missing tail stayed where
+/// it was named, so a containment check runs before the directory is created.
+fn resolved_path(path: &Path) -> PathBuf {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |dir| dir.join(path))
+    };
+    let mut existing = path.as_path();
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(existing) {
+            let mut resolved = resolved;
+            for part in missing.iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        let Some(name) = existing.file_name() else {
+            return path;
+        };
+        missing.push(name.to_owned());
+        match existing.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => existing = parent,
+            _ => return path,
+        }
+    }
+}
+
+/// Folds a resolved Windows path into the spelling its comparison uses.
+fn windows_comparison_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text
+        .strip_prefix("\\\\?\\UNC\\")
+        .map(|rest| format!("\\\\{rest}"))
+        .or_else(|| text.strip_prefix("\\\\?\\").map(ToOwned::to_owned))
+        .unwrap_or_else(|| text.into_owned());
+    neha::folder::lexical_for(&text, PathStyle::Windows)
+}
+
+/// Returns whether two paths are the same or one contains the other.
+///
+/// The result is `(same, left inside right, right inside left)`.
+fn path_relation(left: &Path, right: &Path, style: PathStyle) -> (bool, bool, bool) {
+    match style {
+        PathStyle::Posix => (
+            left == right,
+            left.starts_with(right),
+            right.starts_with(left),
+        ),
+        PathStyle::Windows => {
+            let left = windows_comparison_text(left);
+            let right = windows_comparison_text(right);
+            (
+                neha::folder::paths_equal(&left, &right, style),
+                neha::folder::path_is_within(&left, &right, style),
+                neha::folder::path_is_within(&right, &left, style),
+            )
+        }
+    }
+}
+
+/// Refuses a working directory that overlaps the Computer's own roots.
+fn refuse_protected_workspace(
+    workspace: &Path,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    style: PathStyle,
+) -> Result<(), String> {
+    for (label, roots) in [
+        ("configuration directory", hidden),
+        ("protected path", denied),
+    ] {
+        for root in roots {
+            let root = resolved_path(root);
+            let (same, workspace_inside, root_inside) = path_relation(workspace, &root, style);
+            if same {
+                return Err(format!(
+                    "the working directory {} is the Computer's {label} {}; choose another working directory",
+                    workspace.display(),
+                    root.display()
+                ));
+            }
+            if workspace_inside {
+                return Err(format!(
+                    "the working directory {} is inside the Computer's {label} {}; choose another working directory outside it",
+                    workspace.display(),
+                    root.display()
+                ));
+            }
+            if root_inside {
+                return Err(format!(
+                    "the working directory {} contains the Computer's {label} {}; choose a working directory that does not contain it",
+                    workspace.display(),
+                    root.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Answers one working-directory change on a Local Computer.
+///
+/// Every check runs before the active directory changes, so a refusal leaves
+/// the Computer serving its previous Workspace. On success the active
+/// directory is updated, the idle runtime cache is cleared, and only later
+/// Runs open the new directory; a Run already holding a runtime keeps it.
+#[allow(clippy::too_many_arguments)]
+fn set_workspace_answer(
+    id: u64,
+    requested: &str,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    worker: bool,
+    active_workspace: &Arc<RwLock<PathBuf>>,
+    runtimes: &Runtimes,
+    workspace_store: Option<&WorkspaceStore>,
+) -> DeviceFrame {
+    fn refuse(id: u64, message: impl Into<String>) -> DeviceFrame {
+        DeviceFrame::WorkspaceUpdated {
+            id,
+            workspace: None,
+            error: Some(message.into()),
+        }
+    }
+
+    if worker {
+        return refuse(id, "a Hosted Computer's workspace cannot be changed");
+    }
+    let Some(store) = workspace_store else {
+        return refuse(id, "this Computer has no saved pairing to update");
+    };
+    let style = workspace_path_style(&active_workspace_path(active_workspace));
+    let normalized = match normalize_workspace_for(requested, style) {
+        Ok(path) => path,
+        Err(error) => return refuse(id, format!("the working directory {}", error.reason())),
+    };
+    let candidate = PathBuf::from(&normalized);
+    if let Err(message) =
+        refuse_protected_workspace(&resolved_path(&candidate), hidden, denied, style)
+    {
+        return refuse(id, message);
+    }
+    if let Err(message) = crate::local::workspace_is_reachable(&candidate) {
+        return refuse(id, message);
+    }
+    if let Err(error) = std::fs::create_dir_all(&candidate) {
+        return refuse(
+            id,
+            format!(
+                "cannot create the working directory {}: {error}",
+                candidate.display()
+            ),
+        );
+    }
+    match std::fs::metadata(&candidate) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return refuse(
+                id,
+                format!(
+                    "working directory {} is not a directory; choose another working directory in Settings",
+                    candidate.display()
+                ),
+            );
+        }
+        Err(error) => {
+            return refuse(
+                id,
+                format!(
+                    "cannot open the working directory {}: {error}",
+                    candidate.display()
+                ),
+            );
+        }
+    }
+    let canonical = match std::fs::canonicalize(&candidate) {
+        Ok(path) => path,
+        Err(error) => {
+            return refuse(
+                id,
+                format!(
+                    "cannot resolve the working directory {}: {error}",
+                    candidate.display()
+                ),
+            );
+        }
+    };
+    if let Err(message) = refuse_protected_workspace(&canonical, hidden, denied, style) {
+        return refuse(id, message);
+    }
+    // Windows canonicalization spells a drive path with a verbatim prefix.
+    // The owner's record, the greeting, and the next Settings edit use the
+    // ordinary drive-letter spelling of the same directory.
+    let canonical = crate::local::normalize_dos_path(&canonical);
+
+    // Hold the active directory's lock across the store call: the owner either
+    // sees the whole change or it did not happen, and no other task can read a
+    // half-updated directory while it persists.
+    let mut slot = active_workspace
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    let stored = match store(&canonical) {
+        Ok(path) => path,
+        Err(message) => return refuse(id, message),
+    };
+    *slot = stored.clone();
+    drop(slot);
+    runtimes
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+    DeviceFrame::WorkspaceUpdated {
+        id,
+        workspace: Some(stored.to_string_lossy().into_owned()),
+        error: None,
+    }
+}
+
 /// The failure an action reports when its picture cannot be queued.
 const PICTURE_NOT_SENT: &str = "the action failed: the picture could not be sent to the Space";
 
@@ -1884,10 +2165,10 @@ impl Drop for ActionUse {
 /// Answers one frame from the Space.
 pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -> DeviceFrame {
     let FrameContext {
-        config,
         hidden,
         denied,
         runtimes,
+        active_workspace,
         current,
         worker,
         ..
@@ -1949,6 +2230,15 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // or an action.
         HostFrame::ControlMode { .. } | HostFrame::Control { .. } => DeviceFrame::Pong,
         HostFrame::ScreenGeometry { .. } | HostFrame::SetScreenGeometry { .. } => DeviceFrame::Pong,
+        // A working-directory change is served by the reader before a frame
+        // reaches the action queue; one that arrives here was not served.
+        HostFrame::SetWorkspace { id, .. } => DeviceFrame::WorkspaceUpdated {
+            id,
+            workspace: None,
+            error: Some(
+                "this Computer cannot change its working directory on this channel".to_owned(),
+            ),
+        },
         // The greeting was acknowledged before this channel served any
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
@@ -1979,6 +2269,8 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             id,
             bot,
             mut action,
+            bot_folder,
+            ensure_shared,
             working_dir,
             working_dir_fallback,
             access,
@@ -2009,15 +2301,18 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             );
+            let workspace = active_workspace_path(active_workspace);
             let runtime = match bot_runtime(
-                &config.workspace,
+                &workspace,
                 hidden,
                 denied,
                 runtimes,
                 &bot,
+                bot_folder.as_deref(),
                 &access,
                 working_dir.as_deref(),
                 working_dir_fallback,
+                ensure_shared,
                 worker,
             ) {
                 Ok(runtime) => runtime,
@@ -2066,6 +2361,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         HostFrame::Read {
             id,
             bot,
+            bot_folder,
             path,
             working_dir,
             working_dir_fallback,
@@ -2076,12 +2372,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             );
+            let workspace = active_workspace_path(active_workspace);
             match read_for_run(
-                &config.workspace,
+                &workspace,
                 hidden,
                 denied,
                 runtimes,
                 &bot,
+                bot_folder.as_deref(),
                 &access,
                 working_dir.as_deref(),
                 working_dir_fallback,
@@ -2100,6 +2398,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         HostFrame::Write {
             id,
             bot,
+            bot_folder,
             path,
             bytes,
             working_dir,
@@ -2112,12 +2411,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             );
+            let workspace = active_workspace_path(active_workspace);
             match open_delivery(
-                &config.workspace,
+                &workspace,
                 hidden,
                 denied,
                 runtimes,
                 &bot,
+                bot_folder.as_deref(),
                 access.full_access,
                 &access.write_roots,
                 working_dir.as_deref(),
@@ -2377,6 +2678,8 @@ mod tests {
                 working_dir_fallback: false,
                 id: 7,
                 bot,
+                bot_folder: None,
+                ensure_shared: false,
                 action: WireAction::ReadFile {
                     path: "photo.jpg".to_owned(),
                 },
@@ -2626,6 +2929,7 @@ mod tests {
                 let read = HostFrame::Read {
                     id,
                     bot: bot.clone(),
+                    bot_folder: None,
                     path: "big.bin".to_owned(),
                     working_dir: None,
                     working_dir_fallback: false,
@@ -2664,7 +2968,8 @@ mod background_channel_tests {
     //! must announce the survivor before replaying what happened offline.
 
     use std::collections::HashMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -2684,7 +2989,7 @@ mod background_channel_tests {
         ScreenError,
     };
 
-    use super::super::test_support::config as test_config;
+    use super::super::test_support::{config as test_config, decode_bytes};
 
     /// Serializes tests that assert the MCP task accounting.
     static MCP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2695,6 +3000,8 @@ mod background_channel_tests {
             working_dir_fallback: false,
             id,
             bot: bot.to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             run: run.to_owned(),
             command: if background {
                 "sleep 0.2; exit 5".to_owned()
@@ -2719,9 +3026,9 @@ mod background_channel_tests {
         }
     }
 
-    /// Serves one channel with an optional scripted screen input.
+    /// Serves one channel with an explicit Workspace state and fixture inputs.
     #[allow(clippy::too_many_arguments)]
-    async fn serve_as_with(
+    async fn serve_with_state(
         config: &super::super::Config,
         stream: tokio::net::TcpStream,
         processes: Arc<ProcessManager>,
@@ -2730,12 +3037,16 @@ mod background_channel_tests {
         input: Option<Arc<dyn super::ScreenInput>>,
         desktops: Option<Arc<Desktops>>,
         mcp: Option<Arc<McpHost>>,
+        hidden: Vec<PathBuf>,
+        denied: Vec<PathBuf>,
+        active_workspace: Arc<std::sync::RwLock<PathBuf>>,
+        runtimes: Runtimes,
+        workspace_store: Option<super::super::WorkspaceStore>,
     ) -> anyhow::Result<()> {
         let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
         let socket = tokio_tungstenite::accept_async(stream)
             .await
             .expect("the test channel upgrades");
-        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
         let (stop, _) = tokio::sync::watch::channel(false);
         let mcp = mcp.unwrap_or_else(|| {
             Arc::new(McpHost::from_config(
@@ -2745,8 +3056,8 @@ mod background_channel_tests {
         });
         super::serve_channel(
             config,
-            &[],
-            &[],
+            &hidden,
+            &denied,
             worker,
             socket,
             runtimes,
@@ -2758,8 +3069,67 @@ mod background_channel_tests {
             input,
             desktops,
             mcp,
+            active_workspace,
+            workspace_store,
         )
         .await
+    }
+
+    /// Opens one test channel with an explicit Workspace state and fixture
+    /// inputs, returning a client the caller keeps its handles through.
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_with_state(
+        processes: Arc<ProcessManager>,
+        config: super::super::Config,
+        worker: bool,
+        local_control: bool,
+        input: Option<Arc<dyn super::ScreenInput>>,
+        desktops: Option<Arc<Desktops>>,
+        mcp: Option<Arc<McpHost>>,
+        hidden: Vec<PathBuf>,
+        denied: Vec<PathBuf>,
+        active_workspace: Arc<std::sync::RwLock<PathBuf>>,
+        runtimes: Runtimes,
+        workspace_store: Option<super::super::WorkspaceStore>,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listening socket");
+        let address = listener.local_addr().expect("a bound address");
+        let server_processes = Arc::clone(&processes);
+        let server_config = config.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a test connection");
+            serve_with_state(
+                &server_config,
+                stream,
+                server_processes,
+                worker,
+                local_control,
+                input,
+                desktops,
+                mcp,
+                hidden,
+                denied,
+                active_workspace,
+                runtimes,
+                workspace_store,
+            )
+            .await
+        });
+        let tcp = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("the test client connects");
+        let stream = tokio_tungstenite::MaybeTlsStream::Plain(tcp);
+        let (client, _) = tokio_tungstenite::client_async("ws://localhost/socket", stream)
+            .await
+            .expect("the test client upgrades");
+        (client, server)
     }
 
     /// Opens one client side of the test channel, on a fresh loopback
@@ -2833,34 +3203,23 @@ mod background_channel_tests {
         >,
         tokio::task::JoinHandle<anyhow::Result<()>>,
     ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a listening socket");
-        let address = listener.local_addr().expect("a bound address");
-        let server_processes = Arc::clone(&processes);
-        let server_config = config.clone();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("a test connection");
-            serve_as_with(
-                &server_config,
-                stream,
-                server_processes,
-                worker,
-                local_control,
-                input,
-                desktops,
-                mcp,
-            )
-            .await
-        });
-        let tcp = tokio::net::TcpStream::connect(address)
-            .await
-            .expect("the test client connects");
-        let stream = tokio_tungstenite::MaybeTlsStream::Plain(tcp);
-        let (client, _) = tokio_tungstenite::client_async("ws://localhost/socket", stream)
-            .await
-            .expect("the test client upgrades");
-        (client, server)
+        let active_workspace = Arc::new(std::sync::RwLock::new(config.workspace.clone()));
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        connect_with_state(
+            processes,
+            config,
+            worker,
+            local_control,
+            input,
+            desktops,
+            mcp,
+            Vec::new(),
+            Vec::new(),
+            active_workspace,
+            runtimes,
+            None,
+        )
+        .await
     }
 
     /// Reads the frames a client expects, in order.
@@ -3967,6 +4326,325 @@ for line in sys.stdin:
         let (spawned, reaped) = super::mcp_task_counts_for_test();
         assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
     }
+
+    /// Builds a Local channel over one Workspace with a recording store.
+    struct WorkspaceChannel {
+        client: tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        server: tokio::task::JoinHandle<anyhow::Result<()>>,
+        active_workspace: Arc<std::sync::RwLock<PathBuf>>,
+        runtimes: Runtimes,
+        store_calls: Arc<Mutex<Vec<PathBuf>>>,
+        reject_store: Arc<AtomicBool>,
+    }
+
+    /// Serves one Local channel on a Workspace with hidden and denied roots.
+    async fn workspace_channel(
+        workspace: &Path,
+        hidden: Vec<PathBuf>,
+        denied: Vec<PathBuf>,
+        runtimes: Runtimes,
+        worker: bool,
+    ) -> WorkspaceChannel {
+        let store_calls = Arc::new(Mutex::new(Vec::new()));
+        let reject_store = Arc::new(AtomicBool::new(false));
+        let store: super::super::WorkspaceStore = {
+            let store_calls = Arc::clone(&store_calls);
+            let reject_store = Arc::clone(&reject_store);
+            Arc::new(move |path: &Path| {
+                store_calls
+                    .lock()
+                    .expect("the store calls lock")
+                    .push(path.to_path_buf());
+                if reject_store.load(Ordering::SeqCst) {
+                    Err("another Space already uses that working directory".to_owned())
+                } else {
+                    Ok(path.to_path_buf())
+                }
+            })
+        };
+        let active_workspace = Arc::new(std::sync::RwLock::new(workspace.to_path_buf()));
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-workspace"));
+        let config = test_config(workspace.to_path_buf());
+        let (mut client, server) = connect_with_state(
+            processes,
+            config,
+            worker,
+            false,
+            None,
+            None,
+            None,
+            hidden,
+            denied,
+            Arc::clone(&active_workspace),
+            Arc::clone(&runtimes),
+            Some(store),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        WorkspaceChannel {
+            client,
+            server,
+            active_workspace,
+            runtimes,
+            store_calls,
+            reject_store,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_workspace_change_updates_the_served_directory_and_clears_idle_runtimes() {
+        let root = tempfile::tempdir().unwrap();
+        let old_workspace = root.path().join("old");
+        let new_workspace = root.path().join("new");
+        let bot = neha::id::Id::new().to_string();
+        std::fs::create_dir_all(old_workspace.join(&bot)).unwrap();
+        std::fs::write(old_workspace.join(&bot).join("marker.txt"), "old-marker").unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let old_runtime =
+            crate::resident::machine_base(&old_workspace, &[], &[], &runtimes, &bot, None).unwrap();
+        let mut channel =
+            workspace_channel(&old_workspace, Vec::new(), Vec::new(), runtimes, false).await;
+        assert_eq!(channel.runtimes.lock().unwrap().len(), 1);
+
+        send_host(
+            &mut channel.client,
+            &HostFrame::SetWorkspace {
+                id: 51,
+                workspace: new_workspace.to_string_lossy().into_owned(),
+            },
+        )
+        .await;
+        let answer = next_device(&mut channel.client).await;
+        let canonical = std::fs::canonicalize(&new_workspace).unwrap();
+        assert_eq!(
+            answer,
+            DeviceFrame::WorkspaceUpdated {
+                id: 51,
+                workspace: Some(canonical.to_string_lossy().into_owned()),
+                error: None,
+            }
+        );
+        assert_eq!(
+            channel.store_calls.lock().unwrap().as_slice(),
+            std::slice::from_ref(&canonical),
+            "the store persisted the canonical directory"
+        );
+        assert_eq!(
+            *channel.active_workspace.read().unwrap(),
+            canonical,
+            "the active directory changed"
+        );
+        assert!(
+            channel.runtimes.lock().unwrap().is_empty(),
+            "idle runtimes for the old directory are cleared"
+        );
+
+        // A run already holding its runtime keeps working where it started.
+        use crate::ComputerRuntime as _;
+        assert_eq!(
+            old_runtime.read_bytes("marker.txt").await.unwrap(),
+            b"old-marker"
+        );
+
+        // The next read opens the new directory.
+        std::fs::create_dir_all(new_workspace.join(&bot)).unwrap();
+        std::fs::write(new_workspace.join(&bot).join("marker.txt"), "new-marker").unwrap();
+        send_host(
+            &mut channel.client,
+            &HostFrame::Read {
+                id: 52,
+                bot,
+                bot_folder: None,
+                path: "marker.txt".to_owned(),
+                working_dir: None,
+                working_dir_fallback: false,
+                access: AccessFrame::default(),
+            },
+        )
+        .await;
+        let DeviceFrame::Bytes { id, bytes } = next_device(&mut channel.client).await else {
+            panic!("the read after the change is answered");
+        };
+        assert_eq!(id, 52);
+        assert_eq!(decode_bytes(&bytes).unwrap(), b"new-marker");
+
+        drop(channel.client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), channel.server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_workspace_change_leaves_the_active_directory_and_cache_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let old_workspace = root.path().join("old");
+        let bot = neha::id::Id::new().to_string();
+        std::fs::create_dir_all(old_workspace.join(&bot)).unwrap();
+        let hidden = root.path().join("config");
+        let denied = root.path().join("space-data");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(&denied).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        crate::resident::machine_base(&old_workspace, &[], &[], &runtimes, &bot, None).unwrap();
+        let mut channel = workspace_channel(
+            &old_workspace,
+            vec![hidden.clone()],
+            vec![denied.clone()],
+            runtimes,
+            false,
+        )
+        .await;
+
+        let cases = [
+            (
+                "relative/workspace".to_owned(),
+                "must be an absolute path",
+                "a relative path is refused",
+            ),
+            (
+                "/".to_owned(),
+                "cannot be a root directory",
+                "the filesystem root is refused",
+            ),
+            (
+                root.path()
+                    .join("..")
+                    .join("escape")
+                    .to_string_lossy()
+                    .into_owned(),
+                "cannot contain `..`",
+                "a parent component is refused",
+            ),
+            (
+                format!("{}/bad\u{7}name", root.path().display()),
+                "cannot contain control characters",
+                "a control character is refused",
+            ),
+            (
+                hidden.join("nested").to_string_lossy().into_owned(),
+                "inside the Computer's configuration directory",
+                "a directory inside the configuration root is refused",
+            ),
+            (
+                root.path().to_string_lossy().into_owned(),
+                "contains the Computer's configuration directory",
+                "a directory containing the configuration root is refused",
+            ),
+            (
+                denied.join("nested").to_string_lossy().into_owned(),
+                "inside the Computer's protected path",
+                "a directory inside the Space data root is refused",
+            ),
+        ];
+        for (index, (workspace, expected, label)) in cases.into_iter().enumerate() {
+            let id = 60 + index as u64;
+            send_host(
+                &mut channel.client,
+                &HostFrame::SetWorkspace { id, workspace },
+            )
+            .await;
+            match next_device(&mut channel.client).await {
+                DeviceFrame::WorkspaceUpdated {
+                    id: answered,
+                    workspace,
+                    error: Some(message),
+                } => {
+                    assert_eq!(answered, id);
+                    assert!(workspace.is_none(), "{label}");
+                    assert!(message.contains(expected), "{label}: {message}");
+                }
+                other => panic!("{label}: expected a refusal, got {other:?}"),
+            }
+            assert_eq!(
+                *channel.active_workspace.read().unwrap(),
+                old_workspace,
+                "{label}"
+            );
+            assert_eq!(channel.runtimes.lock().unwrap().len(), 1, "{label}");
+            assert!(channel.store_calls.lock().unwrap().is_empty(), "{label}");
+        }
+
+        // A store refusal reaches the owner and leaves the Computer unchanged.
+        channel.reject_store.store(true, Ordering::SeqCst);
+        let rejected = root.path().join("rejected");
+        send_host(
+            &mut channel.client,
+            &HostFrame::SetWorkspace {
+                id: 90,
+                workspace: rejected.to_string_lossy().into_owned(),
+            },
+        )
+        .await;
+        match next_device(&mut channel.client).await {
+            DeviceFrame::WorkspaceUpdated {
+                id: 90,
+                workspace: None,
+                error: Some(message),
+            } => assert_eq!(message, "another Space already uses that working directory"),
+            other => panic!("expected the store refusal, got {other:?}"),
+        }
+        assert_eq!(
+            *channel.active_workspace.read().unwrap(),
+            old_workspace,
+            "a refused store leaves the old directory active"
+        );
+        assert_eq!(channel.runtimes.lock().unwrap().len(), 1);
+
+        // A worker cannot change its Workspace even when the path is usable.
+        let worker_workspace = root.path().join("worker");
+        let worker_runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let mut worker = workspace_channel(
+            &worker_workspace,
+            Vec::new(),
+            Vec::new(),
+            worker_runtimes,
+            true,
+        )
+        .await;
+        let target = root.path().join("worker-target");
+        send_host(
+            &mut worker.client,
+            &HostFrame::SetWorkspace {
+                id: 91,
+                workspace: target.to_string_lossy().into_owned(),
+            },
+        )
+        .await;
+        match next_device(&mut worker.client).await {
+            DeviceFrame::WorkspaceUpdated {
+                id: 91,
+                workspace: None,
+                error: Some(message),
+            } => assert!(
+                message.contains("a Hosted Computer's workspace cannot be changed"),
+                "{message}"
+            ),
+            other => panic!("expected the worker refusal, got {other:?}"),
+        }
+        assert_eq!(
+            *worker.active_workspace.read().unwrap(),
+            worker_workspace,
+            "the worker keeps its Workspace"
+        );
+        assert!(worker.store_calls.lock().unwrap().is_empty());
+        assert!(!target.exists(), "a refused change creates nothing");
+
+        drop(channel.client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), channel.server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        drop(worker.client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), worker.server)
+            .await
+            .expect("the worker channel ends")
+            .expect("the worker channel task ends");
+    }
 }
 
 #[cfg(test)]
@@ -4013,6 +4691,8 @@ mod working_dir_tests {
         HostFrame::Action {
             id: 1,
             bot: bot.to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::ReadFile {
                 path: "marker.txt".to_owned(),
             },
@@ -4036,6 +4716,7 @@ mod working_dir_tests {
         HostFrame::Read {
             id: 1,
             bot: bot.to_owned(),
+            bot_folder: None,
             path: "marker.txt".to_owned(),
             working_dir,
             working_dir_fallback: fallback,
@@ -4054,6 +4735,7 @@ mod working_dir_tests {
         HostFrame::Write {
             id: 1,
             bot: bot.to_owned(),
+            bot_folder: None,
             path: path.to_owned(),
             bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(content),
             working_dir,

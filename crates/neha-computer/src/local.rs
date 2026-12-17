@@ -28,6 +28,8 @@ use crate::picture::Picture;
 #[cfg(any(windows, test))]
 mod clixml;
 mod fs;
+#[cfg(feature = "daemon")]
+pub(crate) use fs::normalize_dos_path;
 pub mod mcp;
 mod process;
 mod process_sessions;
@@ -334,7 +336,8 @@ impl LocalRuntime {
     /// Opens one Bot's folder under a workspace root the caller opened.
     ///
     /// `workspace` is a directory descriptor the daemon opened, and `bot` is
-    /// one path component under it. The folder is created when absent.
+    /// one path component under it: the Bot's locked folder name, or its
+    /// identifier when the Space named none. The folder is created when absent.
     pub fn machine_at(
         workspace: &std::fs::File,
         bot: &str,
@@ -378,6 +381,7 @@ impl LocalRuntime {
     /// it when absent.
     pub fn open_workspace(workspace: impl AsRef<Path>) -> Result<std::fs::File, RuntimeError> {
         let workspace = workspace.as_ref();
+        workspace_is_reachable(workspace).map_err(RuntimeError::Unavailable)?;
         #[cfg(windows)]
         let workspace =
             windows_fs::create_workspace_directory(workspace).map_err(RuntimeError::Io)?;
@@ -715,7 +719,10 @@ impl LocalRuntime {
             self.base().join(requested)
         };
         let resolved = std::fs::canonicalize(&joined).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotADirectory {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) {
                 RuntimeError::Access(format!("{NOT_FOLDER_ERROR}: {directory}"))
             } else {
                 RuntimeError::Io(error)
@@ -753,7 +760,16 @@ impl LocalRuntime {
     /// sandbox sees the workspace at `/workspace` and no other host path
     /// reaches it, so a host working directory would name nothing there.
     pub fn with_working_dir(mut self, directory: &str) -> Result<Self, RuntimeError> {
-        let path = std::fs::canonicalize(directory.trim()).map_err(RuntimeError::Io)?;
+        let path = std::fs::canonicalize(directory.trim()).map_err(|error| {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) {
+                RuntimeError::Access(format!("{NOT_FOLDER_ERROR}: {directory}"))
+            } else {
+                RuntimeError::Io(error)
+            }
+        })?;
         #[cfg(windows)]
         let path = windows_fs::normalize_dos_path(&path);
         let metadata = std::fs::metadata(&path).map_err(RuntimeError::Io)?;
@@ -789,6 +805,151 @@ impl LocalRuntime {
     fn base(&self) -> &Path {
         self.cwd.as_deref().unwrap_or(&self.root)
     }
+}
+
+/// Returns whether a Workspace directory can be opened, creating it when it is
+/// only missing.
+///
+/// An existing directory is reachable, while an existing non-directory is an
+/// error the owner can act on. A missing directory is reachable unless its
+/// path names a removable volume or mount point that is not attached: creating
+/// a directory there would write a ghost folder onto the system disk instead
+/// of the missing disk. A normal directory the owner removed stays reachable,
+/// so the caller can recreate it.
+pub fn workspace_is_reachable(path: &Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(()),
+        Ok(_) => {
+            return Err(format!(
+                "working directory {} is not a directory; choose another working directory in Settings",
+                path.display()
+            ));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => {
+            return Err(format!(
+                "working directory {} is unavailable: {error}; reconnect the disk or choose another working directory in Settings",
+                path.display()
+            ));
+        }
+    }
+    missing_workspace_anchor(path)
+}
+
+/// Refuses a missing path whose volume or mount point is not attached.
+#[cfg(target_os = "linux")]
+fn missing_workspace_anchor(path: &Path) -> Result<(), String> {
+    let Some(anchor) = linux_mount_anchor(path) else {
+        return Ok(());
+    };
+    match std::fs::metadata(&anchor) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        _ => Err(unmounted_workspace_error(path, &anchor)),
+    }
+}
+
+/// Returns the mount point a missing Linux path lives under, when it names one.
+///
+/// `/mnt/<volume>`, `/media/<user>/<volume>`, and `/run/media/<user>/<volume>`
+/// are the directories desktop Linux mounts removable disks below; the volume
+/// is the first missing component. Anywhere else is a normal directory.
+#[cfg(target_os = "linux")]
+fn linux_mount_anchor(path: &Path) -> Option<PathBuf> {
+    let names: Vec<&OsStr> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let first = names.first()?.to_str()?;
+    match first {
+        "mnt" => {
+            let volume = names.get(1)?;
+            Some(Path::new("/mnt").join(volume))
+        }
+        "media" => {
+            let user = names.get(1)?;
+            let volume = names.get(2)?;
+            Some(Path::new("/media").join(user).join(volume))
+        }
+        "run" if names.get(1).and_then(|name| name.to_str()) == Some("media") => {
+            let user = names.get(2)?;
+            let volume = names.get(3)?;
+            Some(Path::new("/run/media").join(user).join(volume))
+        }
+        _ => None,
+    }
+}
+
+/// Refuses a missing path below an unmounted macOS volume.
+///
+/// Building a directory under an absent `/Volumes/<volume>` would create it on
+/// the system disk, hiding which disk the owner expected.
+#[cfg(target_os = "macos")]
+fn missing_workspace_anchor(path: &Path) -> Result<(), String> {
+    let names: Vec<&OsStr> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    if names.first().and_then(|name| name.to_str()) != Some("Volumes") {
+        return Ok(());
+    }
+    let Some(volume) = names.get(1) else {
+        return Ok(());
+    };
+    let anchor = Path::new("/Volumes").join(volume);
+    match std::fs::metadata(&anchor) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        _ => Err(unmounted_workspace_error(path, &anchor)),
+    }
+}
+
+/// Refuses a missing path on a drive that is not connected.
+#[cfg(windows)]
+fn missing_workspace_anchor(path: &Path) -> Result<(), String> {
+    use std::path::Prefix;
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Ok(());
+    };
+    let root = match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            PathBuf::from(format!("{}:\\", char::from(letter)))
+        }
+        _ => return Ok(()),
+    };
+    match std::fs::metadata(&root) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        _ => Err(format!(
+            "working directory {} is unavailable: drive {} is not connected; reconnect the disk or choose another working directory in Settings",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+/// Accepts every missing path on a platform without removable-volume paths.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn missing_workspace_anchor(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// The human refusal for a Workspace under an unmounted volume.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unmounted_workspace_error(path: &Path, anchor: &Path) -> String {
+    format!(
+        "working directory {} is unavailable: {} is not mounted; reconnect the disk or choose another working directory in Settings",
+        path.display(),
+        anchor.display()
+    )
 }
 
 /// Resolves a machine directory path, creating it when absent.
@@ -953,6 +1114,10 @@ pub enum RuntimeError {
     /// A folder the owner granted, or a run's directory, cannot be used.
     #[error("access error: {0}")]
     Access(String),
+    /// A Workspace cannot be opened because its directory or volume is not
+    /// reachable.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 /// Whether a configured run directory failed only because it is missing or is
@@ -1082,6 +1247,96 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_workspace_is_recreated_when_its_volume_is_reachable() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        drop(LocalRuntime::open_workspace(&workspace).unwrap());
+        std::fs::remove_dir(&workspace).unwrap();
+        assert!(!workspace.exists());
+
+        let root = LocalRuntime::open_workspace(&workspace).unwrap();
+        assert!(
+            workspace.is_dir(),
+            "an ordinary removed directory is rebuilt"
+        );
+        drop(root);
+    }
+
+    #[test]
+    fn an_existing_file_is_not_a_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("plain.txt");
+        std::fs::write(&file, "not a folder").unwrap();
+
+        let error = LocalRuntime::open_workspace(&file).unwrap_err();
+        assert!(error.to_string().contains("is not a directory"), "{error}");
+        assert!(file.is_file(), "the existing file is left alone");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_mount_anchors_name_the_volume_root() {
+        assert_eq!(
+            linux_mount_anchor(Path::new("/mnt/disk/sub")),
+            Some(PathBuf::from("/mnt/disk"))
+        );
+        assert_eq!(
+            linux_mount_anchor(Path::new("/media/ada/usb/sub")),
+            Some(PathBuf::from("/media/ada/usb"))
+        );
+        assert_eq!(
+            linux_mount_anchor(Path::new("/run/media/ada/usb/sub")),
+            Some(PathBuf::from("/run/media/ada/usb"))
+        );
+        assert_eq!(linux_mount_anchor(Path::new("/home/ada/.neha/local")), None);
+        assert_eq!(linux_mount_anchor(Path::new("/mnt")), None);
+        assert_eq!(linux_mount_anchor(Path::new("/media/ada")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unmounted_volume_under_mnt_is_refused_without_creating_a_ghost() {
+        let missing = PathBuf::from(format!("/mnt/neha-workspace-test-{}", neha::id::Id::new()));
+        let error = LocalRuntime::open_workspace(&missing).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("is unavailable"), "{message}");
+        assert!(message.contains("is not mounted"), "{message}");
+        assert!(!missing.exists(), "no ghost directory is created");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unmounted_volume_under_volumes_is_refused_without_creating_a_ghost() {
+        if std::fs::metadata("/Volumes").is_err() {
+            return;
+        }
+        let missing = PathBuf::from(format!(
+            "/Volumes/neha-workspace-test-{}",
+            neha::id::Id::new()
+        ));
+        let error = LocalRuntime::open_workspace(&missing).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("is not mounted"), "{message}");
+        assert!(!missing.exists(), "no ghost directory is created");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_drive_is_refused_without_creating_a_ghost() {
+        let drive = ('R'..='Z')
+            .find(|letter| std::fs::metadata(format!("{letter}:\\")).is_err())
+            .expect("a disconnected drive letter");
+        let missing = PathBuf::from(format!(
+            "{drive}:\\neha-workspace-test-{}",
+            neha::id::Id::new()
+        ));
+        let error = LocalRuntime::open_workspace(&missing).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("is not connected"), "{message}");
+        assert!(!missing.exists(), "no ghost directory is created");
+    }
 
     #[test]
     fn a_configured_run_directory_falls_back_only_for_missing_or_non_folders() {

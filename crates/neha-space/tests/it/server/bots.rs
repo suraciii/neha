@@ -10,7 +10,6 @@ async fn a_created_bot_keeps_the_chosen_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -59,7 +58,6 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_gummy_die() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -123,7 +121,6 @@ async fn a_bot_picture_result_outside_the_d20_is_refused() {
             &mut socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
-                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: None,
@@ -156,7 +153,6 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Grok".to_owned(),
             computer: None,
@@ -188,7 +184,6 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Switch".to_owned(),
             computer: None,
@@ -209,8 +204,6 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot: bot_id,
@@ -271,7 +264,6 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Mochi".to_owned(),
             computer: None,
@@ -294,8 +286,6 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot: bot_id,
@@ -353,7 +343,6 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Guild".to_owned(),
             computer: None,
@@ -377,8 +366,6 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot: bot_id,
@@ -442,7 +429,6 @@ async fn a_bot_can_create_and_update_a_gummy_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Amber".to_owned(),
             computer: None,
@@ -465,8 +451,6 @@ async fn a_bot_can_create_and_update_a_gummy_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
-            working_dir: None,
-            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot: bot_id,

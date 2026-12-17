@@ -100,6 +100,11 @@ export default function SettingsPage(props: SettingsPageProps) {
         ),
       );
     },
+    onComputerUpdated: (computer) => {
+      props.setComputers(
+        props.chat.computers.map((known) => (known.id === computer.id ? computer : known)),
+      );
+    },
     readComputers: props.readComputers,
     setProvidersModels: props.setProvidersModels,
     refreshVault: props.refreshVault,
@@ -156,7 +161,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onShare: settings.shareComputer,
     onReset: settings.resetComputer,
     onSetExecutionPolicy: settings.setComputerExecutionPolicy,
-    onSetDefaultWorkingDir: settings.setComputerDefaultWorkingDir,
+    onSetWorkspace: settings.setComputerWorkspace,
     onRequestPermission: settings.requestComputerPermission,
     onSetScreenGeometry: settings.setComputerScreenGeometry,
     // The stop and reset confirmations name the background processes that end

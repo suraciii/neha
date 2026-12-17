@@ -17,6 +17,14 @@ const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const METRICS_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "correct horse battery";
 
+/// The Workspace root a direct client pairing names on the Space.
+fn pairing_workspace() -> String {
+    std::env::temp_dir()
+        .join("neha-local-ticket-workspace")
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// A real Local `neha serve` with no Hosted backend, already joined as Owner.
 struct NoHostedLocalSpace {
     _directory: tempfile::TempDir,
@@ -702,7 +710,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket, &pairing_workspace())
         .await
         .expect("pair_with_ticket succeeds against *.localhost");
 
@@ -724,7 +732,7 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, &pairing_workspace())
         .await
         .expect("the second pairing succeeds");
     assert_eq!(
@@ -785,7 +793,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket)
+    let paired = neha_app::client::pair_with_ticket(origin, &ticket, &pairing_workspace())
         .await
         .expect("pair_with_ticket succeeds against *.localhost");
 
@@ -799,7 +807,7 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket)
+    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, &pairing_workspace())
         .await
         .expect("the second pairing succeeds");
     assert_eq!(

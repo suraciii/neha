@@ -528,6 +528,7 @@ describe("App management", () => {
   });
 
   it("moves a Bot to another Computer", async () => {
+    space.bot.workspace_dir = "Scout";
     const view = await openBots();
     await openBotTab(view, "computer");
     // The page names the Computer by its name, and says who may use it.
@@ -554,7 +555,8 @@ describe("App management", () => {
     await waitFor(() => expect(space.moves).toEqual([{ bot: "b1", computer: "p9" }]));
     // The page reads the Bot again, so it names the Computer it moved to.
     await waitFor(() => expect(rowValue(view, "Computer", "Name")).toBe("Laptop"));
-    expect(rowValue(view, "Computer", "Workspace")).toBe("/other");
+    // The Bot's locked folder follows it to the new Computer's Workspace.
+    expect(rowValue(view, "Computer", "Folder")).toBe("/other/Scout");
     // The new Computer is offline, as the Space knows it.
     expect(rowValue(view, "Computer", "Status")).toBe("Offline");
   });

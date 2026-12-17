@@ -527,7 +527,16 @@ pub async fn pair(
         ticket
     };
 
-    let paired = client::pair_with_ticket(&space_url, &ticket)
+    let workspace_text = workspace
+        .to_str()
+        .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
+    // Windows `canonicalize` returns a verbatim `\\?\C:\...` path, which the
+    // Space refuses; its drive-letter spelling names the same directory.
+    #[cfg(windows)]
+    let workspace_text = workspace_text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(workspace_text);
+    let paired = client::pair_with_ticket(&space_url, &ticket, workspace_text)
         .await
         .context("this Computer could not pair with the Space")?;
     let config = Config {
@@ -1594,50 +1603,82 @@ fn user_home() -> Option<PathBuf> {
 
 /// Returns the Workspace root a Space gets when pairing names none.
 ///
-/// It is a sibling of the version 1 root, `~/.neha/workspaces` (Windows
-/// `~/Neha/workspaces`), so a new Space never nests its root inside a version 1
-/// pairing that keeps the old one.
+/// A Local Space, whose key is a loopback origin, gets `~/.neha/local`. When
+/// another saved pairing already holds a root that overlaps it, the new Local
+/// Space gets `~/.neha/local-<digest>` instead. Every other Space gets
+/// `~/.neha/<space-slug>`, whose slug always carries a digest and so never
+/// equals `local`.
 pub(super) fn space_workspace_from(user_home: Option<PathBuf>, space_key: &str) -> Result<PathBuf> {
+    space_workspace_among(user_home, space_key, &[])
+}
+
+/// Returns the default Workspace root for `space_key`, avoiding `others`.
+fn space_workspace_among(
+    user_home: Option<PathBuf>,
+    space_key: &str,
+    others: &[PathBuf],
+) -> Result<PathBuf> {
     let Some(user_home) = user_home else {
         bail!("the user home is not set; pass --workspace to choose where the Bot Workspaces live");
     };
-    #[cfg(windows)]
-    let root = user_home.join("Neha");
-    #[cfg(not(windows))]
     let root = user_home.join(".neha");
+    if is_loopback_space_url(space_key) {
+        let local = root.join("local");
+        let occupied = others
+            .iter()
+            .any(|other| refuse_workspace_pair(&local, other).is_err());
+        if occupied {
+            return Ok(root.join(format!("local-{}", short_digest(space_key))));
+        }
+        return Ok(local);
+    }
 
-    Ok(root
-        .join("computer-workspaces")
-        .join(workspace_slug(space_key)))
+    Ok(root.join(workspace_slug(space_key)))
 }
 
 /// Chooses the Workspace a pairing will serve, refusing an overlap.
 ///
 /// A Space paired again keeps the Workspace it already saved unless the User
 /// names another one; a Space paired for the first time gets its own root
-/// under `computer-workspaces`. The returned flag says whether the directory is
-/// a fresh private root that needs mode 0700.
+/// under `~/.neha` (see [`space_workspace_from`]). The returned flag says
+/// whether the directory is a fresh private root that needs mode 0700.
 fn resolve_pairing_workspace(
     pairings: &Pairings,
     config_directory: &Path,
     space_url: &str,
     workspace: Option<PathBuf>,
 ) -> Result<(PathBuf, bool)> {
+    resolve_pairing_workspace_with_home(
+        pairings,
+        config_directory,
+        space_url,
+        workspace,
+        user_home(),
+    )
+}
+
+/// Chooses the Workspace a pairing will serve with a known user home, for the
+/// unit tests.
+fn resolve_pairing_workspace_with_home(
+    pairings: &Pairings,
+    config_directory: &Path,
+    space_url: &str,
+    workspace: Option<PathBuf>,
+    user_home: Option<PathBuf>,
+) -> Result<(PathBuf, bool)> {
     let space_key = space_key_for(space_url)?;
     let saved = pairings
         .spaces
         .iter()
         .find(|saved| saved.space_key == space_key);
+    let others = other_workspaces(pairings, &space_key);
     let (workspace, secure) = match (workspace, saved) {
         (Some(workspace), _) => (workspace, false),
         (None, Some(saved)) => (saved.workspace.clone(), false),
-        (None, None) => (space_workspace_from(user_home(), &space_key)?, true),
+        (None, None) if others.is_empty() => (space_workspace_from(user_home, &space_key)?, true),
+        (None, None) => (space_workspace_among(user_home, &space_key, &others)?, true),
     };
-    refuse_workspace_among(
-        config_directory,
-        &other_workspaces(pairings, &space_key),
-        &workspace,
-    )?;
+    refuse_workspace_among(config_directory, &others, &workspace)?;
 
     Ok((workspace, secure))
 }
@@ -1660,17 +1701,43 @@ fn prepare_workspace(workspace: &Path, secure: bool) -> Result<PathBuf> {
         client::restrict(workspace, 0o700)?;
     }
     std::fs::canonicalize(workspace)
+        .map(|path| workspace_spelling(&path))
         .with_context(|| format!("cannot resolve {}", workspace.display()))
+}
+
+/// Returns the drive-letter or POSIX spelling of a canonical Workspace path.
+///
+/// Windows `canonicalize` returns a verbatim `\\?\C:\...` path; the saved
+/// pairing, the Space, and Settings all use the ordinary spelling of the same
+/// directory.
+fn workspace_spelling(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+        PathBuf::from(format!("\\\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// Returns a stable, readable, filesystem-safe directory name for one Space.
 ///
-/// The readable part keeps a path recognizable; the digest keeps two Spaces
-/// whose readable parts collide in separate directories.
+/// The scheme is stripped from the readable part, which keeps a path
+/// recognizable. The SHA-256 digest of the whole key keeps two Spaces whose
+/// readable parts collide in separate directories, and always follows the
+/// readable part, so a slug never equals `local`.
+///
+/// The desktop shell's `workspaceSlug` keeps this exact algorithm:
+/// strip a leading `http://` or `https://` (ASCII case-insensitive), keep
+/// ASCII letters and digits lowercased with every other run folded to one `-`
+/// and no leading `-`, truncate to 40 characters, trim trailing `-`, then
+/// append `-<digest>`; an empty readable part uses `space` as its prefix.
 fn workspace_slug(space_key: &str) -> String {
+    let readable_source = strip_url_scheme(space_key);
     let mut readable = String::new();
     let mut separator = false;
-    for character in space_key.chars() {
+    for character in readable_source.chars() {
         if character.is_ascii_alphanumeric() {
             if separator && !readable.is_empty() {
                 readable.push('-');
@@ -1683,16 +1750,83 @@ fn workspace_slug(space_key: &str) -> String {
     }
     readable.truncate(40);
     let readable = readable.trim_end_matches('-');
-    let digest: String = Sha256::digest(space_key.as_bytes())
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = short_digest(space_key);
     if readable.is_empty() {
         format!("space-{digest}")
     } else {
         format!("{readable}-{digest}")
     }
+}
+
+/// Strips a leading URL scheme from a Space key for the readable slug part.
+fn strip_url_scheme(space_key: &str) -> &str {
+    for scheme in ["https://", "http://"] {
+        if space_key
+            .as_bytes()
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme.as_bytes()))
+        {
+            return &space_key[scheme.len()..];
+        }
+    }
+
+    space_key
+}
+
+/// Returns the first eight bytes of SHA-256 as sixteen lowercase hex digits.
+fn short_digest(space_key: &str) -> String {
+    Sha256::digest(space_key.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Persists one Space's new Workspace in the pairing table and returns the
+/// canonical directory it names.
+///
+/// The daemon calls this while handling a working-directory change. The
+/// candidate is checked against every other Space's Workspace and the
+/// configuration directory, then saved atomically under the pairing lock. A
+/// Space that is not paired is refused.
+pub(super) fn persist_workspace(space_key: &str, candidate: &Path) -> Result<PathBuf> {
+    persist_workspace_at(&config_path()?, &config_directory()?, space_key, candidate)
+}
+
+/// Persists one Space's Workspace in a known pairing table, for the daemon
+/// hook and the unit tests.
+fn persist_workspace_at(
+    config_path: &Path,
+    config_directory: &Path,
+    space_key: &str,
+    candidate: &Path,
+) -> Result<PathBuf> {
+    let canonical = workspace_spelling(
+        &std::fs::canonicalize(candidate)
+            .with_context(|| format!("cannot resolve {}", candidate.display()))?,
+    );
+    Pairings::update_at(config_path, |saved| {
+        let Some(index) = saved
+            .spaces
+            .iter()
+            .position(|saved| saved.space_key == space_key)
+        else {
+            bail!("no Local Computer pairing matches {space_key}; run `neha computer pair` first");
+        };
+        let others: Vec<PathBuf> = saved
+            .spaces
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| *position != index)
+            .map(|(_, saved)| saved.workspace.clone())
+            .collect();
+        refuse_workspace_among(config_directory, &others, &canonical)?;
+        saved.spaces[index].workspace = canonical.clone();
+
+        Ok(())
+    })?;
+
+    Ok(canonical)
 }
 
 /// Returns the configuration directory as the runtimes must hide it.
@@ -2132,8 +2266,9 @@ mod pairings_tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Config, PairingUpdate, Pairings, apply_pairing_update_at, refuse_workspace_among,
-        save_pairing_into, space_key_for, space_workspace_from, workspace_slug,
+        Config, PairingUpdate, Pairings, apply_pairing_update_at, persist_workspace_at,
+        refuse_workspace_among, resolve_pairing_workspace_with_home, save_pairing_into,
+        space_key_for, space_workspace_among, space_workspace_from, workspace_slug,
     };
 
     /// One saved pairing for a Space, with values a fixture can compare.
@@ -2713,30 +2848,226 @@ mod pairings_tests {
     }
 
     #[test]
-    fn a_new_space_gets_a_stable_workspace_root_of_its_own() {
+    fn new_local_spaces_share_local_and_degrade_when_it_is_taken() {
         let home = PathBuf::from("/home/ada");
-        let key = "http://neha-0123456789abcdef.localhost";
-        let workspace = space_workspace_from(Some(home.clone()), key).unwrap();
-        #[cfg(windows)]
-        let root = home.join("Neha").join("computer-workspaces");
-        #[cfg(not(windows))]
-        let root = home.join(".neha").join("computer-workspaces");
-        assert_eq!(workspace.parent().unwrap(), root);
-
+        let local_key = "http://neha-0123456789abcdef.localhost";
+        let local = space_workspace_from(Some(home.clone()), local_key).unwrap();
+        assert_eq!(local, home.join(".neha/local"));
+        // The same Local Space always resolves to one root, and every other
+        // Local Space defaults to the same root until it is occupied.
         assert_eq!(
-            space_workspace_from(Some(home.clone()), key).unwrap(),
-            workspace
+            space_workspace_from(Some(home.clone()), "http://127.0.0.1:7337").unwrap(),
+            local
         );
-        assert_ne!(
-            space_workspace_from(Some(home.clone()), "https://neha.example.com").unwrap(),
-            workspace
+        let degraded =
+            space_workspace_among(Some(home.clone()), local_key, std::slice::from_ref(&local))
+                .unwrap();
+        assert_eq!(
+            degraded,
+            home.join(".neha/local-6c8b85a532fcf796"),
+            "a second Local Space degrades to local-<digest of its key>"
+        );
+        // A workspace that contains ~/.neha/local occupies it too.
+        let containing = home.join(".neha");
+        assert_eq!(
+            space_workspace_among(
+                Some(home.clone()),
+                local_key,
+                std::slice::from_ref(&containing),
+            )
+            .unwrap(),
+            degraded
+        );
+        let error = space_workspace_from(None, local_key)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--workspace"), "{error}");
+    }
+
+    #[test]
+    fn a_remote_space_slug_strips_the_scheme_and_never_equals_local() {
+        let home = PathBuf::from("/home/ada");
+        let workspace =
+            space_workspace_from(Some(home.clone()), "https://neha.example.com").unwrap();
+        assert_eq!(
+            workspace,
+            home.join(".neha/neha-example-com-3617011258ab1008")
+        );
+        assert_eq!(
+            workspace_slug("https://neha.example.com"),
+            "neha-example-com-3617011258ab1008"
+        );
+        assert_eq!(
+            workspace_slug("http://nev.example.com"),
+            "nev-example-com-1cfbd9ee85003671"
+        );
+        assert_eq!(
+            workspace_slug("https://local"),
+            "local-305664bd74ef651e",
+            "the digest suffix keeps a Space named local from taking ~/.neha/local"
+        );
+        assert_ne!(workspace_slug("https://local"), "local");
+        assert_eq!(workspace_slug("https://"), "space-66dfeeedabf1f022");
+        let long_key = format!("https://{}", "a".repeat(45));
+        assert_eq!(
+            workspace_slug(&long_key),
+            format!("{}-1be81a33076f22ed", "a".repeat(40)),
+            "the readable part is truncated to 40 characters before the digest"
         );
         assert_ne!(
             workspace_slug("https://a.example.com"),
             workspace_slug("https://b.example.com")
         );
-        let error = space_workspace_from(None, key).unwrap_err().to_string();
-        assert!(error.contains("--workspace"), "{error}");
+        // A loopback URL is a Local Space even when it carries a port.
+        assert_eq!(
+            space_workspace_from(Some(home), "http://localhost:7337").unwrap(),
+            PathBuf::from("/home/ada/.neha/local")
+        );
+    }
+
+    #[test]
+    fn a_saved_pairing_keeps_its_workspace_instead_of_the_new_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = directory.path().join(".config/neha");
+        let old = directory.path().join("old-computer-workspaces/first");
+        let saved = config("http://127.0.0.1:7337", old.to_str().unwrap());
+        let pairings = Pairings::single(saved);
+        let home = directory.path().join("home");
+        let (workspace, secure) = resolve_pairing_workspace_with_home(
+            &pairings,
+            &configuration,
+            "http://127.0.0.1:7337",
+            None,
+            Some(home.clone()),
+        )
+        .unwrap();
+        assert_eq!(workspace, old);
+        assert!(!secure, "an existing pairing never re-secures its root");
+
+        // An explicit --workspace still wins over the saved root.
+        let chosen = directory.path().join("chosen");
+        let (workspace, secure) = resolve_pairing_workspace_with_home(
+            &pairings,
+            &configuration,
+            "http://127.0.0.1:7337",
+            Some(chosen.clone()),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(workspace, chosen);
+        assert!(!secure);
+    }
+
+    #[test]
+    fn a_second_local_space_degrades_its_default_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = directory.path().join(".config/neha");
+        let home = directory.path().join("home");
+        let local = home.join(".neha/local");
+        let first = config(
+            "http://neha-0123456789abcdef.localhost",
+            local.to_str().unwrap(),
+        );
+        let pairings = Pairings::single(first);
+        let second_key = "http://127.0.0.1:7337";
+        let (workspace, secure) = resolve_pairing_workspace_with_home(
+            &pairings,
+            &configuration,
+            second_key,
+            None,
+            Some(home.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            workspace,
+            home.join(".neha/local-73f4355deb1ac377"),
+            "another Local Space already holds ~/.neha/local"
+        );
+        assert!(
+            secure,
+            "a degraded new default is still a fresh private root"
+        );
+    }
+
+    #[test]
+    fn persist_workspace_updates_one_record_and_refuses_nesting() {
+        let directory = tempfile::tempdir().unwrap();
+        let config_directory = directory.path().join("config");
+        let table = directory.path().join("computer.json");
+        let spaces = directory.path().join("spaces");
+        let acme = spaces.join("acme");
+        let studio = spaces.join("studio");
+        let mut pairings =
+            Pairings::single(config("https://acme.example.com", acme.to_str().unwrap()));
+        pairings.upsert(config(
+            "https://studio.example.com",
+            studio.to_str().unwrap(),
+        ));
+        pairings.save_to(&table).unwrap();
+
+        let moved = spaces.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let canonical = std::fs::canonicalize(&moved).unwrap();
+        let saved = persist_workspace_at(
+            &table,
+            &config_directory,
+            "https://acme.example.com",
+            &moved,
+        )
+        .unwrap();
+        assert_eq!(saved, canonical);
+        let reloaded = Pairings::load_from(&table).unwrap();
+        let acme_saved = reloaded
+            .spaces()
+            .iter()
+            .find(|space| space.space_key == "https://acme.example.com")
+            .unwrap();
+        assert_eq!(acme_saved.workspace, canonical);
+        let studio_saved = reloaded
+            .spaces()
+            .iter()
+            .find(|space| space.space_key == "https://studio.example.com")
+            .unwrap();
+        assert_eq!(studio_saved.workspace, studio, "the other Space stays put");
+
+        // A candidate inside another Space's Workspace, or one that contains
+        // it, is refused and the table stays unchanged.
+        for candidate in [studio.join("nested"), spaces.clone()] {
+            std::fs::create_dir_all(&candidate).unwrap();
+            let error = persist_workspace_at(
+                &table,
+                &config_directory,
+                "https://acme.example.com",
+                &candidate,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("another Space's workspace"),
+                "{}: {error}",
+                candidate.display()
+            );
+        }
+        let reloaded = Pairings::load_from(&table).unwrap();
+        let acme_saved = reloaded
+            .spaces()
+            .iter()
+            .find(|space| space.space_key == "https://acme.example.com")
+            .unwrap();
+        assert_eq!(acme_saved.workspace, canonical);
+
+        let error = persist_workspace_at(
+            &table,
+            &config_directory,
+            "https://unknown.example.com",
+            &moved,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("no Local Computer pairing matches"),
+            "{error}"
+        );
     }
 
     fn desktop_record(url: &str, workspace: &Path, token: &str) -> PairingUpdate {

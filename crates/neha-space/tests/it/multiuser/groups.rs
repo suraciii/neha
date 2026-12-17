@@ -1969,7 +1969,6 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
     let created = command(
         &mut fixture.owner,
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "all".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(fixture.computer)),

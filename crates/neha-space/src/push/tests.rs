@@ -67,7 +67,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.bots.insert(
         bot,
         BotView {
-            working_dir: None,
+            workspace_dir: None,
             description: None,
             id: bot,
             owner: user,

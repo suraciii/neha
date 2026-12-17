@@ -54,10 +54,6 @@ pub(super) enum BotCommand {
         /// A one-line description of what the Bot does.
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
-        /// The folder the Bot works in on its Local Computer; defaults to the
-        /// Computer's default working folder.
-        #[arg(long, value_name = "PATH")]
-        working_dir: Option<String>,
     },
     /// Change your Bot's Model, thinking level, instructions, or description.
     ///
@@ -90,14 +86,6 @@ pub(super) enum BotCommand {
         /// Remove the Bot's description.
         #[arg(long)]
         clear_description: bool,
-        /// The folder the Bot works in on its Local Computer; defaults to the
-        /// Computer's default working folder.
-        #[arg(long, value_name = "PATH", conflicts_with = "clear_working_dir")]
-        working_dir: Option<String>,
-        /// Use the Computer's default working folder, or the Bot's own folder,
-        /// on its Local Computer again.
-        #[arg(long)]
-        clear_working_dir: bool,
     },
     /// Show or set the Bot you open first.
     Primary {
@@ -127,8 +115,9 @@ pub(super) enum BotCommand {
     /// Grant your Bot write access to another folder on a fenced Local Computer.
     ///
     /// Current native Local Computers run as your machine user and have no
-    /// folder fence, so they ignore grants; use the Bot's working folder and
-    /// the Computer's execution policy instead.
+    /// folder fence, so they ignore grants; the Bot works in its own folder
+    /// inside the Computer's Workspace, governed by the Computer's execution
+    /// policy.
     Grant {
         /// The Bot identifier.
         bot: Id,
@@ -301,8 +290,6 @@ fn access_update(bot: Id) -> BotUpdate {
         manage_bots: None,
         instructions: None,
         clear_instructions: false,
-        working_dir: None,
-        clear_working_dir: false,
     }
 }
 
@@ -405,7 +392,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             model,
             instructions,
             description,
-            working_dir,
         } => {
             create(
                 &credential,
@@ -415,7 +401,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                 model,
                 instructions,
                 description,
-                working_dir,
             )
             .await?
         }
@@ -429,8 +414,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             clear_instructions,
             description,
             clear_description,
-            working_dir,
-            clear_working_dir,
         } => {
             set(
                 &credential,
@@ -444,8 +427,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     clear_instructions,
                     description,
                     clear_description,
-                    working_dir,
-                    clear_working_dir,
                 },
             )
             .await?
@@ -499,7 +480,6 @@ async fn create(
     model: Option<Id>,
     instructions: Option<String>,
     description: Option<String>,
-    working_dir: Option<String>,
 ) -> Result<()> {
     let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
     let result: BotCreateResult = client::command_typed(
@@ -512,15 +492,21 @@ async fn create(
             model,
             picture: None,
             instructions,
-            working_dir,
         }),
     )
     .await?;
     println!("Created Bot {} ({name}).", result.bot.id);
     println!("  Chat: {}", result.chat.id);
     println!("  Computer: {}", result.computer.id);
-    if let Some(working_dir) = result.bot.working_dir.as_deref() {
-        println!("  Working folder: {}", visible_text(working_dir));
+    let folder = result
+        .bot
+        .workspace_dir
+        .clone()
+        .unwrap_or_else(|| result.bot.id.to_string());
+    if let Some(workspace) =
+        bot_workspace(&folder, &result.computer.kind, &result.computer.workspace)
+    {
+        println!("  Workspace: {}", visible_text(&workspace));
     }
     println!(
         "Say hello with: neha chat send --bot {} \"hello\"",
@@ -541,8 +527,6 @@ struct SetBot {
     clear_instructions: bool,
     description: Option<String>,
     clear_description: bool,
-    working_dir: Option<String>,
-    clear_working_dir: bool,
 }
 
 /// Updates a Bot and prints what changed.
@@ -557,8 +541,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         clear_instructions,
         description,
         clear_description,
-        working_dir,
-        clear_working_dir,
     } = arguments;
     if model.is_none()
         && thinking.is_none()
@@ -568,11 +550,9 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         && !clear_instructions
         && description.is_none()
         && !clear_description
-        && working_dir.is_none()
-        && !clear_working_dir
     {
         bail!(
-            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, --clear-description, --working-dir, or --clear-working-dir"
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, or --clear-description"
         );
     }
     if instructions.is_some() && clear_instructions {
@@ -580,9 +560,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     }
     if description.is_some() && clear_description {
         bail!("a Bot update sets or clears its description, not both");
-    }
-    if working_dir.is_some() && clear_working_dir {
-        bail!("a Bot update sets or clears its working directory, not both");
     }
     let result: BotUpdateResult = client::command_typed(
         credential,
@@ -595,8 +572,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
             reset_thinking,
             instructions,
             clear_instructions,
-            working_dir,
-            clear_working_dir,
             ..access_update(bot)
         }),
     )
@@ -621,11 +596,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         println!("  description: {description}");
     } else if clear_description {
         println!("  description: cleared");
-    }
-    if let Some(working_dir) = result.bot.working_dir.as_deref() {
-        println!("  working folder: {}", visible_text(working_dir));
-    } else if clear_working_dir {
-        println!("  working folder: default");
     }
 
     Ok(())
@@ -886,14 +856,11 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
             ids.join(", ")
         );
     }
-    // A Local Computer's Workspace lives on that machine, so the
-    // Space records no path for it.
-    let workspace = &result.computer.workspace;
-    if !workspace.is_empty() {
-        println!("  Workspace: {workspace}");
-    }
-    if let Some(working_dir) = view.working_dir.as_deref() {
-        println!("  Working folder: {}", visible_text(working_dir));
+    let folder = view.effective_workspace_dir();
+    if let Some(workspace) =
+        bot_workspace(&folder, &result.computer.kind, &result.computer.workspace)
+    {
+        println!("  Workspace: {}", visible_text(&workspace));
     }
     // `bot access` prints the same lines. The Space hides another
     // User's file access, so the panel says whose it is instead.
@@ -924,6 +891,28 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Returns the folder one Bot works in on its Computer, when it can be named.
+///
+/// A Local or Hosted Computer's Workspace holds one folder per Bot, named by
+/// the Bot's locked directory (or its identifier for an older Bot). An SSH
+/// Computer has no per-Bot folder and names only its remote directory. A Local
+/// Computer whose Workspace the Space does not know yet shows the Bot's folder
+/// name alone.
+fn bot_workspace(folder: &str, computer_kind: &str, computer_workspace: &str) -> Option<String> {
+    if computer_kind == "ssh" {
+        return (!computer_workspace.is_empty()).then(|| computer_workspace.to_owned());
+    }
+    if computer_workspace.is_empty() {
+        return Some(folder.to_owned());
+    }
+    Some(
+        std::path::Path::new(computer_workspace)
+            .join(folder)
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// Deletes a Bot after the User confirms it.

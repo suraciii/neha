@@ -29,7 +29,6 @@ use neha::record::{
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
     BOT_PICTURE_GUMMY_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY,
-    BOT_WORKING_DIR_CAPABILITY, COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
     ENTITY_DESCRIPTION_CAPABILITY, MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY,
     PROCESS_EVENTS_CAPABILITY, RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY,
     VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
@@ -1995,26 +1994,6 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
     {
         data.remove("instructions");
         data.remove("clear_instructions");
-    }
-    // A working folder belongs to a Local Computer's machine. A reader that
-    // did not name the capability receives the Bot and Computer shapes written
-    // before the field existed; the recorded event keeps it either way.
-    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
-        && !capabilities.contains(BOT_WORKING_DIR_CAPABILITY)
-    {
-        data.remove("working_dir");
-        data.remove("clear_working_dir");
-    }
-    if kind == EventKind::ComputerUpdated
-        && !capabilities.contains(COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY)
-    {
-        data.remove("default_working_dir");
-        data.remove("clear_default_working_dir");
-        // A folder-only update is the version 1 shape this reader knows; a
-        // screen geometry keeps the newer version.
-        if !data.contains_key("screen_geometry") && event.version > neha::record::KIND_VERSION {
-            event.version = neha::record::KIND_VERSION;
-        }
     }
     // The Run's working-directory source arrived after the base RunContext
     // vocabulary. A reader without the capability reads the version 1 shape it

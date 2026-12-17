@@ -16,7 +16,7 @@ use neha_space::commands::responses::{
 };
 use neha_space::state::{ComputerView, SshStatus};
 
-use super::{escape_text, format_compute_price, format_duration, visible_text};
+use super::{escape_text, format_compute_price, format_duration};
 use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
@@ -150,8 +150,7 @@ pub(super) enum ComputerCommand {
         #[arg(value_name = "POLICY")]
         policy: PolicyValue,
     },
-    /// Change who may use a Hosted Computer or set a Local Computer's default
-    /// working folder.
+    /// Change who may use a Computer or set its working directory.
     Update {
         /// The Computer identifier.
         computer: Id,
@@ -161,16 +160,10 @@ pub(super) enum ComputerCommand {
         /// Keep it to one Bot.
         #[arg(long)]
         exclusive: bool,
-        /// The default working folder for Bots on a Local Computer.
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with = "clear_default_working_dir"
-        )]
-        default_working_dir: Option<String>,
-        /// Remove the Local Computer's default working folder.
-        #[arg(long)]
-        clear_default_working_dir: bool,
+        /// The working directory that holds one folder per Bot on a Local
+        /// Computer, or the default remote directory of an SSH Computer.
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<String>,
         /// Set a Hosted Computer's desktop resolution.
         #[arg(long, value_enum, value_name = "TIER")]
         screen_geometry: Option<GeometryValue>,
@@ -429,25 +422,16 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             computer,
             shared,
             exclusive,
-            default_working_dir,
-            clear_default_working_dir,
+            workspace,
             screen_geometry,
         } => {
             if shared && exclusive {
                 bail!("a Computer update names at most one of --shared or --exclusive");
             }
-            if !shared
-                && !exclusive
-                && screen_geometry.is_none()
-                && default_working_dir.is_none()
-                && !clear_default_working_dir
-            {
+            if !shared && !exclusive && screen_geometry.is_none() && workspace.is_none() {
                 bail!(
-                    "a Computer update names --shared, --exclusive, --screen-geometry, --default-working-dir, or --clear-default-working-dir"
+                    "a Computer update names --shared, --exclusive, --workspace, or --screen-geometry"
                 );
-            }
-            if default_working_dir.is_some() && clear_default_working_dir {
-                bail!("a Computer update sets or clears its default working directory, not both");
             }
             let credential = Credential::load()?;
             let sharing = if shared {
@@ -459,13 +443,13 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             };
             let requested_geometry = screen_geometry.is_some();
             let screen_geometry = screen_geometry.map(ScreenGeometry::from);
+            let workspace_requested = workspace.is_some();
             let result: ComputerView = client::command_typed(
                 &credential,
                 CommandCall::ComputerUpdate(ComputerUpdate {
                     computer,
                     sharing,
-                    default_working_dir,
-                    clear_default_working_dir,
+                    workspace,
                     screen_geometry,
                 }),
             )
@@ -476,10 +460,12 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.name,
                 result.sharing.as_str()
             );
-            if let Some(directory) = result.default_working_dir.as_deref() {
-                println!("  Default working folder: {}", visible_text(directory));
-            } else if clear_default_working_dir {
-                println!("  Default working folder: none");
+            if workspace_requested {
+                if result.workspace.is_empty() {
+                    println!("  Workspace: none");
+                } else {
+                    println!("  Workspace: {}", escape_text(&result.workspace));
+                }
             }
             if requested_geometry && let Some(geometry) = result.screen_geometry {
                 let label = match geometry {
@@ -716,10 +702,10 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
 }
 
 /// Returns the extra lines a Local Computer's list row shows: its execution
-/// policy and default working folder.
+/// policy.
 ///
-/// A Hosted or SSH Computer has neither, and an older Space that records no
-/// policy is shown as the Ask once default a new Local Computer starts with.
+/// A Hosted or SSH Computer has none, and an older Space that records no policy
+/// is shown as the Ask once default a new Local Computer starts with.
 fn local_computer_lines(view: &ComputerView) -> Vec<String> {
     if view.kind != "local" {
         return Vec::new();
@@ -727,15 +713,7 @@ fn local_computer_lines(view: &ComputerView) -> Vec<String> {
     let policy = view
         .execution_policy
         .unwrap_or(LocalExecutionPolicy::AskFirst);
-    let mut lines = vec![format!("  Execution policy: {}", policy.as_str())];
-    match view.default_working_dir.as_deref() {
-        Some(directory) => lines.push(format!(
-            "  Default working folder: {}",
-            visible_text(directory)
-        )),
-        None => lines.push("  Default working folder: none".to_owned()),
-    }
-    lines
+    vec![format!("  Execution policy: {}", policy.as_str())]
 }
 
 /// Formats one line per background process.
@@ -1075,7 +1053,6 @@ mod tests {
     /// One Computer with every field a row reads, in the given state.
     fn computer(kind: &str, name: &str) -> ComputerView {
         ComputerView {
-            default_working_dir: None,
             id: Id::new(),
             owner: Id::new(),
             kind: kind.to_owned(),
@@ -1241,27 +1218,19 @@ mod tests {
     }
 
     #[test]
-    fn a_local_row_lists_its_execution_policy_and_default_working_folder() {
+    fn a_local_row_lists_its_execution_policy() {
         let mut view = computer("local", "Laptop");
         view.space = false;
         view.execution_policy = Some(LocalExecutionPolicy::AskEvery);
-        view.default_working_dir = Some(r"D:\work\ticketing".to_owned());
         assert_eq!(
             local_computer_lines(&view),
-            vec![
-                "  Execution policy: ask_every".to_owned(),
-                r"  Default working folder: D:\work\ticketing".to_owned(),
-            ]
+            vec!["  Execution policy: ask_every".to_owned()]
         );
 
-        let mut defaulted = computer("local", "Laptop");
-        defaulted.default_working_dir = None;
+        let defaulted = computer("local", "Laptop");
         assert_eq!(
             local_computer_lines(&defaulted),
-            vec![
-                "  Execution policy: ask_first".to_owned(),
-                "  Default working folder: none".to_owned(),
-            ],
+            vec!["  Execution policy: ask_first".to_owned()],
             "an older Space with no recorded policy shows the Ask once default"
         );
 

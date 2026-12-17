@@ -167,7 +167,7 @@ async fn a_bot_runs_on_a_local_computer() {
     script.say("The work ran in my own folder.");
     script.call("shell", serde_json::json!({"command": "cat /etc/hostname"}));
     script.say("I read the whole machine.");
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
 
     // Pairing without a code admitted this machine as a Local Computer.
     assert!(
@@ -199,8 +199,8 @@ async fn a_bot_runs_on_a_local_computer() {
         "{shown}"
     );
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", folder.display())),
+        "bot show names the Bot's folder in the Local Computer's Workspace:\n{shown}"
     );
 
     // A relative path names the Bot's own folder: that is its working
@@ -419,14 +419,15 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
         )),
         "{shown}"
     );
+    // A Local Computer names its Workspace and the Bot's locked folder.
+    let folder = computer.workspace.join("Scout");
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", folder.display())),
+        "bot show names the Bot's folder in the Computer's Workspace:\n{shown}"
     );
 
     // A relative write lands in the Bot's folder under the default Workspace
-    // root: `$HOME/.neha/computer-workspaces/<slug>/<bot-id>`.
-    let folder = computer.workspace.join(&computer.bot);
+    // root of a Local Space: `$HOME/.neha/local/Scout`.
     script.call(
         "shell",
         serde_json::json!({"command": "pwd; echo hi > a.txt"}),
@@ -464,16 +465,91 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
         folder.display()
     );
     assert_eq!(
-        computer.workspace.parent().unwrap(),
-        computer
-            .machine
-            .user_home
-            .join(".neha")
-            .join("computer-workspaces"),
-        "a new Space's default Workspace root is $HOME/.neha/computer-workspaces/<slug>"
+        computer.workspace,
+        std::fs::canonicalize(computer.machine.user_home.join(".neha/local")).unwrap(),
+        "a Local Space's default Workspace root is $HOME/.neha/local"
     );
 
     drop(computer);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
+    if !local_computer_ready() {
+        return;
+    }
+    let (base, script, provider_task) = scripted_provider().await;
+    let directory = tempfile::tempdir().unwrap();
+    let computer = local_computer(directory, &base, &script);
+
+    let moved = computer.path().join("moved-workspace");
+    let updated = run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "computer",
+            "update",
+            &computer.computer,
+            "--workspace",
+            moved.to_str().unwrap(),
+        ],
+    );
+    let canonical =
+        std::fs::canonicalize(&moved).expect("computer update creates the working directory");
+    assert!(
+        updated.contains(&format!("Workspace: {}", canonical.display())),
+        "{updated}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(computer.machine.saved_workspace(&computer.url)).unwrap(),
+        canonical,
+        "computer.json records the new working directory"
+    );
+
+    // The next Run works in the new directory, inside the Bot's locked folder.
+    script.call("shell", serde_json::json!({"command": "pwd"}));
+    script.say("I moved.");
+    let sent = run(
+        &computer.home,
+        &computer.credential,
+        &["chat", "send", "--chat", &computer.chat, "where now?"],
+    );
+    let run_id = first_word(&field(&sent, "run "));
+    let shown = run(
+        &computer.home,
+        &computer.credential,
+        &["run", "show", &run_id],
+    );
+    let folder = canonical.join("Scout");
+    assert!(
+        shown.contains(folder.to_str().unwrap()),
+        "the next Run works in the new working directory:\n{shown}"
+    );
+
+    // Restarting the daemon keeps the new directory instead of the one saved
+    // when the machine paired.
+    let computer_id = computer.computer.clone();
+    let LocalComputer {
+        daemon,
+        _server,
+        home,
+        credential,
+        machine,
+        directory,
+        ..
+    } = computer;
+    drop(daemon);
+    let mut restarted = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
+    restarted.expect_line(&format!("Workspace root: {}", canonical.display()));
+    let listed = wait_for_computer_online(&home, &credential, &computer_id);
+    assert!(
+        listed.contains(canonical.to_str().unwrap()),
+        "the restarted daemon reports the new working directory:\n{listed}"
+    );
+    drop(restarted);
+    drop(_server);
+    drop(directory);
     provider_task.abort();
 }
 
@@ -531,7 +607,7 @@ async fn a_bot_on_a_local_computer_writes_outside_its_folder_natively() {
         serde_json::json!({"path": "inside.txt", "content": "inside"}),
     );
     script.say("Done trying.");
-    let folder = computer.workspace.join(&computer.bot);
+    let folder = computer.workspace.join("Scout");
     let escaped = computer.workspace.join("escaped.txt");
 
     let sent = run(
@@ -768,7 +844,7 @@ async fn a_bot_moves_to_another_local_computer() {
     let bot = first_word(&field(&created, "Created Bot "));
     let chat = field(&created, "Chat:");
     approve_first_use(&home, &credential, &chat, &script);
-    let a_folder = a.workspace.join(&bot);
+    let a_folder = a.workspace.join("Scout");
     script.call(
         "shell",
         serde_json::json!({"command": "echo old > old.txt; pwd"}),
@@ -796,6 +872,10 @@ async fn a_bot_moves_to_another_local_computer() {
         shown.contains(&format!("Computer: {} (Local, online: true)", a.computer)),
         "{shown}"
     );
+    assert!(
+        shown.contains(&format!("Workspace: {}", a_folder.display())),
+        "bot show names the Bot's folder on A:\n{shown}"
+    );
 
     // The User moves the Bot from A to B.
     let moved = run(
@@ -815,9 +895,10 @@ async fn a_bot_moves_to_another_local_computer() {
         shown.contains(&format!("Computer: {} (Local, online: true)", b.computer)),
         "`bot show` reports the new Computer:\n{shown}"
     );
+    let b_folder = b.workspace.join("Scout");
     assert!(
-        !shown.contains("Workspace:"),
-        "a Local Computer records no workspace path:\n{shown}"
+        shown.contains(&format!("Workspace: {}", b_folder.display())),
+        "`bot show` names the Bot's folder on B:\n{shown}"
     );
 
     // The first use counts per (Bot, acting User, Computer): Computer B asks
@@ -825,7 +906,6 @@ async fn a_bot_moves_to_another_local_computer() {
     approve_first_use(&home, &credential, &chat, &script);
 
     // The next Message runs in B's fresh folder: the working file stayed on A.
-    let b_folder = b.workspace.join(&bot);
     script.call("shell", serde_json::json!({"command": "pwd; cat old.txt"}));
     script.say("I am on B.");
     let sent = run(
@@ -1248,6 +1328,8 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 working_dir_fallback: false,
                 id: 7,
                 bot: BOT.to_owned(),
+                bot_folder: None,
+                ensure_shared: false,
                 action: WireAction::Screen {
                     command: ScreenCommand::AppWindows { query: None },
                 },

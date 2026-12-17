@@ -626,7 +626,6 @@ async fn a_file_stays_with_the_account_of_its_chat() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
-            working_dir: None,
             description: None,
             name: "Helper".to_owned(),
             computer: None,

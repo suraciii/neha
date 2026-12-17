@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
@@ -26,12 +26,12 @@ use crate::local::{
 use crate::resident::{Runtimes, bot_runtime};
 use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
 
-use super::Config;
 use super::channel::{CancelTracker, OUTBOUND_QUEUE_BYTES, release_bytes, within_byte_budget};
 
 /// Everything one spawned process task needs from its channel.
 pub(super) struct ProcessContext {
-    pub(super) config: Config,
+    /// The Workspace this Computer serves when the start opens its runtime.
+    pub(super) active_workspace: Arc<RwLock<PathBuf>>,
     pub(super) hidden: Vec<PathBuf>,
     pub(super) denied: Vec<PathBuf>,
     pub(super) runtimes: Runtimes,
@@ -307,6 +307,8 @@ async fn serve(
         HostFrame::ProcessStart {
             id,
             bot,
+            bot_folder,
+            ensure_shared,
             run,
             command,
             pty,
@@ -384,15 +386,22 @@ async fn serve(
                 working_dir_fallback,
                 context.worker,
             );
+            let workspace = context
+                .active_workspace
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
             let runtime = match bot_runtime(
-                &context.config.workspace,
+                &workspace,
                 &context.hidden,
                 &context.denied,
                 &context.runtimes,
                 &bot,
+                bot_folder.as_deref(),
                 &access,
                 working_dir.as_deref(),
                 working_dir_fallback,
+                ensure_shared,
                 context.worker,
             ) {
                 Ok(runtime) => runtime,
@@ -666,8 +675,8 @@ fn session_answer(id: u64, result: Result<crate::ProcessReply, String>) -> Devic
 #[cfg(all(test, unix, feature = "test-support"))]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
     use tokio::sync::{mpsc, watch};
@@ -676,7 +685,6 @@ mod tests {
     use crate::{DeviceFrame, HostFrame, channel::AccessFrame};
 
     use super::{ProcessContext, ProcessTasks, spawn};
-    use crate::daemon::test_support::config;
     use crate::local::{wait_for_exit, wait_for_pid};
 
     /// Builds one channel's process context over an empty workspace.
@@ -690,7 +698,7 @@ mod tests {
     ) -> ProcessContext {
         std::fs::create_dir_all(workspace.join(bot)).unwrap();
         ProcessContext {
-            config: config(workspace.to_path_buf()),
+            active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
             hidden: Vec::new(),
             denied: Vec::new(),
             // A worker's runtime needs no machine probe: its container is the
@@ -713,6 +721,8 @@ mod tests {
             working_dir_fallback: false,
             id: 1,
             bot: bot.to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             run: run.to_owned(),
             command: format!("echo $$ > '{}'; exec sleep 30", pid_file.display()),
             pty: false,
@@ -797,6 +807,8 @@ mod tests {
             working_dir_fallback: false,
             id: 1,
             bot: bot.clone(),
+            bot_folder: None,
+            ensure_shared: false,
             run: run.clone(),
             command: "printf '12345'; sleep 2".to_owned(),
             pty: false,
@@ -1089,6 +1101,8 @@ mod tests {
                 working_dir_fallback: false,
                 id: 1,
                 bot: bot.clone(),
+                bot_folder: None,
+                ensure_shared: false,
                 run: "run-1".to_owned(),
                 // The command proves it started, then keeps running.
                 command: format!(
@@ -1150,6 +1164,8 @@ mod tests {
                 working_dir_fallback: false,
                 id: 1,
                 bot: bot.clone(),
+                bot_folder: None,
+                ensure_shared: false,
                 run: run.clone(),
                 command: "exec sleep 30".to_owned(),
                 pty: false,
@@ -1272,6 +1288,8 @@ mod tests {
                 working_dir_fallback: false,
                 id: 7,
                 bot: bot.clone(),
+                bot_folder: None,
+                ensure_shared: false,
                 run: "run-1".to_owned(),
                 command: "true".to_owned(),
                 pty: false,
@@ -1310,14 +1328,13 @@ mod tests {
 
 #[cfg(all(test, unix, feature = "test-support"))]
 mod fallback_tests {
-    use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, RwLock};
 
     use tokio::sync::{mpsc, watch};
 
     use super::{ProcessContext, ProcessTasks, spawn};
     use crate::channel::AccessFrame;
-    use crate::daemon::test_support::config;
     use crate::local::ProcessManager;
     use crate::{DeviceFrame, HostFrame};
 
@@ -1338,7 +1355,7 @@ mod fallback_tests {
         let (stop, _stop_rx) = watch::channel(false);
         let tasks = Arc::new(ProcessTasks::default());
         let context = ProcessContext {
-            config: config(workspace),
+            active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
             hidden: Vec::new(),
             denied: Vec::new(),
             runtimes: Arc::default(),
@@ -1355,6 +1372,8 @@ mod fallback_tests {
             HostFrame::ProcessStart {
                 id: 1,
                 bot,
+                bot_folder: None,
+                ensure_shared: false,
                 run,
                 command: "printf 'ok'".to_owned(),
                 pty: false,
@@ -1418,7 +1437,7 @@ mod fallback_tests {
         let (stop, _stop_rx) = watch::channel(false);
         let tasks = Arc::new(ProcessTasks::default());
         let context = ProcessContext {
-            config: config(workspace.to_path_buf()),
+            active_workspace: Arc::new(RwLock::new(workspace.to_path_buf())),
             hidden: Vec::new(),
             denied: Vec::new(),
             runtimes: Arc::default(),
@@ -1435,6 +1454,8 @@ mod fallback_tests {
             HostFrame::ProcessStart {
                 id: 1,
                 bot,
+                bot_folder: None,
+                ensure_shared: false,
                 run,
                 command: "printf 'ok'".to_owned(),
                 pty: false,

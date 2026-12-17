@@ -112,24 +112,25 @@ fn the_configuration_directory_comes_from_the_environment_in_order() {
 
 #[test]
 fn a_new_space_gets_a_workspace_root_of_its_own_under_the_user_home() {
-    #[cfg(windows)]
-    let root = PathBuf::from("/home/ada/Neha/computer-workspaces");
-    #[cfg(not(windows))]
-    let root = PathBuf::from("/home/ada/.neha/computer-workspaces");
-    let workspace =
-        space_workspace_from(Some(PathBuf::from("/home/ada")), "https://neha.example.com").unwrap();
-    assert_eq!(workspace.parent().unwrap(), root);
+    let home = PathBuf::from("/home/ada");
+    let workspace = space_workspace_from(Some(home.clone()), "https://neha.example.com").unwrap();
+    assert_eq!(
+        workspace,
+        home.join(".neha/neha-example-com-3617011258ab1008"),
+        "a remote Space defaults to ~/.neha/<space-slug>"
+    );
+    assert_eq!(
+        space_workspace_from(Some(home.clone()), "http://neha-0123456789abcdef.localhost").unwrap(),
+        home.join(".neha/local"),
+        "a Local Space defaults to ~/.neha/local"
+    );
     // The same Space keeps one root, and two Spaces never share one.
     assert_eq!(
-        space_workspace_from(Some(PathBuf::from("/home/ada")), "https://neha.example.com").unwrap(),
+        space_workspace_from(Some(home.clone()), "https://neha.example.com").unwrap(),
         workspace
     );
     assert_ne!(
-        space_workspace_from(
-            Some(PathBuf::from("/home/ada")),
-            "https://other.example.com"
-        )
-        .unwrap(),
+        space_workspace_from(Some(home.clone()), "https://other.example.com").unwrap(),
         workspace
     );
     let error = space_workspace_from(None, "https://neha.example.com")
@@ -1118,6 +1119,8 @@ async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
             working_dir_fallback: false,
             id: 3,
             bot: "../escape".to_owned(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Shell {
                 command: "true".to_owned(),
             },
@@ -1157,6 +1160,8 @@ async fn a_worker_shell_gets_no_desktop_environment() {
             working_dir_fallback: false,
             id: 5,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Shell {
                 command: "printf %s \"${DISPLAY:-no-display}\"".to_owned(),
             },
@@ -1204,6 +1209,8 @@ async fn a_bot_screen_action_is_refused_while_a_user_holds_the_screen() {
             working_dir_fallback: false,
             id: 41,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Screen {
                 command: ScreenCommand::Pointer {
                     pointer: Pointer::Move { x: 12, y: 34 },
@@ -1266,6 +1273,8 @@ async fn a_grace_holds_the_screen_paused_until_the_release() {
             working_dir_fallback: false,
             id: 42,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Screen {
                 command: ScreenCommand::Pointer {
                     pointer: Pointer::Move { x: 12, y: 34 },
@@ -1323,6 +1332,8 @@ async fn a_screen_input_whose_screen_changed_hands_is_refused_before_the_desktop
             working_dir_fallback: false,
             id: 43,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::Screen {
                 command: ScreenCommand::Type {
                     text: "hello".to_owned(),
@@ -1374,6 +1385,8 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         working_dir_fallback: false,
         id: 1,
         bot: bot.to_string(),
+        bot_folder: None,
+        ensure_shared: false,
         action: WireAction::Shell {
             command: format!(
                 "echo started > {}; sleep 0.6; echo done > {}",
@@ -1392,6 +1405,8 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         working_dir_fallback: false,
         id: 2,
         bot: bot.to_string(),
+        bot_folder: None,
+        ensure_shared: false,
         action: WireAction::Shell {
             command: format!("echo second > {}", folder.join("second").display()),
         },
@@ -1516,6 +1531,8 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
                     working_dir_fallback: false,
                     id: 1,
                     bot,
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: format!(
                             "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & \
@@ -1704,6 +1721,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: format!("touch '{}'; sleep 20", started.display()),
                     },
@@ -1722,6 +1741,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     working_dir_fallback: false,
                     id: 2,
                     bot: bot.to_string(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: format!("touch '{}'", skipped.display()),
                     },
@@ -1740,6 +1761,8 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
                     working_dir_fallback: false,
                     id: 3,
                     bot: bot.to_string(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: "echo fast".to_owned(),
                     },
@@ -1824,6 +1847,8 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: format!(
                             "sleep 0.5; echo done > {}",
@@ -1844,6 +1869,8 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
                     working_dir_fallback: false,
                     id,
                     bot: "not a bot".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: "true".to_owned(),
                     },
@@ -1901,6 +1928,8 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: format!(
                             "sleep 0.5; echo done > {}",
@@ -1924,6 +1953,8 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
                     working_dir_fallback: false,
                     id,
                     bot: "not a bot".to_owned(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: huge.clone(),
                     },
@@ -1977,6 +2008,7 @@ async fn a_file_read_uses_the_runs_directory() {
         HostFrame::Read {
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
             path: "report.txt".to_owned(),
             working_dir: Some(directory.to_string_lossy().into_owned()),
             working_dir_fallback: false,
@@ -2012,6 +2044,8 @@ async fn a_run_directory_sets_the_channels_relative_base() {
             working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::WriteFile {
                 path: "note.txt".to_owned(),
                 content: "from the run".to_owned(),
@@ -2058,6 +2092,7 @@ async fn a_hidden_read_is_refused_even_under_full_access() {
         HostFrame::Read {
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
             path: secret.to_string_lossy().into_owned(),
             working_dir: None,
             working_dir_fallback: false,
@@ -2101,6 +2136,7 @@ async fn a_file_delivery_reaches_an_absolute_path() {
         HostFrame::Write {
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
             path: target.to_string_lossy().into_owned(),
             bytes,
             working_dir: None,
@@ -2130,6 +2166,7 @@ async fn a_file_delivery_reaches_an_absolute_path() {
         HostFrame::Write {
             id: 2,
             bot: bot.to_string(),
+            bot_folder: None,
             path: folder.join("delivered.bin").to_string_lossy().into_owned(),
             bytes: encode_bytes(b"inside"),
             working_dir: None,
@@ -2178,6 +2215,8 @@ async fn a_run_directory_keeps_the_trailing_space_of_its_name() {
             working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::WriteFile {
                 path: "note.txt".to_owned(),
                 content: "space".to_owned(),
@@ -2256,6 +2295,8 @@ async fn a_skill_script_runs_through_the_channel() {
             working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
+            bot_folder: None,
+            ensure_shared: false,
             action: WireAction::RunScript {
                 name: "greet.sh".to_owned(),
                 content: content.to_owned(),
@@ -2434,6 +2475,8 @@ async fn a_pipe_process_streams_incrementally_by_cursor() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "printf one; sleep 0.3; printf two".to_owned(),
                     pty: false,
@@ -2484,6 +2527,8 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "read line; echo got:$line; sleep 30".to_owned(),
                     pty: true,
@@ -2620,6 +2665,8 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "sleep 30".to_owned(),
                     pty: false,
@@ -2658,6 +2705,8 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
                     working_dir_fallback: false,
                     id: 3,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     action: WireAction::Shell {
                         command: "echo fast".to_owned(),
                     },
@@ -2722,6 +2771,8 @@ async fn a_ninth_process_session_is_refused() {
                         unwatched_idle_ttl_secs: None,
                         id,
                         bot: bot.clone(),
+                        bot_folder: None,
+                        ensure_shared: false,
                         run: "run-1".to_owned(),
                         command: "sleep 30".to_owned(),
                         pty: false,
@@ -2750,6 +2801,8 @@ async fn a_ninth_process_session_is_refused() {
                     unwatched_idle_ttl_secs: None,
                     id: 9,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "sleep 30".to_owned(),
                     pty: false,
@@ -2810,6 +2863,8 @@ async fn process_stop_run_ends_every_session_of_a_run() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: format!(
                         "( sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & ); touch {}; sleep 30",
@@ -2910,6 +2965,8 @@ async fn a_lost_channel_ends_a_process_tree() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot,
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: format!(
                         "( sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & ); touch {}; sleep 30",
@@ -2970,6 +3027,8 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
                     unwatched_idle_ttl_secs: None,
                     id: 1,
                     bot: bot.clone(),
+                    bot_folder: None,
+                    ensure_shared: false,
                     run: "run-1".to_owned(),
                     command: "printf done".to_owned(),
                     pty: false,
@@ -3049,6 +3108,8 @@ async fn two_daemon_connections_never_share_a_session_id() {
                         unwatched_idle_ttl_secs: None,
                         id,
                         bot: bot.clone(),
+                        bot_folder: None,
+                        ensure_shared: false,
                         run: "run-1".to_owned(),
                         command: "sleep 30".to_owned(),
                         pty: false,

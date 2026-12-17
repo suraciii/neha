@@ -924,7 +924,7 @@ async fn handle_computer_socket(
                         Ok(DeviceFrame::Hello {
                             version,
                             computer: named,
-                            workspace: _,
+                            workspace,
                             sandbox,
                             supports_grants,
                             supports_full_access,
@@ -968,6 +968,7 @@ async fn handle_computer_socket(
                                 permissions,
                             ),
                             connection,
+                            workspace,
                             mcp_servers,
                         )),
                         _ => None,
@@ -989,6 +990,7 @@ async fn handle_computer_socket(
         read_isolation,
         screen,
         connection,
+        workspace,
         mcp_servers,
     )) = hello
     else {
@@ -1164,6 +1166,7 @@ async fn handle_computer_socket(
         Some(generation.clone()),
     );
     link.set_mcp_servers(mcp_servers);
+    link.set_reported_workspace(Some(workspace));
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
     // connection left counted is dropped exactly when a new one takes its
@@ -2199,7 +2202,6 @@ mod tests {
                 None,
                 Some(LocalExecutionPolicy::Allow),
                 None,
-                None,
             )
             .expect("a Local Computer view");
             state.computers.insert(computer, view);
@@ -2230,6 +2232,9 @@ mod tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         };
 
         // A pre-19 daemon runs a shell natively, but its file tools keep the
@@ -2321,6 +2326,8 @@ mod tests {
             working_dir: None,
             working_dir_fallback: false,
             access: AccessFrame::default(),
+
+            bot_folder: None,
         };
         assert!(matches!(
             stamp_current_grants(&server, computer, 18, &mut delivery),
@@ -2449,6 +2456,9 @@ mod version_tests {
             secret_files,
             traceparent: None,
             screen_generation: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         }
     }
 
@@ -2619,6 +2629,9 @@ mod version_tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         };
         let message = serialize_host_frame(&mut frame).expect("the frame serializes");
         let axum::extract::ws::Message::Text(text) = message else {
@@ -2703,7 +2716,7 @@ mod version_tests {
             arguments: serde_json::json!({}),
         };
         assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(CHANNEL_VERSION, 24);
+        assert_eq!(CHANNEL_VERSION, 25);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2776,6 +2789,9 @@ mod version_tests {
             watch_max_secs: None,
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         };
         let refused = guard_process_frame_for_version(&mut start, PROCESS_CWD_WAIT_VERSION - 1);
         assert!(matches!(refused, Some((7, ref msg)) if msg.contains("cwd")));
@@ -2847,6 +2863,9 @@ mod version_tests {
             watch_max_secs: Some(600),
             max_ttl_secs: None,
             unwatched_idle_ttl_secs: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         };
         assert!(
             guard_process_frame_for_version(&mut start, v17)
@@ -2916,9 +2935,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v24() {
+    fn the_supported_channel_window_includes_v18_through_v25() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 24);
+        assert_eq!(CHANNEL_VERSION, 25);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
@@ -2946,6 +2965,8 @@ mod version_tests {
             working_dir: working_dir.map(ToOwned::to_owned),
             working_dir_fallback: fallback,
             access: neha_computer::channel::AccessFrame::default(),
+
+            bot_folder: None,
         }
     }
 
@@ -3047,8 +3068,11 @@ mod version_tests {
             secret_files: Vec::new(),
             traceparent: None,
             screen_generation: None,
+
+            bot_folder: None,
+            ensure_shared: false,
         };
-        let old = CHANNEL_VERSION - 1;
+        let old = neha_computer::channel::BROWSER_CDP_VERSION - 1;
         let navigate = action(WireAction::Screen {
             command: ScreenCommand::BrowserNavigate {
                 url: "https://example.com".to_owned(),
