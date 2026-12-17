@@ -1201,6 +1201,48 @@ describe("ActivityCard live row and recovery", () => {
     expect(onOpenSettingsModels).toHaveBeenCalledTimes(1);
   });
 
+  it("withholds the run-level failure reason while working, completed, or stopped after an intermediate tool error", () => {
+    const failedTool = toolAction({
+      action: "a1",
+      tool: "read_file",
+      status: "failed",
+      summary: "config.toml",
+      error: "cannot read config.toml: No such file or directory",
+    });
+    const succeededTool = toolAction({
+      action: "a2",
+      tool: "list_files",
+      status: "succeeded",
+      summary: ".",
+      resultHint: "1 entry",
+    });
+
+    for (const variant of [
+      { value: activity({ actions: [failedTool, succeededTool] }), props: {} },
+      {
+        value: activity({ actions: [failedTool, succeededTool], completed: true }),
+        props: {},
+      },
+      { value: activity({ actions: [failedTool] }), props: { stopped: true } },
+    ]) {
+      const { view } = renderCard(variant.value, { expanded: true, ...variant.props });
+      expect(view.container.querySelector(".activity__reason")).toBeNull();
+      expect(view.container.querySelector('[role="alert"]')).toBeNull();
+      expect(view.container.querySelector(".activity__row--failed")).not.toBeNull();
+      view.unmount();
+    }
+
+    const failedRun = renderCard(activity({ actions: [failedTool] }), {
+      failed: true,
+      expanded: true,
+    });
+    expect(failedRun.view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      t("chat.activity.reason", {
+        reason: "cannot read config.toml: No such file or directory",
+      }),
+    );
+  });
+
   it("opens a failure once and stays closed after the reader collapses it", () => {
     const [expanded, setExpanded] = createSignal(false);
     const onExpandChange = vi.fn((open: boolean) => setExpanded(open));
