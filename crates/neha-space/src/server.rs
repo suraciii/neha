@@ -166,10 +166,10 @@ pub struct SpaceServer {
     ///
     /// Built once from this server's handles: every field is shared, and a
     /// command only needs it while it runs.
-    run_wake: std::sync::OnceLock<Arc<crate::bot::run::RunDeps>>,
+    run_wake: std::sync::OnceLock<Arc<neha_bot::run::RunDeps>>,
     /// The one Run dependency bundle this server shares, kept alive so an
     /// event scope's weak handles outlive each temporary clone.
-    run_deps: std::sync::OnceLock<crate::bot::run::RunDeps>,
+    run_deps: std::sync::OnceLock<neha_bot::run::RunDeps>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -750,7 +750,6 @@ pub mod test_support {
         ApiError, BoxFuture, DelegatedIdentity, HostedComputePricing, PairingAttempts, Running,
         ServerError, SpaceServer, StreamError,
     };
-    use crate::bot::run::RunQueue;
     use crate::catalog::CatalogStore;
     use crate::computer_link::ComputerLinks;
     use crate::home::{Home, HomeError};
@@ -758,6 +757,7 @@ pub mod test_support {
     use crate::secrets::Secrets;
     use crate::state::State;
     use crate::store::{Store, StoreError, StoreReader};
+    use neha_bot::run::RunQueue;
 
     pub use super::{start_with_clock, start_with_external_origin, start_with_presence_clock};
 
@@ -1797,8 +1797,8 @@ pub mod test_support {
             .fire(work, now, manual, neha::id::Id::new(), None, None)
             .await?
         {
-            crate::bot::automation::FireResult::Fired(outcome) => Ok(Some(outcome)),
-            crate::bot::automation::FireResult::Check(_) => Ok(None),
+            neha_bot::automation::FireResult::Fired(outcome) => Ok(Some(outcome)),
+            neha_bot::automation::FireResult::Check(_) => Ok(None),
         }
     }
 
@@ -2132,22 +2132,22 @@ pub mod test_support {
 
         /// Resets the child-pump iteration counter.
         pub fn reset_child_iterations_for_test(&self) {
-            crate::bot::run::reset_child_iterations_for_test();
+            neha_bot::run::reset_child_iterations_for_test();
         }
 
         /// Returns the child-pump iteration counter.
         pub fn child_iterations_for_test(&self) -> u64 {
-            crate::bot::run::child_iterations_for_test()
+            neha_bot::run::child_iterations_for_test()
         }
 
         /// Resets the delivery reconciliation counter of the main-lane pumps.
         pub fn reset_reconcile_passes_for_test(&self) {
-            crate::bot::run::reset_reconcile_passes_for_test();
+            neha_bot::run::reset_reconcile_passes_for_test();
         }
 
         /// Returns the delivery reconciliations the main-lane pumps finished.
         pub fn reconcile_passes_for_test(&self) -> (u64, u64) {
-            crate::bot::run::reconcile_passes_for_test()
+            neha_bot::run::reconcile_passes_for_test()
         }
 
         /// Returns how many Subagent lanes the queue holds.
@@ -2267,14 +2267,14 @@ pub mod test_support {
 
     /// Installs a pause for one Bot's next run start; returns (reached, release).
     pub fn pause_start_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::bot::run::pause_start_for_test(bot)
+        neha_bot::run::pause_start_for_test(bot)
     }
 
     /// Installs a pause for one Bot's pump before it takes the Bot's admit
     /// lock; returns (reached, release). Commands that take the same lock still
     /// run while the pump waits.
     pub fn pause_work_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::bot::run::pause_work_for_test(bot)
+        neha_bot::run::pause_work_for_test(bot)
     }
 
     /// Wakes one Bot's pump so an installed test pause can reach its barrier.
@@ -2384,7 +2384,7 @@ pub mod test_support {
             bot,
             run,
             session,
-            std::sync::Arc::new(crate::bot::process_sessions::LaunchSecrets::default()),
+            std::sync::Arc::new(neha_bot::process_sessions::LaunchSecrets::default()),
             None,
         );
     }
@@ -2555,12 +2555,12 @@ pub mod test_support {
 
     /// Returns how many callers wait for one Bot's admit lock.
     pub fn admit_waiters(bot: neha::id::Id) -> usize {
-        crate::bot::run::admit_waiters(bot)
+        neha_bot::run::admit_waiters(bot)
     }
 
     /// Returns how many callers wait for one Bot's gate.
     pub fn gate_waiters(bot: neha::id::Id) -> usize {
-        crate::bot::run::gate_waiters(bot)
+        neha_bot::run::gate_waiters(bot)
     }
 
     /// The fixed page a Card's sandbox proxy answers with.

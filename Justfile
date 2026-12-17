@@ -167,7 +167,7 @@ check-windows-paths-tests:
 check-python:
     python3 -c 'import pathlib, subprocess; paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"]).split(b"\0"); [compile(pathlib.Path(path.decode()).read_bytes(), path.decode(), "exec") for path in paths if path]'
 
-# Enforce Rust workspace 3-layer boundaries and neha-space 5-tier layering.
+# Enforce Rust workspace 3-layer boundaries and neha-space 3-tier layering.
 [group('check')]
 check-arch: check-arch-tests
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_arch.py

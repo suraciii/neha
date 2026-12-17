@@ -41,6 +41,6 @@ pnpm --dir ui exec vitest run src/app/App.tasks.test.tsx src/app/App.groups.test
 
 ## Gotchas
 
-- `board` is Tier 4 in `crates/neha-space/src/lib.rs`: only Tier 5 (`commands`, `dispatch`, `server`, `space`) may import it (enforced by `just check-arch`).
+- `board` is an isolated Tier 3 leaf in `crates/neha-space/src/lib.rs`: only Tier 3 app orchestration (`commands`, `dispatch`, `server`, `space`) may import it, and `board` must not import sibling Tier 3 modules or Vault (enforced by `just check-arch`).
 - A `Blocked` Task never jumps directly to `Completed`; `continuation::steps` emits `Step::Claim` before `Step::Settle { state: Completed }`.
 - Stopping or failing a binding Run outranks pending human waits and cascades cancellation to all active Subagent children in the claim chain.

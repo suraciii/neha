@@ -1,7 +1,7 @@
 //! App entry for the expiry startup scan, deadline watcher, and stale-Run sweep.
 //!
 //! The expiry policy, deadline rules, and event draft live in
-//! [`crate::bot::expiry`]; this module owns the Space handle that writes due
+//! [`neha_bot::expiry`]; this module owns the Space handle that writes due
 //! expiries, enqueues their Bots, and stops with the hosting open.
 
 use std::collections::BTreeSet;
@@ -14,19 +14,19 @@ use neha::time::Timestamp;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::bot::expiry::{
+use crate::commands::plane::CommandPlane;
+use crate::state::RunView;
+use crate::state::waits::ExpirableWait;
+use neha_bot::expiry::{
     Deadline, DueRequest, RUN_STALE_AFTER, expire_request, initial_deadlines, next_backoff,
     pending_expiries, schedule_request, stale_candidate, take_due, timestamp_after,
 };
 #[cfg(feature = "test-support")]
-use crate::bot::expiry::{
+use neha_bot::expiry::{
     pause_startup_enqueue, pause_watcher_enqueue, record_startup_enqueue, record_watcher_enqueue,
     take_forced_startup_expiries, take_forced_watcher_enqueues,
 };
-use crate::bot::run::RunDeps;
-use crate::commands::plane::CommandPlane;
-use crate::state::RunView;
-use crate::state::waits::ExpirableWait;
+use neha_bot::run::RunDeps;
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -346,7 +346,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
             budget_deadline = current.budget_deadline.map(|deadline| deadline.to_string()),
             "a Run has no live pump and stopped making progress"
         );
-        let result = crate::bot::run::fail_run_locked(
+        let result = neha_bot::run::fail_run_locked(
             server.store.as_ref(),
             &server.state,
             &current,

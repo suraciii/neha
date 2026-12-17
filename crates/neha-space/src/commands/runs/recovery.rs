@@ -16,20 +16,6 @@ use neha_computer::Picture;
 use neha_loop::Resume;
 
 use crate::blobs::Blobs;
-#[cfg(test)]
-use crate::bot::run::PendingRun;
-use crate::bot::run::RunDeps;
-#[cfg(test)]
-use crate::bot::run::plan_recovery;
-#[cfg(test)]
-use crate::bot::run::record_recovered_action as record_recovered_action_with;
-use crate::bot::run::{
-    ContinuePlan, Finished, McpCatalog, RecoveryInput, RecoveryPlan, RunQueue, fail_resume,
-    fail_run, finish_recovered_final, history_messages_from_snapshot, load_history_snapshot,
-    load_resume_continuation, plan_resume, prepare_recovery_snapshot, replay_pictures,
-    restore_loaded_tools, resume_pending_with_billing, screens_offered,
-    subagent_history_from_snapshot,
-};
 use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
@@ -43,10 +29,24 @@ use crate::store::ProjectedStore;
 use crate::store::read::HistoryRequest;
 use crate::store::read::HistorySnapshot;
 use neha::diagnostics::scrub_error;
+#[cfg(test)]
+use neha_bot::run::PendingRun;
+use neha_bot::run::RunDeps;
+#[cfg(test)]
+use neha_bot::run::plan_recovery;
+#[cfg(test)]
+use neha_bot::run::record_recovered_action as record_recovered_action_with;
+use neha_bot::run::{
+    ContinuePlan, Finished, McpCatalog, RecoveryInput, RecoveryPlan, RunQueue, fail_resume,
+    fail_run, finish_recovered_final, history_messages_from_snapshot, load_history_snapshot,
+    load_resume_continuation, plan_resume, prepare_recovery_snapshot, replay_pictures,
+    restore_loaded_tools, resume_pending_with_billing, screens_offered,
+    subagent_history_from_snapshot,
+};
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
-use crate::bot::run::redaction::Scrubbed;
+use neha_bot::run::redaction::Scrubbed;
 
 /// Continues a run ready to resume after a settled wait (Approval, Question,
 /// Credential request, or screen control) or crash recovery.
@@ -64,8 +64,8 @@ pub(crate) async fn resume_run(
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
-    let blobs_port: &dyn crate::bot::ports::BotBlobPort = deps.plane.blobs.as_ref();
-    let picture_computer: &dyn crate::bot::ports::BotComputerPort = deps.plane.computer.as_ref();
+    let blobs_port: &dyn neha_bot::ports::BotBlobPort = deps.plane.blobs.as_ref();
+    let picture_computer: &dyn neha_bot::ports::BotComputerPort = deps.plane.computer.as_ref();
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
@@ -246,7 +246,7 @@ pub(crate) async fn resume_run(
     };
     let screens_for_run = pending
         .as_ref()
-        .map_or(crate::bot::run::ScreenOffer::None, |pending| {
+        .map_or(neha_bot::run::ScreenOffer::None, |pending| {
             screens_offered(state, pending, links)
         });
     let mut recovered_offered = offered_tools(
@@ -308,7 +308,7 @@ pub(crate) async fn resume_run(
                 reply_usage,
             } => {
                 #[cfg(any(test, feature = "test-support"))]
-                crate::bot::run::pause_recovered_final(run.bot).await;
+                neha_bot::run::pause_recovered_final(run.bot).await;
                 match finish_recovered_final(
                     store,
                     state,
@@ -443,7 +443,7 @@ fn recovery_input_from_snapshot<'a>(
     state: &State,
     run: &crate::state::RunView,
     mcp: &'a McpCatalog,
-    prerequisite_evidence: &HashMap<Id, crate::bot::run::PrerequisiteEvidence>,
+    prerequisite_evidence: &HashMap<Id, neha_bot::run::PrerequisiteEvidence>,
 ) -> RecoveryInput<'a> {
     let (history, history_cursors) = if run.subagent.is_some() {
         (subagent_history_from_snapshot(&snapshot, run), Vec::new())
@@ -455,7 +455,7 @@ fn recovery_input_from_snapshot<'a>(
                 Some(run.message),
                 prerequisite_evidence,
             ),
-            crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(run.message)),
+            neha_bot::run::history_cursors_from_snapshot(&snapshot, Some(run.message)),
         )
     };
     RecoveryInput {
@@ -476,14 +476,14 @@ pub(crate) async fn prepare_resume(
 ) -> Result<
     (
         Vec<neha_loop::Message>,
-        Vec<crate::bot::run::HistoryCursor>,
+        Vec<neha_bot::run::HistoryCursor>,
         Resume,
         neha::usage::Usage,
     ),
     ApiError,
 > {
     let prerequisite_evidence =
-        crate::bot::run::load_prerequisite_evidence(store, state, run.id).await;
+        neha_bot::run::load_prerequisite_evidence(store, state, run.id).await;
     let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
     let run = state
         .runs
@@ -524,15 +524,15 @@ pub(crate) fn prepare_resume_for_test(
 ) -> Result<
     (
         Vec<neha_loop::Message>,
-        Vec<crate::bot::run::HistoryCursor>,
+        Vec<neha_bot::run::HistoryCursor>,
         Resume,
         neha::usage::Usage,
     ),
-    crate::bot::error::BotError,
+    neha_bot::error::BotError,
 > {
     let state = state
         .read()
-        .map_err(|_| crate::bot::error::BotError::internal("state lock"))?;
+        .map_err(|_| neha_bot::error::BotError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
     plan_resume(&state, run, input, pictures)
@@ -563,7 +563,7 @@ pub(crate) async fn record_recovered_action(
     error: Option<String>,
     status: RecordedActionStatus,
     scrubbed: Scrubbed,
-) -> Result<(), crate::bot::error::BotError> {
+) -> Result<(), neha_bot::error::BotError> {
     record_recovered_action_with(
         store, state, pending, action, output, error, status, scrubbed,
     )

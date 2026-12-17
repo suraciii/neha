@@ -40,7 +40,7 @@ use tokio::sync::mpsc;
 /// What the screen state machine needs from the Space that hosts it.
 ///
 /// The lease and control rules live in this Tier 2 module, while the Space
-/// server that owns the handles is Tier 5. The control paths reach the server
+/// server that owns the handles is Tier 3. The control paths reach the server
 /// through this narrow seam instead of holding the server type.
 pub(crate) trait ScreenHost: Send + Sync {
     /// The live screen sessions this Space serves.

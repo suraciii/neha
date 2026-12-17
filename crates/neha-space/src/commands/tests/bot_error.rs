@@ -1,8 +1,8 @@
 //! Tests for the Bot error's conversion onto the command surface.
 
-use crate::bot::error::BotError;
 use crate::error::ApiError;
 use neha::error::ErrorCode;
+use neha_bot::error::BotError;
 
 #[test]
 fn every_bot_error_maps_to_the_command_code_and_sentence() {

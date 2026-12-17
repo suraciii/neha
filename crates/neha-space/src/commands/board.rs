@@ -228,7 +228,7 @@ pub(crate) struct BoardWrite<'a> {
     pub(crate) store: &'a crate::store::ProjectedStore,
     pub(crate) state: crate::state::StateRef<'a>,
     pub(crate) groups: &'a crate::commands::GroupLocks,
-    pub(crate) runs: &'a crate::bot::run::RunQueue,
+    pub(crate) runs: &'a neha_bot::run::RunQueue,
     /// Admits the write before it reads the revision it changes.
     pub(crate) plane: &'a crate::commands::plane::CommandPlane,
 }
@@ -2093,7 +2093,7 @@ pub(crate) async fn schedule_container(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
-    runs: &crate::bot::run::RunQueue,
+    runs: &neha_bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     if take_schedule_failure(group) {
@@ -2133,7 +2133,7 @@ fn take_schedule_failure(board: Id) -> bool {
 async fn schedule_container_locked(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
-    runs: &crate::bot::run::RunQueue,
+    runs: &neha_bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     // An archived Board can still have ready Tasks from before the archive.

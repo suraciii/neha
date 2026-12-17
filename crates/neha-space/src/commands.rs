@@ -38,13 +38,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::blobs::Blobs;
-use crate::bot::error::BotError;
-pub(crate) use crate::bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
-#[cfg(feature = "test-support")]
-pub(crate) use crate::bot::run::memory_pause;
-#[cfg(test)]
-use crate::bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
-use crate::bot::runtime::SharedRuntime as BotRuntime;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
@@ -53,6 +46,13 @@ use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use neha_bot::error::BotError;
+pub(crate) use neha_bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
+#[cfg(feature = "test-support")]
+pub(crate) use neha_bot::run::memory_pause;
+#[cfg(test)]
+use neha_bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
+use neha_bot::runtime::SharedRuntime as BotRuntime;
 
 use crate::error::ApiError;
 use crate::secrets::Secrets;
@@ -148,27 +148,6 @@ pub(crate) mod standing_loop;
 pub(crate) mod subagents;
 mod takeover;
 mod vault;
-#[cfg(test)]
-use crate::bot::run::ExposedMcpTool;
-pub(crate) use crate::bot::run::McpCatalog;
-#[cfg(test)]
-use crate::bot::run::RunLog;
-#[cfg(test)]
-use crate::bot::run::RunRecorder;
-#[cfg(test)]
-pub(crate) use crate::bot::run::allows_silent;
-pub(crate) use crate::bot::run::maybe_settle_legacy_command;
-#[cfg(test)]
-use crate::bot::run::resumed_access;
-#[cfg(test)]
-use crate::bot::run::{Compactor, PromptParts};
-#[cfg(test)]
-use crate::bot::run::{PendingRun, RecoveryPlan};
-#[cfg(test)]
-use crate::bot::run::{
-    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
-    recorded_model_name,
-};
 use crate::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
@@ -262,6 +241,27 @@ use mcp::recorded_working_directory;
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
 pub(crate) use mcp_tools::McpToolsCache;
 use mcp_tools::mcp_tools;
+#[cfg(test)]
+use neha_bot::run::ExposedMcpTool;
+pub(crate) use neha_bot::run::McpCatalog;
+#[cfg(test)]
+use neha_bot::run::RunLog;
+#[cfg(test)]
+use neha_bot::run::RunRecorder;
+#[cfg(test)]
+pub(crate) use neha_bot::run::allows_silent;
+pub(crate) use neha_bot::run::maybe_settle_legacy_command;
+#[cfg(test)]
+use neha_bot::run::resumed_access;
+#[cfg(test)]
+use neha_bot::run::{Compactor, PromptParts};
+#[cfg(test)]
+use neha_bot::run::{PendingRun, RecoveryPlan};
+#[cfg(test)]
+use neha_bot::run::{
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
+    recorded_model_name,
+};
 #[cfg(test)]
 use neha_loop::RunOutcome;
 #[cfg(test)]
@@ -389,7 +389,7 @@ pub struct CommandContext<'a> {
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
     /// The process sessions this Space runs itself, for a Hosted Computer.
-    pub(crate) processes: std::sync::Arc<crate::bot::process_sessions::ProcessSessions>,
+    pub(crate) processes: std::sync::Arc<neha_bot::process_sessions::ProcessSessions>,
     /// Concrete in-process process managers, keyed by Computer.
     pub(crate) local_process_managers: &'a crate::commands::bot_ports::SpaceProcessManagers,
     /// The Space's SSH connections, one per SSH Computer.
@@ -425,16 +425,16 @@ pub struct CommandContext<'a> {
     /// admit lock, so its read and its event cannot interleave with a run
     /// start's read and event: the record's order then decides which access a
     /// run pins.
-    pub(crate) runs: &'a crate::bot::run::RunQueue,
+    pub(crate) runs: &'a neha_bot::run::RunQueue,
     /// The pump handles a reset wakes once its mark is gone.
     ///
     /// Only the HTTP server's context carries them: a reset command always
     /// enters there, and the handles are a cheap clone of the pump's own.
-    pub(crate) run_wake: Option<Arc<crate::bot::run::RunDeps>>,
+    pub(crate) run_wake: Option<Arc<neha_bot::run::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
-    pub(crate) expiry: crate::bot::expiry::Expiry,
+    pub(crate) expiry: neha_bot::expiry::Expiry,
     /// Standing Work limits and serialized firing decisions.
-    pub(crate) standing: &'a crate::bot::automation::StandingControl,
+    pub(crate) standing: &'a neha_bot::automation::StandingControl,
     /// The live event stream a command may broadcast on.
     pub events: &'a tokio::sync::broadcast::Sender<Event>,
     /// Tells the sockets a command ended their session.
@@ -2604,14 +2604,14 @@ type WaitPause = (
 /// returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_wait_before_record_for_test(bot: Id) -> WaitPause {
-    crate::bot::run::pause_wait_before_record_for_test(bot)
+    neha_bot::run::pause_wait_before_record_for_test(bot)
 }
 
 /// Installs a pause after a recovered final answer is planned and before its
 /// gated end is written; returns (reached, release).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_recovered_final_for_test(bot: Id) -> WaitPause {
-    crate::bot::run::pause_recovered_final_for_test(bot)
+    neha_bot::run::pause_recovered_final_for_test(bot)
 }
 
 #[cfg(test)]
@@ -3048,7 +3048,7 @@ mod prompt_tests {
             ),
         ];
         let listed: serde_json::Value = serde_json::from_str(
-            &crate::bot::memory::list_memories_output(&state, bot, member, group, owner),
+            &neha_bot::memory::list_memories_output(&state, bot, member, group, owner),
         )
         .unwrap();
         let texts = listed["entries"]
@@ -3062,7 +3062,7 @@ mod prompt_tests {
         assert!(!texts.contains(&"private"));
         assert!(!texts.contains(&"extra owner rule"));
         assert!(!texts.contains(&"owner note"));
-        let prompt = crate::bot::run::memory_prompt_for(
+        let prompt = neha_bot::run::memory_prompt_for(
             &crate::state::SharedState::from_state(state),
             bot,
             group,
@@ -3150,7 +3150,7 @@ pub mod test_support {
                 .downcast_ref::<crate::store::ProjectedStore>()
                 .is_none()
         {
-            crate::bot::error::BotError::apply(state, &appended.events)?;
+            neha_bot::error::BotError::apply(state, &appended.events)?;
         }
         Ok(())
     }

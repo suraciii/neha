@@ -1703,13 +1703,13 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     };
     // The prompt's own entries carry the cursors a compaction may name; the
     // projection is not queried again to reconstruct them.
-    let visible = crate::bot::run::history_cursors_from_snapshot(&snapshot, None);
+    let visible = neha_bot::run::history_cursors_from_snapshot(&snapshot, None);
     assert_eq!(
         visible.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
         [6, 7, 8].map(|seq| Seq::from_i64(seq).unwrap()),
         "the captured cursor list is the prompt's last-wins set"
     );
-    let history = crate::bot::run::history_messages_from_snapshot(
+    let history = neha_bot::run::history_messages_from_snapshot(
         &snapshot,
         &State::default(),
         None,
@@ -1722,7 +1722,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     // summarized prefix must end on a real Chat cursor.
     messages.push(neha_loop::model::Message::user("current ".repeat(50)));
     let (cut, summarized) =
-        crate::bot::run::mid_run_cut(&messages, &visible, 0).expect("a mid-run cut");
+        neha_bot::run::mid_run_cut(&messages, &visible, 0).expect("a mid-run cut");
     assert_eq!(summarized, 2);
     assert_eq!(
         visible[summarized - 1].seq,
@@ -1737,7 +1737,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     );
     // The start-of-run compaction summarizes the same last-wins prefix.
     let plan =
-        crate::bot::run::compaction_span_from_snapshot(&snapshot, &State::default(), None, true)
+        neha_bot::run::compaction_span_from_snapshot(&snapshot, &State::default(), None, true)
             .expect("a start-of-run span");
     assert_eq!(plan.up_to_seq, Seq::from_i64(7).unwrap());
 
@@ -1798,7 +1798,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         runs: HashMap::new(),
         consumed_messages: Vec::new(),
     };
-    let recovered = crate::bot::run::history_messages_from_snapshot(
+    let recovered = neha_bot::run::history_messages_from_snapshot(
         &recovered_snapshot,
         &State::default(),
         None,
@@ -2005,12 +2005,12 @@ async fn sqlite_compaction_boundary_ignores_a_cross_chat_rewrite() {
         "the cursor log still holds this Chat's old cursor"
     );
     let snapshot = prompt_snapshot(chat, bot, owner, 10, prompt_messages);
-    let visible = crate::bot::run::history_cursors_from_snapshot(&snapshot, None);
+    let visible = neha_bot::run::history_cursors_from_snapshot(&snapshot, None);
     assert_eq!(
         visible.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
         [9, 10].map(|seq| Seq::from_i64(seq).unwrap())
     );
-    let history = crate::bot::run::history_messages_from_snapshot(
+    let history = neha_bot::run::history_messages_from_snapshot(
         &snapshot,
         &State::default(),
         None,
@@ -2019,7 +2019,7 @@ async fn sqlite_compaction_boundary_ignores_a_cross_chat_rewrite() {
     let mut messages = vec![neha_loop::model::Message::system("system")];
     messages.extend(history);
     messages.push(neha_loop::model::Message::user("current ".repeat(50)));
-    let (cut, summarized) = crate::bot::run::mid_run_cut(&messages, &visible, 0).expect("a cut");
+    let (cut, summarized) = neha_bot::run::mid_run_cut(&messages, &visible, 0).expect("a cut");
     assert_eq!(summarized, 1);
     assert_eq!(visible[summarized - 1].seq, Seq::from_i64(9).unwrap());
     assert_eq!(visible[summarized - 1].seq, snapshot.messages[cut - 2].seq);
@@ -2103,12 +2103,12 @@ async fn sqlite_compaction_boundary_ignores_a_rewrite_after_the_cutoff() {
         "the cursor log's in-range cursor is not a prompt row"
     );
     let snapshot = prompt_snapshot(chat, bot, owner, 9, prompt_messages);
-    let visible = crate::bot::run::history_cursors_from_snapshot(&snapshot, None);
+    let visible = neha_bot::run::history_cursors_from_snapshot(&snapshot, None);
     assert_eq!(
         visible.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
         [6, 7].map(|seq| Seq::from_i64(seq).unwrap())
     );
-    let history = crate::bot::run::history_messages_from_snapshot(
+    let history = neha_bot::run::history_messages_from_snapshot(
         &snapshot,
         &State::default(),
         None,
@@ -2117,7 +2117,7 @@ async fn sqlite_compaction_boundary_ignores_a_rewrite_after_the_cutoff() {
     let mut messages = vec![neha_loop::model::Message::system("system")];
     messages.extend(history);
     messages.push(neha_loop::model::Message::user("current ".repeat(50)));
-    let (cut, summarized) = crate::bot::run::mid_run_cut(&messages, &visible, 0).expect("a cut");
+    let (cut, summarized) = neha_bot::run::mid_run_cut(&messages, &visible, 0).expect("a cut");
     assert_eq!(summarized, 1);
     assert_eq!(visible[summarized - 1].seq, Seq::from_i64(6).unwrap());
     assert_eq!(visible[summarized - 1].seq, snapshot.messages[cut - 2].seq);

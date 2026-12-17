@@ -1,7 +1,7 @@
 //! App entry that ends and calibrates managed process sessions.
 //!
 //! The session registry, session rules, and launch secrets live in
-//! [`crate::bot::process_sessions`]; this module owns the event subscription,
+//! [`neha_bot::process_sessions`]; this module owns the event subscription,
 //! periodic sweep, Computer calibration, and Run-end notification.
 
 use std::sync::Arc;
@@ -50,7 +50,7 @@ pub(crate) fn spawn(
                     // Hosted lifetimes and exited tombstones are enforced here
                     // as well as on the Computer: a Worker this Space failed to
                     // stop must not keep billing for a forgotten process.
-                    tokio::spawn(crate::bot::process_events::sweep(Arc::clone(&holder)));
+                    tokio::spawn(neha_bot::process_events::sweep(Arc::clone(&holder)));
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
@@ -193,7 +193,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
                     continue;
                 };
                 tokio::spawn(async move {
-                    crate::bot::process_events::ended_elsewhere(
+                    neha_bot::process_events::ended_elsewhere(
                         &deps,
                         computer,
                         session,
@@ -242,7 +242,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
                 continue;
             };
             tokio::spawn(async move {
-                crate::bot::process_events::ended_elsewhere(
+                neha_bot::process_events::ended_elsewhere(
                     &deps,
                     computer,
                     session,
@@ -283,8 +283,8 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
 
 #[cfg(test)]
 mod tests {
-    use crate::bot::process_sessions::LaunchSecrets;
     use neha::id::Id;
+    use neha_bot::process_sessions::LaunchSecrets;
 
     /// The empty startup rule set one registry test names.
     fn no_secrets() -> std::sync::Arc<LaunchSecrets> {

@@ -12,12 +12,12 @@ mod approval {
     };
     use serde_json::json;
 
-    use crate::bot::run::journal::{
+    use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
+    use neha_bot::run::journal::{
         ApprovalCard, ApprovalPlan, LOCAL_OWNER_ONLY_REFUSAL, PromptParts, RunLog,
         explicit_ask_rule_matches, minimal_prompts_may_skip, plan_approval_async,
         plan_approval_bound,
     };
-    use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
     use neha_record::state::{AccessView, BotView, RunStatus, RunView, StateCollections as _};
 
     /// One Run on an SSH Home Computer, with the rule table a test may fill.
@@ -1268,7 +1268,7 @@ mod approval {
                     arguments: abs_args,
                     ..neha_loop::RecordedCall::default()
                 };
-                let summary = crate::bot::run::journal::approval_summary(
+                let summary = neha_bot::run::journal::approval_summary(
                     &abs_call,
                     card.cwd.as_deref(),
                     card.path_style,
@@ -1409,7 +1409,7 @@ mod approval {
             thread_id: None,
             origin_message_id: Id::new(),
             acting_user_id: panel.bot.owner,
-            owner_key: crate::bot::process_events::owner_key(panel.bot.chat, None, panel.bot.owner),
+            owner_key: neha_bot::process_events::owner_key(panel.bot.chat, None, panel.bot.owner),
             label: String::new(),
             command_summary: "sleep 30".to_owned(),
             cwd: String::new(),
@@ -1583,7 +1583,7 @@ mod approval {
             "the answer offers the command's first word"
         );
         assert!(
-            crate::bot::approval::cautions_for_call(
+            neha_bot::approval::cautions_for_call(
                 neha_loop::tools::SHELL,
                 &json!({"command": "pwd; ls"})
             )
@@ -2250,14 +2250,14 @@ mod resolution {
     use neha::surface::ModelOverrides;
     use serde_json::json;
 
-    use crate::bot::run::auto_review::{
-        ApprovalGate, ReviewModelSource, ReviewResolution, effective_gate,
-    };
     use crate::commands::bot_ports::ReviewSource;
     use crate::commands::fixtures::TestSpace;
     use crate::config::ApprovalsConfig;
     use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};
     use neha::usage::ProviderScope;
+    use neha_bot::run::auto_review::{
+        ApprovalGate, ReviewModelSource, ReviewResolution, effective_gate,
+    };
     use neha_record::state::{ModelView, ProviderView};
 
     fn provider(id: Id, owner: Option<Id>) -> ProviderView {
@@ -3430,7 +3430,7 @@ mod execute {
     fn a_resumed_run_with_load_tools_history_keeps_its_loaded_subset() {
         use neha::record::{RecordedCall, RunReply};
 
-        use crate::bot::run::journal::McpCatalog;
+        use neha_bot::run::journal::McpCatalog;
 
         let run = Id::new();
         let reply = |step: u32, call: &str, tool: &str| RunReply {
@@ -3476,7 +3476,7 @@ mod execute {
             "a current Run does not get the legacy direct offer beside its loader"
         );
         let catalog = McpCatalog::default().with_neha_group();
-        crate::bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
+        neha_bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
         assert_eq!(
             tools
                 .iter()
@@ -3592,8 +3592,8 @@ mod journal {
 
         use neha::record::{Author, EventDraft, EventKind};
 
-        use crate::bot::run::journal::{PromptParts, RunLog};
         use crate::commands::fixtures::TestSpace;
+        use neha_bot::run::journal::{PromptParts, RunLog};
         use neha_record::state::AccessView;
 
         let space = TestSpace::open().await;
@@ -3685,8 +3685,8 @@ mod journal {
 
         use neha_loop::Recorder as _;
 
-        use crate::bot::run::journal::{Compactor, PromptParts, RunLog, RunRecorder};
         use crate::commands::fixtures::TestSpace;
+        use neha_bot::run::journal::{Compactor, PromptParts, RunLog, RunRecorder};
         use neha_record::state::AccessView;
 
         let space = TestSpace::open().await;
@@ -3736,8 +3736,8 @@ mod journal {
             model_name: "test-model".to_owned(),
             thinking_level: None,
             reasoning_redactor: None,
-            call_index: crate::bot::run::CallIndex::default(),
-            mcp: crate::bot::run::journal::McpCatalog::default(),
+            call_index: neha_bot::run::CallIndex::default(),
+            mcp: neha_bot::run::journal::McpCatalog::default(),
             identities: HashMap::new(),
             pending_takeover: None,
             recorded_takeover_wait: false,
@@ -3758,9 +3758,9 @@ mod journal {
                 meter: None,
                 cache_key: None,
             },
-            trusted_mcp: crate::bot::run::TrustedMcp::default(),
+            trusted_mcp: neha_bot::run::TrustedMcp::default(),
             tainted: false,
-            instruction: crate::bot::run::InstructionState::default(),
+            instruction: neha_bot::run::InstructionState::default(),
         };
 
         let board = neha::id::Id::new();
@@ -3867,7 +3867,7 @@ mod lifecycle {
     };
     use serde_json::json;
 
-    use crate::bot::run::{PendingRun, resume_pending_with_billing, start_run};
+    use neha_bot::run::{PendingRun, resume_pending_with_billing, start_run};
 
     fn pending(origin: RunOrigin) -> PendingRun {
         let bot = Id::new();

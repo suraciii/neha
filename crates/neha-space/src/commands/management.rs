@@ -12,14 +12,14 @@ use neha_loop::tools::{
 };
 use serde_json::{Value, json};
 
-use crate::bot::run::RunLog;
-use crate::bot::run::management_call::tool_fingerprint;
-use crate::bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
 use crate::error::ApiError;
 use crate::state::{HasGrants, State, StateAccess, TaskView};
+use neha_bot::run::RunLog;
+use neha_bot::run::management_call::tool_fingerprint;
+use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 
 use crate::commands::viewed_computer;
 
@@ -1919,11 +1919,11 @@ async fn read_thread_tail(
     // The answer envelope (board, thread, cursors) rides above the rows; the
     // same 1 KiB reserve the Page body and the Bot API use keeps the whole
     // document inside the history answer bound.
-    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    let budget = neha_bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
     let mut rows = Vec::new();
     let mut bytes = 2;
     for message in messages.iter().rev() {
-        let page = crate::bot::run::page_reference(message)
+        let page = neha_bot::run::page_reference(message)
             .map(|page| json!({"page": page.page, "version": page.version}));
         let file = message.file.map(|file| {
             json!({
@@ -1959,7 +1959,7 @@ async fn read_thread_tail(
         // JSON escaping can expand the text (a NUL costs six bytes), so cut
         // until the serialized row itself fits the history answer bound.
         let original = &newest.text;
-        let mut end = original.len().min(crate::bot::run::MAX_ANSWER_BYTES / 2);
+        let mut end = original.len().min(neha_bot::run::MAX_ANSWER_BYTES / 2);
         loop {
             while end > 0 && !original.is_char_boundary(end) {
                 end -= 1;
@@ -2060,7 +2060,7 @@ async fn read_library_page(
 /// the cut is measured after escaping, not on the raw bytes.
 fn bounded_page_content(body: &[u8]) -> (String, bool) {
     let text = String::from_utf8_lossy(body).into_owned();
-    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    let budget = neha_bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
     if serde_json::to_string(&text).is_ok_and(|json| json.len() <= budget) {
         return (text, false);
     }
@@ -2300,7 +2300,7 @@ mod tests {
         assert!(truncated, "a NUL-heavy body is cut");
         let size = serde_json::to_string(&content).unwrap().len();
         assert!(
-            size <= crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024),
+            size <= neha_bot::run::MAX_ANSWER_BYTES.saturating_sub(1024),
             "the escaped body fits the answer budget: {size}"
         );
     }

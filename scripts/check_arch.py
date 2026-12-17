@@ -9,16 +9,20 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 2. Workspace Cargo.toml forbidden dependency boundaries (including renamed
    packages), plus their transitive reachability under `--with-metadata`.
 3. `neha-host::control_plane` never references runtime/Space handles.
-4. `neha-space::board` is imported only from Tier 5 (`commands`, `dispatch`,
-   `server`, `space`).
-5. `neha-space::vault` and the external `neha_vault` crate are never imported
-   by Tier 1 (`shared`), Computer/SSH, Billing, or Board modules, and the
-   external `neha_bot` crate is never imported by Tier 1-2 modules; renamed
-   dependency aliases in `crates/neha-space/Cargo.toml` are resolved.
-6. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
-   (`// Tier 1` .. `// Tier 5`) with a strict shrinking ratchet for existing
-   upward edges (both new upward edges and stale allowlist entries fail).
-7. PostgreSQL catalog probes in production code of `neha-deployment`,
+4. `neha-space` 3-tier layering parsed from `crates/neha-space/src/lib.rs`
+   (`// Tier 1` base, `// Tier 2` subsystems, `// Tier 3` app) with a strict
+   shrinking ratchet for existing upward edges (both new upward edges and
+   stale allowlist entries fail; invalid tier numbers fail).
+5. Three orthogonal module fences inside `neha-space` (resolving renamed
+   dependency aliases in `crates/neha-space/Cargo.toml`):
+   - Vault: `crate::vault` and external `neha_vault` are allowed only in
+     Tier 3 app modules outside `board` (Tier 1-2 and `board` stay Vault-free).
+   - Bot: external `neha_bot` is allowed only in Tier 3 outside `vault`
+     (Tier 1-2 and `vault` stay below `neha-bot`).
+   - Isolated Tier 3 leaves (`board`, `vault`): may not import any sibling
+     Tier 3 module, and `board` may be imported only by Tier 3 app
+     orchestration modules (`commands`, `dispatch`, `server`, `space`).
+6. PostgreSQL catalog probes in production code of `neha-deployment`,
    `neha-record-sql`, `neha-space`, and `neha-host` never query
    `information_schema.`; use `pg_catalog` with the existing privilege-aware
    schema helpers.
@@ -283,16 +287,13 @@ CONTROL_PLANE_FORBIDDEN_SYMBOLS = (
     (re.compile(r"\bDeploymentRuntime\b"), "DeploymentRuntime"),
 )
 
-VAULT_FORBIDDEN_T2_MODULES = {
-    "billing",
-    "compute_meter",
-    "computer",
-    "computer_link",
-    "remote",
-    "screens",
-    "ssh",
-    "workers",
-}
+VALID_NEHA_SPACE_TIERS = frozenset({1, 2, 3})
+
+# Isolated Tier 3 leaves inside `crates/neha-space/src/`: they sit in Tier 3 so
+# Tier 1-2 cannot import them, while remaining strict leaves that must not
+# import sibling Tier 3 modules (preventing `board`/`vault` <-> `commands`/`server`
+# cycles and keeping `board` and `vault` mutually isolated).
+ISOLATED_T3_MODULES = frozenset({"board", "vault"})
 
 # Shrinking ratchet of existing production upward edges (and the single
 # `billing -> workers` cycle) in `crates/neha-space/src/`. Never add new entries
@@ -1337,7 +1338,15 @@ def parse_neha_space_tiers(lib_path: Path) -> tuple[dict[str, int], list[str]]:
     depth = 0
     for lineno, line in enumerate(cleaned.splitlines(), 1):
         if depth == 0 and lineno in tier_by_line:
-            current_tier = tier_by_line[lineno]
+            tier = tier_by_line[lineno]
+            if tier not in VALID_NEHA_SPACE_TIERS:
+                problems.append(
+                    f"crates/neha-space/src/lib.rs:{lineno}: invalid tier `// Tier {tier}` "
+                    "(neha-space uses 3 tiers: 1=base, 2=subsystems, 3=app)"
+                )
+                current_tier = -1
+            else:
+                current_tier = tier
         if depth == 0:
             mod_match = re.match(
                 r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*(?:;|\{)",
@@ -1348,9 +1357,9 @@ def parse_neha_space_tiers(lib_path: Path) -> tuple[dict[str, int], list[str]]:
                 if current_tier == 0:
                     problems.append(
                         f"crates/neha-space/src/lib.rs:{lineno}: top-level module `{name}` "
-                        f"must sit under a `// Tier N` header"
+                        "must sit under a `// Tier 1`..`// Tier 3` header"
                     )
-                else:
+                elif current_tier > 0:
                     tiers[name] = current_tier
         depth += line.count("{") - line.count("}")
     return tiers, problems
@@ -1405,8 +1414,8 @@ def check_neha_space_layering(
         include_super = len(rel_in_src.parts) == 1 or (
             len(rel_in_src.parts) == 2 and rel_in_src.name == "mod.rs"
         )
-        vault_blocked = (
-            src_tier == 1 or src_mod in VAULT_FORBIDDEN_T2_MODULES or src_mod == "board"
+        vault_blocked = src_tier < 3 or (
+            src_mod in ISOLATED_T3_MODULES and src_mod != "vault"
         )
         if vault_blocked:
             vault_lines = sorted(
@@ -1419,9 +1428,9 @@ def check_neha_space_layering(
             for lineno in vault_lines:
                 problems.append(
                     f"{rel}:{lineno}: `{src_mod}` must not import `neha_vault` "
-                    f"(SSH credentials live in `space_secrets`, and Billing/Board stay Vault-free)"
+                    "(only Tier 3 app modules outside `board` may access Vault)"
                 )
-        if src_tier <= 2:
+        if src_tier < 3 or src_mod == "vault":
             bot_lines = sorted(
                 {
                     lineno
@@ -1432,7 +1441,7 @@ def check_neha_space_layering(
             for lineno in bot_lines:
                 problems.append(
                     f"{rel}:{lineno}: `{src_mod}` must not import `neha_bot` "
-                    f"(Tier 1-2 modules stay below the Bot engine; route Bot work through Tier 3+)"
+                    "(Tier 1-2 modules and `vault` stay below `neha-bot`; route Bot work through Tier 3 app)"
                 )
         reported_edges: set[tuple[str, str]] = set()
         for lineno, dst_mod in extract_root_targets(cleaned, include_super):
@@ -1441,19 +1450,26 @@ def check_neha_space_layering(
             dst_tier = tiers[dst_mod]
             edge = (rel, dst_mod)
 
-            if dst_mod == "board" and src_tier < 5:
+            if dst_mod == "board" and (
+                src_tier < 3 or src_mod in ISOLATED_T3_MODULES
+            ):
                 problems.append(
                     f"{rel}:{lineno}: Tier {src_tier} `{src_mod}` must not import `board` "
-                    f"(only Tier 5 app modules may call `board`; use `ProjectedStore`'s commit reactor)"
+                    "(only Tier 3 app orchestration modules may call `board`; use `ProjectedStore`'s commit reactor)"
                 )
                 continue
 
-            if dst_mod == "vault" and (
-                src_tier == 1 or src_mod in VAULT_FORBIDDEN_T2_MODULES or src_mod == "board"
-            ):
+            if dst_mod == "vault" and vault_blocked:
                 problems.append(
                     f"{rel}:{lineno}: `{src_mod}` must not import `vault` "
-                    f"(SSH credentials live in `space_secrets`, and Billing/Board stay Vault-free)"
+                    "(only Tier 3 app modules outside `board` may access Vault)"
+                )
+                continue
+
+            if src_mod in ISOLATED_T3_MODULES and dst_tier >= 3:
+                problems.append(
+                    f"{rel}:{lineno}: isolated Tier 3 leaf `{src_mod}` must not import Tier {dst_tier} `{dst_mod}` "
+                    "(isolated leaves stay below Tier 3 app orchestration; invert via Tier 1-2 or move coordination to Tier 3)"
                 )
                 continue
 
@@ -1470,7 +1486,7 @@ def check_neha_space_layering(
                     )
                     problems.append(
                         f"{rel}:{lineno}: {reason} "
-                        f"(invert via a Tier <= {src_tier} seam or move coordination to Tier 5)"
+                        f"(invert via a Tier <= {src_tier} seam or move coordination to Tier 3)"
                     )
 
     for stale_file, stale_dst in sorted(allowlist - seen_allowlisted):

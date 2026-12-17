@@ -43,7 +43,7 @@ async fn a_lazy_local_runtime_answers_offline_at_once_and_binds_after_connect() 
     let links = Arc::new(ComputerLinks::new());
     let computer = Id::new();
     let bot = Id::new();
-    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
     let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
     let connector = Arc::new(RemoteConnector::new(
         computer,
@@ -1148,7 +1148,7 @@ async fn slow_hosted() -> (
     tempfile::TempDir,
     Arc<SlowPricing>,
     Arc<crate::workers::WorkerRuntime>,
-    Arc<crate::bot::run::RunQueue>,
+    Arc<neha_bot::run::RunQueue>,
     crate::state::SharedState,
     Arc<ComputerLinks>,
     Arc<crate::compute_meter::ComputeMeter>,
@@ -1188,7 +1188,7 @@ async fn slow_hosted() -> (
     ))
     .unwrap();
     let links = Arc::new(ComputerLinks::new());
-    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
     (
         dir, pricing, worker, runs, state, links, meter, computer, run,
     )
@@ -1327,7 +1327,7 @@ fn slow_connector_inner(
     computer: Id,
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
-    runs: Arc<crate::bot::run::RunQueue>,
+    runs: Arc<neha_bot::run::RunQueue>,
     state: crate::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
@@ -1356,7 +1356,7 @@ fn slow_connector(
     computer: Id,
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
-    runs: Arc<crate::bot::run::RunQueue>,
+    runs: Arc<neha_bot::run::RunQueue>,
     state: crate::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
@@ -1373,7 +1373,7 @@ fn slow_connector_with_timeouts(
     computer: Id,
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
-    runs: Arc<crate::bot::run::RunQueue>,
+    runs: Arc<neha_bot::run::RunQueue>,
     state: crate::state::SharedState,
     links: Arc<ComputerLinks>,
     meter: Arc<crate::compute_meter::ComputeMeter>,
@@ -1917,7 +1917,7 @@ async fn a_failed_lazy_bind_keeps_the_one_shot_grant_for_the_next_action() {
     let links = Arc::new(ComputerLinks::new());
     let computer = Id::new();
     let bot = Id::new();
-    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
     let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
     let connector = Arc::new(RemoteConnector::new(
         computer,
@@ -2168,7 +2168,7 @@ async fn a_mid_wake_drain_ends_the_wake_wait() {
 /// Builds a Hosted fixture: a Worker runtime and the Run whose demand it keeps.
 fn hosted_bind_fixture() -> (
     Arc<crate::workers::WorkerRuntime>,
-    Arc<crate::bot::run::RunQueue>,
+    Arc<neha_bot::run::RunQueue>,
     crate::state::SharedState,
     Arc<ComputerLinks>,
     Id,
@@ -2190,7 +2190,7 @@ fn hosted_bind_fixture() -> (
     ))
     .unwrap();
     let links = Arc::new(ComputerLinks::new());
-    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
     (worker, runs, state, links, computer, run)
 }
 
@@ -2199,7 +2199,7 @@ fn hosted_connector(
     computer: Id,
     run: Id,
     worker: Arc<crate::workers::WorkerRuntime>,
-    runs: &Arc<crate::bot::run::RunQueue>,
+    runs: &Arc<neha_bot::run::RunQueue>,
     state: crate::state::SharedState,
     links: &Arc<ComputerLinks>,
 ) -> RemoteConnector {
@@ -2223,7 +2223,7 @@ fn hosted_connector(
 /// The authority a lazy runtime uses to bind a paired Local Computer.
 fn local_connector(computer: Id, links: &Arc<ComputerLinks>) -> Arc<RemoteConnector> {
     let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
-    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
     Arc::new(RemoteConnector::new(
         computer,
         Id::new(),

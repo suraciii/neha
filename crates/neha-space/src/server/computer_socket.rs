@@ -1481,14 +1481,14 @@ async fn handle_computer_socket(
     // Computer. The worker is the only place that touches the record or the
     // Vault, so a slow write can never delay a Pong or an action result; a
     // full queue drops soft observations and reports the loss.
-    let (session_events, session_receiver) = mpsc::channel::<
-        crate::bot::process_events::PendingEvent,
-    >(crate::bot::process_events::EVENT_QUEUE);
+    let (session_events, session_receiver) = mpsc::channel::<neha_bot::process_events::PendingEvent>(
+        neha_bot::process_events::EVENT_QUEUE,
+    );
     let mut session_worker = tokio::spawn({
-        let scope = crate::bot::process_events::EventScope::from_deps(&server.run_deps());
+        let scope = neha_bot::process_events::EventScope::from_deps(&server.run_deps());
         let generation = generation.clone();
         async move {
-            crate::bot::process_events::run_computer_worker(
+            neha_bot::process_events::run_computer_worker(
                 scope,
                 computer,
                 generation,
@@ -1623,7 +1623,7 @@ async fn handle_computer_socket(
                             snapshot,
                         };
                         if session_events
-                            .try_send(crate::bot::process_events::PendingEvent::Ended(
+                            .try_send(neha_bot::process_events::PendingEvent::Ended(
                                 ended.clone(),
                             ))
                             .is_err()
@@ -1640,11 +1640,11 @@ async fn handle_computer_socket(
                                 computer = %computer,
                                 "a Computer's session event queue is full; applying the exit off-queue"
                             );
-                            let scope = crate::bot::process_events::EventScope::from_deps(
+                            let scope = neha_bot::process_events::EventScope::from_deps(
                                 &server.run_deps(),
                             );
                             tokio::spawn(async move {
-                                crate::bot::process_events::apply_exit_off_queue(
+                                neha_bot::process_events::apply_exit_off_queue(
                                     scope, computer, ended,
                                 )
                                 .await;
@@ -1659,7 +1659,7 @@ async fn handle_computer_socket(
                         reason,
                         snapshot,
                     }) => {
-                        let event = crate::bot::process_events::PendingEvent::WatchFired(
+                        let event = neha_bot::process_events::PendingEvent::WatchFired(
                             neha_computer::WatchFired {
                                 bot,
                                 owner_key,
@@ -1681,7 +1681,7 @@ async fn handle_computer_socket(
                     }
                     Ok(DeviceFrame::ProcessSync { sessions }) => {
                         if session_events
-                            .try_send(crate::bot::process_events::PendingEvent::Sync(sessions))
+                            .try_send(neha_bot::process_events::PendingEvent::Sync(sessions))
                             .is_err()
                         {
                             tracing::warn!(
@@ -1759,7 +1759,7 @@ async fn handle_computer_socket(
             // resumed. Reap their rows and wake each owner once, after the
             // channel's own disconnect.
             let deps = server.run_deps();
-            crate::bot::process_events::reap_computer(&deps, computer, &reason).await;
+            neha_bot::process_events::reap_computer(&deps, computer, &reason).await;
             runtime.notify_demand();
         }
     }
@@ -1797,7 +1797,7 @@ async fn refuse_reconnecting_compute(
     // The notice is queued while the new channel still exists; the rows are
     // deleted even if the channel closes before the frame flushes.
     let deps = server.run_deps();
-    crate::bot::process_events::reap_computer(&deps, computer, reason).await;
+    neha_bot::process_events::reap_computer(&deps, computer, reason).await;
     // Close the channel before the stop: no Action can leave after the refusal
     // and every pending request fails instead of waiting for a Worker that is
     // about to go away.

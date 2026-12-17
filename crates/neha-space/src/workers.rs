@@ -171,7 +171,7 @@ type RunDemands = Mutex<HashMap<Id, HashMap<Id, RunDemand>>>;
 
 /// What a Worker reset needs from the Space that hosts the Worker runtime.
 ///
-/// The Worker manager is Tier 2 and the Space server is Tier 5, so background
+/// The Worker manager is Tier 2 and the Space server is Tier 3, so background
 /// reset recovery settles its command, releases its live mark, and wakes
 /// waiting Runs through this narrow seam.
 pub(crate) trait WorkerResetHost: Send + Sync {

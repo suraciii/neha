@@ -195,13 +195,13 @@ async fn inspect_scrubber(
     context: &CommandContext<'_>,
     account: Id,
     row: &BackgroundProcessRow,
-) -> Result<crate::bot::run::redaction::Scrubbed, ApiError> {
+) -> Result<neha_bot::run::redaction::Scrubbed, ApiError> {
     let launch = match context
         .processes
         .launch_secrets(row.computer_id, &row.session_id)
     {
         Some(launch) => launch,
-        None => crate::bot::process_events::load_launch_secrets(
+        None => neha_bot::process_events::load_launch_secrets(
             context.secrets,
             row.computer_id,
             &row.session_id,
@@ -213,7 +213,7 @@ async fn inspect_scrubber(
             )
         })?,
     };
-    crate::bot::run::redaction::inspect_scrubber(
+    neha_bot::run::redaction::inspect_scrubber(
         context.state,
         context.store,
         Some(context.secrets),

@@ -124,7 +124,7 @@ pub(crate) async fn question_decide(
         (
             view,
             run,
-            crate::bot::expiry::due_request(
+            neha_bot::expiry::due_request(
                 &state,
                 &context.expiry,
                 crate::state::waits::ExpirableWait::Question(question),
@@ -142,7 +142,7 @@ pub(crate) async fn question_decide(
             context.store,
             command_id,
             fingerprint,
-            vec![crate::bot::expiry::expiry_draft(due)],
+            vec![neha_bot::expiry::expiry_draft(due)],
             Some(result.clone()),
             None,
         )

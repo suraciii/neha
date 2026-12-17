@@ -1,7 +1,7 @@
 //! The client Memory commands: auditing a Bot's entries and removing one.
 //!
 //! The Run memory tool execution and prompts stay in the parent module. These
-//! handlers reuse the shared views from [`crate::bot::memory`] so a client and a
+//! handlers reuse the shared views from [`neha_bot::memory`] so a client and a
 //! Model read the same entry representation and text-visibility check.
 
 use neha::id::Id;
@@ -9,10 +9,10 @@ use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
-use crate::bot::memory::{MemorySaveRefusal, MemorySaveWrite, plan_memory_save};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{BotView, State};
+use neha_bot::memory::{MemorySaveRefusal, MemorySaveWrite, plan_memory_save};
 
 use crate::commands::{
     CommandContext, Outcome, append, memory_entry_json, memory_limits_json, memory_used_json,

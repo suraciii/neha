@@ -142,7 +142,7 @@ async fn the_management_tool_reads_the_same_summary() {
         let state = space.plane.state.read().unwrap();
         pending(&state, bot, chat, owner)
     };
-    let log = crate::bot::run::RunLog {
+    let log = neha_bot::run::RunLog {
         plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
@@ -153,7 +153,7 @@ async fn the_management_tool_reads_the_same_summary() {
         access: request.access,
         cards: Arc::new(Mutex::new(HashMap::new())),
         attempted: Arc::new(AtomicBool::new(false)),
-        parts: crate::bot::run::PromptParts {
+        parts: neha_bot::run::PromptParts {
             bot_name: request.bot.name.clone(),
             bot,
             chat,

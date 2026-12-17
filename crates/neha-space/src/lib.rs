@@ -6,7 +6,7 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
-// Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
+// Tier 1 (base): Space infrastructure, Record/state facades, storage, seams, locks, and observability.
 mod audience;
 pub mod auth_state;
 pub(crate) mod authority;
@@ -31,6 +31,7 @@ pub(crate) mod legacy;
 mod local;
 pub(crate) mod locks;
 pub mod metrics;
+pub(crate) use neha_net::net;
 mod ownership;
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
@@ -57,7 +58,7 @@ pub mod ticket;
 #[doc(hidden)]
 pub mod transport;
 
-// Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
+// Tier 2 (subsystems): stateful Space runtime subsystems and external protocol bridges.
 pub mod billing;
 pub use neha_mcp::builtin_plugins;
 pub mod channel;
@@ -85,27 +86,22 @@ pub use neha_mcp::oauth;
 pub(crate) use neha_mcp::package_index;
 pub use neha_mcp::plugins;
 pub use neha_mcp::public_directory;
-pub(crate) use neha_net::net;
 pub mod remote;
 pub mod screens;
 pub(crate) mod ssh;
 mod wait_window;
 pub use neha_mcp::skills;
 pub use neha_mcp::stdio;
-mod vault;
 pub mod workers;
 
-// Tier 3 (Bot context): Bot loop adapter, Runs, Memory, Automations, and Approvals.
-pub(crate) mod bot;
-
-// Tier 4 (Board context): Board access rules and commit-time Task lifecycle reactor.
-mod board;
-
-// Tier 5 (app): cross-context coordination, command handlers, and HTTP/WebSocket delivery.
+// Tier 3 (app): cross-context coordination, command handlers, HTTP/WebSocket delivery, and isolated leaves.
 pub mod commands;
 mod dispatch;
 pub mod server;
 mod space;
+// Isolated Tier 3 leaves: no imports from sibling Tier 3 modules (enforced by scripts/check_arch.py).
+mod board;
+mod vault;
 
 pub use config::{
     AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,
@@ -139,11 +135,11 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use super::bot::automation::pause_check_handoff_for_test;
     pub use super::commands::test_support as commands;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
     pub use super::ssh::mock::test_support as ssh;
+    pub use neha_bot::automation::pause_check_handoff_for_test;
 
     /// The entity/projection writer manifest a current Space signs.
     ///
@@ -198,7 +194,7 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
         std::sync::Arc<tokio::sync::Notify>,
     ) {
-        super::bot::run::journal::subagent_pause::pause_for_test(bot)
+        neha_bot::run::journal::subagent_pause::pause_for_test(bot)
     }
 
     /// Returns whether a replayed projection still marks one Run tainted.
@@ -211,7 +207,7 @@ pub mod test_support {
         state: &super::state::State,
         run: neha::id::Id,
     ) -> bool {
-        super::bot::run::auto_review::run_tainted_with(&store.reader(), state, run).await
+        neha_bot::run::auto_review::run_tainted_with(&store.reader(), state, run).await
     }
 
     /// The clock and startup-gate seams used by expiry tests.
@@ -224,27 +220,27 @@ pub mod test_support {
         pub use super::super::clock::{Clock, ManualClock};
 
         pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
-            super::super::bot::expiry::force_startup_expiry_for_test(space, bot);
+            neha_bot::expiry::force_startup_expiry_for_test(space, bot);
         }
 
         pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
-            super::super::bot::expiry::force_watcher_enqueue_for_test(space, bot);
+            neha_bot::expiry::force_watcher_enqueue_for_test(space, bot);
         }
 
         pub fn pause_startup_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
-            super::super::bot::expiry::pause_startup_enqueue_for_test(space)
+            neha_bot::expiry::pause_startup_enqueue_for_test(space)
         }
 
         pub fn pause_watcher_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
-            super::super::bot::expiry::pause_watcher_enqueue_for_test(space)
+            neha_bot::expiry::pause_watcher_enqueue_for_test(space)
         }
 
         pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
-            super::super::bot::expiry::startup_enqueues_for_test(space)
+            neha_bot::expiry::startup_enqueues_for_test(space)
         }
 
         pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
-            super::super::bot::expiry::watcher_enqueues_for_test(space)
+            neha_bot::expiry::watcher_enqueues_for_test(space)
         }
     }
 

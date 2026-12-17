@@ -459,7 +459,7 @@ pub(super) fn push_plan(
 
 pub(super) fn vault_recorder<'a>(
     space: &'a TestSpace,
-    model: &'a dyn crate::bot::ports::BotModelPort,
+    model: &'a dyn neha_bot::ports::BotModelPort,
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
@@ -491,7 +491,7 @@ pub(super) fn vault_recorder<'a>(
         },
         history_cursors: Vec::new(),
     };
-    let mut call_index = crate::bot::run::CallIndex::default();
+    let mut call_index = neha_bot::run::CallIndex::default();
     call_index.remember(1, &calls);
     super::super::RunRecorder {
         log,
@@ -507,11 +507,11 @@ pub(super) fn vault_recorder<'a>(
         compactor: super::super::Compactor::new(
             model,
             &request,
-            crate::bot::run::provider_protocol(&request.provider).unwrap(),
+            neha_bot::run::provider_protocol(&request.provider).unwrap(),
         ),
-        trusted_mcp: crate::bot::run::TrustedMcp::default(),
+        trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
-        instruction: crate::bot::run::InstructionState::default(),
+        instruction: neha_bot::run::InstructionState::default(),
     }
 }
 

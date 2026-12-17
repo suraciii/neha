@@ -43,20 +43,18 @@ def clean_repo(root: Path) -> None:
     write(
         root,
         "crates/neha-space/src/lib.rs",
-        "// Tier 1 (shared)\nmod store;\n\n"
-        "// Tier 2 (upstream)\nmod billing;\nmod ssh;\nmod vault;\nmod workers;\n\n"
-        "// Tier 3 (bot)\nmod bot;\n\n"
-        "// Tier 4 (board)\nmod board;\n\n"
-        "// Tier 5 (app)\nmod commands;\n",
+        "// Tier 1 (base)\nmod store;\n\n"
+        "// Tier 2 (subsystems)\nmod billing;\nmod channel;\nmod ssh;\nmod workers;\n\n"
+        "// Tier 3 (app)\nmod commands;\nmod board;\nmod vault;\n",
     )
     write(root, "crates/neha-space/src/store.rs", "pub fn ok() {}\n")
     write(root, "crates/neha-space/src/billing.rs", "use crate::store;\n")
+    write(root, "crates/neha-space/src/channel.rs", "use crate::store;\n")
     write(root, "crates/neha-space/src/ssh.rs", "use crate::store;\n")
-    write(root, "crates/neha-space/src/vault.rs", "use crate::store;\n")
     write(root, "crates/neha-space/src/workers.rs", "use crate::billing;\n")
-    write(root, "crates/neha-space/src/bot.rs", "use crate::vault;\n")
-    write(root, "crates/neha-space/src/board.rs", "use crate::bot;\n")
-    write(root, "crates/neha-space/src/commands.rs", "use crate::board;\n")
+    write(root, "crates/neha-space/src/vault.rs", "use crate::store;\nuse crate::ssh;\n")
+    write(root, "crates/neha-space/src/board.rs", "use crate::store;\n")
+    write(root, "crates/neha-space/src/commands.rs", "use crate::board;\nuse crate::vault;\n")
     write(
         root,
         "crates/neha-host/src/control_plane/mod.rs",
@@ -124,17 +122,17 @@ def test_cfg_test_field_never_blanks_following_production_code() -> None:
         )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
-        assert "Tier 1 `store` must not depend upward on Tier 5 `commands`" in joined, joined
+        assert "Tier 1 `store` must not depend upward on Tier 3 `commands`" in joined, joined
 
 
 def test_multiline_nested_groups_mod_rs_super_and_char_literals() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
-        (root / "crates/neha-space/src/bot.rs").unlink()
+        (root / "crates/neha-space/src/workers.rs").unlink()
         write(
             root,
-            "crates/neha-space/src/bot/mod.rs",
+            "crates/neha-space/src/workers/mod.rs",
             "use crate::{\n"
             "    store::{ok},\n"
             "    commands::run,\n"
@@ -155,8 +153,8 @@ def test_multiline_nested_groups_mod_rs_super_and_char_literals() -> None:
         )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
-        assert "bot/mod.rs:3: Tier 3 `bot` must not depend upward on Tier 5 `commands`" in joined, joined
-        assert "bot/mod.rs:5: Tier 3 `bot` must not import `board`" in joined, joined
+        assert "workers/mod.rs:3: Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
+        assert "workers/mod.rs:5: Tier 2 `workers` must not import `board`" in joined, joined
         assert "ssh.rs:2: `ssh` must not import `vault`" in joined, joined
 
 
@@ -391,7 +389,7 @@ def test_board_vault_upward_and_billing_cycle() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         clean_repo(root)
-        write(root, "crates/neha-space/src/bot.rs", "use crate::board;\nuse crate::commands;\n")
+        write(root, "crates/neha-space/src/workers.rs", "use crate::board;\nuse crate::commands;\n")
         write(
             root,
             "crates/neha-space/src/ssh.rs",
@@ -400,8 +398,8 @@ def test_board_vault_upward_and_billing_cycle() -> None:
         write(root, "crates/neha-space/src/billing.rs", "use crate::workers;\n")
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
-        assert "must not import `board`" in joined, joined
-        assert "Tier 3 `bot` must not depend upward on Tier 5 `commands`" in joined, joined
+        assert "Tier 2 `workers` must not import `board`" in joined, joined
+        assert "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in joined, joined
         assert "`ssh` must not import `vault`" in joined, joined
         assert "`billing` must not depend on `workers`" in joined, joined
 
@@ -413,7 +411,7 @@ def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
         write(root, "crates/neha-space/src/billing.rs", "use crate::workers;\n")
         allow = frozenset({
             ("crates/neha-space/src/billing.rs", "workers"),
-            ("crates/neha-space/src/store.rs", "bot"),
+            ("crates/neha-space/src/store.rs", "workers"),
         })
         problems = check_arch.run_checks(root, allow, frozenset())
         assert len(problems) == 1, problems
@@ -433,7 +431,7 @@ def test_default_layer_allowlists_are_empty_and_reject_new_edges() -> None:
         write(root, "crates/neha-space/src/workers.rs", "use crate::commands;\n")
         problems = check_arch.run_checks(root)
         assert any(
-            "Tier 2 `workers` must not depend upward on Tier 5 `commands`" in problem
+            "Tier 2 `workers` must not depend upward on Tier 3 `commands`" in problem
             for problem in problems
         ), problems
 
@@ -915,7 +913,7 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
             'neha-computer = { path = "../neha-computer" }\n',
         )
         # Every forbidden adapter and the Record domain stay below the Vault;
-        # only Tier 5 commands may call the external Vault crate from Space.
+        # only Tier 3 app modules outside `board` may call the external Vault crate.
         write(
             root,
             "crates/neha-space/src/store.rs",
@@ -928,8 +926,13 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
         )
         write(
             root,
+            "crates/neha-space/src/channel.rs",
+            "use neha_vault::VaultSelection;\n",
+        )
+        write(
+            root,
             "crates/neha-space/src/board.rs",
-            "use crate::bot;\nuse neha_vault::VaultSelection;\n",
+            "use neha_bot::run;\nuse neha_vault::VaultSelection;\n",
         )
         write(
             root,
@@ -978,6 +981,10 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
         ), joined
         assert (
             "crates/neha-space/src/workers.rs:1: `workers` must not import `neha_vault`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/channel.rs:1: `channel` must not import `neha_vault`"
             in joined
         ), joined
         assert (
@@ -1055,16 +1062,17 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
         )
         write(
             root,
-            "crates/neha-space/src/bot.rs",
-            "use crate::vault;\n"
+            "crates/neha-space/src/vault.rs",
+            "use crate::store;\n"
+            "use neha_vault::VaultSelection;\n"
+            "use vault_alias::VaultSelection as AliasedVault;\n"
             "use neha_bot::runtime::X;\n"
-            "use bot_alias::y;\n"
-            "use vault_alias::VaultSelection;\n",
+            "use bot_alias::y;\n",
         )
         write(
             root,
             "crates/neha-space/src/board.rs",
-            "use crate::bot;\n"
+            "use crate::store;\n"
             "use neha_bot::x;\n"
             "use bot_alias::y;\n",
         )
@@ -1072,13 +1080,14 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
             root,
             "crates/neha-space/src/commands.rs",
             "use crate::board;\n"
+            "use crate::vault;\n"
             "use neha_bot::x;\n"
             "use bot_alias::y;\n"
             "use vault_alias::VaultSelection;\n"
             "use neha_vault::z;\n",
         )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
-        assert len(problems) == 7, problems
+        assert len(problems) == 9, problems
         joined = "\n".join(problems)
         for expected in (
             "crates/neha-space/src/store.rs:1: `store` must not import `neha_bot`",
@@ -1088,12 +1097,15 @@ def test_space_external_bot_and_vault_alias_scanning() -> None:
             "crates/neha-space/src/store.rs:5: `store` must not import `neha_vault`",
             "crates/neha-space/src/workers.rs:1: `workers` must not import `neha_bot`",
             "crates/neha-space/src/ssh.rs:1: `ssh` must not import `neha_vault`",
+            "crates/neha-space/src/vault.rs:4: `vault` must not import `neha_bot`",
+            "crates/neha-space/src/vault.rs:5: `vault` must not import `neha_bot`",
         ):
             assert expected in joined, joined
         for allowed in (
-            "crates/neha-space/src/bot.rs",
             "crates/neha-space/src/board.rs",
             "crates/neha-space/src/commands.rs",
+            "vault.rs:2",
+            "vault.rs:3",
             "store.rs:8",
             "store.rs:9",
             "store.rs:10",
@@ -1206,12 +1218,12 @@ def test_information_schema_guard_ignores_comments_and_test_only_files() -> None
         )
         write(
             root,
-            "crates/neha-space/src/bot.rs",
+            "crates/neha-space/src/commands.rs",
             "use crate::vault;\n#[cfg(test)]\nmod probe_tests;\n",
         )
         write(
             root,
-            "crates/neha-space/src/bot/probe_tests.rs",
+            "crates/neha-space/src/commands/probe_tests.rs",
             'pub const SQL: &str = "SELECT * FROM information_schema.columns";\n',
         )
         write(
@@ -1419,6 +1431,99 @@ def test_relay_dependency_boundaries() -> None:
         assert check_arch.run_checks(root, frozenset(), frozenset()) == []
 
 
+def test_invalid_space_tier_headers_are_rejected_without_inheriting() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/lib.rs",
+            "// Tier 0 (invalid)\n"
+            "mod stray;\n\n"
+            "// Tier 1 (base)\n"
+            "mod store {\n"
+            "    // Tier 99 inside a nested block must be ignored\n"
+            "    pub fn ok() {}\n"
+            "}\n\n"
+            "// Tier 2 (subsystems)\n"
+            "mod billing;\n"
+            "mod channel;\n"
+            "mod ssh;\n"
+            "mod workers;\n\n"
+            "// Tier 3 (app)\n"
+            "mod commands;\n"
+            "mod vault;\n\n"
+            "// Tier 4 (removed)\n"
+            "mod board;\n",
+        )
+        write(root, "crates/neha-space/src/stray.rs", "pub fn ok() {}\n")
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert "lib.rs:1: invalid tier `// Tier 0`" in joined, joined
+        assert "lib.rs:20: invalid tier `// Tier 4`" in joined, joined
+        assert "Tier 99" not in joined, joined
+        assert "must sit under a" not in joined, joined
+
+
+def test_isolated_tier3_leaves_and_closed_vault_bot_fences() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # Previously unlisted Tier 2 subsystem (`channel`) is now closed against
+        # `vault`, `board`, `neha_vault`, and `neha_bot`.
+        write(
+            root,
+            "crates/neha-space/src/channel.rs",
+            "use crate::vault;\n"
+            "use crate::board;\n"
+            "use neha_vault::VaultSelection;\n"
+            "use neha_bot::run::RunQueue;\n",
+        )
+        # Isolated Tier 3 leaf `board` may import `neha_bot` and Tier 1-2,
+        # but must not import sibling Tier 3 modules (`commands`, `vault`) or `neha_vault`.
+        write(
+            root,
+            "crates/neha-space/src/board.rs",
+            "use crate::store;\n"
+            "use neha_bot::run::drafts;\n"
+            "use crate::commands;\n"
+            "use crate::vault;\n"
+            "use neha_vault::VaultSelection;\n",
+        )
+        # Isolated Tier 3 leaf `vault` may import `neha_vault` and Tier 1-2,
+        # but must not import sibling Tier 3 modules (`commands`, `board`) or `neha_bot`.
+        write(
+            root,
+            "crates/neha-space/src/vault.rs",
+            "use crate::store;\n"
+            "use crate::ssh;\n"
+            "use neha_vault::VaultSealer;\n"
+            "use crate::commands;\n"
+            "use crate::board;\n"
+            "use neha_bot::run::RunQueue;\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        expected = (
+            "crates/neha-space/src/channel.rs:1: `channel` must not import `vault`",
+            "crates/neha-space/src/channel.rs:2: Tier 2 `channel` must not import `board`",
+            "crates/neha-space/src/channel.rs:3: `channel` must not import `neha_vault`",
+            "crates/neha-space/src/channel.rs:4: `channel` must not import `neha_bot`",
+            "crates/neha-space/src/board.rs:3: isolated Tier 3 leaf `board` must not import Tier 3 `commands`",
+            "crates/neha-space/src/board.rs:4: `board` must not import `vault`",
+            "crates/neha-space/src/board.rs:5: `board` must not import `neha_vault`",
+            "crates/neha-space/src/vault.rs:4: isolated Tier 3 leaf `vault` must not import Tier 3 `commands`",
+            "crates/neha-space/src/vault.rs:5: Tier 3 `vault` must not import `board`",
+            "crates/neha-space/src/vault.rs:6: `vault` must not import `neha_bot`",
+        )
+        assert len(problems) == len(expected), problems
+        for line in expected:
+            assert line in joined, joined
+        assert "board.rs:2" not in joined, joined
+        assert "vault.rs:3" not in joined, joined
+
+
 def main() -> int:
     tests = (
         test_clean_repo_and_ignores_tests_comments_strings,
@@ -1430,6 +1535,8 @@ def main() -> int:
         test_infra_source_catches_transitive_external_forbidden_dep,
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
+        test_invalid_space_tier_headers_are_rejected_without_inheriting,
+        test_isolated_tier3_leaves_and_closed_vault_bot_fences,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,
         test_default_layer_allowlists_are_empty_and_reject_new_edges,
         test_api_crate_name_and_app_api_metadata_are_equivalent,

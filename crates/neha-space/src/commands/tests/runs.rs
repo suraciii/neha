@@ -179,7 +179,7 @@ fn windows_grants_are_canonical_and_compared_without_case() {
 
 #[test]
 fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
-    use crate::bot::approval::{
+    use neha_bot::approval::{
         grant_folder_for, lasting_rule_path_at_for, path_covers_for, path_matches_at_for,
         persistable_grant_for, resolve_action_path_for,
     };
@@ -254,7 +254,7 @@ fn windows_action_scopes_resolve_and_match_on_the_target_machine() {
         r"c:\äwork\notes.txt",
     ] {
         assert!(
-            crate::bot::approval::ambiguous_rule_at(
+            neha_bot::approval::ambiguous_rule_at(
                 &write(ambiguous),
                 std::slice::from_ref(&unicode_rule),
                 None,
@@ -3870,7 +3870,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         model_name: "test-model".to_owned(),
         thinking_level: None,
         reasoning_redactor: None,
-        call_index: crate::bot::run::CallIndex::default(),
+        call_index: neha_bot::run::CallIndex::default(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         pending_takeover: None,
@@ -3892,9 +3892,9 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             meter: None,
             cache_key: None,
         },
-        trusted_mcp: crate::bot::run::TrustedMcp::default(),
+        trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
-        instruction: crate::bot::run::InstructionState::default(),
+        instruction: neha_bot::run::InstructionState::default(),
     };
     let action = Id::new();
     recorder
@@ -3995,7 +3995,7 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
             .await
             .unwrap();
         let ev = &appended.events[0];
-        cursors.push(crate::bot::run::HistoryCursor {
+        cursors.push(neha_bot::run::HistoryCursor {
             seq: ev.seq,
             at: ev.at,
         });
@@ -4103,7 +4103,7 @@ async fn a_subagent_history_is_its_delegated_input_only() {
     request.subagent = Some(Id::new());
     request.input = Some("Find X".into());
 
-    let history = crate::bot::run::build_history(&space.plane.state, &request).unwrap();
+    let history = neha_bot::run::build_history(&space.plane.state, &request).unwrap();
     assert_eq!(history.len(), 1, "a Subagent reads no Chat history");
     assert_eq!(history[0].content.as_deref(), Some("Find X"));
 }
@@ -4351,7 +4351,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         let mut request = pending(&state_guard, bot, chat, owner);
         request.run = run;
         request.message = parent_message;
-        let history = crate::bot::run::build_history_from_snapshot(
+        let history = neha_bot::run::build_history_from_snapshot(
             &snapshot,
             &state_guard,
             &request,
@@ -4380,13 +4380,13 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         assert!(snapshot.run(delivery_child).is_some());
 
         let current = state_guard.runs[&run].clone();
-        let input = crate::bot::run::RecoveryInput {
+        let input = neha_bot::run::RecoveryInput {
             history: history.clone(),
             history_cursors: Vec::new(),
             snapshot,
             mcp: &McpCatalog::default(),
         };
-        let (messages, _history_cursors, resume, _usage) = crate::bot::run::plan_resume(
+        let (messages, _history_cursors, resume, _usage) = neha_bot::run::plan_resume(
             &state_guard,
             &current,
             input,
@@ -4426,7 +4426,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         }));
     }
     let (fresh, _state_guard) =
-        crate::bot::run::load_history_snapshot(space.plane.store.as_ref(), &space.plane.state, run)
+        neha_bot::run::load_history_snapshot(space.plane.store.as_ref(), &space.plane.state, run)
             .await
             .unwrap();
     assert_eq!(fresh.compactions.len(), 1);
@@ -4453,7 +4453,7 @@ async fn a_subagent_prompt_reports_to_its_parent_not_the_user() {
     request.subagent = Some(subagent);
     request.input = Some("Find X".into());
 
-    let prompt = crate::bot::run::system_prompt(&space.plane.state, &request);
+    let prompt = neha_bot::run::system_prompt(&space.plane.state, &request);
     assert!(prompt.contains("Subagent"));
     assert!(prompt.contains("parent Bot"));
     assert!(!prompt.contains("answer the User's Message"));
@@ -4501,7 +4501,7 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         state.runs[&child].clone()
     };
 
-    crate::bot::run::fail_queued_run(
+    neha_bot::run::fail_queued_run(
         space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
@@ -4667,13 +4667,13 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     request.run = second;
     request.subagent = Some(subagent);
     request.input = Some("Now explain it.".into());
-    let history = crate::bot::run::build_history(&space.plane.state, &request).unwrap();
+    let history = neha_bot::run::build_history(&space.plane.state, &request).unwrap();
     let contents: Vec<_> = history
         .iter()
         .map(|message| message.content.as_deref().unwrap_or_default())
         .collect();
     assert_eq!(contents, ["Find X", "X is 42.", "Now explain it."]);
-    let mcp = crate::bot::run::McpCatalog::default();
+    let mcp = neha_bot::run::McpCatalog::default();
     let view = {
         let state = space.plane.state.read().unwrap();
         state.runs[&second].clone()
@@ -4796,8 +4796,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
             .cloned()
             .collect::<Vec<_>>();
         (
-            crate::bot::run::drafts::stop_drafts(&state, subagent, bot, chat, owner, &runs)
-                .unwrap(),
+            neha_bot::run::drafts::stop_drafts(&state, subagent, bot, chat, owner, &runs).unwrap(),
             second,
         )
     };
@@ -5173,7 +5172,7 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
         run.error = Some("the Machine is offline".into());
         run.clone()
     };
-    let text = crate::bot::run::delivery_text(&child);
+    let text = neha_bot::run::delivery_text(&child);
     assert!(text.contains(&child.subagent.unwrap().to_string()));
     assert!(text.contains("the Machine is offline"));
 }
@@ -5464,7 +5463,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         "the anchor Message joined its Thread after the Run was queued"
     );
     let state = space.plane.state.read().unwrap();
-    let deliveries = crate::bot::run::deliveries_in_thread(&state, parent, candidates, None, None);
+    let deliveries = neha_bot::run::deliveries_in_thread(&state, parent, candidates, None, None);
     assert_eq!(
         deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child],
@@ -8871,7 +8870,7 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
         let run_view = space.plane.state.read().unwrap().runs[&run_id].clone();
 
         let _gate = space.plane.runs.gate(bot).await;
-        let events = crate::bot::run::fail_run_locked(
+        let events = neha_bot::run::fail_run_locked(
             space.plane.store.as_ref(),
             &space.plane.state,
             &run_view,

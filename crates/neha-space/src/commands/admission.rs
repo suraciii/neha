@@ -39,7 +39,7 @@ pub(crate) async fn admit_write_gate(
     } else {
         true
     };
-    crate::bot::run::admission::write_gate(member_active, write, context.secrets)
+    neha_bot::run::admission::write_gate(member_active, write, context.secrets)
         .map_err(ApiError::from)
 }
 

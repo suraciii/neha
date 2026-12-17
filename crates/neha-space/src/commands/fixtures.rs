@@ -10,9 +10,6 @@ use serde_json::{Value, json};
 
 use super::{CommandContext, Locks, LoopCall, McpToolsCache};
 use crate::blobs::Blobs;
-use crate::bot::automation::StandingControl;
-use crate::bot::expiry::Expiry;
-use crate::bot::run::{RunDeps, RunQueue};
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::{CatalogConfig, LimitsConfig, SecurityPolicy, SpaceConfig, Storage};
@@ -24,6 +21,9 @@ use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
 use crate::state::{AccessView, BotView, RuleView, SharedRuntime, State};
 use crate::store::{AppendRequest, ProjectedStore, Store};
+use neha_bot::automation::StandingControl;
+use neha_bot::expiry::Expiry;
+use neha_bot::run::{RunDeps, RunQueue};
 
 /// A Space's connections, opened in one temporary home.
 ///
@@ -76,7 +76,7 @@ impl TestSpace {
             .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
-        let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        let bot_runtime = neha_bot::runtime::SharedRuntime::default();
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
         bot_runtime
@@ -84,7 +84,7 @@ impl TestSpace {
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
             .set_manager_factory(Arc::clone(&local_process_managers)
-                as Arc<dyn crate::bot::ports::BotProcessManagerFactory>);
+                as Arc<dyn neha_bot::ports::BotProcessManagerFactory>);
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&bot_runtime);
