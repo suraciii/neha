@@ -2480,7 +2480,7 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(feature = "daemon")]
+    #[cfg(all(unix, feature = "daemon"))]
     #[tokio::test]
     async fn a_poisoned_browser_pipe_restarts_the_desktop_once() {
         let root = tempfile::tempdir().expect("a temporary root");
