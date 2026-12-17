@@ -2488,10 +2488,13 @@ pub(crate) mod tests {
         // Every desktop program closes the inherited DevTools fds and stays
         // alive: the desktop and browser processes start, but the pipe can
         // never answer a CDP command.
-        let script = script(&format!(
-            "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
-            starts.display()
-        ));
+        let script = script(
+            root.path(),
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'; exec 3<&- 4>&-; sleep 60",
+                starts.display()
+            ),
+        );
         let displays = TestDisplays::new(2);
         let settings = DesktopSettings {
             server: script.clone(),
