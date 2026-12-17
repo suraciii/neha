@@ -183,8 +183,8 @@
     bottom: 0;
     display: grid;
     place-items: center;
-    width: 27px;
-    height: 27px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     border: 1px solid var(--line);
     border-radius: 50%;
     background: var(--raised);
@@ -1255,10 +1255,6 @@
     .bot-settings__name,
     .bot-settings__name-text {
       font-size: 20px;
-    }
-    .bot-settings__edit-picture {
-      width: 29px;
-      height: 29px;
     }
     .bot-settings__instructions {
       font-size: 16px;

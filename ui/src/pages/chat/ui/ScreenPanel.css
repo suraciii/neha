@@ -589,7 +589,7 @@
 
   .screen__action {
     flex: none;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     padding: 0 12px;
     font-size: var(--text-sm);
   }
@@ -1410,7 +1410,7 @@
     }
 
     .screen--room .screen__action {
-      min-height: 32px;
+      min-height: var(--h-ctl-md);
       padding: 0 8px;
     }
 

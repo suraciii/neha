@@ -3,14 +3,7 @@
 // ink; the shape stays 24px so a row of statuses lines up.
 export type PillState = "connected" | "attention" | "failed" | "idle";
 
-const LABEL: Record<PillState, string> = {
-  connected: "Connected",
-  attention: "Needs attention",
-  failed: "Failed",
-  idle: "Idle",
-};
-
-export default function StatePill(props: { state: PillState; label?: string; class?: string }) {
+export default function StatePill(props: { state: PillState; label: string; class?: string }) {
   return (
     <span
       class={["state-pill", `state-pill--${props.state}`, props.class ?? ""]
@@ -18,7 +11,7 @@ export default function StatePill(props: { state: PillState; label?: string; cla
         .join(" ")}
     >
       <span class="state-pill__dot" aria-hidden="true" />
-      {props.label ?? LABEL[props.state]}
+      {props.label}
     </span>
   );
 }

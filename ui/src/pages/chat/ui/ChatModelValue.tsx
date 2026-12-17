@@ -8,7 +8,7 @@ import { t } from "@/shared/i18n";
 import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import Icon from "@/shared/ui/Icon";
 import { accepted, inUse, nearestLevel } from "../model/botPanel";
-import BotModelPicker from "./BotModelPicker";
+import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
 export default function ChatModelValue(props: {
   account: Account;
@@ -29,6 +29,8 @@ export default function ChatModelValue(props: {
   // Saves the pair and answers after the Space accepted it and the page read
   // the Bot back, so a later choice starts from the record's value.
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
+  // Lets the Chat view open this value's chooser from its own prompt.
+  modelPicker?: ModelPickerHandle;
 }) {
   const owner = () => props.bot.owner === props.account.id;
   const [saving, setSaving] = createSignal(false);
@@ -241,6 +243,7 @@ export default function ChatModelValue(props: {
           busy={props.busy || saving()}
           onModel={pickModel}
           onThinking={pickThinking}
+          handle={props.modelPicker}
         />
       </Show>
       <Show when={refused()}>

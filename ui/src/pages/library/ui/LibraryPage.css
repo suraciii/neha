@@ -584,6 +584,11 @@
     cursor: pointer;
     font-size: var(--text-md);
     font-weight: 500;
+    list-style: none;
+  }
+
+  .package-detail__technical summary::-webkit-details-marker {
+    display: none;
   }
 
   /* A disclosure that says it opens: the same chevron turns over with the fold. */

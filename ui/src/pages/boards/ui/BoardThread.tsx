@@ -727,7 +727,7 @@ export default function BoardThread(props: BoardThreadProps) {
           <Show
             when={narrow()}
             fallback={
-              <div class="board-thread__actions">
+              <div class="board-thread__head-actions">
                 {/* This Thread's own processes: the Board's container plus the
                     Task Thread, so another Task's command never shows here. */}
                 <BackgroundProcessesPill
@@ -1114,7 +1114,7 @@ export default function BoardThread(props: BoardThreadProps) {
                 </p>
               )}
             </Show>
-            <div class="board-thread__actions">
+            <div class="board-thread__composer-actions">
               <button
                 class="btn btn--primary"
                 type="submit"

@@ -35,7 +35,12 @@ export default function HelpPopover(props: HelpPopoverProps): JSX.Element {
   // The note is non-modal: Tab leaves it, and the close control is its one tab
   // stop. Escape is the popover's own layer now.
   function handleOpenKeys(event: KeyboardEvent) {
-    if (event.key === "Tab") close(true);
+    if (event.key === "Tab") {
+      // The trigger takes the keyboard back before the browser can move it on
+      // from the panel that is about to disappear.
+      event.preventDefault();
+      close(true);
+    }
   }
 
   createEffect(
@@ -65,34 +70,36 @@ export default function HelpPopover(props: HelpPopoverProps): JSX.Element {
       <Popover
         anchor={trigger}
         open={open()}
-        onClose={() => close(true)}
+        onClose={(reason) => close(reason === "escape")}
         maxWidth={320}
+        role="dialog"
+        label={props.title}
+        id={id}
         class="help-popover"
+        onKeyDown={handleOpenKeys}
       >
-        <div id={id} role="dialog" aria-label={props.title} onKeyDown={handleOpenKeys}>
-          <div class="help-popover__head">
-            <h2 class="help-popover__title">{props.title}</h2>
-            <IconButton
-              ref={(element) => {
-                closeButton = element;
-              }}
-              icon="x"
-              label={props.closeLabel}
-              class="help-popover__close"
-              onClick={() => close(true)}
-            />
-          </div>
-          <dl class="help-popover__list">
-            <For each={props.entries}>
-              {(entry) => (
-                <div class="help-popover__entry">
-                  <dt class="help-popover__term">{entry.term}</dt>
-                  <dd class="help-popover__detail">{entry.detail}</dd>
-                </div>
-              )}
-            </For>
-          </dl>
+        <div class="help-popover__head">
+          <h2 class="help-popover__title">{props.title}</h2>
+          <IconButton
+            ref={(element) => {
+              closeButton = element;
+            }}
+            icon="x"
+            label={props.closeLabel}
+            class="help-popover__close"
+            onClick={() => close(true)}
+          />
         </div>
+        <dl class="help-popover__list">
+          <For each={props.entries}>
+            {(entry) => (
+              <div class="help-popover__entry">
+                <dt class="help-popover__term">{entry.term}</dt>
+                <dd class="help-popover__detail">{entry.detail}</dd>
+              </div>
+            )}
+          </For>
+        </dl>
       </Popover>
     </>
   );

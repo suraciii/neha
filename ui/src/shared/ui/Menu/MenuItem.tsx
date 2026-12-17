@@ -1,3 +1,5 @@
+import { Show } from "solid-js";
+
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { useMenu } from "./MenuPanel";
 
@@ -34,19 +36,8 @@ function dataAttrs(props: MenuItemProps): Record<string, string | boolean | unde
   return result;
 }
 
-// One row of a menu: a button or a link in the shared menu grammar. The row
-// closes the menu before it acts, so a control the action opens reads the
-// trigger as its opener.
-export default function MenuItem(props: MenuItemProps) {
-  const menu = useMenu();
-  const className = [
-    "action-menu__item",
-    props.danger ? "action-menu__item--danger" : "",
-    props.class ?? "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const content = (
+function MenuItemContent(props: MenuItemProps) {
+  return (
     <>
       {props.icon ? <Icon name={props.icon} size="sm" /> : null}
       {props.label}
@@ -58,12 +49,44 @@ export default function MenuItem(props: MenuItemProps) {
       {props.iconEnd ? <Icon name={props.iconEnd} size="sm" /> : null}
     </>
   );
+}
 
-  if (props.href !== undefined) {
-    return (
+// One row of a menu: a button or a link in the shared menu grammar. The row
+// closes the menu before it acts, so a control the action opens reads the
+// trigger as its opener.
+export default function MenuItem(props: MenuItemProps) {
+  const menu = useMenu();
+  const className = () =>
+    ["action-menu__item", props.danger ? "action-menu__item--danger" : "", props.class ?? ""]
+      .filter(Boolean)
+      .join(" ");
+
+  return (
+    <Show
+      when={props.href !== undefined}
+      fallback={
+        <button
+          {...dataAttrs(props)}
+          class={className()}
+          type="button"
+          role="menuitem"
+          aria-label={props.ariaLabel}
+          aria-keyshortcuts={props.ariaKeyshortcuts}
+          disabled={props.disabled}
+          onClick={() => menu.choose(() => props.onSelect?.())}
+        >
+          <MenuItemContent
+            label={props.label}
+            icon={props.icon}
+            count={props.count}
+            iconEnd={props.iconEnd}
+          />
+        </button>
+      }
+    >
       <a
         {...dataAttrs(props)}
-        class={className}
+        class={className()}
         role="menuitem"
         href={props.href}
         target={props.target}
@@ -79,23 +102,13 @@ export default function MenuItem(props: MenuItemProps) {
           menu.choose(() => props.onSelect?.());
         }}
       >
-        {content}
+        <MenuItemContent
+          label={props.label}
+          icon={props.icon}
+          count={props.count}
+          iconEnd={props.iconEnd}
+        />
       </a>
-    );
-  }
-
-  return (
-    <button
-      {...dataAttrs(props)}
-      class={className}
-      type="button"
-      role="menuitem"
-      aria-label={props.ariaLabel}
-      aria-keyshortcuts={props.ariaKeyshortcuts}
-      disabled={props.disabled}
-      onClick={() => menu.choose(() => props.onSelect?.())}
-    >
-      {content}
-    </button>
+    </Show>
   );
 }

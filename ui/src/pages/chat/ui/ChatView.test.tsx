@@ -232,6 +232,7 @@ interface Overrides {
   onStop?: () => void;
   activity?: ChatViewProps["activity"];
   onBot?: () => void;
+  onBotSettings?: () => void;
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
   credentials?: VaultRequest[];
@@ -311,6 +312,7 @@ function view(overrides: Overrides = {}) {
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
     onBack: () => undefined,
     onBot: overrides.onBot ?? (() => undefined),
+    onBotSettings: overrides.onBotSettings,
     screenOpen: overrides.screenOpen ?? false,
     onScreenToggle: () => undefined,
     waiting: null,
@@ -890,6 +892,28 @@ describe("ChatView", () => {
     await waitFor(() => expect(high.disabled).toBe(false));
     flush(() => fireEvent.click(high));
     await waitFor(() => expect(onBotModel).toHaveBeenLastCalledWith("m2", "high"));
+  });
+
+  it("opens the Model chooser from the unavailable-Model prompt", async () => {
+    const onBotSettings = vi.fn();
+    const onBotModel = vi.fn(async () => true);
+    const screen = view({
+      bot: { ...bot, model: "m-gone", model_name: "Atlas" },
+      models: modelChoices,
+      providers: modelProviders,
+      onBotModel,
+      onBotSettings,
+    });
+
+    // A usable Model exists, so the prompt offers the switch.
+    const switchModel = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, "[data-onboarding-switch-model]"),
+    );
+    flush(() => fireEvent.click(switchModel));
+    expect(document.querySelector(".bot-model__picker")).not.toBeNull();
+    // The prompt opened the composer's own chooser, not the Bot's settings.
+    expect(onBotSettings).not.toHaveBeenCalled();
+    expect(onBotModel).not.toHaveBeenCalled();
   });
 
   it("keeps the Message when the send fails", async () => {

@@ -60,32 +60,32 @@ export default function SetupView(props: SetupViewProps) {
 
   return (
     <AuthShell title={title()} hint={hint()}>
-      <Show when={tokenDraft().trim() === ""}>
-        <p class="form__error" role="alert">
-          {t("auth.setup.missingToken")}
-        </p>
-      </Show>
-      <Show when={props.config?.ux_mode === "multi" || props.token.trim() === ""}>
-        <label class="field">
-          <span class="field__label">{t("auth.setup.token")}</span>
-          <input
-            class="input mono"
-            name="setup_token"
-            autocomplete="one-time-code"
-            autocapitalize="none"
-            spellcheck={false}
-            required
-            disabled={pending()}
-            value={tokenDraft()}
-            onInput={(event) => setTokenDraft(event.currentTarget.value)}
-          />
-        </label>
-      </Show>
       <form
         class="form"
         aria-busy={pending() ? "true" : "false"}
         onSubmit={(event) => void submit(event)}
       >
+        <Show when={tokenDraft().trim() === ""}>
+          <p class="form__error" role="alert">
+            {t("auth.setup.missingToken")}
+          </p>
+        </Show>
+        <Show when={props.config?.ux_mode === "multi" || props.token.trim() === ""}>
+          <label class="field">
+            <span class="field__label">{t("auth.setup.token")}</span>
+            <input
+              class="input mono"
+              name="setup_token"
+              autocomplete="one-time-code"
+              autocapitalize="none"
+              spellcheck={false}
+              required
+              disabled={pending()}
+              value={tokenDraft()}
+              onInput={(event) => setTokenDraft(event.currentTarget.value)}
+            />
+          </label>
+        </Show>
         <label class="field">
           <span class="field__label">{identifierLabel(props.config)}</span>
           <input

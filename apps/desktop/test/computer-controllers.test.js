@@ -1317,6 +1317,51 @@ test("the native menu sends its one-use code to the active Space page", async (t
   assert.match(main.dialogs[0].detail, /acme\.example\.com/);
 });
 
+test("native connect and start failures show calm copy while the log keeps details", async (t) => {
+  const main = loadControllerMain(t);
+  const raw = "spawn failed: /home/ada/.local/share/neha/secret";
+  vm.runInContext(`showLocalStartFailure(new Error(${JSON.stringify(raw)}))`, main.context);
+  assert.deepEqual(main.errors.at(-1), {
+    title: "Neha could not start",
+    message: "The Local Space could not start. Try again.",
+  });
+  assert.ok(main.logLines.some((line) => line.includes(raw)));
+  assert.ok(
+    main.logLines.some((line) => line.includes("neha-desktop.log")),
+    "the log keeps the log-file path for follow-up",
+  );
+
+  vm.runInContext(
+    `
+      activeComputerState = () => ({ key: "https://acme.example.com", canConnect: true });
+      connectLocalComputer = async () => ({ ok: false, cancelled: false, message: ${JSON.stringify(raw)} });
+      connectLocalComputerFromMenu();
+    `,
+    main.context,
+  );
+  await flush();
+  assert.deepEqual(main.errors.at(-1), {
+    title: "Neha could not connect this computer",
+    message: "This computer could not connect to the Space. Try again.",
+  });
+  assert.ok(main.logLines.some((line) => line.includes(raw)));
+
+  const thrown = `${raw} thrown`;
+  vm.runInContext(
+    `
+      connectLocalComputer = async () => { throw new Error(${JSON.stringify(thrown)}); };
+      connectLocalComputerFromMenu();
+    `,
+    main.context,
+  );
+  await flush();
+  assert.deepEqual(main.errors.at(-1), {
+    title: "Neha could not connect this computer",
+    message: "This computer could not connect to the Space. Try again.",
+  });
+  assert.ok(main.logLines.some((line) => line.includes(thrown)));
+});
+
 test("a driver-install restart starts a new daemon after the old one closes", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);

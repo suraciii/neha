@@ -1504,10 +1504,11 @@ function connectLocalComputerFromMenu() {
   void ctx.connectLocalComputer(active.key).then((result) => {
     if (!result.ok) {
       if (!result.cancelled) {
-        dialog.showErrorBox(
-          copy.connectFailedTitle,
+        ctx.log(
+          "the Local Computer could not connect from the menu:",
           logs.redactText(result.message || copy.pairingDidNotStart),
         );
+        dialog.showErrorBox(copy.connectFailedTitle, copy.connectFailedMessage);
       }
       return;
     }
@@ -1516,10 +1517,11 @@ function connectLocalComputerFromMenu() {
       view.webContents.send(CHANNELS.localComputerCode, { code: result.code });
     }
   }).catch((error) => {
-    dialog.showErrorBox(
-      copy.connectFailedTitle,
+    ctx.log(
+      "the Local Computer could not connect from the menu:",
       logs.redactText(error?.message || String(error)),
     );
+    dialog.showErrorBox(copy.connectFailedTitle, copy.connectFailedMessage);
   });
 }
 
@@ -1546,19 +1548,12 @@ function showLocalStartFailure(error) {
   if (error?.portConflict === true) return;
   const copy = desktopMessages(ctx.effectiveLocale());
   const tail = logs.tail(app);
-  dialog.showErrorBox(
-    copy.startFailureTitle,
-    logs.redactText(
-      [
-        error?.message || String(error),
-        "",
-        copy.logsLabel(logs.logFile(app)),
-        tail ? `\n${tail}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    ),
-  );
+  // The log keeps the underlying error, log path, and tail; the native dialog
+  // shows only the calm user-facing explanation.
+  ctx.log("the Local Space could not start:", logs.redactText(error?.message || String(error)));
+  ctx.log("the Local Space log is at", logs.logFile(app));
+  if (tail) ctx.log("the Local Space log tail:", tail);
+  dialog.showErrorBox(copy.startFailureTitle, copy.startFailureDefault);
 }
 
 // -------------------------------------------------------------------- choices ---

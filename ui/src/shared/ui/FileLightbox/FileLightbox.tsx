@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import "./FileLightbox.css";
 
 interface FileLightboxProps {
   id: string | null;

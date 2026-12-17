@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
@@ -183,5 +183,42 @@ describe("the menu panel", () => {
     const link = document.querySelector<HTMLAnchorElement>('a[role="menuitem"][href="/docs"]');
     expect(link).toBeTruthy();
     expect(link?.getAttribute("href")).toBe("/docs");
+  });
+
+  it("updates a row's link, danger tone, class, and label as its props change", async () => {
+    const [href, setHref] = createSignal<string | undefined>(undefined);
+    const [danger, setDanger] = createSignal(false);
+    const [className, setClassName] = createSignal("row-a");
+    const [label, setLabel] = createSignal("Rename");
+    render(() => (
+      <MenuPanel open={true} label="Actions" onClose={() => undefined}>
+        <MenuItem label={label()} href={href()} danger={danger()} class={className()} />
+      </MenuPanel>
+    ));
+    await settle();
+    const item = () => {
+      const found = document.querySelector<HTMLElement>('[role="menuitem"]');
+      if (!found) throw new Error("no menu item");
+      return found;
+    };
+    expect(item().tagName).toBe("BUTTON");
+    expect(item().className).toBe("action-menu__item row-a");
+    expect(item().textContent).toBe("Rename");
+
+    setHref("/docs");
+    setDanger(true);
+    setClassName("row-b");
+    setLabel("Docs");
+    flush();
+    expect(item().tagName).toBe("A");
+    expect(item().getAttribute("href")).toBe("/docs");
+    expect(item().className).toBe("action-menu__item action-menu__item--danger row-b");
+    expect(item().textContent).toBe("Docs");
+
+    setHref(undefined);
+    flush();
+    expect(item().tagName).toBe("BUTTON");
+    expect(item().className).toContain("action-menu__item--danger");
+    expect(item().textContent).toBe("Docs");
   });
 });

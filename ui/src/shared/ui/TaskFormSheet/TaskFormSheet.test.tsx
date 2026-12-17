@@ -93,4 +93,35 @@ describe("TaskFormSheet", () => {
     );
     expect(onSaved).toHaveBeenCalled();
   });
+
+  it("offers the standard quiet Button when promotion has no writable Board", () => {
+    const onClose = vi.fn();
+    const onCreateBoard = vi.fn();
+    render(() => (
+      <TaskFormSheet
+        mode="promote"
+        group={group}
+        boards={[]}
+        onCreateBoard={onCreateBoard}
+        onClose={onClose}
+        tasks={[]}
+        bots={[]}
+        commands={{ command: vi.fn() } as unknown as Commands}
+        onSaved={() => {}}
+      />
+    ));
+
+    const action = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === "New Board",
+    );
+    if (!action) throw new Error("no New Board button");
+    // The old `btn--secondary` was never defined; the shared Button supplies
+    // the quiet variant instead.
+    expect(action.classList.contains("btn")).toBe(true);
+    expect(action.classList.contains("btn--quiet")).toBe(true);
+    expect(action.getAttribute("type")).toBe("button");
+    fireEvent.click(action);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onCreateBoard).toHaveBeenCalledTimes(1);
+  });
 });

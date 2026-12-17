@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { McpServer, McpToolsResult, PackageView, SkillDetail } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { declValue, findRules } from "@/test/cssAudit";
 import { botUsageOf, space, stdioServer } from "@/test/fakeSpace";
 import { button, element, maybeButton, useView, type View } from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";
@@ -177,6 +178,21 @@ describe("PackageDetailView", () => {
     expect(details.textContent).toContain("Content digest");
     expect(details.textContent).toContain("https://github.com/example/reports");
     expect(details.textContent).toContain("mcp.json: the server");
+  });
+
+  it("hides the browser's disclosure marker so only the chevron remains", () => {
+    const LAYOUT_CSS = "pages/library/ui/LibraryPage.css";
+    const summary = findRules(".package-detail__technical summary", { path: LAYOUT_CSS })[0];
+    expect(summary && declValue(summary, "list-style")).toBe("none");
+    const marker = findRules(".package-detail__technical summary::-webkit-details-marker", {
+      path: LAYOUT_CSS,
+    })[0];
+    expect(marker && declValue(marker, "display")).toBe("none");
+    // The client's own chevron still turns when the details open.
+    const open = findRules(".package-detail__technical[open] summary .icon", {
+      path: LAYOUT_CSS,
+    })[0];
+    expect(open && declValue(open, "transform")).toBe("rotate(180deg)");
   });
 
   it("does not turn a homepage the browser may not open into a link", () => {

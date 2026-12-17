@@ -1206,9 +1206,9 @@ export default function ConsoleApp() {
           </nav>
         </Show>
         <main
-          class={`host__main console__main${section() === "admin" ? " host__main--admin" : ""}${
-            !account() ? " host__main--entry" : ""
-          }${device() ? " host__main--device" : ""}`}
+          class={`host__main console__main${chrome() ? " console__main--chrome" : ""}${
+            section() === "admin" ? " host__main--admin" : ""
+          }${!account() ? " host__main--entry" : ""}${device() ? " host__main--device" : ""}`}
         >
           <Show
             when={!loading() && !returning() && config()}

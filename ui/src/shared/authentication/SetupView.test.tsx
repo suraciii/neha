@@ -180,7 +180,12 @@ describe("one-step setup", () => {
       />
     ));
 
-    expect(view.getByLabelText("Setup token")).toBeTruthy();
+    const tokenInput = view.getByLabelText("Setup token") as HTMLInputElement;
+    expect(tokenInput.name).toBe("setup_token");
+    // The token field and its missing-token prompt submit with the form, so
+    // Enter and the submit button read the same token.
+    expect(tokenInput.closest("form")).not.toBeNull();
+    expect(view.getByRole("alert").closest("form")).not.toBeNull();
     flush(() =>
       fireEvent.input(view.getByLabelText("Setup token"), { target: { value: "setup-secret" } }),
     );
@@ -246,6 +251,9 @@ describe("one-step setup", () => {
     ));
 
     expect(view.getByLabelText("Setup token")).toBeTruthy();
+    expect(
+      view.container.querySelector('input[name="setup_token"]')?.closest("form"),
+    ).not.toBeNull();
     flush(() =>
       fireEvent.input(view.getByLabelText("Setup token"), { target: { value: "pasted-token" } }),
     );
