@@ -11,7 +11,9 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import Banner from "@/shared/ui/Banner";
 import PageHeader from "@/shared/ui/PageHeader";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { pushConsoleHistory } from "../model/consoleRoute";
 
 export default function HostAccountPage(props: {
@@ -121,7 +123,7 @@ export default function HostAccountPage(props: {
   });
 
   return (
-    <section class="host__card host__account">
+    <section class="host__section host__account">
       <PageHeader
         variant="inline"
         measure="full"
@@ -129,9 +131,7 @@ export default function HostAccountPage(props: {
         title={t("console.nav.account")}
       />
       <Show when={identityStatus() === "loading"}>
-        <p class="host__muted" role="status">
-          {t("settings.account.identity.loading")}
-        </p>
+        <LoadingState label={t("settings.account.identity.loading")} />
       </Show>
       <AccountSection
         shown
@@ -191,13 +191,7 @@ export default function HostAccountPage(props: {
         }}
         onEmailVerified={props.onEmailVerified}
       />
-      <Show when={error()}>
-        {(reason) => (
-          <p class="form__error" role="alert">
-            {messageFor(reason())}
-          </p>
-        )}
-      </Show>
+      <Show when={error()}>{(reason) => <Banner tone="error">{messageFor(reason())}</Banner>}</Show>
     </section>
   );
 }

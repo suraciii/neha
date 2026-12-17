@@ -89,6 +89,28 @@ pub(super) fn read_servers(
     }
 }
 
+/// Reads a host manifest package's root `.mcp.json` as read-only compatibility.
+///
+/// Real Claude and Cursor plugins carry their MCP configuration in `.mcp.json`,
+/// without the Agent Plugins `$schema` and sometimes without a `type` field.
+/// The file is read as data only when the package has no root `plugin.json` and
+/// no standard `mcp.json`; its entries still follow the [`PackageTransport`]
+/// rules, unknown fields are reported and ignored, and an invalid entry is
+/// skipped. No host script, hook, or command is ever run.
+pub(super) fn read_host_servers(
+    files: &BTreeMap<String, Vec<u8>>,
+    plugin: &str,
+    skipped: &mut Vec<String>,
+) -> Vec<PackageServer> {
+    match parse_host_servers(files, plugin, skipped) {
+        Ok(servers) => servers,
+        Err(reason) => {
+            skipped.push(format!(".mcp.json: {reason}"));
+            Vec::new()
+        }
+    }
+}
+
 /// Parses `mcp.json`, or names why MCP is disabled.
 fn parse_servers(
     files: &BTreeMap<String, Vec<u8>>,
@@ -143,47 +165,193 @@ fn parse_servers(
     let mut servers = Vec::new();
     let mut names = HashSet::new();
     for (key, entry) in entries {
-        let server = match read_server(entry) {
-            Ok(server) => server,
+        let transport = match read_server(entry) {
+            Ok(transport) => transport,
             // One invalid entry skips one server and leaves the rest (§7.2.2).
             Err(reason) => {
                 skipped.push(format!("mcp.json: the server `{key}` {reason}"));
                 continue;
             }
         };
-        // The name the Space registers a server under is the plugin's name and
-        // the entry's key: periods are not registerable, so they become
-        // hyphens.
-        if !valid_server_key(key) {
-            skipped.push(format!(
-                "mcp.json: the server `{key}` is keyed by something other than letters, digits, \
-                 hyphens, or underscores"
-            ));
-            continue;
-        }
-        let name = format!("{}-{}", plugin.replace('.', "-"), key);
-        if !valid_server_name(&name) {
-            // A name is never truncated to fit: a server the Space cannot
-            // name is reported, not silently renamed.
-            skipped.push(format!(
-                "mcp.json: the server `{key}` is named `{name}`, which is not 1 to 32 letters, \
-                 digits, or hyphens"
-            ));
-        } else if !names.insert(name.clone()) {
-            skipped.push(format!(
-                "mcp.json: the server `{key}` is named `{name}` twice"
-            ));
-        } else {
-            servers.push(PackageServer {
-                key: key.clone(),
-                name,
-                transport: server,
-                auth_required: false,
-            });
-        }
+        push_server(
+            key,
+            plugin,
+            transport,
+            &mut servers,
+            &mut names,
+            "mcp.json",
+            skipped,
+        );
     }
 
     Ok(servers)
+}
+
+/// Parses a host manifest package's root `.mcp.json`.
+///
+/// Host compatibility is tolerant at the document's edges: a top-level field
+/// outside `$schema` and `mcpServers` is reported and ignored, and an entry may
+/// carry host fields this Space does not read. The server definitions
+/// themselves are checked by the same readers a standard `mcp.json` uses.
+fn parse_host_servers(
+    files: &BTreeMap<String, Vec<u8>>,
+    plugin: &str,
+    skipped: &mut Vec<String>,
+) -> Result<Vec<PackageServer>, String> {
+    let Some(bytes) = files.get(".mcp.json") else {
+        return Ok(Vec::new());
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Err("it is not text".to_owned());
+    };
+    let document: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("it is not JSON: {error}"))?;
+    let Some(fields) = document.as_object() else {
+        return Err("it is not a JSON object".to_owned());
+    };
+    for field in fields.keys() {
+        if !matches!(field.as_str(), "$schema" | "mcpServers") {
+            skipped.push(format!(
+                ".mcp.json: the top-level field `{field}` is not part of the MCP configuration, \
+                 so it is ignored"
+            ));
+        }
+    }
+    let Some(entries) = fields
+        .get("mcpServers")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Err("its `mcpServers` field is not an object of server entries".to_owned());
+    };
+
+    let mut servers = Vec::new();
+    let mut names = HashSet::new();
+    for (key, entry) in entries {
+        let transport = match read_host_server(key, entry, skipped) {
+            Ok(transport) => transport,
+            Err(reason) => {
+                skipped.push(format!(".mcp.json: the server `{key}` {reason}"));
+                continue;
+            }
+        };
+        push_server(
+            key,
+            plugin,
+            transport,
+            &mut servers,
+            &mut names,
+            ".mcp.json",
+            skipped,
+        );
+    }
+
+    Ok(servers)
+}
+
+/// Reads one entry of a host manifest package's root `.mcp.json`.
+///
+/// The host format may omit `type`: an entry with `command` is stdio and one
+/// with `url` is Streamable HTTP. `http` is the host spelling of the same
+/// Streamable HTTP transport. The entry is then read by the standard
+/// [`read_stdio_server`] or [`read_http_server`], so its URL, command, args,
+/// env, cwd, and headers keep the same rules. A field outside that transport's
+/// closed field set is reported and ignored rather than echoed.
+fn read_host_server(
+    key: &str,
+    entry: &serde_json::Value,
+    skipped: &mut Vec<String>,
+) -> Result<PackageTransport, String> {
+    let Some(fields) = entry.as_object() else {
+        return Err("is not a JSON object".to_owned());
+    };
+    let transport = match fields.get("type") {
+        Some(serde_json::Value::String(kind)) => match kind.as_str() {
+            "stdio" => "stdio",
+            "streamable-http" | "http" => "streamable-http",
+            "sse" => {
+                return Err("uses the sse transport, which this Space does not support".to_owned());
+            }
+            other => return Err(format!("names the unknown transport `{other}`")),
+        },
+        Some(_) => return Err("names a `type` that is not text".to_owned()),
+        None if fields.contains_key("command") && !fields.contains_key("url") => "stdio",
+        None if fields.contains_key("url") && !fields.contains_key("command") => "streamable-http",
+        None => {
+            return Err(
+                "names no `type`, and is neither a `url` server nor a `command` server".to_owned(),
+            );
+        }
+    };
+    let allowed: &[&str] = if transport == "stdio" {
+        &STDIO_SERVER_FIELDS
+    } else {
+        &HTTP_SERVER_FIELDS
+    };
+    let mut known = serde_json::Map::new();
+    known.insert(
+        "type".to_owned(),
+        serde_json::Value::String(transport.to_owned()),
+    );
+    for (field, value) in fields {
+        if field == "type" {
+            continue;
+        }
+        if allowed.contains(&field.as_str()) {
+            known.insert(field.clone(), value.clone());
+        } else {
+            skipped.push(format!(
+                ".mcp.json: the server `{key}` names the field `{field}`, which this Space does \
+                 not read, so it is ignored"
+            ));
+        }
+    }
+    if transport == "stdio" {
+        read_stdio_server(&known)
+    } else {
+        read_http_server(&known)
+    }
+}
+
+/// Records one read server under its plugin-qualified name, or reports why the
+/// Space cannot register it.
+fn push_server(
+    key: &str,
+    plugin: &str,
+    transport: PackageTransport,
+    servers: &mut Vec<PackageServer>,
+    names: &mut HashSet<String>,
+    path: &str,
+    skipped: &mut Vec<String>,
+) {
+    // The name the Space registers a server under is the plugin's name and the
+    // entry's key: periods are not registerable, so they become hyphens.
+    if !valid_server_key(key) {
+        skipped.push(format!(
+            "{path}: the server `{key}` is keyed by something other than letters, digits, \
+             hyphens, or underscores"
+        ));
+        return;
+    }
+    let name = format!("{}-{}", plugin.replace('.', "-"), key);
+    if !valid_server_name(&name) {
+        // A name is never truncated to fit: a server the Space cannot name is
+        // reported, not silently renamed.
+        skipped.push(format!(
+            "{path}: the server `{key}` is named `{name}`, which is not 1 to 32 letters, \
+             digits, or hyphens"
+        ));
+    } else if !names.insert(name.clone()) {
+        skipped.push(format!(
+            "{path}: the server `{key}` is named `{name}` twice"
+        ));
+    } else {
+        servers.push(PackageServer {
+            key: key.to_owned(),
+            name,
+            transport,
+            auth_required: false,
+        });
+    }
 }
 
 /// Reads one server entry, or reports why it is invalid.

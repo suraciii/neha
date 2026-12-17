@@ -4,8 +4,12 @@ import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
-import Icon from "@/shared/ui/Icon";
+import Disclosure from "@/shared/ui/Disclosure";
+import { Field, Input } from "@/shared/ui/Field";
+import VerificationCode from "@/shared/ui/VerificationCode";
 import QrCode from "./QrCode";
 
 type PairState = "opening" | "idle" | "waiting" | "approved" | "denied" | "expired" | "failed";
@@ -67,12 +71,15 @@ export default function PhoneConnectSection(props: {
       <Show
         when={available()}
         fallback={
-          <details class="settings-account__device">
-            <summary class="settings-account__more">
-              {t("settings.account.phone.title")}
-              <span>{t("settings.account.phone.disabled")}</span>
-              <Icon name="chevron-down" size="sm" />
-            </summary>
+          <Disclosure
+            class="settings-account__device"
+            summary={
+              <>
+                <span>{t("settings.account.phone.title")}</span>
+                <span class="host__muted">{t("settings.account.phone.disabled")}</span>
+              </>
+            }
+          >
             <div class="settings-account__device-body">
               <Show
                 when={canOpenRemoteAccess()}
@@ -87,17 +94,13 @@ export default function PhoneConnectSection(props: {
               >
                 <p class="panel__note">{t("settings.account.phone.offDesktop")}</p>
                 <div class="invite__actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => void openRemoteAccess()}
-                  >
+                  <Button variant="quiet" onClick={() => void openRemoteAccess()}>
                     {t("settings.account.phone.openRemoteAccess")}
-                  </button>
+                  </Button>
                 </div>
               </Show>
             </div>
-          </details>
+          </Disclosure>
         }
       >
         <div class="settings-account__device">
@@ -107,9 +110,9 @@ export default function PhoneConnectSection(props: {
               <span class="row__meta">{t("settings.account.phone.note")}</span>
             </span>
             <div class="row__actions">
-              <button class="btn btn--quiet" type="button" onClick={() => setOpen(true)}>
+              <Button variant="quiet" onClick={() => setOpen(true)}>
                 {t("settings.account.phone.open")}
-              </button>
+              </Button>
             </div>
           </div>
           <Show when={open()}>
@@ -344,10 +347,9 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
         when={manualPreview()}
         fallback={
           <>
-            <label class="field">
-              <span class="field__label">{t("settings.account.phone.manual")}</span>
-              <input
-                class="input mono"
+            <Field label={t("settings.account.phone.manual")}>
+              <Input
+                class="mono"
                 name="phone_connect_code"
                 autocomplete="one-time-code"
                 autocapitalize="characters"
@@ -365,16 +367,15 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
                   void lookUpManual();
                 }}
               />
-            </label>
+            </Field>
             <div class="invite__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
+              <Button
+                variant="quiet"
                 disabled={manualBusy() || busy() || !codeReady(manual())}
                 onClick={() => void lookUpManual()}
               >
                 {manualBusy() ? t("common.working") : t("settings.account.phone.lookup")}
-              </button>
+              </Button>
             </div>
           </>
         }
@@ -384,30 +385,25 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
             <p class="panel__note" role="status">
               {t("settings.account.phone.preview", { client: preview().client })}
             </p>
-            <p class="phone-connect__code">{formatDeviceCode(preview().code)}</p>
+            <VerificationCode
+              class="phone-connect__code"
+              code={formatDeviceCode(preview().code)}
+              copyLabel={t("device.code.copy")}
+              copiedLabel={t("device.code.copied")}
+              failedLabel={t("device.code.copyFailed")}
+            />
             <div class="invite__actions">
-              <button class="btn btn--quiet" type="button" disabled={busy()} onClick={cancelManual}>
+              <Button variant="quiet" disabled={busy()} onClick={cancelManual}>
                 {t("common.cancel")}
-              </button>
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={busy()}
-                onClick={() => void approveManual()}
-              >
+              </Button>
+              <Button variant="primary" disabled={busy()} onClick={() => void approveManual()}>
                 {t("settings.account.phone.manualApprove")}
-              </button>
+              </Button>
             </div>
           </>
         )}
       </Show>
-      <Show when={manualError()}>
-        {(message) => (
-          <p class="form__error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
+      <Show when={manualError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
     </div>
   );
 
@@ -431,11 +427,10 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
                 <p class="panel__note">{t("settings.account.phone.scan")}</p>
                 <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
               </div>
-              <details class="phone-connect__fallback">
-                <summary>
-                  {t("settings.account.phone.cantScan")}
-                  <Icon name="chevron-down" size="sm" />
-                </summary>
+              <Disclosure
+                class="phone-connect__fallback"
+                title={t("settings.account.phone.cantScan")}
+              >
                 <div class="phone-connect__fallback-body">
                   <div class="field">
                     <span class="field__label">{t("settings.account.phone.url")}</span>
@@ -443,7 +438,7 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
                   </div>
                   {manualEntry()}
                 </div>
-              </details>
+              </Disclosure>
             </>
           )}
         </Show>
@@ -454,24 +449,28 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
               <p class="panel__note" role="status">
                 {t("settings.account.phone.waiting", { client: entry().client })}
               </p>
-              <p class="phone-connect__code">{formatDeviceCode(entry().code)}</p>
+              <VerificationCode
+                class="phone-connect__code"
+                code={formatDeviceCode(entry().code)}
+                copyLabel={t("device.code.copy")}
+                copiedLabel={t("device.code.copied")}
+                failedLabel={t("device.code.copyFailed")}
+              />
               <div class="invite__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   disabled={busy()}
                   onClick={() => void decide(false, entry().code)}
                 >
                   {t("settings.account.phone.deny")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
+                </Button>
+                <Button
+                  variant="primary"
                   disabled={busy()}
                   onClick={() => void decide(true, entry().code)}
                 >
                   {t("settings.account.phone.approve")}
-                </button>
+                </Button>
               </div>
               {manualEntry()}
             </>
@@ -491,9 +490,9 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
           </p>
           <p class="panel__note">{t("settings.account.phone.denied.hint")}</p>
           <div class="invite__actions">
-            <button class="btn btn--primary" type="button" onClick={() => void createPair()}>
+            <Button variant="primary" onClick={() => void createPair()}>
               {t("settings.account.phone.newCode")}
-            </button>
+            </Button>
           </div>
         </Show>
 
@@ -503,35 +502,23 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
           </p>
           <p class="panel__note">{t("settings.account.phone.expired.hint")}</p>
           <div class="invite__actions">
-            <button class="btn btn--primary" type="button" onClick={() => void createPair()}>
+            <Button variant="primary" onClick={() => void createPair()}>
               {t("settings.account.phone.newCode")}
-            </button>
+            </Button>
           </div>
         </Show>
 
         <Show when={state() === "failed"}>
-          <Show when={error()}>
-            {(message) => (
-              <p class="form__error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
           <div class="invite__actions">
-            <button class="btn btn--primary" type="button" onClick={() => void createPair()}>
+            <Button variant="primary" onClick={() => void createPair()}>
               {t("settings.account.phone.newCode")}
-            </button>
+            </Button>
           </div>
         </Show>
 
         <Show when={state() === "waiting" || state() === "idle"}>
-          <Show when={error()}>
-            {(message) => (
-              <p class="form__error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
         </Show>
       </div>
     </DialogShell>

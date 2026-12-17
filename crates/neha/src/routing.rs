@@ -43,7 +43,9 @@ pub enum RequestTarget<'a> {
     SingleOriginSpace {
         /// The configured default Space address.
         address: &'a str,
-        /// Whether the path targets the Space API (`/api` or `/api/*`) rather than the browser shell.
+        /// Whether the path targets the Space API (`/api` or `/api/*`) or a
+        /// Space protocol path (`/.well-known/neha-oauth-client/*`) rather
+        /// than the browser shell.
         is_api: bool,
     },
     /// A request routed to a named Space subdomain (`<address>.<domain>`) in Subdomain mode.
@@ -83,10 +85,21 @@ pub fn is_host_api_path(path: &str) -> bool {
     path == "/api/host" || path.starts_with("/api/host/")
 }
 
-/// Returns whether `path` targets a Space API endpoint (`/api` or `/api/*`).
+/// Returns whether `path` targets a Space protocol path outside `/api`.
+///
+/// The OAuth Client ID Metadata Document (`/.well-known/neha-oauth-client/*`)
+/// is served by the Space that the document's origin names, so a SingleOrigin
+/// deployment routes it to the default Space rather than the Host plane.
+#[must_use]
+pub fn is_space_well_known_path(path: &str) -> bool {
+    path.starts_with("/.well-known/neha-oauth-client/")
+}
+
+/// Returns whether `path` targets a Space API or protocol endpoint: `/api`,
+/// `/api/*`, or the Space's OAuth client metadata document.
 #[must_use]
 pub fn is_space_api_path(path: &str) -> bool {
-    path == "/api" || path.starts_with("/api/")
+    path == "/api" || path.starts_with("/api/") || is_space_well_known_path(path)
 }
 
 /// Returns whether `path` belongs to the Hosted Console's own routes.
@@ -244,7 +257,7 @@ mod tests {
     use super::{
         RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
         is_console_path, is_host_api_path, is_internal_path, is_ip_authority, is_probe_path,
-        is_space_api_path, normalize_domain, valid_subdomain_label,
+        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
     };
 
     #[test]
@@ -272,6 +285,15 @@ mod tests {
         assert!(is_space_api_path("/api"));
         assert!(is_space_api_path("/api/me"));
         assert!(!is_space_api_path("/api-docs"));
+        assert!(is_space_well_known_path(
+            "/.well-known/neha-oauth-client/0123456789abcdef.json"
+        ));
+        assert!(is_space_api_path(
+            "/.well-known/neha-oauth-client/0123456789abcdef.json"
+        ));
+        assert!(!is_space_well_known_path("/.well-known/neha-oauth-client"));
+        assert!(!is_space_api_path("/.well-known/neha-oauth-client"));
+        assert!(!is_space_api_path("/.well-known/other"));
 
         assert!(is_console_path("/console"));
         assert!(is_console_path("/console/"));
@@ -390,6 +412,18 @@ mod tests {
                 is_api: true,
             }
         );
+        // The OAuth client metadata document is a Space protocol path: it
+        // must reach (and wake) the default Space, never the Host plane.
+        assert_eq!(
+            classify_single_origin_path(
+                "default",
+                "/.well-known/neha-oauth-client/0123456789abcdef.json"
+            ),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
         assert_eq!(
             classify_single_origin_path("default", "/"),
             RequestTarget::SingleOriginSpace {
@@ -435,6 +469,17 @@ mod tests {
             }
         );
         assert_eq!(
+            classify_request(
+                topology,
+                "neha.example",
+                "/.well-known/neha-oauth-client/0123456789abcdef.json"
+            ),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        assert_eq!(
             classify_request(topology, "team.neha.example", "/api/me"),
             RequestTarget::UnknownHost
         );
@@ -473,6 +518,24 @@ mod tests {
         assert_eq!(
             classify_request(topology, "team-1.neha.example", "/api/me"),
             RequestTarget::SpaceSubdomain { address: "team-1" }
+        );
+        // Subdomain mode already sends every path on a Space host to that
+        // Space; the Host origin keeps the metadata path on the Host plane.
+        assert_eq!(
+            classify_request(
+                topology,
+                "team-1.neha.example",
+                "/.well-known/neha-oauth-client/0123456789abcdef.json"
+            ),
+            RequestTarget::SpaceSubdomain { address: "team-1" }
+        );
+        assert_eq!(
+            classify_request(
+                topology,
+                "neha.example",
+                "/.well-known/neha-oauth-client/0123456789abcdef.json"
+            ),
+            RequestTarget::HostPlane
         );
         assert_eq!(
             classify_request(topology, "Alpha.Neha.Example.", "/"),

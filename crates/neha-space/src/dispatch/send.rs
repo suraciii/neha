@@ -488,7 +488,22 @@ async fn scrub_app_context(
     use neha::usage::ProviderScope;
     use neha::vault::{MIN_SCRUB_BYTES, VaultKind};
 
-    let deployment = context.deployment_plugins().await?;
+    // The Deployment settings only add preconfigured client secrets to the
+    // scrubber. A Control Plane that cannot answer them must not turn an App
+    // Card send into a 500: drop the entries as an unreadable Vault does.
+    let deployment = match context.deployment_plugins().await {
+        Ok(deployment) => deployment,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "app_context.dropped",
+                reason = "deployment_plugins_unreadable",
+                error = %neha::diagnostics::scrub_error(&error.to_string()),
+                "dropping app_context entries because deployment plugin settings cannot be read"
+            );
+            return Ok(Vec::new());
+        }
+    };
     let mut projected_entry_servers = Vec::with_capacity(entries.len());
     let reader = context.store.reader();
     for entry in entries {

@@ -33,12 +33,17 @@ import { createHistoryDialog } from "@/shared/lib/navigation";
 import { createMediaQuery, createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
-import TabBar from "@/shared/ui/TabBar";
+import { LoadingState } from "@/shared/ui/Spinner";
+import TabBar, { Tab } from "@/shared/ui/TabBar";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
 import { BoardTaskLanes } from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
@@ -59,6 +64,9 @@ interface BoardViewProps {
   // Where a Search result lands inside this Board, once.
   focus: BoardFocusRequest | null;
   account: Account;
+  // A one-person Local Deployment keeps Board settings and Bots while dropping
+  // every human sharing surface; its settings entry says what it opens.
+  soloLocal?: boolean;
   // Every readable Board, so a Page in Library names its Board.
   boards: Board[];
   users: User[];
@@ -618,7 +626,7 @@ export default function BoardView(props: BoardViewProps) {
     ];
     if (manage()) {
       items.push({
-        label: t("boards.share"),
+        label: props.soloLocal ? t("boards.settings.title") : t("boards.share"),
         onSelect: () => setSettingsOpen(true),
       });
     }
@@ -647,24 +655,6 @@ export default function BoardView(props: BoardViewProps) {
     props.onCloseTask();
   }
 
-  function tabButton(next: BoardTab, label: string) {
-    const active = () => tab() === next;
-    return (
-      <button
-        id={`board-tab-${next}`}
-        class="tab-pill"
-        type="button"
-        role="tab"
-        aria-selected={active() ? "true" : "false"}
-        aria-controls={`board-panel-${next}`}
-        tabindex={active() ? 0 : -1}
-        onClick={() => selectTab(next)}
-      >
-        {label}
-      </button>
-    );
-  }
-
   return (
     <Show
       when={status() === "ready" && board()}
@@ -674,21 +664,24 @@ export default function BoardView(props: BoardViewProps) {
             when={status() === "loading"}
             fallback={
               <div class="boards-page__empty">
-                <h2>{error() ?? t("boards.error.notFound")}</h2>
-                <div class="board-view__recover">
-                  <button class="btn btn--primary" type="button" onClick={() => void retry()}>
-                    {t("boards.retry")}
-                  </button>
-                  <button class="btn btn--quiet" type="button" onClick={props.onBack}>
-                    {t("boards.back")}
-                  </button>
-                </div>
+                <EmptyState
+                  align="start"
+                  title={error() ?? t("boards.error.notFound")}
+                  action={
+                    <div class="board-view__recover">
+                      <Button variant="primary" onClick={() => void retry()}>
+                        {t("boards.retry")}
+                      </Button>
+                      <Button variant="quiet" onClick={props.onBack}>
+                        {t("boards.back")}
+                      </Button>
+                    </div>
+                  }
+                />
               </div>
             }
           >
-            <p class="boards-page__empty" role="status">
-              {t("common.loading")}
-            </p>
+            <LoadingState class="boards-page__empty" label={t("common.loading")} />
           </Show>
         </section>
       }
@@ -709,21 +702,23 @@ export default function BoardView(props: BoardViewProps) {
                 title={current().name}
                 titleExtra={
                   <Show when={boardRequests().length > 0 && !archived()}>
-                    <button
+                    <Button
+                      variant="quiet"
                       class="board-view__request-callout"
-                      type="button"
-                      data-board-request-callout
-                      aria-label={t("boards.requests.count", { count: boardRequests().length })}
+                      data-board-request-callout=""
+                      ariaLabel={t("boards.requests.count", { count: boardRequests().length })}
                       onClick={() => {
                         setRequestNotice(null);
                         requestQueue.show();
                       }}
                     >
-                      <span class="board-view__request-count">{boardRequests().length}</span>
+                      <Badge tone="accent" class="board-view__request-count">
+                        {boardRequests().length}
+                      </Badge>
                       <span class="board-view__request-label">{t("boards.requests.title")}</span>
                       <span class="board-view__request-cue">{firstRequestSummary()}</span>
                       <Icon name="chevron-right" size="sm" class="board-view__request-go" />
-                    </button>
+                    </Button>
                   </Show>
                 }
                 sub={
@@ -768,13 +763,9 @@ export default function BoardView(props: BoardViewProps) {
                           onClick={() => void toggleMute()}
                         />
                         <Show when={manage()}>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => setSettingsOpen(true)}
-                          >
-                            {t("boards.share")}
-                          </button>
+                          <Button variant="quiet" onClick={() => setSettingsOpen(true)}>
+                            {props.soloLocal ? t("boards.settings.title") : t("boards.share")}
+                          </Button>
                         </Show>
                         <Show when={lifecycleItems().length > 0}>
                           <ActionMenu
@@ -825,24 +816,45 @@ export default function BoardView(props: BoardViewProps) {
               </div>
 
               <Show when={archived()}>
-                <p class="board-view__note" role="status">
+                <Banner tone="info" class="board-view__note">
                   {t("boards.readOnly")} {t("boards.archivedHint")}
-                </p>
+                </Banner>
               </Show>
               <Show when={actionError() ?? muteError()}>
                 {(said) => (
-                  <p class="board-view__banner banner banner--error" role="alert">
+                  <Banner tone="error" class="board-view__banner">
                     {said()}
-                  </p>
+                  </Banner>
                 )}
               </Show>
 
               <Show when={openTask() === null || docked()}>
                 <div class="board-view__bar">
                   <TabBar class="board-view__tabs" label={t("boards.title")}>
-                    {tabButton("tasks", t("boards.tab.tasks"))}
-                    {tabButton("canvas", t("boards.tab.canvas"))}
-                    {tabButton("library", t("boards.tab.library"))}
+                    <Tab
+                      id="board-tab-tasks"
+                      controls="board-panel-tasks"
+                      selected={tab() === "tasks"}
+                      onClick={() => selectTab("tasks")}
+                    >
+                      {t("boards.tab.tasks")}
+                    </Tab>
+                    <Tab
+                      id="board-tab-canvas"
+                      controls="board-panel-canvas"
+                      selected={tab() === "canvas"}
+                      onClick={() => selectTab("canvas")}
+                    >
+                      {t("boards.tab.canvas")}
+                    </Tab>
+                    <Tab
+                      id="board-tab-library"
+                      controls="board-panel-library"
+                      selected={tab() === "library"}
+                      onClick={() => selectTab("library")}
+                    >
+                      {t("boards.tab.library")}
+                    </Tab>
                   </TabBar>
                   <div class="board-view__bar-actions">
                     <Show when={tab() === "tasks"}>
@@ -878,13 +890,12 @@ export default function BoardView(props: BoardViewProps) {
                         tasks().length > 0
                       }
                     >
-                      <button
-                        class={`btn ${docked() ? "btn--quiet" : "btn--primary"}`}
-                        type="button"
+                      <Button
+                        variant={docked() ? "quiet" : "primary"}
                         onClick={() => setTaskFormOpen(true)}
                       >
                         {t("boards.newTask")}
-                      </button>
+                      </Button>
                     </Show>
                   </div>
                 </div>
@@ -900,39 +911,41 @@ export default function BoardView(props: BoardViewProps) {
                   <Show when={tab() === "tasks"}>
                     <Show when={tasksError()}>
                       {(said) => (
-                        <div class="boards-page__empty">
-                          <p role="alert">{said()}</p>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => void loadTasks()}
-                          >
-                            {t("boards.retry")}
-                          </button>
-                        </div>
+                        <Banner
+                          tone="error"
+                          class="boards-page__empty"
+                          action={
+                            <Button variant="quiet" onClick={() => void loadTasks()}>
+                              {t("boards.retry")}
+                            </Button>
+                          }
+                        >
+                          {said()}
+                        </Banner>
                       )}
                     </Show>
                     <Show when={!tasksError() && tasksLoading()}>
-                      <p class="boards-page__empty" role="status">
-                        {t("common.loading")}
-                      </p>
+                      <LoadingState class="boards-page__empty" label={t("common.loading")} />
                     </Show>
                     <Show when={!tasksError() && !tasksLoading()}>
                       <Show
                         when={tasks().length > 0}
                         fallback={
                           <div class="boards-page__empty">
-                            <h2>{t("boards.tasksEmpty")}</h2>
-                            <p>{archived() ? t("boards.readOnly") : t("boards.tasksEmpty.text")}</p>
-                            <Show when={post() && !archived()}>
-                              <button
-                                class="btn btn--primary"
-                                type="button"
-                                onClick={() => setTaskFormOpen(true)}
-                              >
-                                {t("boards.newTask")}
-                              </button>
-                            </Show>
+                            <EmptyState
+                              align="start"
+                              title={t("boards.tasksEmpty")}
+                              description={
+                                archived() ? t("boards.readOnly") : t("boards.tasksEmpty.text")
+                              }
+                              action={
+                                <Show when={post() && !archived()}>
+                                  <Button variant="primary" onClick={() => setTaskFormOpen(true)}>
+                                    {t("boards.newTask")}
+                                  </Button>
+                                </Show>
+                              }
+                            />
                           </div>
                         }
                       >
@@ -986,6 +999,7 @@ export default function BoardView(props: BoardViewProps) {
                       boards={props.boards}
                       account={props.account}
                       users={props.users}
+                      soloLocal={props.soloLocal}
                       commands={props.commands}
                       events={props.events}
                       pageEvents={props.pageEvents}
@@ -1009,6 +1023,7 @@ export default function BoardView(props: BoardViewProps) {
                   title={boardTaskTitle(task())}
                   account={props.account}
                   users={props.users}
+                  soloLocal={props.soloLocal}
                   bots={props.bots}
                   computers={props.computers}
                   credentials={props.credentials}
@@ -1052,14 +1067,20 @@ export default function BoardView(props: BoardViewProps) {
             >
               <Show when={requestNotice()}>
                 {(said) => (
-                  <p class="board-view__request-notice" role="alert">
+                  <Banner tone="error" class="board-view__request-notice">
                     {said()}
-                  </p>
+                  </Banner>
                 )}
               </Show>
               <Show
                 when={boardRequests().length > 0}
-                fallback={<p class="board-view__request-empty">{t("boards.requests.empty")}</p>}
+                fallback={
+                  <EmptyState
+                    class="board-view__request-empty"
+                    size="sm"
+                    title={t("boards.requests.empty")}
+                  />
+                }
               >
                 <ul class="board-view__request-list">
                   <For each={boardRequests()}>
@@ -1106,9 +1127,9 @@ export default function BoardView(props: BoardViewProps) {
                 <Show when={archived() || current().tags.length > 0}>
                   <div class="board-view__tags">
                     <Show when={archived()}>
-                      <span class="badge board-view__archived">{t("boards.archived")}</span>
+                      <Badge tone="accent">{t("boards.archived")}</Badge>
                     </Show>
-                    <For each={current().tags}>{(tag) => <span class="badge">{tag}</span>}</For>
+                    <For each={current().tags}>{(tag) => <Badge>{tag}</Badge>}</For>
                   </div>
                 </Show>
               </div>
@@ -1121,6 +1142,7 @@ export default function BoardView(props: BoardViewProps) {
                 board={shown}
                 account={props.account}
                 users={props.users}
+                soloLocal={props.soloLocal}
                 bots={props.bots}
                 computers={props.computers}
                 commands={props.commands}

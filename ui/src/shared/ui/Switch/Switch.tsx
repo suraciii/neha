@@ -5,6 +5,7 @@ import "./Switch.css";
 export interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  ref?: (element: HTMLInputElement) => void;
   id?: string;
   name?: string;
   disabled?: boolean;
@@ -28,6 +29,7 @@ export default function Switch(props: SwitchProps) {
             class="switch__input"
             type="checkbox"
             role="switch"
+            ref={props.ref}
             aria-checked={props.checked ? "true" : "false"}
             id={props.id}
             name={props.name}
@@ -50,6 +52,7 @@ export default function Switch(props: SwitchProps) {
           class="switch__input"
           type="checkbox"
           role="switch"
+          ref={props.ref}
           aria-checked={props.checked ? "true" : "false"}
           id={props.id}
           name={props.name}

@@ -44,6 +44,10 @@ describe("ExternalProviders", () => {
       "Sign in with Acme SSO",
     ]);
     expect(view.container.querySelectorAll("svg[aria-hidden='true']").length).toBe(4);
+    // The three brand providers draw the shared brand mark; a custom OIDC
+    // provider keeps the neutral shield.
+    expect(view.container.querySelectorAll("svg.provider-mark__svg").length).toBe(3);
+    expect(view.container.querySelector('use[href="/sprite.svg#i-shield"]')).toBeTruthy();
   });
 
   it("hands the browser to the GET start route when no invitation applies", async () => {

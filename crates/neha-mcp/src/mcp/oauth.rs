@@ -35,7 +35,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::SecurityPolicy;
-use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
+use crate::net::{
+    apply_outbound_policy, endpoint_is_allowed, find_policy_error, public_address, url_is_loopback,
+};
 
 use super::{PROTOCOL_VERSION, header_class};
 
@@ -48,6 +50,15 @@ use super::{PROTOCOL_VERSION, header_class};
 /// client's properties. The path carries only the public issuer key: no query,
 /// no secret, and no per-flow state.
 pub const CLIENT_METADATA_PATH: &str = "/.well-known/neha-oauth-client";
+
+/// The fixed refusal a browser sign-in without a public HTTPS Space origin
+/// reports when the authorization server requires a Client ID Metadata
+/// Document.
+///
+/// A terminal sign-in uses a loopback callback and relays this refusal as its
+/// own loopback limit instead.
+pub const CLIENT_METADATA_ORIGIN_REQUIRED: &str = "the authorization server requires a client \
+     metadata document, which needs a public HTTPS Space origin";
 
 /// How long one metadata request may wait for its answer.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
@@ -680,40 +691,28 @@ impl OAuthClient {
             return false;
         };
         let fetch = async {
-            for url in addresses {
-                let response = match self
-                    .http()
-                    .get(url)
-                    .headers(configured_headers(headers))
-                    .send()
-                    .await
-                {
-                    Ok(response) if response.status().is_success() => response,
-                    _ => continue,
-                };
-                let Ok(body) = read_body(response).await else {
-                    continue;
-                };
-                let Ok(document) = serde_json::from_slice::<Value>(&body) else {
-                    continue;
-                };
-                // The document must describe this resource and name an
-                // authorization server; anything else is not an advertisement
-                // for this server's tools.
-                if document.get("resource").and_then(Value::as_str) != Some(&target.resource) {
-                    continue;
+            let mut addresses = addresses.into_iter();
+            let path_address = addresses.next()?;
+            match self
+                .advertised_metadata(&path_address, &target, headers)
+                .await
+            {
+                Advertisement::Found => Some(()),
+                // RFC 9728 permits the origin-root document as the fallback,
+                // and only a definite 404 at the path-scoped address says the
+                // fallback is needed. Every other answer ends the check.
+                Advertisement::NotFound => {
+                    let root_address = addresses.next()?;
+                    match self
+                        .advertised_metadata(&root_address, &target, headers)
+                        .await
+                    {
+                        Advertisement::Found => Some(()),
+                        _ => None,
+                    }
                 }
-                let Some(servers) = document
-                    .get("authorization_servers")
-                    .and_then(Value::as_array)
-                else {
-                    continue;
-                };
-                if !servers.is_empty() {
-                    return Some(());
-                }
+                Advertisement::Absent => None,
             }
-            None
         };
         // A listing asks this for every anonymous server, so the check cannot
         // wait the full metadata budget behind a server that stalls.
@@ -721,6 +720,58 @@ impl OAuthClient {
         tokio::time::timeout(ADVERTISEMENT_TIMEOUT, fetch)
             .await
             .is_ok_and(|found| found.is_some())
+    }
+
+    /// What one protected-resource metadata address advertised.
+    ///
+    /// Only `NotFound` permits the origin-root fallback: a server error,
+    /// transport or policy failure, or document that does not describe this
+    /// resource is an answer at the path-scoped address too.
+    async fn advertised_metadata(
+        &self,
+        address: &reqwest::Url,
+        target: &Target,
+        headers: &BTreeMap<String, String>,
+    ) -> Advertisement {
+        let response = match self
+            .http()
+            .get(address.clone())
+            .headers(configured_headers(headers))
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => return Advertisement::Absent,
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Advertisement::NotFound;
+        }
+        if !status.is_success() {
+            return Advertisement::Absent;
+        }
+        let Ok(body) = read_body(response).await else {
+            return Advertisement::Absent;
+        };
+        let Ok(document) = serde_json::from_slice::<Value>(&body) else {
+            return Advertisement::Absent;
+        };
+        // The document must describe this resource and name an authorization
+        // server; anything else is not an advertisement for this server's tools.
+        if document.get("resource").and_then(Value::as_str) != Some(&target.resource) {
+            return Advertisement::Absent;
+        }
+        let Some(servers) = document
+            .get("authorization_servers")
+            .and_then(Value::as_array)
+        else {
+            return Advertisement::Absent;
+        };
+        if servers.is_empty() {
+            Advertisement::Absent
+        } else {
+            Advertisement::Found
+        }
     }
 
     /// Exchanges one callback's authorization code for the tokens the flow
@@ -831,10 +882,7 @@ impl OAuthClient {
                     .as_deref()
                     .and_then(public_https_origin)
                 else {
-                    return Err(protocol_error(
-                        "the authorization server requires a client metadata document, which needs \
-                         a public HTTPS Space origin",
-                    ));
+                    return Err(protocol_error(CLIENT_METADATA_ORIGIN_REQUIRED));
                 };
                 // The document the Space serves names the callback on that same
                 // origin; a redirect base elsewhere would not match its
@@ -843,10 +891,7 @@ impl OAuthClient {
                     .ok()
                     .map(|url| url.origin().ascii_serialization());
                 if redirect_origin.as_deref() != Some(origin.as_str()) {
-                    return Err(protocol_error(
-                        "the authorization server requires a client metadata document, which needs \
-                         a public HTTPS Space origin",
-                    ));
+                    return Err(protocol_error(CLIENT_METADATA_ORIGIN_REQUIRED));
                 }
                 let client_id = client_metadata_document_url(&origin, &discovery.issuer);
                 (client_id, None, OAuthTokenAuthMethod::None)
@@ -910,27 +955,27 @@ impl OAuthClient {
                     .resource_metadata
                     .clone()
                     .expect("the branch checked a challenge-named address");
-                self.protected_resource(&address, target).await?
+                self.protected_resource_at(&address, target)
+                    .await
+                    .map_err(ProtectedResourceFailure::into_error)?
             }
             _ => {
                 // RFC 9728 permits a server to publish only the origin-root
-                // document. The path-scoped document is tried first; when it is
-                // unavailable or does not describe this resource, the root
-                // document is tried once.
-                let mut addresses = protected_resource_metadata_urls(&target.url)?;
-                let path_address = addresses.remove(0);
-                match self.protected_resource(&path_address, target).await {
+                // document. The path-scoped document is tried first; only a
+                // definite 404 at that address falls back to the root
+                // document, so a server error, timeout, policy refusal, or a
+                // document for another resource keeps its own error instead of
+                // being masked by a second request.
+                let addresses = protected_resource_metadata_urls(&target.url)?;
+                match protected_resource_with_root_fallback(&addresses, |address| {
+                    let address = address.clone();
+                    async move { self.protected_resource_at(&address, target).await }
+                })
+                .await
+                {
                     Ok(protected) => protected,
-                    Err(path_error) => {
-                        let Some(root_address) = addresses.first() else {
-                            return Err(no_authorization_server(path_error, challenge.as_ref()));
-                        };
-                        match self.protected_resource(root_address, target).await {
-                            Ok(protected) => protected,
-                            Err(error) => {
-                                return Err(no_authorization_server(error, challenge.as_ref()));
-                            }
-                        }
+                    Err(failure) => {
+                        return Err(no_authorization_server(failure, challenge.as_ref()));
                     }
                 }
             }
@@ -1161,6 +1206,19 @@ impl OAuthClient {
 
     /// Fetches one JSON metadata document without following a redirect.
     async fn metadata(&self, url: &reqwest::Url, what: &str) -> Result<Value, OAuthError> {
+        match self.metadata_document(url, what).await? {
+            Some(document) => Ok(document),
+            None => Err(protocol_error(format!("{what} answered with HTTP 404"))),
+        }
+    }
+
+    /// Fetches one JSON metadata document, answering `None` only when the
+    /// server definitely answered `404 Not Found`.
+    async fn metadata_document(
+        &self,
+        url: &reqwest::Url,
+        what: &str,
+    ) -> Result<Option<Value>, OAuthError> {
         require_secure_url(url, what, &self.security)?;
         let answer = tokio::time::timeout(METADATA_TIMEOUT, async {
             let response = self
@@ -1170,13 +1228,22 @@ impl OAuthClient {
                 .await
                 .map_err(|error| map_request_error(&error, what))?;
             let status = response.status();
-            let body = read_body(response).await?;
+            // A 404 is the definite absence of a document whatever body it
+            // carries, so its body is not read.
+            let body = if status == reqwest::StatusCode::NOT_FOUND {
+                None
+            } else {
+                Some(read_body(response).await?)
+            };
             Ok::<_, OAuthError>((status, body))
         })
         .await;
         let (status, body) = match answer {
             Ok(answer) => answer?,
             Err(_) => return Err(unreachable_error(format!("{what} did not answer in time"))),
+        };
+        let Some(body) = body else {
+            return Ok(None);
         };
         if !status.is_success() {
             return Err(protocol_error(format!(
@@ -1185,36 +1252,47 @@ impl OAuthClient {
             )));
         }
         serde_json::from_slice(&body)
+            .map(Some)
             .map_err(|_| protocol_error(format!("{what} is not valid JSON")))
     }
 
     /// Fetches one protected resource metadata document and requires it to
     /// describe this MCP server and name at least one authorization server.
-    async fn protected_resource(
+    async fn protected_resource_at(
         &self,
         url: &reqwest::Url,
         target: &Target,
-    ) -> Result<Value, OAuthError> {
+    ) -> Result<Value, ProtectedResourceFailure> {
         let protected = self
-            .metadata(url, "the protected resource metadata")
-            .await?;
+            .metadata_document(url, "the protected resource metadata")
+            .await
+            .map_err(ProtectedResourceFailure::Failed)?;
+        let protected = protected.ok_or_else(|| {
+            ProtectedResourceFailure::NotFound(protocol_error(
+                "the protected resource metadata answered with HTTP 404",
+            ))
+        })?;
         let resource = protected
             .get("resource")
             .and_then(Value::as_str)
-            .ok_or_else(|| protocol_error("the protected resource metadata names no resource"))?;
+            .ok_or_else(|| {
+                ProtectedResourceFailure::Failed(protocol_error(
+                    "the protected resource metadata names no resource",
+                ))
+            })?;
         if resource != target.resource {
-            return Err(protocol_error(
+            return Err(ProtectedResourceFailure::Failed(protocol_error(
                 "the protected resource metadata names another resource",
-            ));
+            )));
         }
         if !protected
             .get("authorization_servers")
             .and_then(Value::as_array)
             .is_some_and(|servers| !servers.is_empty())
         {
-            return Err(protocol_error(
+            return Err(ProtectedResourceFailure::Failed(protocol_error(
                 "the protected resource metadata names no authorization server",
-            ));
+            )));
         }
 
         Ok(protected)
@@ -1529,8 +1607,9 @@ pub(crate) fn protected_resource_metadata_url(
 /// RFC 9728 lets a server publish its metadata either under the path of the
 /// resource or at the origin root; a server that publishes only the root
 /// document is discovered through the second address. A resource at the origin
-/// root has one address, so it is fetched once.
-fn protected_resource_metadata_urls(
+/// root has one address, so it is fetched once. The second address is tried
+/// only when the first answers `404 Not Found`.
+pub(crate) fn protected_resource_metadata_urls(
     resource: &reqwest::Url,
 ) -> Result<Vec<reqwest::Url>, OAuthError> {
     let path = protected_resource_metadata_url(resource)?;
@@ -1549,16 +1628,81 @@ fn protected_resource_metadata_urls(
     Ok(addresses)
 }
 
+/// One metadata address's answer, as far as the RFC 9728 root fallback cares.
+enum Advertisement {
+    /// The document named at least one authorization server for the resource.
+    Found,
+    /// The address definitely answered `404 Not Found`.
+    NotFound,
+    /// Every other answer: a transport or policy failure, another status, or a
+    /// document that does not describe this resource.
+    Absent,
+}
+
+/// Why one protected resource metadata address did not yield a usable
+/// document.
+#[derive(Clone, Debug)]
+enum ProtectedResourceFailure {
+    /// The address definitely answered `404 Not Found`.
+    NotFound(OAuthError),
+    /// Every other failure: transport, timeout, policy, a non-404 status, or a
+    /// document that does not describe the server.
+    Failed(OAuthError),
+}
+
+impl ProtectedResourceFailure {
+    fn into_error(self) -> OAuthError {
+        match self {
+            Self::NotFound(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+/// Looks up one server's protected resource metadata, trying the origin-root
+/// address only after a definite `404 Not Found` at the path-scoped address.
+///
+/// Every other failure is returned as it was, so a timeout, policy refusal,
+/// server error, or document for another resource is never masked by a second
+/// request.
+async fn protected_resource_with_root_fallback<F, Fut>(
+    addresses: &[reqwest::Url],
+    mut fetch: F,
+) -> Result<Value, ProtectedResourceFailure>
+where
+    F: FnMut(&reqwest::Url) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, ProtectedResourceFailure>>,
+{
+    let Some((path_address, rest)) = addresses.split_first() else {
+        return Err(ProtectedResourceFailure::Failed(protocol_error(
+            "the MCP server has no protected resource metadata address",
+        )));
+    };
+    match fetch(path_address).await {
+        Ok(protected) => Ok(protected),
+        Err(failure @ ProtectedResourceFailure::NotFound(_)) => match rest.first() {
+            Some(root_address) => fetch(root_address).await,
+            None => Err(failure),
+        },
+        Err(failure) => Err(failure),
+    }
+}
+
 /// The error a failed derived-metadata discovery reports.
 ///
 /// With no challenge the MCP server merely answered an anonymous handshake: an
 /// absent metadata document means it advertises no authorization server at all,
-/// and the private address stays out of the answer.
-fn no_authorization_server(error: OAuthError, challenge: Option<&Challenge>) -> OAuthError {
-    if challenge.is_some() {
-        error
-    } else {
-        protocol_error("the MCP server advertises no authorization server")
+/// and the private address stays out of the answer. Every other failure — a
+/// timeout, policy refusal, server error, or a document that does not describe
+/// the server — keeps its own error and kind.
+fn no_authorization_server(
+    failure: ProtectedResourceFailure,
+    challenge: Option<&Challenge>,
+) -> OAuthError {
+    match (failure, challenge) {
+        (ProtectedResourceFailure::NotFound(_), None) => {
+            protocol_error("the MCP server advertises no authorization server")
+        }
+        (failure, _) => failure.into_error(),
     }
 }
 
@@ -1611,41 +1755,12 @@ pub fn public_https_origin(text: &str) -> Option<String> {
 fn host_is_public(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
-        return false;
+    if let Ok(address) = lower.parse::<std::net::IpAddr>() {
+        return public_address(address);
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(address)) => {
-            let [first, second, ..] = address.octets();
-            !(first == 0
-                || first == 10
-                || first == 127
-                || first >= 224
-                || (first == 100 && (64..=127).contains(&second))
-                || (first == 169 && second == 254)
-                || (first == 172 && (16..=31).contains(&second))
-                || (first == 192 && second == 168))
-        }
-        Ok(std::net::IpAddr::V6(address)) => {
-            let segments = address.segments();
-            let ipv4_mapped = segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff;
-            if ipv4_mapped {
-                let mapped = std::net::Ipv4Addr::new(
-                    (segments[6] >> 8) as u8,
-                    segments[6] as u8,
-                    (segments[7] >> 8) as u8,
-                    segments[7] as u8,
-                );
-                return host_is_public(&mapped.to_string());
-            }
-            !(segments == [0, 0, 0, 0, 0, 0, 0, 1]
-                || segments == [0; 8]
-                || (segments[0] & 0xfe00) == 0xfc00
-                || (segments[0] & 0xffc0) == 0xfe80
-                || (segments[0] == 0x2001 && segments[1] == 0x0db8))
-        }
-        Err(_) => true,
-    }
+    // A public host is a valid multi-label public DNS name: a single label,
+    // `localhost`, `.local`, and `.internal` names are local-only.
+    crate::host_suffix::valid_domain(&lower)
 }
 
 /// Whether one authorization server's metadata advertises Client ID Metadata

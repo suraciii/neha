@@ -2276,6 +2276,9 @@ impl DeploymentRuntime {
         listener: TcpListener,
         addr: SocketAddr,
     ) -> Result<RunningHosting, HostingError> {
+        if !self.placement.serves_host_plane() {
+            self.observe_plugin_sources().await;
+        }
         self.validate_single_origin_layout(false).await?;
         let setup_url = if self.placement.serves_host_plane() {
             self.prepare_operator_token().await?
@@ -2395,6 +2398,59 @@ impl DeploymentRuntime {
             #[cfg(feature = "postgres")]
             cluster_task,
         })
+    }
+
+    /// Records which Deployment plugin and OAuth client sources a Space Pod
+    /// resolved at start, without any client secret or client address.
+    ///
+    /// A Space Pod reads the plugin seed from its own `config.toml`; when its
+    /// Pod mounted no seed while the Host Pod did, the Console database
+    /// override is the only way it sees the Deployment's settings. The log
+    /// names the source and seed counts so that mismatch is visible at start.
+    async fn observe_plugin_sources(&self) {
+        let seed = &self.cp.plugin_seed;
+        let (plugins_source, oauth_clients_source) = match self.cp.plugin_sources().await {
+            Ok(sources) => (sources.plugins, sources.oauth_clients),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.plugin_sources.unreadable",
+                    error = %error,
+                    "the Space Pod could not read which Deployment plugin settings are in effect"
+                );
+                ("unavailable", "unavailable")
+            }
+        };
+        let oauth_clients_with_secret = seed
+            .oauth_clients
+            .iter()
+            .filter(|client| client.client_secret.is_some())
+            .count();
+        tracing::info!(
+            target: "neha::hosting",
+            event = "hosting.plugin_sources",
+            role = "space",
+            plugins_source,
+            oauth_clients_source,
+            config_sources = seed.plugins.sources.len(),
+            config_indexes = seed.plugins.indexes.len(),
+            config_oauth_clients = seed.oauth_clients.len(),
+            config_oauth_clients_with_secret = oauth_clients_with_secret,
+            "the Space Pod resolved the Deployment plugin and OAuth client sources"
+        );
+        if plugins_source == "config"
+            && oauth_clients_source == "config"
+            && plugin_seed_is_empty(seed)
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.plugin_sources.empty",
+                role = "space",
+                "the Space Pod read no Deployment plugin or OAuth client seed from its \
+                 config.toml; mount the shared ConfigMap and secret environment on Space Pods \
+                 or save the settings in Console"
+            );
+        }
     }
 
     /// Publishes the deployment-wide direct-invitation capability into shared
@@ -2736,6 +2792,41 @@ pub(crate) async fn publish_direct_space_invitations_capability(
 mod pool_tests;
 #[cfg(test)]
 mod tests;
+
+/// Whether the local `config.toml` supplied no Deployment plugin seed.
+fn plugin_seed_is_empty(seed: &neha_space::config::DeploymentPluginSeed) -> bool {
+    seed.plugins == neha::config::PluginsConfig::default() && seed.oauth_clients.is_empty()
+}
+
+#[cfg(test)]
+mod plugin_seed_tests {
+    use super::*;
+    use neha::record::OAuthTokenAuthMethod;
+    use neha_space::config::{DeploymentPluginSeed, OAuthClientConfig};
+
+    #[test]
+    fn a_config_seed_is_empty_only_when_it_names_nothing() {
+        assert!(plugin_seed_is_empty(&DeploymentPluginSeed::default()));
+
+        let mut with_source = DeploymentPluginSeed::default();
+        with_source
+            .plugins
+            .sources
+            .push("https://github.com/acme/".to_owned());
+        assert!(!plugin_seed_is_empty(&with_source));
+
+        let mut with_client = DeploymentPluginSeed::default();
+        with_client.oauth_clients.push(OAuthClientConfig {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            client_id: "client-123".to_owned(),
+            client_secret: Some("seed-secret".to_owned()),
+            auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
+            scopes: None,
+            send_resource: true,
+        });
+        assert!(!plugin_seed_is_empty(&with_client));
+    }
+}
 
 #[cfg(test)]
 mod relay_visitor_tests {

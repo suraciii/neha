@@ -10,6 +10,7 @@
 //! optional fields are the ones a reader written before them omits; a required
 //! field is one every answer carries.
 
+use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
@@ -3330,6 +3331,16 @@ pub struct SpaceInfoResult {
     pub origin: String,
     /// Which kinds of Computer this Space supports.
     pub computers: SpaceInfoComputers,
+    /// The deployment topology this Space runs under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub deployment_mode: Option<DeploymentMode>,
+    /// Whether this is a Local Space with at most one member, run for one person.
+    ///
+    /// `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+    /// optional, so a reader treats an older server's absence as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_local: bool,
 }
 
 /// The Computer kinds one Space supports.
@@ -3446,6 +3457,10 @@ pub struct McpOAuthInfoResult {
     pub redirect_uri: String,
     /// Whether the server registers clients dynamically.
     pub registration_supported: bool,
+    /// Whether the authorization server accepts a Client ID Metadata Document
+    /// as the client identifier.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_id_metadata_document_supported: bool,
     /// The scopes its authorization metadata advertises.
     pub scopes_supported: Vec<String>,
     /// The client a sign-in would use; absent when discovery must register one.
@@ -4408,6 +4423,27 @@ mod tests {
                 serde_json::from_value(json!(wire)).expect("a reason reply");
             assert_eq!(reason, expected, "{wire}");
         }
+    }
+
+    #[test]
+    fn an_oauth_info_answer_from_before_client_metadata_documents_reads_the_capability_as_false() {
+        let answer: McpOAuthInfoResult = serde_json::from_value(json!({
+            "server": Id::new(),
+            "url": "https://mcp.example.com/mcp",
+            "issuer": "https://auth.example.com",
+            "redirect_uri": "https://space.example/api/mcp/signin/key/callback",
+            "registration_supported": false,
+            "scopes_supported": ["read"],
+            "sign_in_ready": false,
+            "reason": "client_required",
+        }))
+        .expect("an answer that predates the additive field");
+        assert!(!answer.client_id_metadata_document_supported);
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert!(
+            wire.get("client_id_metadata_document_supported").is_none(),
+            "the false default is omitted from a serialized answer"
+        );
     }
 
     #[test]

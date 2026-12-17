@@ -1,13 +1,19 @@
 //! Operator Deployment plugin settings: catalog, discovery policy, and
-//! official OAuth clients (Connectors).
+//! official OAuth clients for MCP plugins.
 
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
-import Switch from "@/shared/ui/Switch";
 import { call } from "../model/hostApi";
 import type {
   AdminMcpOAuthClientInput,
@@ -81,11 +87,11 @@ function ToggleRow(props: {
         <span class="host__plugins-onoff" aria-hidden="true">
           {props.checked ? t("console.admin.plugins.on") : t("console.admin.plugins.off")}
         </span>
-        <Switch
-          embedded
+        <Checkbox
           id={inputId}
           checked={props.checked}
           disabled={props.disabled}
+          ariaLabel={props.title}
           onChange={props.onChange}
         />
       </span>
@@ -105,7 +111,7 @@ function BuiltinRow(props: {
       <label class="host__plugins-builtin-copy" for={inputId}>
         <span class="host__plugins-builtin-head">
           <strong>{props.builtin.name}</strong>
-          <span class="badge badge--subtle">{props.builtin.category}</span>
+          <Badge tone="subtle">{props.builtin.category}</Badge>
         </span>
         <span class="host__plugins-builtin-desc">{props.builtin.description}</span>
       </label>
@@ -117,8 +123,7 @@ function BuiltinRow(props: {
               : "console.admin.plugins.catalog.builtin.shown",
           )}
         </span>
-        <Switch
-          embedded
+        <Checkbox
           id={inputId}
           checked={!props.hidden}
           disabled={props.disabled}
@@ -558,26 +563,22 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
       tabindex={0}
     >
       <Show when={loading() && view() === null}>
-        <p class="host__muted" role="status">
-          {t("common.loading")}
-        </p>
+        <LoadingState label={t("common.loading")} />
       </Show>
 
       <Show when={loadError()}>
         {(message) => (
-          <div class="host__error" role="alert">
-            <span>
-              {t("console.admin.plugins.loadError")} {message()}
-            </span>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={loading()}
-              onClick={() => void load()}
-            >
-              {t("console.admin.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            class="host__error"
+            action={
+              <Button variant="quiet" disabled={loading()} onClick={() => void load()}>
+                {t("console.admin.retry")}
+              </Button>
+            }
+          >
+            {t("console.admin.plugins.loadError")} {message()}
+          </Banner>
         )}
       </Show>
 
@@ -623,7 +624,11 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
             <Show
               when={builtins().length > 0}
               fallback={
-                <p class="host__muted">{t("console.admin.plugins.catalog.builtin.empty")}</p>
+                <EmptyState
+                  align="start"
+                  size="sm"
+                  title={t("console.admin.plugins.catalog.builtin.empty")}
+                />
               }
             >
               <ul class="host__plugins-builtins">
@@ -648,17 +653,22 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
             </div>
             <Show
               when={indexes().length > 0}
-              fallback={<p class="host__muted">{t("console.admin.plugins.indexes.empty")}</p>}
+              fallback={
+                <EmptyState
+                  align="start"
+                  size="sm"
+                  title={t("console.admin.plugins.indexes.empty")}
+                />
+              }
             >
               <ul class="host__plugins-list">
                 <For each={indexes()} keyed={false}>
                   {(entry, position) => (
                     <li class="host__plugins-index-row">
                       <div class="host__plugins-index-fields">
-                        <label class="field">
-                          <span class="field__label">{t("console.admin.plugins.indexes.url")}</span>
-                          <input
-                            class="input mono"
+                        <Field label={t("console.admin.plugins.indexes.url")}>
+                          <Input
+                            class="mono"
                             type="url"
                             name={`plugin_index_url_${position}`}
                             value={entry().base}
@@ -667,13 +677,9 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                               updateIndex(position, { base: event.currentTarget.value })
                             }
                           />
-                        </label>
-                        <label class="field">
-                          <span class="field__label">
-                            {t("console.admin.plugins.indexes.label")}
-                          </span>
-                          <input
-                            class="input"
+                        </Field>
+                        <Field label={t("console.admin.plugins.indexes.label")}>
+                          <Input
                             type="text"
                             name={`plugin_index_label_${position}`}
                             value={entry().label ?? ""}
@@ -682,28 +688,27 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                               updateIndex(position, { label: event.currentTarget.value })
                             }
                           />
-                        </label>
+                        </Field>
                       </div>
                       <div class="host__plugins-row-controls">
-                        <Switch
+                        <Checkbox
                           checked={entry().trusted}
                           name={`plugin_index_trusted_${position}`}
                           disabled={locked()}
                           onChange={(checked) => updateIndex(position, { trusted: checked })}
                         >
                           {t("console.admin.plugins.indexes.trusted")}
-                        </Switch>
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          aria-label={t("console.admin.plugins.indexes.remove_aria", {
+                        </Checkbox>
+                        <Button
+                          variant="quiet"
+                          ariaLabel={t("console.admin.plugins.indexes.remove_aria", {
                             url: entry().base,
                           })}
                           disabled={locked()}
                           onClick={() => removeIndex(position)}
                         >
                           {t("console.admin.plugins.indexes.remove")}
-                        </button>
+                        </Button>
                       </div>
                     </li>
                   )}
@@ -716,10 +721,9 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               onSubmit={addIndex}
             >
               <div class="host__plugins-index-fields">
-                <label class="field">
-                  <span class="field__label">{t("console.admin.plugins.indexes.url")}</span>
-                  <input
-                    class="input mono"
+                <Field label={t("console.admin.plugins.indexes.url")}>
+                  <Input
+                    class="mono"
                     type="url"
                     name="plugin_index_url"
                     placeholder={t("console.admin.plugins.indexes.url.placeholder")}
@@ -727,11 +731,9 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     disabled={locked()}
                     onInput={(event) => setNewIndexUrl(event.currentTarget.value)}
                   />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("console.admin.plugins.indexes.label")}</span>
-                  <input
-                    class="input"
+                </Field>
+                <Field label={t("console.admin.plugins.indexes.label")}>
+                  <Input
                     type="text"
                     name="plugin_index_label"
                     placeholder={t("console.admin.plugins.indexes.label.placeholder")}
@@ -739,24 +741,24 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     disabled={locked()}
                     onInput={(event) => setNewIndexLabel(event.currentTarget.value)}
                   />
-                </label>
+                </Field>
               </div>
               <div class="host__plugins-row-controls">
-                <Switch
+                <Checkbox
                   checked={newIndexTrusted()}
                   name="plugin_index_trusted"
                   disabled={locked()}
                   onChange={setNewIndexTrusted}
                 >
                   {t("console.admin.plugins.indexes.trusted")}
-                </Switch>
-                <button
-                  class="btn btn--quiet"
+                </Checkbox>
+                <Button
+                  variant="quiet"
                   type="submit"
                   disabled={locked() || newIndexUrl().trim() === ""}
                 >
                   {t("console.admin.plugins.indexes.add")}
-                </button>
+                </Button>
               </div>
             </form>
           </div>
@@ -768,24 +770,29 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
             </div>
             <Show
               when={sources().length > 0}
-              fallback={<p class="host__muted">{t("console.admin.plugins.sources.empty")}</p>}
+              fallback={
+                <EmptyState
+                  align="start"
+                  size="sm"
+                  title={t("console.admin.plugins.sources.empty")}
+                />
+              }
             >
               <ul class="host__plugins-list">
                 <For each={sources()} keyed={false}>
                   {(entry, position) => (
                     <li class="host__plugins-source">
                       <code class="host__id">{entry()}</code>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        aria-label={t("console.admin.plugins.sources.remove_aria", {
+                      <Button
+                        variant="quiet"
+                        ariaLabel={t("console.admin.plugins.sources.remove_aria", {
                           source: entry(),
                         })}
                         disabled={locked()}
                         onClick={() => removeSource(position)}
                       >
                         {t("console.admin.plugins.sources.remove")}
-                      </button>
+                      </Button>
                     </li>
                   )}
                 </For>
@@ -796,13 +803,14 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               aria-label={t("console.admin.plugins.sources.add")}
               onSubmit={addSource}
             >
-              <div class="field">
-                <label class="field__label" for="host-plugin-source">
-                  {t("console.admin.plugins.sources.label")}
-                </label>
-                <input
+              <Field
+                label={t("console.admin.plugins.sources.label")}
+                forId="host-plugin-source"
+                error={sourceError() ?? undefined}
+              >
+                <Input
                   id="host-plugin-source"
-                  class="input mono"
+                  class="mono"
                   type="text"
                   name="plugin_source"
                   placeholder={t("console.admin.plugins.sources.placeholder")}
@@ -813,22 +821,15 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     setSourceError(null);
                   }}
                 />
-                <Show when={sourceError()}>
-                  {(message) => (
-                    <span class="field__error" role="alert">
-                      {message()}
-                    </span>
-                  )}
-                </Show>
-              </div>
+              </Field>
               <div class="host__billing-actions">
-                <button
-                  class="btn btn--quiet"
+                <Button
+                  variant="quiet"
                   type="submit"
                   disabled={locked() || newSource().trim() === ""}
                 >
                   {t("console.admin.plugins.sources.add")}
-                </button>
+                </Button>
               </div>
             </form>
           </div>
@@ -866,13 +867,16 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
           </div>
 
           <Show when={directoryKind() !== "off"}>
-            <div class="field">
-              <label class="field__label" for="host-plugin-directory-url">
-                {t("console.admin.plugins.discovery.url")}
-              </label>
-              <input
+            <Field
+              label={t("console.admin.plugins.discovery.url")}
+              forId="host-plugin-directory-url"
+              hint={t("console.admin.plugins.discovery.url_hint", {
+                url: directoryDefaultUrl(directoryKind()),
+              })}
+            >
+              <Input
                 id="host-plugin-directory-url"
-                class="input mono"
+                class="mono"
                 type="url"
                 name="plugin_public_directory_url"
                 placeholder={directoryDefaultUrl(directoryKind())}
@@ -883,12 +887,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                   edited();
                 }}
               />
-              <span class="field__hint">
-                {t("console.admin.plugins.discovery.url_hint", {
-                  url: directoryDefaultUrl(directoryKind()),
-                })}
-              </span>
-            </div>
+            </Field>
           </Show>
 
           <ToggleRow
@@ -909,17 +908,13 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               </Show>
               <Show when={settingsNotice()}>
                 {(message) => (
-                  <p class="host__notice" role="status">
+                  <Banner tone="success" role="status" class="host__notice">
                     {message()}
-                  </p>
+                  </Banner>
                 )}
               </Show>
               <Show when={settingsError()}>
-                {(message) => (
-                  <p class="field__error" role="alert">
-                    {message()}
-                  </p>
-                )}
+                {(message) => <Banner tone="error">{message()}</Banner>}
               </Show>
             </div>
             <div class="host__plugins-save-actions">
@@ -936,16 +931,15 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                   onConfirm={resetSettings}
                 />
               </Show>
-              <button
-                class="btn btn--primary"
-                type="button"
+              <Button
+                variant="primary"
                 disabled={!dirty() || locked()}
                 onClick={() => void saveSettings()}
               >
                 {savingSettings()
                   ? t("console.admin.plugins.saving")
                   : t("console.admin.plugins.save")}
-              </button>
+              </Button>
             </div>
           </div>
         </section>
@@ -958,7 +952,9 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
 
           <Show
             when={clients().length > 0}
-            fallback={<p class="host__muted">{t("console.admin.plugins.oauth.empty")}</p>}
+            fallback={
+              <EmptyState align="start" size="sm" title={t("console.admin.plugins.oauth.empty")} />
+            }
           >
             <ul class="host__plugins-clients">
               <For each={clients()}>
@@ -969,20 +965,20 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                       <div class="host__plugins-client-main">
                         <div class="host__plugins-client-head">
                           <strong>{name()}</strong>
-                          <span class="badge badge--subtle">
+                          <Badge tone="subtle">
                             {t(
                               client.source === "console"
                                 ? "console.admin.plugins.source.console"
                                 : "console.admin.plugins.source.config",
                             )}
-                          </span>
-                          <span class="badge">
+                          </Badge>
+                          <Badge>
                             {t(
                               client.has_secret
                                 ? "console.admin.plugins.oauth.secret.stored"
                                 : "console.admin.plugins.oauth.secret.none",
                             )}
-                          </span>
+                          </Badge>
                         </div>
                         <Show when={client.label !== null && client.label.trim() !== ""}>
                           <span class="host__plugins-url">{client.url}</span>
@@ -1015,17 +1011,16 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                         </dl>
                       </div>
                       <div class="host__plugins-client-actions">
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          aria-label={t("console.admin.plugins.oauth.edit_aria", {
+                        <Button
+                          variant="quiet"
+                          ariaLabel={t("console.admin.plugins.oauth.edit_aria", {
                             name: name(),
                           })}
                           disabled={locked()}
                           onClick={() => editClient(client)}
                         >
                           {t("console.admin.plugins.oauth.edit")}
-                        </button>
+                        </Button>
                         <InlineConfirm
                           armed={armedDelete() === client.id}
                           label={t("console.admin.plugins.oauth.delete")}
@@ -1054,18 +1049,12 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
 
           <Show when={oauthNotice()}>
             {(message) => (
-              <p class="host__notice" role="status">
+              <Banner tone="success" role="status" class="host__notice">
                 {message()}
-              </p>
+              </Banner>
             )}
           </Show>
-          <Show when={oauthError()}>
-            {(message) => (
-              <p class="field__error" role="alert">
-                {message()}
-              </p>
-            )}
-          </Show>
+          <Show when={oauthError()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
 
           <div class="host__plugins-oauth-form">
             <h3>
@@ -1083,13 +1072,10 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               onSubmit={(event) => void submitClient(event)}
             >
               <div class="host__billing-grid">
-                <div class="field">
-                  <label class="field__label" for="host-plugin-oauth-url">
-                    {t("console.admin.plugins.oauth.url")}
-                  </label>
-                  <input
+                <Field label={t("console.admin.plugins.oauth.url")} forId="host-plugin-oauth-url">
+                  <Input
                     id="host-plugin-oauth-url"
-                    class="input mono"
+                    class="mono"
                     type="url"
                     name="oauth_client_url"
                     required
@@ -1098,14 +1084,13 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     disabled={locked()}
                     onInput={(event) => setClientUrl(event.currentTarget.value)}
                   />
-                </div>
-                <div class="field">
-                  <label class="field__label" for="host-plugin-oauth-label">
-                    {t("console.admin.plugins.oauth.label")}
-                  </label>
-                  <input
+                </Field>
+                <Field
+                  label={t("console.admin.plugins.oauth.label")}
+                  forId="host-plugin-oauth-label"
+                >
+                  <Input
                     id="host-plugin-oauth-label"
-                    class="input"
                     type="text"
                     name="oauth_client_label"
                     placeholder={t("console.admin.plugins.oauth.label.placeholder")}
@@ -1113,14 +1098,14 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     disabled={locked()}
                     onInput={(event) => setClientLabel(event.currentTarget.value)}
                   />
-                </div>
-                <div class="field">
-                  <label class="field__label" for="host-plugin-oauth-client-id">
-                    {t("console.admin.plugins.oauth.clientId")}
-                  </label>
-                  <input
+                </Field>
+                <Field
+                  label={t("console.admin.plugins.oauth.clientId")}
+                  forId="host-plugin-oauth-client-id"
+                >
+                  <Input
                     id="host-plugin-oauth-client-id"
-                    class="input mono"
+                    class="mono"
                     type="text"
                     name="oauth_client_id"
                     required
@@ -1130,26 +1115,23 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                     disabled={locked()}
                     onInput={(event) => setClientId(event.currentTarget.value)}
                   />
-                </div>
-                <div class="field">
-                  <label class="field__label" for="host-plugin-oauth-secret">
-                    {t("console.admin.plugins.oauth.secret")}
-                  </label>
-                  <input
+                </Field>
+                <Field
+                  label={t("console.admin.plugins.oauth.secret")}
+                  forId="host-plugin-oauth-secret"
+                  hintId="host-plugin-oauth-secret-hint"
+                  hint={secretHint()}
+                >
+                  <Input
                     id="host-plugin-oauth-secret"
-                    class="input"
                     type="password"
                     name="oauth_client_secret"
                     autocomplete="off"
                     value={clientSecret()}
                     disabled={locked() || clientAuthMethod() === "none"}
-                    aria-describedby="host-plugin-oauth-secret-hint"
                     onInput={(event) => setClientSecret(event.currentTarget.value)}
                   />
-                  <span class="field__hint" id="host-plugin-oauth-secret-hint">
-                    {secretHint()}
-                  </span>
-                </div>
+                </Field>
               </div>
 
               <div class="field">
@@ -1178,26 +1160,24 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                 <span class="field__hint">{t("console.admin.plugins.oauth.authMethodHint")}</span>
               </div>
 
-              <div class="field">
-                <label class="field__label" for="host-plugin-oauth-scopes">
-                  {t("console.admin.plugins.oauth.scopes")}
-                </label>
-                <input
+              <Field
+                label={t("console.admin.plugins.oauth.scopes")}
+                forId="host-plugin-oauth-scopes"
+                hintId="host-plugin-oauth-scopes-hint"
+                hint={t("console.admin.plugins.oauth.scopes.hint")}
+              >
+                <Input
                   id="host-plugin-oauth-scopes"
-                  class="input mono"
+                  class="mono"
                   type="text"
                   name="oauth_client_scopes"
                   placeholder={t("console.admin.plugins.oauth.scopes.placeholder")}
                   value={clientScopes()}
                   autocomplete="off"
                   disabled={locked()}
-                  aria-describedby="host-plugin-oauth-scopes-hint"
                   onInput={(event) => setClientScopes(event.currentTarget.value)}
                 />
-                <span class="field__hint" id="host-plugin-oauth-scopes-hint">
-                  {t("console.admin.plugins.oauth.scopes.hint")}
-                </span>
-              </div>
+              </Field>
 
               <ToggleRow
                 checked={clientSendResource()}
@@ -1208,31 +1188,22 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               />
 
               <Show when={formError()}>
-                {(message) => (
-                  <p class="field__error" role="alert">
-                    {message()}
-                  </p>
-                )}
+                {(message) => <Banner tone="error">{message()}</Banner>}
               </Show>
 
               <div class="host__billing-actions">
                 <Show when={editingId() !== null}>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={locked()}
-                    onClick={cancelEdit}
-                  >
+                  <Button variant="quiet" disabled={locked()} onClick={cancelEdit}>
                     {t("common.cancel")}
-                  </button>
+                  </Button>
                 </Show>
-                <button class="btn btn--primary" type="submit" disabled={locked()}>
+                <Button variant="primary" type="submit" disabled={locked()}>
                   {savingClient()
                     ? t("console.admin.plugins.oauth.saving")
                     : editingId() === null
                       ? t("console.admin.plugins.oauth.add")
                       : t("console.admin.plugins.oauth.saveChanges")}
-                </button>
+                </Button>
               </div>
             </form>
           </div>

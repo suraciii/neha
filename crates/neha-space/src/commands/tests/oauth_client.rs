@@ -500,6 +500,8 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     super::super::complete_sign_in(
         writes,
@@ -1034,6 +1036,12 @@ async fn info_reports_a_dynamic_registration_server_as_ready() {
     assert_eq!(answer.url, discovery.url);
     assert_eq!(answer.issuer, discovery.base);
     assert!(answer.registration_supported);
+    assert!(!answer.client_id_metadata_document_supported);
+    let wire = serde_json::to_value(&answer).unwrap();
+    assert!(
+        wire.get("client_id_metadata_document_supported").is_none(),
+        "the additive field is omitted when the server does not advertise it"
+    );
     assert_eq!(
         answer.scopes_supported,
         ["mail.read".to_owned(), "mail.send".to_owned()]
@@ -1059,6 +1067,7 @@ async fn info_requires_a_client_when_the_server_registers_no_clients() {
 
     let answer = info(&space, &admin, server).await.unwrap();
     assert!(!answer.registration_supported);
+    assert!(!answer.client_id_metadata_document_supported);
     assert!(!answer.sign_in_ready);
     assert_eq!(answer.reason, Some(McpOAuthInfoReason::ClientRequired));
     assert_eq!(answer.oauth_client, None);
@@ -1336,6 +1345,14 @@ async fn info_reports_a_client_metadata_server_ready_on_a_public_https_origin() 
 
     assert!(!answer.registration_supported);
     assert!(
+        answer.client_id_metadata_document_supported,
+        "the answer reports the authorization metadata's CIMD capability"
+    );
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap()["client_id_metadata_document_supported"],
+        serde_json::json!(true)
+    );
+    assert!(
         answer.sign_in_ready,
         "a CIMD server needs no configured client"
     );
@@ -1361,6 +1378,7 @@ async fn info_requires_a_client_for_a_client_metadata_server_on_a_loopback_origi
     let answer = info_with(&context, &admin, server).await.unwrap();
 
     assert!(!answer.registration_supported);
+    assert!(answer.client_id_metadata_document_supported);
     assert!(
         !answer.sign_in_ready,
         "a loopback origin cannot be fetched by the authorization server"

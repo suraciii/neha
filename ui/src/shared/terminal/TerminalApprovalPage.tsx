@@ -5,8 +5,12 @@ import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import Brand from "@/shared/ui/Brand";
+import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import VerificationCode from "@/shared/ui/VerificationCode";
 import "./terminal.css";
 
 export interface TerminalApprovalAccount {
@@ -256,11 +260,12 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               }}
             >
               <h1 class="terminal-approval__title">{t("device.entry.title")}</h1>
-              <label class="field terminal-approval__field">
-                <span class="field__label">{t("device.entry.label")}</span>
-                <input
-                  ref={codeInput}
-                  class="input terminal-approval__input"
+              <Field label={t("device.entry.label")} class="terminal-approval__field">
+                <Input
+                  ref={(element) => {
+                    codeInput = element;
+                  }}
+                  class="terminal-approval__input"
                   name="device_code"
                   autocomplete="one-time-code"
                   autocapitalize="characters"
@@ -271,21 +276,16 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                   value={codeDraft()}
                   onInput={(event) => setCodeDraft(normalizeDeviceCode(event.currentTarget.value))}
                 />
-              </label>
-              <button
-                class="btn btn--primary btn--wide"
-                type="submit"
-                disabled={codeDraft() === ""}
-              >
+              </Field>
+              <Button variant="primary" wide type="submit" disabled={codeDraft() === ""}>
                 {t("device.entry.action")}
-              </button>
+              </Button>
               <p class="terminal-approval__caution">{t("device.entry.caution")}</p>
-              <details class="terminal-approval__details">
-                <summary>{t("device.entry.haveNone")}</summary>
+              <Disclosure class="terminal-approval__details" title={t("device.entry.haveNone")}>
                 <code class="terminal-approval__command">
                   {`neha login --server ${location.origin} --device-code`}
                 </code>
-              </details>
+              </Disclosure>
             </form>
           </Show>
 
@@ -309,7 +309,14 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                 {isDesktop() ? t("device.approval.subDesktop") : t("device.approval.sub")}
               </p>
             </Show>
-            <div class="terminal-approval__code">{formatDeviceCode(code())}</div>
+            <VerificationCode
+              class="terminal-approval__code"
+              size="lg"
+              code={formatDeviceCode(code())}
+              copyLabel={t("device.code.copy")}
+              copiedLabel={t("device.code.copied")}
+              failedLabel={t("device.code.copyFailed")}
+            />
             <Show when={previewPending()}>
               <p class="terminal-approval__note">{t("device.approval.checking")}</p>
             </Show>
@@ -317,13 +324,9 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               <p class="terminal-approval__error" role="alert">
                 {t("device.approval.previewFailed")}
               </p>
-              <button
-                class="btn btn--quiet terminal-approval__retry"
-                type="button"
-                onClick={retryPreview}
-              >
+              <Button variant="quiet" class="terminal-approval__retry" onClick={retryPreview}>
                 {t("common.retry")}
-              </button>
+              </Button>
             </Show>
             <Show when={invitationUnavailable()}>
               <p class="terminal-approval__error" role="alert">
@@ -343,32 +346,26 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               )}
             </Show>
             <div class="terminal-approval__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={() => void decline()}
-              >
+              <Button variant="quiet" disabled={busy()} onClick={() => void decline()}>
                 {state() === "declining"
                   ? t("device.approval.declining")
                   : t("device.approval.decline")}
-              </button>
+              </Button>
               <Show
                 when={invitationUnavailable()}
                 fallback={
-                  <button
-                    class="btn btn--primary"
-                    type="button"
+                  <Button
+                    variant="primary"
                     disabled={busy() || !canApprove()}
                     onClick={() => void allow()}
                   >
                     {state() === "approving" ? t("device.approval.allowing") : approveLabel()}
-                  </button>
+                  </Button>
                 }
               >
-                <button class="btn btn--primary" type="button" onClick={props.onLeave}>
+                <Button variant="primary" onClick={props.onLeave}>
                   {t("device.approval.back")}
-                </button>
+                </Button>
               </Show>
             </div>
           </Show>
@@ -383,29 +380,25 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             <p class="terminal-approval__sub">
               {isDesktop() ? t("device.approved.subDesktop") : t("device.approved.sub")}
             </p>
-            <button
-              class="link-btn terminal-approval__link"
-              type="button"
-              onClick={props.onOpenSessions}
-            >
+            <Button variant="link" class="terminal-approval__link" onClick={props.onOpenSessions}>
               {t("device.approved.sessions")}
-            </button>
+            </Button>
           </Show>
 
           <Show when={state() === "declined"}>
             <h1 class="terminal-approval__title">{t("device.declined.title")}</h1>
             <p class="terminal-approval__sub">{t("device.declined.sub")}</p>
-            <button class="btn btn--quiet" type="button" onClick={props.onLeave}>
+            <Button variant="quiet" onClick={props.onLeave}>
               {t("device.declined.back")}
-            </button>
+            </Button>
           </Show>
 
           <Show when={state() === "invalid"}>
             <h1 class="terminal-approval__title">{t("device.invalid.title")}</h1>
             <p class="terminal-approval__sub">{t("device.invalid.sub")}</p>
-            <button class="btn btn--primary btn--wide" type="button" onClick={retry}>
+            <Button variant="primary" wide onClick={retry}>
               {t("device.invalid.action")}
-            </button>
+            </Button>
           </Show>
         </div>
       </div>

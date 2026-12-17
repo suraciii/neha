@@ -111,6 +111,7 @@ export default function ChatPage(props: ChatPageProps) {
   } = page.providerConnect;
 
   const { account } = props.shell.session;
+  const soloLocal = () => props.shell.soloLocal();
   const {
     state: workspace,
     readFailed,
@@ -487,6 +488,7 @@ export default function ChatPage(props: ChatPageProps) {
             >
               <ChatView
                 conversationId={pane.id}
+                soloLocal={soloLocal()}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
                 loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
@@ -681,6 +683,7 @@ export default function ChatPage(props: ChatPageProps) {
         {(bot) => (
           <ChatSidebar
             bot={bot()}
+            soloLocal={soloLocal()}
             account={account()}
             users={users()}
             boards={boards()}

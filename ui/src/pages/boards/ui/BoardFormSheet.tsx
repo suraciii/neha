@@ -3,11 +3,17 @@ import type { Account, Bot, Commands, Computer, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
+import Banner from "@/shared/ui/Banner";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
 import { boardCommandError } from "../model/errors";
 
 interface BoardFormSheetProps {
   account: Account;
+  // A one-person Local Deployment has no other people to add or open the
+  // Board to, so its form keeps the name, labels, Bots, and claimants only.
+  soloLocal?: boolean;
   bots: Bot[];
   users: User[];
   computers: Computer[];
@@ -32,6 +38,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
   onSettled(() => input?.focus());
 
   const people = () => props.users.filter((known) => known.id !== props.account.id);
+  const solo = () => props.soloLocal === true;
   // The sheet names Bots without their Computers, so same-named Bots are told
   // apart by ID tail.
   const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
@@ -76,11 +83,11 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
       const result = await props.commands.command("board_create", {
         name: name().trim(),
         ...(description().trim() === "" ? {} : { description: description().trim() }),
-        users: users(),
+        users: solo() ? [] : users(),
         bots: bots(),
         claimants: claimants(),
         tags: taskTags(tags()),
-        public: shared(),
+        public: solo() ? false : shared(),
       });
       props.onCreated(result.board);
     } catch (reason) {
@@ -106,68 +113,64 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
         },
       }}
     >
-      <label class="field">
-        <span class="field__label">{t("boards.name")}</span>
-        <input
-          class="input"
-          ref={input}
+      <Field label={t("boards.name")}>
+        <Input
+          ref={(element) => {
+            input = element;
+          }}
           name="board_name"
-          type="text"
           required
           value={name()}
           onInput={(event) => setName(event.currentTarget.value)}
         />
-      </label>
+      </Field>
 
-      <label class="field">
-        <span class="field__label">{t("boards.description")}</span>
-        <input
-          class="input"
+      <Field label={t("boards.description")}>
+        <Input
           name="board_description"
-          type="text"
           maxlength={280}
           value={description()}
           placeholder={t("boards.descriptionPlaceholder")}
           onInput={(event) => setDescription(event.currentTarget.value)}
         />
-      </label>
+      </Field>
 
-      <fieldset class="board-form__choices">
-        <legend class="field__label">{t("boards.form.users")}</legend>
-        <span class="field__hint">{t("boards.form.usersHint")}</span>
-        <For each={people()}>
-          {(user) => (
-            <label class="check board-form__choice">
-              <input
-                type="checkbox"
+      <Show when={!solo()}>
+        <fieldset class="board-form__choices">
+          <legend class="field__label">{t("boards.form.users")}</legend>
+          <span class="field__hint">{t("boards.form.usersHint")}</span>
+          <For each={people()}>
+            {(user) => (
+              <Checkbox
+                class="board-form__choice"
                 name={`board_user_${user.id}`}
                 checked={users().includes(user.id)}
                 onChange={() => toggle(users, setUsers, user.id)}
-              />
-              <span>{user.display_name}</span>
-            </label>
-          )}
-        </For>
-      </fieldset>
+              >
+                <span>{user.display_name}</span>
+              </Checkbox>
+            )}
+          </For>
+        </fieldset>
+      </Show>
 
       <fieldset class="board-form__choices">
         <legend class="field__label">{t("boards.form.bots")}</legend>
         <span class="field__hint">{t("boards.form.botsHint")}</span>
         <For each={props.bots}>
           {(bot) => (
-            <label class="check board-form__choice">
-              <input
-                type="checkbox"
-                name={`board_bot_${bot.id}`}
-                checked={bots().includes(bot.id)}
-                onChange={() => toggleBot(bot.id)}
-              />
+            <Checkbox
+              class="board-form__choice"
+              name={`board_bot_${bot.id}`}
+              checked={bots().includes(bot.id)}
+              onChange={() => toggleBot(bot.id)}
+            >
               <span>{botLabel(bot)}</span>
-            </label>
+            </Checkbox>
           )}
         </For>
       </fieldset>
-      <Show when={localBotSelected() && sharedWithOthers()}>
+      <Show when={!solo() && localBotSelected() && sharedWithOthers()}>
         <p class="field__hint" data-local-bot-note>
           {t("collaboration.localBotNote")}
         </p>
@@ -182,53 +185,43 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
         >
           <For each={props.bots}>
             {(bot) => (
-              <label class="check board-form__choice">
-                <input
-                  type="checkbox"
-                  name={`board_claimant_${bot.id}`}
-                  checked={claimants().includes(bot.id)}
-                  onChange={() => toggleClaimant(bot.id)}
-                />
+              <Checkbox
+                class="board-form__choice"
+                name={`board_claimant_${bot.id}`}
+                checked={claimants().includes(bot.id)}
+                onChange={() => toggleClaimant(bot.id)}
+              >
                 <span>{botLabel(bot)}</span>
-              </label>
+              </Checkbox>
             )}
           </For>
         </Show>
       </fieldset>
 
-      <label class="field">
-        <span class="field__label">{t("boards.tags")}</span>
-        <input
-          class="input"
+      <Field label={t("boards.tags")} hint={t("boards.tagsHint")}>
+        <Input
           name="board_tags"
-          type="text"
           value={tags()}
           placeholder={t("boards.tagsPlaceholder")}
           onInput={(event) => setTags(event.currentTarget.value)}
         />
-        <span class="field__hint">{t("boards.tagsHint")}</span>
-      </label>
+      </Field>
 
-      <label class="check board-form__choice">
-        <input
-          type="checkbox"
+      <Show when={!solo()}>
+        <Checkbox
+          class="board-form__choice"
           name="board_public"
           checked={shared()}
-          onChange={() => setShared(!shared())}
-        />
-        <span>
-          {t("boards.form.public")}
-          <span class="field__hint">{t("boards.form.publicHint")}</span>
-        </span>
-      </label>
-
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
-          </p>
-        )}
+          onChange={(checked) => setShared(checked)}
+        >
+          <span>
+            {t("boards.form.public")}
+            <span class="field__hint">{t("boards.form.publicHint")}</span>
+          </span>
+        </Checkbox>
       </Show>
+
+      <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
     </DialogShell>
   );
 }

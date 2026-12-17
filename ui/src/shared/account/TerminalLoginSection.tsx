@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 
 export default function TerminalLoginSection(props: { onEnter: () => void }) {
@@ -13,20 +14,19 @@ export default function TerminalLoginSection(props: { onEnter: () => void }) {
           <span class="row__name">{t("settings.devices.title")}</span>
         </span>
         <div class="row__actions">
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-expanded={commandOpen() ? "true" : "false"}
-            aria-controls="settings-device-command"
+          <Button
+            variant="quiet"
+            ariaExpanded={commandOpen()}
+            ariaControls="settings-device-command"
             onClick={() => setCommandOpen(!commandOpen())}
           >
             {commandOpen()
               ? t("settings.devices.command.hide")
               : t("settings.devices.command.show")}
-          </button>
-          <button type="button" class="btn btn--quiet" onClick={props.onEnter}>
+          </Button>
+          <Button variant="quiet" onClick={props.onEnter}>
             {t("settings.devices.enter")}
-          </button>
+          </Button>
         </div>
       </div>
       <Show when={commandOpen()}>

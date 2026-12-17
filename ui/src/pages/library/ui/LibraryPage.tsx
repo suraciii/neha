@@ -14,6 +14,7 @@ import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
+import type { DirectoryMeta } from "../model/directory";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { packageServerIds, updateEntry } from "../model/selectors";
@@ -278,8 +279,11 @@ export default function LibraryPage(props: LibraryPageProps) {
     return opened;
   }
 
-  async function openUrlPreview(request: UrlPreviewRequest): Promise<boolean> {
-    const opened = await actions.openUrlPreview(request);
+  async function openUrlPreview(
+    request: UrlPreviewRequest,
+    directory: DirectoryMeta | null = null,
+  ): Promise<boolean> {
+    const opened = await actions.openUrlPreview(request, directory);
     if (opened) setManualOpen(false);
     return opened;
   }
@@ -298,16 +302,19 @@ export default function LibraryPage(props: LibraryPageProps) {
     remember(`[data-directory-open="${attribute(entry.mcp_url)}"]`);
     const headers = entry.headers ?? {};
     const directoryQuery = library.directorySearch()?.query.trim() ?? "";
-    return openUrlPreview({
-      url: entry.mcp_url,
-      ...(entry.version === null ? {} : { version: entry.version }),
-      ...(entry.description === null ? {} : { description: entry.description }),
-      ...(entry.homepage === null ? {} : { homepage: entry.homepage }),
-      ...(Object.keys(headers).length === 0 ? {} : { headers }),
-      auth_required: entry.auth_required,
-      from_public_directory: true,
-      ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
-    });
+    return openUrlPreview(
+      {
+        url: entry.mcp_url,
+        ...(entry.version === null ? {} : { version: entry.version }),
+        ...(entry.description === null ? {} : { description: entry.description }),
+        ...(entry.homepage === null ? {} : { homepage: entry.homepage }),
+        ...(Object.keys(headers).length === 0 ? {} : { headers }),
+        auth_required: entry.auth_required,
+        from_public_directory: true,
+        ...(directoryQuery === "" ? {} : { directory_query: directoryQuery }),
+      },
+      { first_party: entry.first_party, official: entry.official },
+    );
   }
 
   async function installUrlPreview() {
@@ -439,7 +446,12 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   // A URL confirmation page reuses the package page and adds what the live
   // probe read: whether the server needs a sign-in and its public tools.
-  function urlPreviewView(view: UrlPreviewView) {
+  function urlPreviewView(preview: {
+    request: UrlPreviewRequest;
+    view: UrlPreviewView;
+    directory: DirectoryMeta | null;
+  }) {
+    const view = preview.view;
     const installed = library.packages().find((pkg) => pkg.name === view.package.name);
     const installNote = !library.packagesLoaded()
       ? t("plugins.install.unconfirmed")
@@ -476,6 +488,8 @@ export default function LibraryPage(props: LibraryPageProps) {
         urlTools={{ tools: view.tools, total: view.tool_count }}
         signInRequired={view.plugin.auth_required}
         resourceName={view.resource_name}
+        resourceDocumentation={view.resource_documentation}
+        directoryMeta={preview.directory}
         serverTools={{}}
         skillDetails={{}}
         capabilityRevision={library.capabilityRevision()}
@@ -492,7 +506,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     const browse = library.browsePreview();
     if (browse !== null) return previewView(browse, false);
     const urlPreview = library.urlPreview();
-    if (urlPreview !== null) return urlPreviewView(urlPreview.view);
+    if (urlPreview !== null) return urlPreviewView(urlPreview);
     const page = library.packageDetail();
     if (page !== null) return detailView(page);
     if (flow.active()) {

@@ -61,6 +61,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [oauthAuthMethod, setOAuthAuthMethod] =
     createSignal<OAuthAuthMethod>("client_secret_basic");
   const [oauthSendResource, setOAuthSendResource] = createSignal(true);
+  // A fresh form keeps its hint neutral until the reader edits or submits it:
+  // the default confidential method must not read as an error before they act.
+  const [oauthInteracted, setOAuthInteracted] = createSignal(false);
   const [clearArmed, setClearArmed] = createSignal(false);
   let redirectCode: HTMLElement | undefined;
   const canChooseScope = () =>
@@ -93,6 +96,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
   // Space stores the whole configuration at once, so an empty field is a
   // public client, never "keep the stored secret".
   const needsSecret = () => oauthAuthMethod() !== "none" && oauthSecret() === "";
+  // While a save is in flight the secret field is intentionally empty, so the
+  // prompt waits for the answer instead of flickering during the request.
+  const showSecretRequired = () => !props.busy && needsSecret() && oauthInteracted();
 
   createEffect(
     () => props.servers,
@@ -122,6 +128,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   function toggleOAuth(server: McpServer) {
     if (props.busy) return;
+    setOAuthInteracted(false);
     const open = oauthOpen() === server.server;
     setOAuthOpen(open ? null : server.server);
     setClearArmed(false);
@@ -155,6 +162,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
   async function saveOAuth(event: SubmitEvent, server: McpServer) {
     event.preventDefault();
     if (props.busy) return;
+    setOAuthInteracted(true);
     const clientId = oauthClientId().trim();
     if (clientId === "") return;
     if (needsSecret()) return;
@@ -174,6 +182,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
       sendResource,
     );
     if (!saved) return;
+    setOAuthInteracted(false);
     setOAuthClientId("");
     setOAuthScopes("");
     setOAuthAuthMethod("client_secret_basic");
@@ -185,6 +194,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     if (props.busy) return;
     const cleared = await props.onOAuthClientClear(server.server);
     if (!cleared) return;
+    setOAuthInteracted(false);
     setClearArmed(false);
     setOAuthSecret("");
     setOAuthClientId("");
@@ -195,12 +205,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
   }
 
   function chooseAuthMethod(method: OAuthAuthMethod) {
+    setOAuthInteracted(true);
     setOAuthAuthMethod(method);
     if (method === "none") setOAuthSecret("");
   }
 
   function secretHint(): string {
-    return needsSecret()
+    return showSecretRequired()
       ? t("plugins.connection.oauth.secretRequired")
       : t("plugins.connection.oauth.clientSecretHint");
   }
@@ -475,13 +486,16 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         name={`oauth_client_id_${server.server}`}
                         autocomplete="off"
                         value={oauthClientId()}
-                        onInput={(event) => setOAuthClientId(event.currentTarget.value)}
+                        onInput={(event) => {
+                          setOAuthInteracted(true);
+                          setOAuthClientId(event.currentTarget.value);
+                        }}
                       />
                     </Field>
                     <Field
                       label={t("plugins.connection.oauth.clientSecret")}
                       hint={secretHint()}
-                      hintWarn={needsSecret()}
+                      hintWarn={showSecretRequired()}
                     >
                       <Input
                         name={`oauth_client_secret_${server.server}`}
@@ -489,7 +503,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         autocomplete="off"
                         disabled={oauthAuthMethod() === "none"}
                         value={oauthSecret()}
-                        onInput={(event) => setOAuthSecret(event.currentTarget.value)}
+                        onInput={(event) => {
+                          setOAuthInteracted(true);
+                          setOAuthSecret(event.currentTarget.value);
+                        }}
                       />
                     </Field>
                   </div>
@@ -526,7 +543,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       checked={oauthSendResource()}
                       disabled={props.busy}
                       ariaLabel={t("plugins.connection.oauth.sendResource")}
-                      onChange={setOAuthSendResource}
+                      onChange={(checked) => {
+                        setOAuthInteracted(true);
+                        setOAuthSendResource(checked);
+                      }}
                     />
                   </Field>
                   <Field
@@ -537,7 +557,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       name={`oauth_client_scopes_${server.server}`}
                       autocomplete="off"
                       value={oauthScopes()}
-                      onInput={(event) => setOAuthScopes(event.currentTarget.value)}
+                      onInput={(event) => {
+                        setOAuthInteracted(true);
+                        setOAuthScopes(event.currentTarget.value);
+                      }}
                     />
                   </Field>
                   <div class="plugin-connections__oauth-actions">

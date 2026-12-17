@@ -716,18 +716,22 @@ pub(super) async fn mcp_add(
             ));
         }
         // A probe is an outbound request. When the Deployment turns custom
-        // URLs off, only a server the Space already holds under this name and
-        // address may be probed; an arbitrary address is refused before any
-        // request.
+        // URLs off, only a server this account may see under this name and
+        // address may be probed: a Space server, or the caller's own personal
+        // server. Another member's private server under the same name and
+        // address is not an exemption, so guessing its pair triggers no
+        // request and answers the same refusal as any unknown address.
         if !deployment.plugins.allow_custom_mcp_urls {
             let known = {
                 let state = context
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .mcp_named(&name)
-                    .is_some_and(|server| server.url.as_deref() == Some(url.as_str()))
+                state.mcp_named(&name).is_some_and(|server| {
+                    server.url.as_deref() == Some(url.as_str())
+                        && (server.scope == neha::record::McpScope::Space
+                            || server.user == Some(account.id))
+                })
             };
             if !known {
                 return Err(ApiError::forbidden(
@@ -783,11 +787,14 @@ pub(super) async fn mcp_add(
     // custom URLs off, no account registers one through this direct path,
     // whether for the Space or personally. Attaching a credential to a server
     // the Space already holds under this exact name and address is not adding
-    // a URL and stays available; the stdio attach above is untouched.
+    // a URL and stays available; the stdio attach above is untouched. Only a
+    // Space server is exempt here: a personal server is not something this
+    // write path may reuse or reveal, even for its owner.
     if !deployment.plugins.allow_custom_mcp_urls
-        && !existing
-            .as_ref()
-            .is_some_and(|server| server.url.as_deref() == Some(url.as_str()))
+        && !existing.as_ref().is_some_and(|server| {
+            server.scope == neha::record::McpScope::Space
+                && server.url.as_deref() == Some(url.as_str())
+        })
     {
         return Err(ApiError::forbidden(
             "this Deployment does not allow adding a custom MCP URL",

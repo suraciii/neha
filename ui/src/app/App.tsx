@@ -71,6 +71,7 @@ import {
   deploymentFromSpaceSettings,
   type Group,
   isLocalDeployment,
+  isSoloLocal,
   type ProviderPreviewResult,
   type ProviderProtocol,
   type ProviderTestResult,
@@ -310,6 +311,17 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
+  // The Local desktop edition is one person's own Space: its views drop the
+  // multi-human collaboration shell while keeping multi-Bot Groups and Boards.
+  // A historical Local Space with other members, and every Hosted Deployment,
+  // keep the full surfaces. The People read refreshes on member events, so the
+  // posture moves live; until the first read lands, the workspace roster count
+  // keeps the opening frame stable.
+  const memberCount = () =>
+    settingsState.usersStatus === "ready"
+      ? settingsState.users.length
+      : Math.max(chatState.users.length, settingsState.users.length);
+  const soloLocal = () => isSoloLocal(deployment(), memberCount());
   // The root fallback loads the Console lazily on demand, keeping it out
   // of the Space entry bundle.
   const [hostFallback, setHostFallback] = createSignal(false);
@@ -1547,6 +1559,7 @@ export default function App() {
       paneWidths,
     });
     return {
+      soloLocal,
       session: { account },
       workspace: {
         state: () => shellState.workspace,
@@ -1665,6 +1678,7 @@ export default function App() {
                       >
                         <Roster
                           account={account()}
+                          soloLocal={soloLocal()}
                           homeBanner={homeConnectBanner()}
                           bots={chatState.bots}
                           users={chatState.users}
@@ -1792,6 +1806,7 @@ export default function App() {
                           <main class="main" inert={libraryView()}>
                             <BoardsPage
                               section={boardSection}
+                              soloLocal={soloLocal}
                               boardId={board}
                               boardTask={boardTask()}
                               onOpenBoardTask={(task, replace) => openBoardTask(task, { replace })}
@@ -1839,6 +1854,7 @@ export default function App() {
                             <Show when={showManage()}>
                               <BotPanel
                                 initialTab={botEntry()}
+                                soloLocal={soloLocal()}
                                 mobile={isMobile()}
                                 account={account()}
                                 boards={[...boards.active(), ...boards.archived()]}
@@ -2035,6 +2051,7 @@ export default function App() {
                       <Show when={newBoardOpen()}>
                         <BoardFormSheet
                           account={account()}
+                          soloLocal={soloLocal()}
                           bots={chatState.bots}
                           users={chatState.users}
                           computers={chatState.computers}

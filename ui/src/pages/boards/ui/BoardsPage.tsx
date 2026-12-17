@@ -18,8 +18,13 @@ import { t } from "@/shared/i18n";
 import type { BoardFocusRequest } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
 import TaskList from "@/shared/ui/TaskList";
 import type { BoardsStatus } from "../model/boards";
 import BoardFormSheet from "./BoardFormSheet";
@@ -30,6 +35,9 @@ export type BoardSection = "boards" | "all-tasks" | "board";
 
 interface BoardsPageProps {
   section: () => BoardSection | null;
+  // Whether this is a one-person Local Deployment, so the Board forms drop
+  // their human sharing controls. Absent keeps the full collaboration form.
+  soloLocal?: () => boolean;
   // The Board an open Board view shows, and where a Search result lands.
   boardId: () => string | null;
   // The Board Task whose Thread is open, as a route step.
@@ -86,6 +94,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             onCloseTask={props.onCloseBoardTask}
             focus={props.focus}
             account={props.account()}
+            soloLocal={props.soloLocal?.() === true}
             boards={[...props.boards(), ...props.archivedBoards()]}
             users={props.users()}
             bots={props.bots()}
@@ -112,6 +121,7 @@ export default function BoardsPage(props: BoardsPageProps) {
       <Show when={props.section() === "boards"}>
         <BoardsIndex
           account={props.account()}
+          soloLocal={props.soloLocal?.() === true}
           commands={props.commands}
           boards={props.boards()}
           archivedBoards={props.archivedBoards()}
@@ -144,6 +154,7 @@ export default function BoardsPage(props: BoardsPageProps) {
 
 function BoardsIndex(props: {
   account: Account;
+  soloLocal?: boolean;
   commands: Commands;
   boards: Board[];
   archivedBoards: Board[];
@@ -176,9 +187,9 @@ function BoardsIndex(props: {
         backLabel={t("chat.back")}
         onBack={() => props.onNavigate("chats")}
         actions={
-          <button class="btn btn--primary" type="button" onClick={() => setCreating(true)}>
+          <Button variant="primary" onClick={() => setCreating(true)}>
             {t("boards.new")}
-          </button>
+          </Button>
         }
       />
       <div class="boards-page__body">
@@ -196,37 +207,45 @@ function BoardsIndex(props: {
         />
         <Show when={props.error}>
           {(said) => (
-            <div class="boards-page__empty" role="alert">
-              <p>{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void props.refresh()}>
-                {t("boards.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              class="boards-page__empty"
+              action={
+                <Button variant="quiet" onClick={() => void props.refresh()}>
+                  {t("boards.retry")}
+                </Button>
+              }
+            >
+              {said()}
+            </Banner>
           )}
         </Show>
         <Show when={!props.error && props.status === "loading" && list().length === 0}>
-          <p class="boards-page__empty" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState class="boards-page__empty" label={t("common.loading")} />
         </Show>
         <Show when={!props.error && props.status !== "loading"}>
           <Show
             when={list().length > 0}
             fallback={
               <div class="boards-page__empty">
-                <h2>
-                  {showArchived()
-                    ? t("boards.empty.archived")
-                    : props.boards.length === 0 && props.archivedBoards.length === 0
-                      ? t("boards.empty")
-                      : t("boards.empty.read")}
-                </h2>
-                <Show when={!showArchived()}>
-                  <p>{t("boards.empty.text")}</p>
-                  <button class="btn btn--primary" type="button" onClick={() => setCreating(true)}>
-                    {t("boards.new")}
-                  </button>
-                </Show>
+                <EmptyState
+                  align="start"
+                  title={
+                    showArchived()
+                      ? t("boards.empty.archived")
+                      : props.boards.length === 0 && props.archivedBoards.length === 0
+                        ? t("boards.empty")
+                        : t("boards.empty.read")
+                  }
+                  description={showArchived() ? undefined : t("boards.empty.text")}
+                  action={
+                    <Show when={!showArchived()}>
+                      <Button variant="primary" onClick={() => setCreating(true)}>
+                        {t("boards.new")}
+                      </Button>
+                    </Show>
+                  }
+                />
               </div>
             }
           >
@@ -243,7 +262,7 @@ function BoardsIndex(props: {
                       <span class="boards-page__row-head">
                         <span class="boards-page__row-name">{board.name}</span>
                         <Show when={board.archived}>
-                          <span class="badge">{t("boards.archived")}</span>
+                          <Badge>{t("boards.archived")}</Badge>
                         </Show>
                       </span>
                       <Show when={board.description}>
@@ -258,7 +277,7 @@ function BoardsIndex(props: {
                       </span>
                       <Show when={board.tags.length > 0}>
                         <span class="boards-page__row-tags">
-                          <For each={board.tags}>{(tag) => <span class="badge">{tag}</span>}</For>
+                          <For each={board.tags}>{(tag) => <Badge>{tag}</Badge>}</For>
                         </span>
                       </Show>
                     </button>
@@ -272,6 +291,7 @@ function BoardsIndex(props: {
       <Show when={creating()}>
         <BoardFormSheet
           account={props.account}
+          soloLocal={props.soloLocal}
           bots={props.bots}
           users={props.users}
           computers={props.computers}
@@ -361,26 +381,32 @@ function AllTasks(props: {
       <div class="boards-page__body">
         <Show when={error()}>
           {(said) => (
-            <div class="boards-page__empty" role="alert">
-              <p>{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                {t("boards.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              class="boards-page__empty"
+              action={
+                <Button variant="quiet" onClick={() => void load()}>
+                  {t("boards.retry")}
+                </Button>
+              }
+            >
+              {said()}
+            </Banner>
           )}
         </Show>
         <Show when={!error() && loading()}>
-          <p class="boards-page__empty" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState class="boards-page__empty" label={t("common.loading")} />
         </Show>
         <Show when={!error() && !loading()}>
           <Show
             when={tasks().length > 0}
             fallback={
               <div class="boards-page__empty">
-                <h2>{t("all.empty")}</h2>
-                <p>{t("all.empty.text")}</p>
+                <EmptyState
+                  align="start"
+                  title={t("all.empty")}
+                  description={t("all.empty.text")}
+                />
               </div>
             }
           >

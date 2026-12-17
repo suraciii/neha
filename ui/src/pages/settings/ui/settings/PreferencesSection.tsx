@@ -18,6 +18,8 @@ import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import type { SettingsReadStatus } from "../../model/store";
+import StandingWorkPauseRow from "./StandingWorkPauseRow";
 import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
 
@@ -101,6 +103,14 @@ export default function PreferencesSection(props: {
   busy: boolean;
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   onNote: (key: MessageKey | null) => void;
+  // A personal Local Space folds General away, so its one surviving Space
+  // switch lives here.
+  soloLocal?: boolean;
+  standingWorkPaused?: boolean;
+  standingStatus?: SettingsReadStatus;
+  standingLoaded?: boolean;
+  canManageStanding?: boolean;
+  onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
@@ -212,6 +222,19 @@ export default function PreferencesSection(props: {
           </div>
           <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </Fold>
+        <Show when={props.soloLocal && props.onStandingWorkPaused}>
+          {(onStandingWorkPaused) => (
+            <StandingWorkPauseRow
+              standingWorkPaused={props.standingWorkPaused ?? false}
+              loaded={props.standingLoaded ?? false}
+              status={props.standingStatus ?? "idle"}
+              canManage={props.canManageStanding ?? false}
+              busy={props.busy}
+              soloLocal
+              onStandingWorkPaused={onStandingWorkPaused()}
+            />
+          )}
+        </Show>
       </div>
     );
   }

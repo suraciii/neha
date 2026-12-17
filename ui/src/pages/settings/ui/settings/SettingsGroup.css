@@ -57,6 +57,22 @@
     border-top: 1px solid var(--line);
   }
 
+  /* The Automations row joins Preferences only for a personal Local Space; it
+     follows the sending fold and keeps the pause confirmation on its own line. */
+
+  .settings-section--preferences .settings-fold + .detail-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-section--preferences .check-row__feedback {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .settings-section--preferences .check-row__feedback .inline-confirm {
+    margin-top: var(--sp-1);
+  }
+
   .settings-fold__summary {
     display: flex;
     align-items: center;

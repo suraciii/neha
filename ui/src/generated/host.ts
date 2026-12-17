@@ -331,7 +331,7 @@ base: string,
  */
 label?: string | null,
 /**
- * Whether the Operator vouches for this index as an official Connectors
+ * Whether the Operator vouches for this index as an official MCP plugin
  * catalog.
  */
 trusted: boolean, };

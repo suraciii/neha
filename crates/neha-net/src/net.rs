@@ -340,7 +340,18 @@ fn explicit_loopback(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-fn public_address(address: IpAddr) -> bool {
+/// Whether an address is a globally routable public unicast address.
+///
+/// Every non-global and special-purpose range is refused: loopback, private,
+/// link-local, carrier-grade NAT, documentation, benchmarking, multicast,
+/// broadcast, unspecified, and the IPv6 special ranges (site-local, Teredo,
+/// 6to4, NAT64, discard-only, ORCHID, and the IETF protocol-assignment block).
+/// IPv4-mapped IPv6 addresses are judged by the IPv4 address they carry.
+///
+/// This is the one public-address rule shared by the outbound DNS policy and
+/// the OAuth client-metadata origin check.
+#[must_use]
+pub fn public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => public_ipv4(address),
         IpAddr::V6(address) => {
@@ -348,18 +359,15 @@ fn public_address(address: IpAddr) -> bool {
                 return public_ipv4(address);
             }
             // Start from global unicast (2000::/3), then remove the special
-            // ranges inside it. Site-local fec0::/10 and discard-only 100::/64
-            // are outside global unicast and therefore already refused.
+            // ranges inside it. Site-local fec0::/10, NAT64 64:ff9b::/96,
+            // discard-only 100::/64, and the IPv6 multicast, unique-local, and
+            // link-local ranges are outside global unicast and already refused.
             let segments = address.segments();
             if segments[0] & 0xe000 != 0x2000 {
                 return false;
             }
-            !((segments[0] == 0x2001
-                && (segments[1] == 0x0db8
-                    || segments[1] == 0x0000
-                    || segments[1] == 0x0002
-                    || (segments[1] & 0xfff0) == 0x0010
-                    || (segments[1] & 0xfff0) == 0x0020))
+            !((segments[0] == 0x2001 && segments[1] <= 0x01ff)
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
                 || segments[0] == 0x2002
                 || (segments[0] == 0x3fff && (segments[1] & 0xf000) == 0))
         }
@@ -371,11 +379,14 @@ fn public_address(address: IpAddr) -> bool {
 fn public_ipv4(address: Ipv4Addr) -> bool {
     let octets = address.octets();
     let shared = octets[0] == 100 && (64..=127).contains(&octets[1]);
-    let protocol = octets[0] == 192 && octets[1] == 0 && (octets[2] == 0 || octets[2] == 2);
+    let protocol = (octets[0] == 192 && octets[1] == 0 && matches!(octets[2], 0 | 2))
+        || (octets[0] == 192 && octets[1] == 31 && octets[2] == 196)
+        || (octets[0] == 192 && octets[1] == 52 && octets[2] == 193);
     let benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
     let documentation = (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
         || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
     let relay = octets[0] == 192 && octets[1] == 88 && octets[2] == 99;
+    let as112 = octets[0] == 192 && octets[1] == 175 && octets[2] == 48;
     !(octets[0] == 0
         || octets[0] == 10
         || octets[0] == 127
@@ -387,6 +398,7 @@ fn public_ipv4(address: Ipv4Addr) -> bool {
         || benchmark
         || documentation
         || relay
+        || as112
         || octets[0] >= 224)
 }
 
@@ -435,26 +447,38 @@ mod tests {
             "100.64.0.1",
             "192.0.0.1",
             "192.0.2.1",
+            "192.31.196.1",
+            "192.52.193.1",
+            "192.175.48.1",
             "198.18.0.1",
             "198.51.100.1",
             "203.0.113.1",
             "192.88.99.1",
             "0.0.0.0",
             "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
             "::1",
             "::",
             "fe80::1",
             "fc00::1",
             "fec0::1",
+            "ff02::1",
+            "ff05::1",
             "100::1",
             "2001:db8::1",
             "2001::1",
             "2001:2::1",
+            "2001:3::1",
+            "2001:4:112::1",
             "2001:10::1",
             "2001:20::1",
+            "2001:30::1",
             "2002::1",
             "3fff::1",
             "64:ff9b::1",
+            "64:ff9b:1::1",
+            "5f00::1",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
             "::ffff:169.254.169.254",
@@ -465,8 +489,11 @@ mod tests {
         for address in [
             "1.1.1.1",
             "8.8.8.8",
+            "93.184.216.34",
             "2606:4700:4700::1111",
             "2001:4860:4860::8888",
+            "2a00:1450:4001:80b::200e",
+            "::ffff:8.8.8.8",
         ] {
             let address = address.parse().unwrap();
             assert!(public_address(address), "{address} must be public");

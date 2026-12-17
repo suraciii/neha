@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -43,6 +43,7 @@ function view(
     onBot?: (entry: BotPanelEntry) => void;
     onClose?: () => void;
     shownCommands?: Commands;
+    soloLocal?: boolean;
   } = {},
 ) {
   const onTab = options.onTab ?? vi.fn();
@@ -51,6 +52,7 @@ function view(
   const rendered = render(() => (
     <ChatSidebar
       bot={bot}
+      soloLocal={options.soloLocal}
       account={account}
       users={[]}
       commands={options.shownCommands ?? commands()}
@@ -136,5 +138,45 @@ describe("ChatSidebar", () => {
       ),
     );
     expect(shownCommands.command).toHaveBeenCalledWith("page_library", { bot: "b1" });
+  });
+
+  it("hides the Shared Library filter in a personal Local Deployment and falls back to All", async () => {
+    const [solo, setSolo] = createSignal(false);
+    const { container } = render(() => (
+      <ChatSidebar
+        bot={bot}
+        soloLocal={solo()}
+        account={account}
+        users={[]}
+        commands={commands()}
+        pageEvents={0}
+        fileEvents={0}
+        tab="library"
+        onTab={() => {}}
+        onBot={() => {}}
+        onClose={() => {}}
+      >
+        <div data-testid="activity-body">work</div>
+      </ChatSidebar>
+    ));
+    await waitFor(() => expect(container.querySelector(".bot-library")).toBeTruthy());
+    const filters = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(".bot-library__filters button"),
+    ];
+    const labels = () => filters().map((known) => known.textContent?.trim());
+    const filterNamed = (name: string) =>
+      filters().find((known) => known.textContent?.trim() === name);
+    expect(labels()).toEqual(["All", "Pages", "Files", "Shared"]);
+
+    flush(() => fireEvent.click(filterNamed("Shared")!));
+    expect(filterNamed("Shared")?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.textContent).toContain("Nothing here matches this filter.");
+
+    // A personal Local Deployment has nobody to share with: the narrowing
+    // disappears and the active one falls back to All.
+    flush(() => setSolo(true));
+    await waitFor(() => expect(labels()).toEqual(["All", "Pages", "Files"]));
+    expect(filterNamed("All")?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.textContent).toContain("This Library is empty.");
   });
 });

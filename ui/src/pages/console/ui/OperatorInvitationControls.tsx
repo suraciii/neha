@@ -1,9 +1,12 @@
 //! Operator invitation controls in the administrator view.
 
-import { createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import type { CopyState } from "@/shared/lib/copyFeedback";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import StatePill from "@/shared/ui/StatePill";
 import { invitationTime } from "../model/hostFormat";
@@ -21,8 +24,6 @@ export interface OperatorInvitationControlsProps {
   setInvitationQuota: (value: string) => void;
   generateInvitation: (event: SubmitEvent) => void;
   generatedLink: string | null;
-  copyState: CopyState;
-  copyInvitation: () => Promise<void>;
   invitations: Invitation[];
   armedRevoke: string | null;
   setArmedRevoke: (invitation: string | null) => void;
@@ -33,6 +34,16 @@ export interface OperatorInvitationControlsProps {
 
 export default function OperatorInvitationControls(props: OperatorInvitationControlsProps) {
   const quotaHintId = createUniqueId();
+  const [copyFailed, setCopyFailed] = createSignal(false);
+  let linkInput: HTMLInputElement | undefined;
+  // A failure belongs to the link it happened on; a newly generated link
+  // starts clean.
+  createEffect(
+    () => props.generatedLink,
+    () => {
+      setCopyFailed(false);
+    },
+  );
   return (
     <>
       <form
@@ -40,65 +51,56 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
         onSubmit={props.generateInvitation}
         aria-busy={props.busy ? "true" : "false"}
       >
-        <label class="field host__quota">
-          <span class="field__label">{t("console.operator.quota")}</span>
-          <input
-            class="input"
+        <Field label={t("console.operator.quota")} class="host__quota" hintId={quotaHintId}>
+          <Input
             type="number"
             min="1"
             max="100"
             step="1"
             inputmode="numeric"
-            aria-describedby={quotaHintId}
+            ariaDescribedBy={quotaHintId}
             value={props.invitationQuota}
             onInput={(event) => props.setInvitationQuota(event.currentTarget.value)}
             required
           />
-        </label>
+        </Field>
         <span id={quotaHintId} class="field__hint host__invite-hint">
           {t("console.operator.quota_hint")}
         </span>
-        <button class="btn btn--primary host__invite-submit" type="submit" disabled={props.busy}>
+        <Button variant="primary" class="host__invite-submit" type="submit" disabled={props.busy}>
           {props.busy ? t("console.operator.generating") : t("console.operator.generate")}
-        </button>
+        </Button>
       </form>
 
       <Show when={props.generatedLink}>
         {(link) => (
           <div class="host__generated">
-            <label class="field">
-              <span class="field__label">{t("console.operator.link")}</span>
-              <input
+            <Field label={t("console.operator.link")}>
+              <Input
                 ref={(element) => {
+                  linkInput = element;
                   props.setInviteUrl(element);
                 }}
-                class="input host__invite-url mono"
+                class="host__invite-url mono"
                 readonly
                 value={link()}
                 onFocus={(event) => event.currentTarget.select()}
               />
-            </label>
+            </Field>
             <p class="host__muted">{t("console.operator.once")}</p>
             <div class="host__generated-actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => void props.copyInvitation()}
-                disabled={props.busy || props.copyState === "working"}
-              >
-                <Icon name={props.copyState === "copied" ? "check" : "copy"} size="sm" />
-                {props.copyState === "copied"
-                  ? t("console.operator.copied")
-                  : t("console.operator.copy")}
-              </button>
-              <span class="sr-only" role="status" aria-live="polite">
-                {props.copyState === "copied" ? t("console.operator.copied") : ""}
-              </span>
+              <CopyButton
+                value={link()}
+                label={t("console.operator.copy")}
+                copiedLabel={t("console.operator.copied")}
+                failedLabel={t("console.operator.copy_failed")}
+                disabled={props.busy}
+                fallbackElement={() => linkInput}
+                onResult={(outcome) => setCopyFailed(outcome === "failed")}
+              />
             </div>
-            <Show when={props.copyState === "failed"}>
-              <p class="form__error" role="alert">
-                {t("console.operator.copy_failed")}
-              </p>
+            <Show when={copyFailed()}>
+              <Banner tone="error">{t("console.operator.copy_failed")}</Banner>
             </Show>
           </div>
         )}
@@ -106,7 +108,7 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
 
       <Show
         when={props.invitations.length > 0}
-        fallback={<p class="host__muted">{t("console.operator.empty")}</p>}
+        fallback={<EmptyState align="start" size="sm" title={t("console.operator.empty")} />}
       >
         <ul class="host__invitations">
           <For each={props.invitations}>

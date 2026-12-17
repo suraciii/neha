@@ -9,7 +9,10 @@ import {
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { LoadingState } from "@/shared/ui/Spinner";
 
 // One line of the list: a provider offered for linking, or an identity already
 // linked. A configured provider with no link offers itself; a link that
@@ -246,30 +249,21 @@ export default function ExternalIdentities(props: {
             </p>
           )}
         </Show>
-        <Show when={actionError()}>
-          {(text) => (
-            <p class="form__error" role="alert">
-              {text()}
-            </p>
-          )}
-        </Show>
+        <Show when={actionError()}>{(text) => <Banner tone="error">{text()}</Banner>}</Show>
         <Show when={loadStatus() === "error"}>
-          <div class="settings-error-bar">
-            <p class="panel__note">{t("settings.account.external.unreadable")}</p>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={busy() !== null}
-              onClick={() => void load()}
-            >
-              {t("common.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            action={
+              <Button variant="quiet" disabled={busy() !== null} onClick={() => void load()}>
+                {t("common.retry")}
+              </Button>
+            }
+          >
+            {t("settings.account.external.unreadable")}
+          </Banner>
         </Show>
         <Show when={loadStatus() === "idle" || loadStatus() === "loading"}>
-          <p class="rows__empty" role="status">
-            {t("settings.account.external.loading")}
-          </p>
+          <LoadingState label={t("settings.account.external.loading")} />
         </Show>
         <Show when={loadStatus() === "ready"}>
           <div class="rows">
@@ -286,17 +280,16 @@ export default function ExternalIdentities(props: {
                     <Show
                       when={row.identity}
                       fallback={
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
+                        <Button
+                          variant="quiet"
                           disabled={busy() !== null}
-                          aria-label={t("settings.account.external.link.aria", {
+                          ariaLabel={t("settings.account.external.link.aria", {
                             provider: row.displayName,
                           })}
                           onClick={() => void link(row.providerId)}
                         >
                           {t("settings.account.external.link")}
-                        </button>
+                        </Button>
                       }
                     >
                       {(identity) => (

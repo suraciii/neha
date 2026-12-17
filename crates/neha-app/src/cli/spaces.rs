@@ -599,6 +599,8 @@ mod tests {
                     refusal_reason: refusal_reason.map(str::to_owned),
                 },
             },
+            deployment_mode: None,
+            solo_local: false,
         }
     }
 

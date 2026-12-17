@@ -26,6 +26,12 @@ const BASE_RULE: &str = "is an https URL with no query or fragment";
 /// no trailing slashes, so two spellings of one base name one cache entry. The
 /// path may be empty, which makes the host the index's directory.
 ///
+/// A base written as the index document itself — `https://host/team/index.json`
+/// — normalizes to the directory that holds it (`https://host/team`). One base
+/// rule therefore serves the Console, the Host's stored index, the CLI, and the
+/// fetch: a base names its directory once, and no caller can request
+/// `.../index.json/index.json`.
+///
 /// HTTPS is required everywhere. Plain HTTP is accepted only on a loopback
 /// address, which is how a test or a Space on this machine is served an index;
 /// a configured index is otherwise expected to be a remote HTTPS registry.
@@ -46,7 +52,9 @@ pub fn parse_base(raw: &str) -> Result<String, String> {
 /// the configuration compares keys: a percent-encoded unreserved byte is
 /// decoded (`%7E` is `~`), and every remaining escape uses uppercase hex. A
 /// reserved escape stays an escape, because `%2F` and `/` need not name one
-/// path to the server.
+/// path to the server. A trailing `/index.json` and trailing slashes are the
+/// same directory spelling [`parse_base`] normalizes away, so they are dropped
+/// from the key too.
 pub fn base_key(base: &str) -> String {
     let characters: Vec<char> = base.chars().collect();
     let mut key = String::with_capacity(base.len());
@@ -87,6 +95,14 @@ pub fn base_key(base: &str) -> String {
         }
         index += 1;
     }
+    loop {
+        let trimmed = key.trim_end_matches('/');
+        let stripped = trimmed.strip_suffix("/index.json").unwrap_or(trimmed);
+        if stripped.len() == key.len() {
+            break;
+        }
+        key.truncate(stripped.len());
+    }
 
     key
 }
@@ -114,6 +130,18 @@ fn base_parts(raw: &str) -> Result<(String, Url, String), String> {
         return Err("names no user name or password".to_owned());
     }
     let path = address.path().trim_end_matches('/').to_owned();
+    // A base written as the index document itself names the directory that
+    // holds the document: the index URL is always `<base>/index.json`, so a
+    // trailing `/index.json` (or several) can never be part of the base.
+    let mut path = path;
+    loop {
+        let stripped = path.strip_suffix("/index.json").unwrap_or(&path);
+        let stripped = stripped.trim_end_matches('/');
+        if stripped.len() == path.len() {
+            break;
+        }
+        path = stripped.to_owned();
+    }
     address.set_path(&path);
     address.set_query(None);
     address.set_fragment(None);
@@ -511,4 +539,90 @@ pub struct DeploymentPluginSeed {
     pub plugins: PluginsConfig,
     /// The Deployment OAuth clients the Deployment starts with.
     pub oauth_clients: Vec<OAuthClientConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PluginsConfig, base_key, parse_base, validate_plugins_config};
+
+    #[test]
+    fn a_base_written_as_its_index_document_normalizes_to_the_directory() {
+        for (raw, normalized) in [
+            (
+                "https://plugins.example.com/neha",
+                "https://plugins.example.com/neha",
+            ),
+            (
+                "https://plugins.example.com/neha/",
+                "https://plugins.example.com/neha",
+            ),
+            (
+                "https://plugins.example.com/neha/index.json",
+                "https://plugins.example.com/neha",
+            ),
+            (
+                "https://plugins.example.com/neha/index.json/",
+                "https://plugins.example.com/neha",
+            ),
+            (
+                "https://plugins.example.com/index.json",
+                "https://plugins.example.com",
+            ),
+            (
+                "http://127.0.0.1:8099/team/index.json",
+                "http://127.0.0.1:8099/team",
+            ),
+            (
+                "https://plugins.example.com/team/index.json/index.json",
+                "https://plugins.example.com/team",
+            ),
+        ] {
+            assert_eq!(parse_base(raw).unwrap(), normalized, "{raw}");
+        }
+    }
+
+    #[test]
+    fn two_spellings_of_one_index_have_one_base_key() {
+        for (one, other) in [
+            (
+                "https://plugins.example.com/neha/index.json",
+                "https://plugins.example.com/neha",
+            ),
+            (
+                "https://plugins.example.com/neha/index.json/",
+                "https://plugins.example.com/neha/",
+            ),
+            (
+                "https://plugins.example.com/index.json",
+                "https://plugins.example.com/",
+            ),
+        ] {
+            assert_eq!(base_key(one), base_key(other), "{one} vs {other}");
+        }
+    }
+
+    #[test]
+    fn configured_indexes_keep_one_directory_and_match_their_trusted_spelling() {
+        let config = validate_plugins_config(PluginsConfig {
+            indexes: vec!["https://plugins.example.com/neha/index.json".to_owned()],
+            trusted_indexes: vec!["https://plugins.example.com/neha".to_owned()],
+            ..PluginsConfig::default()
+        })
+        .unwrap();
+        assert_eq!(config.indexes, ["https://plugins.example.com/neha"]);
+        assert_eq!(config.trusted_indexes, ["https://plugins.example.com/neha"]);
+
+        let duplicate = validate_plugins_config(PluginsConfig {
+            indexes: vec![
+                "https://plugins.example.com/neha".to_owned(),
+                "https://plugins.example.com/neha/index.json".to_owned(),
+            ],
+            ..PluginsConfig::default()
+        })
+        .unwrap_err();
+        assert!(
+            duplicate.to_string().contains("more than once"),
+            "{duplicate}"
+        );
+    }
 }

@@ -3312,8 +3312,8 @@ mod background_channel_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_screen_size_request_is_acknowledged_after_it_applies_and_refused_locally() {
-        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
-        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let workspace_dir = tempfile::tempdir().expect("a temporary directory");
+        let config = test_config(workspace_dir.path().to_path_buf());
         let processes = Arc::new(ProcessManager::with_scope("test-computer-screen-size"));
         let (mut worker, server) = connect_with(Arc::clone(&processes), config.clone()).await;
         let DeviceFrame::ProcessSync { .. } = next_device(&mut worker).await else {
@@ -3382,8 +3382,8 @@ mod background_channel_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_disconnect_ends_run_bound_sessions_keeps_background_ones_and_announces_them_again() {
-        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
-        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let workspace_dir = tempfile::tempdir().expect("a temporary directory");
+        let config = test_config(workspace_dir.path().to_path_buf());
         let processes = Arc::new(ProcessManager::with_scope("test-computer-boot"));
         let bot = neha::id::Id::new().to_string();
         let (mut client, server) = connect_with(Arc::clone(&processes), config.clone()).await;
@@ -3727,93 +3727,10 @@ mod background_channel_tests {
             .unwrap();
     }
 
-    /// Reserves a block of display numbers the host is not using.
-    ///
-    /// The same reservation files the screen tests use keep two tests in
-    /// parallel from picking the same display.
-    fn reserve_displays(width: u16) -> (std::ops::RangeInclusive<u16>, Vec<std::path::PathBuf>) {
-        use std::io::Write as _;
-        fn alive(pid: i32) -> bool {
-            if pid <= 0 {
-                return false;
-            }
-            if unsafe { libc::kill(pid, 0) } == 0 {
-                return true;
-            }
-            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-        }
-        let mut start = 200u16;
-        while let Some(end) = start.checked_add(width - 1) {
-            let mut reservations = Vec::new();
-            let mut available = true;
-            for display in start..=end {
-                let lock = format!("/tmp/.X{display}-lock");
-                let held = match std::fs::read_to_string(&lock) {
-                    Ok(contents) => match contents.trim().parse::<i32>() {
-                        Ok(pid) => alive(pid),
-                        Err(_) => true,
-                    },
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(_) => true,
-                };
-                if held
-                    || std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists()
-                    || std::path::Path::new(&format!("/tmp/neha-vnc-{display}.sock")).exists()
-                {
-                    available = false;
-                    break;
-                }
-                let path =
-                    std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
-                match std::fs::read_to_string(&path) {
-                    Ok(contents) => match contents.trim().parse::<i32>() {
-                        Ok(pid) if alive(pid) => {
-                            available = false;
-                            break;
-                        }
-                        Ok(_) => {
-                            let _ = std::fs::remove_file(&path);
-                        }
-                        Err(_) => {
-                            available = false;
-                            break;
-                        }
-                    },
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) => {
-                        available = false;
-                        break;
-                    }
-                }
-                let Ok(mut file) = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                else {
-                    available = false;
-                    break;
-                };
-                let _ = write!(file, "{}", std::process::id());
-                reservations.push(path);
-            }
-            if available {
-                return (start..=end, reservations);
-            }
-            for path in reservations {
-                let _ = std::fs::remove_file(path);
-            }
-            let Some(next) = end.checked_add(1) else {
-                break;
-            };
-            start = next;
-        }
-        panic!("the host has no free block of {width} display numbers");
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn slow_text_does_not_hold_ping_and_control_release_aborts_the_rest() {
-        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
-        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let workspace_dir = tempfile::tempdir().expect("a temporary directory");
+        let config = test_config(workspace_dir.path().to_path_buf());
         let processes = Arc::new(ProcessManager::with_scope("test-computer-slow-input"));
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<char>();
         let (permit_tx, permit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -3950,8 +3867,8 @@ mod background_channel_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unsupported_event_keeps_the_route_while_a_protected_target_releases_held_input() {
-        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
-        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let workspace_dir = tempfile::tempdir().expect("a temporary directory");
+        let config = test_config(workspace_dir.path().to_path_buf());
         let processes = Arc::new(ProcessManager::with_scope("test-computer-protected-input"));
         let (progress_tx, _progress_rx) = tokio::sync::mpsc::unbounded_channel::<char>();
         let (_permit_tx, permit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -4101,7 +4018,7 @@ mod background_channel_tests {
         std::fs::write(&idle, "#!/bin/sh\nsleep 60\n").expect("the script is written");
         std::fs::set_permissions(&idle, std::fs::Permissions::from_mode(0o755))
             .expect("the script is executable");
-        let (displays, _reservations) = reserve_displays(2);
+        let displays = crate::screen::tests::TestDisplays::new(2);
         let desktops = Arc::new(
             Desktops::new_with_ready(
                 root.path(),
@@ -4109,7 +4026,8 @@ mod background_channel_tests {
                     server: idle.to_string_lossy().into_owned(),
                     window_manager: idle.to_string_lossy().into_owned(),
                     browser: idle.to_string_lossy().into_owned(),
-                    displays,
+                    ibus: None,
+                    displays: displays.range(),
                     ready_limit: Duration::from_millis(300),
                     ..DesktopSettings::default()
                 },
@@ -4122,7 +4040,7 @@ mod background_channel_tests {
             }),
         );
         desktops.ensure("bot-1").await.expect("the desktop starts");
-        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        let config = test_config(root.path().join("workspace"));
         std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
         let processes = Arc::new(ProcessManager::with_scope("test-computer-resize-flush"));
         let (mut client, server) = connect_with_input(
@@ -4160,6 +4078,7 @@ mod background_channel_tests {
             .expect("the channel ends after flushing")
             .expect("the channel task ends");
         assert!(outcome.is_err(), "the failed resize restarts the channel");
+        desktops.shutdown().await;
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_disconnect_stops_computer_mcp_tasks_and_their_servers() {

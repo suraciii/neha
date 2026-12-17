@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { createMemo, Show } from "solid-js";
+import Button from "@/shared/ui/Button";
 
 // The invitation, Authenticator, and connection dialogs show a one-time value a
 // phone scans. Each draws the code's own module grid, with a light ground and
@@ -85,9 +86,9 @@ export default function QrCode(props: { value: string; label: string; save?: QrC
       </svg>
       <Show when={props.save}>
         {(save) => (
-          <button class="btn btn--quiet invite__qr-save" type="button" onClick={savePng}>
+          <Button variant="quiet" class="invite__qr-save" onClick={savePng}>
             {save().label}
-          </button>
+          </Button>
         )}
       </Show>
     </>

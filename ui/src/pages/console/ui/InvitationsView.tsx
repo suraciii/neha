@@ -9,6 +9,11 @@ import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
 import type {
@@ -253,55 +258,66 @@ export default function InvitationsView(props: InvitationsViewProps) {
           <h2 id="console-received-invitations-title">{t("console.invitations.received.title")}</h2>
 
           <Show when={unverified()}>
-            <div class="host__unverified">
-              <p class="host__muted">{t("console.invitations.received.unverified")}</p>
-              <a
-                class="btn btn--quiet"
-                href="/console/account"
-                onClick={(event) => {
-                  if (!props.onOpenAccount) return;
-                  if (
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  props.onOpenAccount();
-                }}
-              >
-                {t("console.invitations.received.unverified.action")}
-              </a>
-            </div>
+            <Banner
+              tone="warning"
+              class="host__unverified"
+              action={
+                <Button
+                  variant="quiet"
+                  href="/console/account"
+                  onClick={(event) => {
+                    if (!props.onOpenAccount) return;
+                    if (
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.shiftKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    props.onOpenAccount();
+                  }}
+                >
+                  {t("console.invitations.received.unverified.action")}
+                </Button>
+              }
+            >
+              {t("console.invitations.received.unverified")}
+            </Banner>
           </Show>
 
           <Show when={loadError()}>
             {(message) => (
-              <div class="host__error" role="alert">
-                <span>{message()}</span>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  onClick={() => void loadReceived()}
-                  disabled={loading()}
-                >
-                  {t("console.invitations.received.retry")}
-                </button>
-              </div>
+              <Banner
+                tone="error"
+                class="host__error"
+                action={
+                  <Button variant="quiet" onClick={() => void loadReceived()} disabled={loading()}>
+                    {t("console.invitations.received.retry")}
+                  </Button>
+                }
+              >
+                {message()}
+              </Banner>
             )}
           </Show>
 
           <Show when={loading() && invitations().length === 0 && !loadError() && !unverified()}>
-            <p class="host__muted">{t("console.invitations.received.loading")}</p>
+            <LoadingState label={t("console.invitations.received.loading")} />
           </Show>
 
           <Show when={!loading() && !loadError() && !unverified()}>
             <Show
               when={invitations().length > 0}
-              fallback={<p class="host__muted">{t("console.invitations.received.empty")}</p>}
+              fallback={
+                <EmptyState
+                  align="start"
+                  size="sm"
+                  title={t("console.invitations.received.empty")}
+                />
+              }
             >
               <ul class="host__spaces host__invitation-list">
                 <For each={invitations()}>
@@ -323,9 +339,8 @@ export default function InvitationsView(props: InvitationsViewProps) {
                       </div>
                       <Show when={nameTakenFor() !== invitation.id}>
                         <div class="host__space-actions">
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
+                          <Button
+                            variant="quiet"
                             onClick={() => void act(invitation, "decline")}
                             disabled={acting() !== null}
                           >
@@ -334,10 +349,9 @@ export default function InvitationsView(props: InvitationsViewProps) {
                                 ? "console.invitations.received.declining"
                                 : "console.invitations.received.decline",
                             )}
-                          </button>
-                          <button
-                            class="btn btn--primary"
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="primary"
                             onClick={() => void act(invitation, "accept")}
                             disabled={acting() !== null}
                           >
@@ -346,7 +360,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
                                 ? "console.invitations.received.accepting"
                                 : "console.invitations.received.accept",
                             )}
-                          </button>
+                          </Button>
                         </div>
                       </Show>
                       <Show when={nameTakenFor() === invitation.id}>
@@ -355,22 +369,21 @@ export default function InvitationsView(props: InvitationsViewProps) {
                           onSubmit={(event) => submitName(invitation, event)}
                         >
                           <strong>{t("console.invitations.nameTaken.title")}</strong>
-                          <p class="host__muted" id={nameHintId}>
-                            {t("console.invitations.nameTaken.hint")}
-                          </p>
-                          <label class="field">
-                            <span class="field__label">
-                              {t("console.invitations.nameTaken.label")}
-                            </span>
-                            <input
-                              ref={nameField}
-                              class="input"
+                          <Field
+                            label={t("console.invitations.nameTaken.label")}
+                            hint={t("console.invitations.nameTaken.hint")}
+                            hintId={nameHintId}
+                          >
+                            <Input
+                              ref={(element) => {
+                                nameField = element;
+                              }}
                               type="text"
                               autocomplete="nickname"
                               maxlength={64}
                               required
-                              aria-invalid={actionError() === null ? undefined : "true"}
-                              aria-describedby={
+                              ariaInvalid={actionError() !== null}
+                              ariaDescribedBy={
                                 actionError() === null
                                   ? nameHintId
                                   : `${nameHintId} ${actionErrorId}`
@@ -381,27 +394,22 @@ export default function InvitationsView(props: InvitationsViewProps) {
                                 setActionError(null);
                               }}
                             />
-                          </label>
+                          </Field>
                           <div class="host__invitation-naming-actions">
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
+                            <Button
+                              variant="quiet"
                               onClick={cancelName}
                               disabled={acting() !== null}
                             >
                               {t("console.invitations.nameTaken.cancel")}
-                            </button>
-                            <button
-                              class="btn btn--primary"
-                              type="submit"
-                              disabled={acting() !== null}
-                            >
+                            </Button>
+                            <Button variant="primary" type="submit" disabled={acting() !== null}>
                               {t(
                                 actingOn(invitation, "accept")
                                   ? "console.invitations.received.accepting"
                                   : "console.invitations.nameTaken.confirm",
                               )}
-                            </button>
+                            </Button>
                           </div>
                         </form>
                       </Show>
@@ -412,7 +420,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
             </Show>
             <Show when={actionError()}>
               {(message) => (
-                <p id={actionErrorId} class="host__error" role="alert">
+                <p id={actionErrorId} class="form__error host__error" role="alert">
                   {message()}
                 </p>
               )}
@@ -426,17 +434,17 @@ export default function InvitationsView(props: InvitationsViewProps) {
           <h2 id="console-invitation-link-title">{t("console.invitations.link.title")}</h2>
           <p class="host__muted">{t("console.invitations.link.hint")}</p>
           <form class="host__join-form" onSubmit={submit}>
-            <label class="field">
-              <span class="field__label">{t("console.invitations.link.label")}</span>
-              <input
-                class="input"
+            <Field label={t("console.invitations.link.label")}>
+              <Input
                 type="text"
                 inputmode="url"
                 autocomplete="off"
                 spellcheck={false}
-                ref={field}
-                aria-invalid={error() === null ? undefined : "true"}
-                aria-describedby={error() === null ? undefined : linkErrorId}
+                ref={(element) => {
+                  field = element;
+                }}
+                ariaInvalid={error() !== null}
+                ariaDescribedBy={error() === null ? undefined : linkErrorId}
                 placeholder={t("console.invitations.link.placeholder")}
                 value={draft()}
                 onInput={(event) => {
@@ -444,12 +452,12 @@ export default function InvitationsView(props: InvitationsViewProps) {
                   setError(null);
                 }}
               />
-            </label>
-            <button class="btn btn--primary" type="submit">
+            </Field>
+            <Button variant="primary" type="submit">
               {t("console.invitations.link.action")}
-            </button>
+            </Button>
             <Show when={error()}>
-              <p id={linkErrorId} class="host__error" role="alert">
+              <p id={linkErrorId} class="form__error host__error" role="alert">
                 {error()}
               </p>
             </Show>

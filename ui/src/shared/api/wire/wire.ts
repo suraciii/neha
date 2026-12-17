@@ -462,6 +462,18 @@ export function isLocalLoopbackOnly(deployment: DeploymentConfig | null | undefi
   );
 }
 
+// Whether this is a personal Local Deployment with a single member. The Local
+// desktop edition is for one person, so its views drop the multi-human
+// collaboration shell while keeping multi-Bot Groups and Boards. A Local Space
+// that already holds other members keeps every collaboration surface;
+// Remote Access is one person's own devices and changes nothing here.
+export function isSoloLocal(
+  deployment: DeploymentConfig | null | undefined,
+  memberCount: number,
+): boolean {
+  return isLocalDeployment(deployment) && memberCount <= 1;
+}
+
 // The Console's own pages on a Hosted (Standalone or Cluster) Deployment: Your
 // Spaces, received invitations, Account & security, and—for an Operator—Admin.
 export type ConsoleSectionName = "spaces" | "invitations" | "account" | "admin";

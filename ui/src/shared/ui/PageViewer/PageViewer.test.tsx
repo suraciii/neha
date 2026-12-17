@@ -46,7 +46,12 @@ function board(overrides: Partial<BoardView> = {}): BoardView {
   };
 }
 
-function setup(start: PageView, answer: Answer, boards: BoardView[] = [board()]) {
+function setup(
+  start: PageView,
+  answer: Answer,
+  boards: BoardView[] = [board()],
+  soloLocal = false,
+) {
   const commands = {
     command: vi.fn(async (name: string) => answer(name)),
   } as unknown as Commands;
@@ -67,6 +72,7 @@ function setup(start: PageView, answer: Answer, boards: BoardView[] = [board()])
       account={account}
       users={users}
       boards={boards}
+      soloLocal={soloLocal}
       pageEvents={0}
       onClose={onClose}
     />
@@ -209,5 +215,24 @@ describe("PageViewer", () => {
     expect(head.querySelector("button.icon-btn")?.getAttribute("aria-label")).toBe("Back");
     expect(head.querySelector(".page__titles h1")?.textContent).toBe("Q3 report");
     expect(element(h.view.container, ".page-viewer__meta").textContent).toContain("Version 2");
+  });
+
+  it("drops Share and the access label in a personal Local Deployment", async () => {
+    const h = setup(page({ access: { kind: "owner_only" } }), () => page(), [board()], true);
+    await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
+
+    const actions = [
+      ...h.view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__actions button"),
+    ].map((known) => known.textContent?.trim());
+    expect(actions).toEqual(["Rename", "Delete"]);
+    expect(() => button(h.view.container, "Share")).toThrow();
+    expect(sheet(".page-share")).toBeNull();
+
+    // Kind and version stay, with no trailing access label or its separator.
+    const meta = element(h.view.container, ".page-viewer__meta").textContent ?? "";
+    expect(meta).toContain("Page");
+    expect(meta).toContain("Version 2");
+    expect(meta).not.toContain("Only you");
+    expect(meta.split("·")).toHaveLength(2);
   });
 });

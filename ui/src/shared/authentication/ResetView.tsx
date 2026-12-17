@@ -1,6 +1,9 @@
 import { createSignal, Show } from "solid-js";
 import { api, type DeploymentConfig } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
 import AuthShell from "./AuthShell";
 import { entryError, normalizeCode } from "./model";
 
@@ -61,16 +64,16 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
       <Show
         when={available()}
         fallback={
-          <div class="auth__error" role="status">
-            <p>
-              {passwordLogin()
-                ? t("auth.reset.unavailable")
-                : t("auth.reset.passwordLoginDisabled")}
-            </p>
-            <a class="btn btn--quiet" href="/login">
-              {t("auth.reset.back")}
-            </a>
-          </div>
+          <Banner
+            tone="info"
+            action={
+              <Button variant="quiet" href="/login">
+                {t("auth.reset.back")}
+              </Button>
+            }
+          >
+            {passwordLogin() ? t("auth.reset.unavailable") : t("auth.reset.passwordLoginDisabled")}
+          </Banner>
         }
       >
         <Show
@@ -82,10 +85,8 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                 aria-busy={pending() ? "true" : "false"}
                 onSubmit={(event) => void request(event)}
               >
-                <label class="field">
-                  <span class="field__label">{t("auth.identifier.email")}</span>
-                  <input
-                    class="input"
+                <Field label={t("auth.identifier.email")}>
+                  <Input
                     name="email"
                     type="email"
                     autocomplete="email"
@@ -98,35 +99,28 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                       setError(null);
                     }}
                   />
-                </label>
-                <button class="btn btn--quiet" type="submit" disabled={pending()}>
+                </Field>
+                <Button variant="quiet" type="submit" disabled={pending()}>
                   {pending()
                     ? t("auth.working")
                     : sent()
                       ? t("auth.verification.resend")
                       : t("auth.verification.send")}
-                </button>
+                </Button>
                 <Show when={error() && !sent()}>
-                  {(message) => (
-                    <p class="form__error" role="alert">
-                      {message()}
-                    </p>
-                  )}
+                  {(message) => <Banner tone="error">{message()}</Banner>}
                 </Show>
               </form>
               <Show when={sent()}>
-                <p class="auth__status" role="status">
-                  {t("auth.reset.sent")}
-                </p>
+                <Banner tone="info">{t("auth.reset.sent")}</Banner>
                 <form
                   class="form"
                   aria-busy={pending() ? "true" : "false"}
                   onSubmit={(event) => void reset(event)}
                 >
-                  <label class="field">
-                    <span class="field__label">{t("auth.verification.code")}</span>
-                    <input
-                      class="input mono"
+                  <Field label={t("auth.verification.code")}>
+                    <Input
+                      class="mono"
                       name="code"
                       inputmode="numeric"
                       autocomplete="one-time-code"
@@ -137,11 +131,9 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                       value={code()}
                       onInput={(event) => setCode(normalizeCode(event.currentTarget.value))}
                     />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("auth.reset.newPassword")}</span>
-                    <input
-                      class="input"
+                  </Field>
+                  <Field label={t("auth.reset.newPassword")}>
+                    <Input
                       name="new_password"
                       type="password"
                       autocomplete="new-password"
@@ -151,11 +143,9 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                       value={password()}
                       onInput={(event) => setPassword(event.currentTarget.value)}
                     />
-                  </label>
-                  <label class="field">
-                    <span class="field__label">{t("auth.reset.confirmPassword")}</span>
-                    <input
-                      class="input"
+                  </Field>
+                  <Field label={t("auth.reset.confirmPassword")}>
+                    <Input
                       name="confirm_password"
                       type="password"
                       autocomplete="new-password"
@@ -165,28 +155,22 @@ export default function ResetView(props: { config: DeploymentConfig | null }) {
                       value={again()}
                       onInput={(event) => setAgain(event.currentTarget.value)}
                     />
-                  </label>
+                  </Field>
                   <Show when={error()}>
-                    {(message) => (
-                      <p class="form__error" role="alert">
-                        {message()}
-                      </p>
-                    )}
+                    {(message) => <Banner tone="error">{message()}</Banner>}
                   </Show>
-                  <button class="btn btn--primary btn--wide" type="submit" disabled={pending()}>
+                  <Button variant="primary" wide type="submit" disabled={pending()}>
                     {pending() ? t("auth.working") : t("auth.reset.action")}
-                  </button>
+                  </Button>
                 </form>
               </Show>
             </>
           }
         >
-          <p class="auth__status" role="status">
-            {t("auth.reset.done")}
-          </p>
-          <a class="btn btn--primary btn--wide" href="/login">
+          <Banner tone="success">{t("auth.reset.done")}</Banner>
+          <Button variant="primary" wide href="/login">
             {t("auth.reset.back")}
-          </a>
+          </Button>
         </Show>
       </Show>
     </AuthShell>

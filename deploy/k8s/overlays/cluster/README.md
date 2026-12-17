@@ -38,6 +38,15 @@ it only after the following prerequisites are met:
    `allow-cluster-transfer-object-store`. Keep port 443 open to the S3 endpoint
    and port 5432 open to PostgreSQL. The `neha-storage` credentials need object
    read, write, list, and delete access under the Space prefix.
+
+   Both `neha-host` and `neha-space` mount this ConfigMap at
+   `/data/config.toml`. A `[plugins]` section or `[[mcp.oauth_clients]]` entries
+   in it are read by each Pod independently, so any variable named by
+   `client_secret_env` must be present on **both** Deployments from one shared
+   Secret. Alternatively save the plugin catalog and OAuth clients in Console:
+   PostgreSQL then holds the single source of truth and Space Pods need neither
+   the seed section nor its secret environment. See
+   [Plugin and OAuth client seeds](../../../../docs/cluster.md#plugin-and-oauth-client-seeds).
 5. Install cert-manager and the `neha-letsencrypt-dns01` ClusterIssuer, or replace
    the Certificate issuer. Replace the example registry and domain.
 6. Provide a `neha-rwo` StorageClass with

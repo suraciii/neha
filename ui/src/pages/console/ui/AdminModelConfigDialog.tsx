@@ -7,7 +7,10 @@ import { createSignal, Show } from "solid-js";
 import type { ModelPricing } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { microUsdToInput, parseUsdInputToMicroUsd } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
 import type { AdminModelView, AdminUpdateModelInput } from "../model/hostTypes";
 
 interface AdminModelConfigDialogProps {
@@ -137,32 +140,30 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
         </Show>
 
         <div class="host__billing-grid">
-          <label class="field">
-            <span class="field__label">{t("setup.contextLimit")}</span>
-            <input
-              class="input mono"
+          <Field label={t("setup.contextLimit")}>
+            <Input
+              class="mono"
               type="text"
               inputmode="numeric"
               name="admin_model_context_limit"
               value={contextLimit()}
-              aria-invalid={!contextValid() ? "true" : "false"}
+              ariaInvalid={!contextValid()}
               disabled={props.busy}
               onInput={(event) => setContextLimit(event.currentTarget.value)}
             />
-          </label>
-          <label class="field">
-            <span class="field__label">{t("setup.maxOutput")}</span>
-            <input
-              class="input mono"
+          </Field>
+          <Field label={t("setup.maxOutput")}>
+            <Input
+              class="mono"
               type="text"
               inputmode="numeric"
               name="admin_model_max_output"
               value={maxOutput()}
-              aria-invalid={!outputValid() ? "true" : "false"}
+              ariaInvalid={!outputValid()}
               disabled={props.busy}
               onInput={(event) => setMaxOutput(event.currentTarget.value)}
             />
-          </label>
+          </Field>
         </div>
         <Show when={!contextValid() || !outputValid()}>
           <p class="field__error" role="alert">
@@ -170,34 +171,29 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
           </p>
         </Show>
 
-        <label class="check">
-          <input
-            type="checkbox"
-            name="admin_model_reads_images"
-            checked={readsImages()}
-            disabled={props.busy}
-            onChange={(event) => setReadsImages(event.currentTarget.checked)}
-          />
+        <Checkbox
+          name="admin_model_reads_images"
+          checked={readsImages()}
+          disabled={props.busy}
+          onChange={setReadsImages}
+        >
           <span>{t("bot.model.readsImages")}</span>
-        </label>
-        <label class="check">
-          <input
-            type="checkbox"
-            name="admin_model_tools"
-            checked={tools()}
-            disabled={props.busy}
-            onChange={(event) => setTools(event.currentTarget.checked)}
-          />
+        </Checkbox>
+        <Checkbox
+          name="admin_model_tools"
+          checked={tools()}
+          disabled={props.busy}
+          onChange={setTools}
+        >
           <span>{t("bot.model.callsTools")}</span>
-        </label>
+        </Checkbox>
 
         <section class="host__billing-form" aria-label={t("settings.models.pricing.title")}>
           <h3>{t("settings.models.pricing.title")}</h3>
           <div class="host__billing-grid">
-            <label class="field">
-              <span class="field__label">{t("settings.models.pricing.input")}</span>
-              <input
-                class="input mono"
+            <Field label={t("settings.models.pricing.input")}>
+              <Input
+                class="mono"
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_input"
@@ -206,11 +202,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 disabled={props.busy}
                 onInput={(event) => setPriceInput(event.currentTarget.value)}
               />
-            </label>
-            <label class="field">
-              <span class="field__label">{t("settings.models.pricing.output")}</span>
-              <input
-                class="input mono"
+            </Field>
+            <Field label={t("settings.models.pricing.output")}>
+              <Input
+                class="mono"
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_output"
@@ -219,11 +214,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 disabled={props.busy}
                 onInput={(event) => setPriceOutput(event.currentTarget.value)}
               />
-            </label>
-            <label class="field">
-              <span class="field__label">{t("settings.models.pricing.cacheRead")}</span>
-              <input
-                class="input mono"
+            </Field>
+            <Field label={t("settings.models.pricing.cacheRead")}>
+              <Input
+                class="mono"
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_cache_read"
@@ -232,11 +226,10 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 disabled={props.busy}
                 onInput={(event) => setPriceCacheRead(event.currentTarget.value)}
               />
-            </label>
-            <label class="field">
-              <span class="field__label">{t("settings.models.pricing.cacheWrite")}</span>
-              <input
-                class="input mono"
+            </Field>
+            <Field label={t("settings.models.pricing.cacheWrite")}>
+              <Input
+                class="mono"
                 type="text"
                 inputmode="decimal"
                 name="admin_model_pricing_cache_write"
@@ -245,7 +238,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
                 disabled={props.busy}
                 onInput={(event) => setPriceCacheWrite(event.currentTarget.value)}
               />
-            </label>
+            </Field>
           </div>
           <Show when={!pricingValid()}>
             <p class="field__error" role="alert">
@@ -254,13 +247,7 @@ export default function AdminModelConfigDialog(props: AdminModelConfigDialogProp
           </Show>
         </section>
 
-        <Show when={error()}>
-          {(message) => (
-            <p class="field__error" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
+        <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
       </div>
     </DialogShell>
   );

@@ -2,6 +2,9 @@
 
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
+import { Field, Input } from "@/shared/ui/Field";
+import { LoadingState } from "@/shared/ui/Spinner";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminSystemView } from "../model/hostTypes";
 import HostedComputeCard from "./HostedComputeCard";
@@ -112,10 +115,8 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
         >
           <p class="host__muted">{t("console.admin.system.mail.hint")}</p>
           <form class="host__admission-form" onSubmit={(event) => void submitMailTest(event)}>
-            <label class="field host__admission-field">
-              <span class="field__label">{t("console.admin.system.mail.recipient")}</span>
-              <input
-                class="input"
+            <Field label={t("console.admin.system.mail.recipient")} class="host__admission-field">
+              <Input
                 type="email"
                 name="test_mail_to"
                 autocomplete="email"
@@ -124,14 +125,10 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
                 disabled={props.busy}
                 onInput={(event) => setMailTo(event.currentTarget.value)}
               />
-            </label>
-            <button
-              class="btn btn--primary"
-              type="submit"
-              disabled={props.busy || mailTo().trim() === ""}
-            >
+            </Field>
+            <Button variant="primary" type="submit" disabled={props.busy || mailTo().trim() === ""}>
               {t("console.admin.system.mail.send")}
-            </button>
+            </Button>
           </form>
         </Show>
       </section>
@@ -140,9 +137,7 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
         <h2 id="host-admin-system-title">{t("console.admin.system.title")}</h2>
         <p class="host__muted">{t("console.admin.system.hint")}</p>
         <Show when={props.loading && props.system === null}>
-          <p class="host__muted" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState label={t("common.loading")} />
         </Show>
         <Show when={props.system}>
           {(sys) => (

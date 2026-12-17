@@ -113,6 +113,7 @@ const app = {
   "boards.grants.owner": "Board Owner",
   "boards.grants.readOnly": "Only a Board manager changes these Grants.",
   "boards.grants.remove": "Remove {name}",
+  "boards.grants.removeConfirm": "Remove {name} from this Board?",
   "boards.grants.removeShort": "Remove",
   "boards.grants.removeEveryone": "Remove Everyone",
   "boards.grants.roleFor": "Role for {name}",
@@ -1451,6 +1452,7 @@ const app = {
   "plugins.update.stale":
     "The installed plugin changed before the update could finish. Refresh and try again.",
   "plugins.updateAvailable": "Update available",
+  "plugins.urlPreview.documentation": "Documentation",
   "plugins.urlPreview.noSignIn": "No sign-in needed",
   "plugins.urlPreview.noTools": "The server lists no public tools anonymously.",
   "plugins.urlPreview.resource": "Sign-in service",
@@ -2282,6 +2284,8 @@ const app = {
   "settings.preferences.app": "This app",
   "settings.preferences.app.note":
     "Saved by the app for every Space; kept across restarts and updates.",
+  "settings.preferences.automations.pauseConfirm": "Pause Automations?",
+  "settings.preferences.automations.pauseHint": "They resume when you turn Automations back on.",
   "settings.preferences.browser": "This browser only",
   "settings.preferences.display": "Display",
   "settings.preferences.display.note": "Kept by this view alone; may reset when the app reopens.",
@@ -2448,6 +2452,7 @@ const app = {
   "settings.spaceUsage.unpricedWarning":
     "Unpriced Space models: {count}. Members with a monthly limit can’t use them.",
   "settings.accountAndSecurity": "Account & security",
+  "settings.accountDevices": "Devices & security",
   "settings.membersAndInvitations": "Members & invitations",
   "settings.title": "Settings",
   "settings.usage.byBot.title": "By Bot",

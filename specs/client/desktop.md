@@ -7,6 +7,7 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 ## Why this way
 
 - **Zero-friction Local start**: With no saved Spaces, the app offers a calm welcome to start locally; Users can also connect remotely by address or invitation link. Opening a Local Space pairs without a startup dialog, asks for consent on a Bot's first use in Chat, and keeps a working directory in Settings → Personal Computers.
+- **Personal Local Space**: A single-Member Local Space started by the desktop app presents the personal edition without multi-human collaboration controls, while keeping multi-Bot Groups, Threads, and Boards.
 - **Three-tier renderer isolation**: Only bundled `neha://ui` views (launcher and Space picker) are trusted with saved Space lists, Remote Access, and updater IPC. Saved Space views run sandboxed with only a narrow per-Space bridge, and Console views or foreign pages get no bridge.
 - **Background keepalive**: Neha keeps the Local Space and every Space the User explicitly added this computer to online, and the Spaces list marks each such Space as **This computer**. The tray and application menu show read-only status; Quit takes this computer offline.
 - **Close hides with a notice**: Closing the window hides Neha to the menu bar or tray; the first time, a one-time notice says Neha keeps running and how to quit. Explicit quit cleanly stops the Local Space and every Local Computer daemon.

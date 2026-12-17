@@ -99,7 +99,10 @@ function fakeElectron(home, calls, options = {}) {
           return { catch: () => {} };
         },
       }),
-      quit: () => {},
+      quit: () => {
+        calls.quitCount += 1;
+        calls.onQuit?.();
+      },
       exit: () => {},
       focus: () => {},
     },
@@ -140,6 +143,7 @@ function fakeElectron(home, calls, options = {}) {
 
 function loadShell(t, env) {
   const { electronOptions, NEHA_DESKTOP_HOME, ...environment } = env;
+  const ownHome = NEHA_DESKTOP_HOME === undefined;
   const home = NEHA_DESKTOP_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-require-main-"));
   const previous = {};
   for (const [name, value] of Object.entries({ ...environment, NEHA_DESKTOP_HOME: home })) {
@@ -153,6 +157,8 @@ function loadShell(t, env) {
     loaded: [],
     protocols: [],
     handlers: new Map(),
+    quitCount: 0,
+    onQuit: null,
   };
   stubModule("../src/logs", {
     configure: () => ({ info: () => {}, scope: () => ({ error: () => {} }) }),
@@ -167,20 +173,42 @@ function loadShell(t, env) {
       start() {},
       stop() {},
       getState: () => null,
+      consumeLibraryQuit: () => null,
     }),
   });
   stubModule("electron", fakeElectron(home, calls, electronOptions));
 
-  t.after(() => {
-    for (const [name, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+  t.after(async () => {
+    try {
+      const beforeQuit = calls.appHandlers.get("before-quit");
+      if (beforeQuit && calls.quitCount === 0) {
+        let guard;
+        const done = new Promise((resolve) => {
+          calls.onQuit = resolve;
+          guard = setTimeout(resolve, 2000);
+          guard.unref();
+        });
+        try {
+          beforeQuit({ preventDefault() {} });
+          await done;
+        } finally {
+          clearTimeout(guard);
+          calls.onQuit = null;
+        }
+      }
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      for (const id of ["../src/main.js", "../src/logs", "../src/updater"]) {
+        delete require.cache[require.resolve(id)];
+      }
+      delete require.cache[require.resolve("electron")];
+      if (ownHome) {
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      }
     }
-    for (const id of ["../src/main.js", "../src/logs", "../src/updater"]) {
-      delete require.cache[require.resolve(id)];
-    }
-    delete require.cache[require.resolve("electron")];
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   require(path.join(SOURCE, "main.js"));
@@ -244,19 +272,36 @@ test("the shell starts through a real CommonJS require", async (t) => {
 
 test("the real module pairs the Local Space and writes the ticket it received", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-"));
-  const home = path.join(root, "home");
-  const ui = path.join(root, "ui");
-  const config = path.join(root, "config");
-  const workspace = path.join(root, "workspace");
-  for (const dir of [home, ui, config, workspace]) fs.mkdirSync(dir, { recursive: true });
-  for (const page of ["index.html", "desktop.html", "spaces.html"]) {
-    fs.writeFileSync(path.join(ui, page), "<!doctype html>");
-  }
-  const marker = path.join(root, "pair-calls.txt");
-  const script = path.join(root, "fake-neha.js");
-  fs.writeFileSync(
-    script,
-    `#!/usr/bin/env node
+  let server = null;
+  let previousFetch;
+  let cleanupRegistered = false;
+  const registerCleanup = () => {
+    if (cleanupRegistered) return;
+    cleanupRegistered = true;
+    t.after(() => {
+      if (previousFetch !== undefined) globalThis.fetch = previousFetch;
+      server?.close();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+  };
+  let calls;
+  let config;
+  let marker;
+  let canonical;
+  try {
+    const home = path.join(root, "home");
+    const ui = path.join(root, "ui");
+    config = path.join(root, "config");
+    const workspace = path.join(root, "workspace");
+    for (const dir of [home, ui, config, workspace]) fs.mkdirSync(dir, { recursive: true });
+    for (const page of ["index.html", "desktop.html", "spaces.html"]) {
+      fs.writeFileSync(path.join(ui, page), "<!doctype html>");
+    }
+    marker = path.join(root, "pair-calls.txt");
+    const script = path.join(root, "fake-neha.js");
+    fs.writeFileSync(
+      script,
+      `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "serve") {
@@ -272,72 +317,71 @@ if (args[0] === "serve") {
   process.exit(0);
 }
 `,
-    { mode: 0o755 },
-  );
-  fs.writeFileSync(
-    path.join(home, "desktop-space.json"),
-    JSON.stringify({
-      version: 3,
-      local: { localComputer: true },
-      remotes: [],
-      last: "local",
-    }),
-  );
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(home, "desktop-space.json"),
+      JSON.stringify({
+        version: 3,
+        local: { localComputer: true },
+        remotes: [],
+        last: "local",
+      }),
+    );
 
-  let canonicalHost = "";
-  let canonicalOrigin = "";
-  const server = http.createServer((request, response) => {
-    // Match the unified Host router (`dispatch.rs`): any loopback request that
-    // does not carry the Space's canonical `*.localhost` Host receives 307.
-    if (request.headers.host !== canonicalHost) {
-      response.writeHead(307, { location: `${canonicalOrigin}${request.url}` });
+    let canonicalHost = "";
+    let canonicalOrigin = "";
+    server = http.createServer((request, response) => {
+      // Match the unified Host router (`dispatch.rs`): any loopback request that
+      // does not carry the Space's canonical `*.localhost` Host receives 307.
+      if (request.headers.host !== canonicalHost) {
+        response.writeHead(307, { location: `${canonicalOrigin}${request.url}` });
+        response.end();
+        return;
+      }
+      if (request.method === "POST" && request.url === "/api/computer/ticket") {
+        assert.equal(request.headers.authorization, "Bearer session-cookie");
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ticket: "ticket-from-space" }));
+        return;
+      }
+      response.writeHead(404);
       response.end();
-      return;
-    }
-    if (request.method === "POST" && request.url === "/api/computer/ticket") {
-      assert.equal(request.headers.authorization, "Bearer session-cookie");
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ticket: "ticket-from-space" }));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  const loopback = `http://127.0.0.1:${port}`;
-  const canonical = `http://neha-abc.localhost:${port}`;
-  canonicalOrigin = canonical;
-  canonicalHost = new URL(canonical).host;
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const loopback = `http://127.0.0.1:${port}`;
+    canonical = `http://neha-abc.localhost:${port}`;
+    canonicalOrigin = canonical;
+    canonicalHost = new URL(canonical).host;
 
-  const previousFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    if (String(url).startsWith(loopback)) {
-      return new Response(null, { status: 302, headers: { location: `${canonical}/` } });
-    }
-    return new Response("Not found", { status: 404 });
-  };
-  t.after(() => {
-    globalThis.fetch = previousFetch;
-    server.close();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  });
-
-  const { calls } = loadShell(t, {
-    NEHA_DESKTOP_HOME: home,
-    NEHA_BIN: script,
-    NEHA_UI_DIR: ui,
-    NEHA_HOME: path.join(home, "space"),
-    FAKE_SPACE_URL: loopback,
-    FAKE_PAIR_LOG: marker,
-    XDG_CONFIG_HOME: config,
-    LOCALAPPDATA: config,
-    // The launcher asks for a pairing only after the native consent dialog.
-    electronOptions: {
-      cookies: [{ name: "neha_host", value: "session-cookie" }],
-      dialogResponse: 1,
-    },
-  });
+    previousFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).startsWith(loopback)) {
+        return new Response(null, { status: 302, headers: { location: `${canonical}/` } });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+    ({ calls } = loadShell(t, {
+      NEHA_DESKTOP_HOME: home,
+      NEHA_BIN: script,
+      NEHA_UI_DIR: ui,
+      NEHA_HOME: path.join(home, "space"),
+      FAKE_SPACE_URL: loopback,
+      FAKE_PAIR_LOG: marker,
+      XDG_CONFIG_HOME: config,
+      LOCALAPPDATA: config,
+      // The launcher asks for a pairing only after the native consent dialog.
+      electronOptions: {
+        cookies: [{ name: "neha_host", value: "session-cookie" }],
+        dialogResponse: 1,
+      },
+    }));
+  } finally {
+    // Registered after `loadShell`'s `t.after` (and still runs if setup throws
+    // earlier) so `before-quit` quiesces background work before `root` is removed.
+    registerCleanup();
+  }
   await calls.ready();
 
   let ticket = null;

@@ -32,6 +32,80 @@ const HOST_OAUTH_CLIENT_SECRET_AAD_PREFIX: &[u8] = b"neha/host-mcp-oauth-client-
 /// The refusal message an Operator sees when a plugin or OAuth client is absent.
 const NO_SUCH_OAUTH_CLIENT: &str = "no such Deployment OAuth client";
 
+/// Where the effective Deployment plugin settings and OAuth clients come from.
+///
+/// Every field is `"console"` when the Console override is stored in the
+/// Control Plane database, or `"config"` when the start-up configuration seed
+/// applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginSources {
+    /// The source of the plugin directory and discovery policy.
+    pub plugins: &'static str,
+    /// The source of the Deployment MCP OAuth clients.
+    pub oauth_clients: &'static str,
+}
+
+impl PluginSources {
+    /// Reads the source labels from one stored settings row.
+    fn from_row(row: Option<&HostPluginSettings>) -> Self {
+        Self {
+            plugins: if row.is_some_and(|row| row.configured) {
+                "console"
+            } else {
+                "config"
+            },
+            oauth_clients: if row.is_some_and(|row| row.oauth_clients_configured) {
+                "console"
+            } else {
+                "config"
+            },
+        }
+    }
+}
+
+/// Whether one Deployment may allow local directory prefixes in
+/// `plugins.sources`.
+///
+/// A local path names a directory on the Space's machine, so only a Local
+/// deployment that also allows stdio MCP servers may list one. A Hosted or
+/// Cluster deployment would turn the source list into a way to probe its
+/// container filesystem.
+fn local_sources_allowed(
+    allow_stdio_mcp: bool,
+    deployment: neha::deployment::DeploymentMode,
+) -> bool {
+    allow_stdio_mcp && deployment == neha::deployment::DeploymentMode::Local
+}
+
+/// Checks the `plugins.sources` prefixes one Console save writes.
+///
+/// A prefix with a scheme is validated with the same rule a Space applies to
+/// a repository source: HTTPS anywhere, or HTTP on a loopback address, with
+/// no user information, query, or fragment. A prefix without `://` names a
+/// local directory and is refused unless the deployment is Local and allows
+/// stdio MCP servers.
+fn validate_source_prefixes(
+    sources: &[String],
+    allow_stdio_mcp: bool,
+    deployment: neha::deployment::DeploymentMode,
+) -> Result<(), HostingError> {
+    let local_allowed = local_sources_allowed(allow_stdio_mcp, deployment);
+    for source in sources {
+        if source.contains("://") {
+            neha::config::parse_base(source).map_err(|reason| {
+                HostingError::Message(format!("plugins.sources entry `{source}` {reason}"))
+            })?;
+        } else if !local_allowed {
+            return Err(HostingError::Message(format!(
+                "plugins.sources entry `{source}` is a local directory path; only a Local \
+                 deployment with stdio MCP servers allowed may list one, so name a repository \
+                 URL prefix instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Binds one sealed OAuth client secret to its Deployment client id.
 fn oauth_client_secret_aad(id: Id) -> Vec<u8> {
     let mut aad = HOST_OAUTH_CLIENT_SECRET_AAD_PREFIX.to_vec();
@@ -361,6 +435,11 @@ impl ControlPlane {
             allow_custom_mcp_urls: input.allow_custom_mcp_urls,
         })
         .map_err(|error| HostingError::Message(error.to_string()))?;
+        validate_source_prefixes(
+            &validated.sources,
+            self.policy.security.allow_stdio_mcp,
+            self.proxy.deployment(),
+        )?;
         let indexes = validated
             .indexes
             .iter()
@@ -451,6 +530,21 @@ impl ControlPlane {
                 updated_at: 0,
             })
             .collect())
+    }
+
+    /// Returns where the effective Deployment plugin settings and OAuth
+    /// clients come from, without reading or unsealing any client secret.
+    ///
+    /// A Space Pod records these labels at start so an Operator can tell
+    /// whether the Pod resolved the Console override from the shared database
+    /// or its local `config.toml` seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the stored settings row cannot be read.
+    pub async fn plugin_sources(&self) -> Result<PluginSources, HostingError> {
+        let row = self.store.plugin_settings().await?;
+        Ok(PluginSources::from_row(row.as_ref()))
     }
 
     /// Returns the effective Deployment plugin settings and OAuth clients for
@@ -779,5 +873,96 @@ impl ControlPlane {
             .await?;
         tx.commit().await.map_err(HostError::from)?;
         self.oauth_clients_view().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::deployment::DeploymentMode;
+
+    use super::*;
+
+    #[test]
+    fn plugin_sources_name_the_console_override_or_the_config_seed() {
+        assert_eq!(
+            PluginSources::from_row(None),
+            PluginSources {
+                plugins: "config",
+                oauth_clients: "config",
+            }
+        );
+        let mut row = HostPluginSettings::default();
+        assert_eq!(PluginSources::from_row(Some(&row)).plugins, "config");
+        row.configured = true;
+        assert_eq!(
+            PluginSources::from_row(Some(&row)),
+            PluginSources {
+                plugins: "console",
+                oauth_clients: "config",
+            }
+        );
+        row.oauth_clients_configured = true;
+        assert_eq!(
+            PluginSources::from_row(Some(&row)),
+            PluginSources {
+                plugins: "console",
+                oauth_clients: "console",
+            }
+        );
+    }
+
+    #[test]
+    fn source_prefixes_accept_repository_urls_and_refuse_local_paths_when_hosted() {
+        let hosted = validate_source_prefixes(
+            &[
+                "https://github.com/acme/".to_owned(),
+                "https://codeload.github.com/acme/".to_owned(),
+                "http://127.0.0.1:8080/plugins/".to_owned(),
+            ],
+            false,
+            DeploymentMode::Standalone,
+        );
+        assert!(hosted.is_ok(), "{hosted:?}");
+
+        for source in [
+            "/srv/neha-plugins/",
+            "./plugins",
+            "relative/dir",
+            "file:///srv/neha-plugins/",
+            "http://example.com/plugins/",
+            "https://user:secret@example.com/plugins/",
+            "https://example.com/plugins/?token=1",
+            "https://example.com/plugins/#fragment",
+        ] {
+            let error =
+                validate_source_prefixes(&[source.to_owned()], false, DeploymentMode::Standalone)
+                    .expect_err("a hosted deployment refuses this source");
+            assert!(
+                matches!(error, HostingError::Message(ref message) if message.contains("plugins.sources")),
+                "{source}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_source_prefixes_need_a_local_deployment_with_stdio_mcp() {
+        let local = "/srv/neha-plugins/".to_owned();
+        assert!(
+            validate_source_prefixes(std::slice::from_ref(&local), true, DeploymentMode::Local)
+                .is_ok()
+        );
+        for (allow_stdio_mcp, deployment) in [
+            (true, DeploymentMode::Standalone),
+            (false, DeploymentMode::Local),
+            (true, DeploymentMode::Cluster),
+        ] {
+            let error =
+                validate_source_prefixes(std::slice::from_ref(&local), allow_stdio_mcp, deployment)
+                    .expect_err("a local directory prefix needs a Local deployment with stdio MCP");
+            assert!(
+                matches!(error, HostingError::Message(ref message) if message.contains("local directory path")),
+                "{error}"
+            );
+        }
     }
 }

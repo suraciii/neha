@@ -7,6 +7,7 @@ import CheckRow from "@/shared/ui/CheckRow";
 import { Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
+import StandingWorkPauseRow from "./StandingWorkPauseRow";
 import type { createMembersSectionState } from "./sectionState";
 import "./SettingsGroup.css";
 import "./GeneralSection.css";
@@ -44,9 +45,7 @@ export default function GeneralSection(props: {
     currentSpaceName() !== null;
   const readOnly = () => !props.canManage && props.loaded && props.status === "ready";
   const [nameDraft, setNameDraft] = createSignal<string | null>(null);
-  const [confirming, setConfirming] = createSignal<
-    "automations_running" | "allow_personal_providers" | null
-  >(null);
+  const [confirming, setConfirming] = createSignal<"allow_personal_providers" | null>(null);
   let sectionElement: HTMLElement | undefined;
   let edit: HTMLButtonElement | undefined;
   let nameInput: HTMLInputElement | undefined;
@@ -98,11 +97,7 @@ export default function GeneralSection(props: {
   async function confirmDisable() {
     const setting = confirming();
     if (!setting || props.busy || !props.canManage || props.status !== "ready") return;
-    const saved =
-      setting === "automations_running"
-        ? await props.onStandingWorkPaused(true)
-        : await props.onAllowPersonalProviders?.(false);
-    if (saved) setConfirming(null);
+    if (await props.onAllowPersonalProviders?.(false)) setConfirming(null);
   }
 
   return (
@@ -200,45 +195,14 @@ export default function GeneralSection(props: {
                 }
               />
             </Show>
-            <CheckRow
-              // The record stores a pause flag, but the row reads the positive
-              // choice: on means Automations run, off means an Admin paused them.
-              label={t("bot.standing.title")}
-              name="automations_running"
-              checked={!props.standingWorkPaused}
-              status={
-                props.loaded
-                  ? props.standingWorkPaused
-                    ? t("settings.general.state.paused")
-                    : t("settings.general.state.running")
-                  : props.status === "error"
-                    ? ""
-                    : t("common.loading")
-              }
-              disabled={props.busy}
-              onChange={
-                props.loaded && props.status === "ready" && props.canManage
-                  ? (value) =>
-                      value
-                        ? void props.onStandingWorkPaused(false)
-                        : askBeforeDisabling("automations_running")
-                  : undefined
-              }
-            >
-              <InlineConfirm
-                armed={confirming() === "automations_running"}
-                label={t("settings.general.pause.confirm")}
-                confirmLabel={t("settings.general.pause.confirm")}
-                hint={t("settings.general.pause.hint")}
-                tone="neutral"
-                hiddenTrigger
-                disabled={props.busy}
-                onArm={() => askBeforeDisabling("automations_running")}
-                onCancel={() => setConfirming(null)}
-                onConfirm={confirmDisable}
-                fallback={() => switchFor("automations_running") ?? null}
-              />
-            </CheckRow>
+            <StandingWorkPauseRow
+              standingWorkPaused={props.standingWorkPaused}
+              loaded={props.loaded}
+              status={props.status}
+              canManage={props.canManage}
+              busy={props.busy}
+              onStandingWorkPaused={props.onStandingWorkPaused}
+            />
             <Show when={showMultiMemberPolicies()}>
               <CheckRow
                 label={t("settings.people.allowPersonalProviders")}

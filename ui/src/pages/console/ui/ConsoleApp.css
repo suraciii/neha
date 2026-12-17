@@ -30,16 +30,12 @@
     color: var(--ink);
   }
 
-  .host__bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    /* One row at every width: a second bar row above the sign-in card is the
-       double header the phone audit caught. */
-    flex-wrap: nowrap;
-    gap: 16px;
-    padding: 20px clamp(20px, 5vw, 48px);
-    border-bottom: 1px solid var(--line-soft);
+  /* The Console bar is the shared PageHeader rail. Its brand sits at the start
+     and its actions keep the right edge, with no title to push them there. */
+  .console__bar .page__actions {
+    flex: 0 1 auto;
+    margin-inline-start: auto;
+    min-width: 0;
   }
 
   .host__brand {
@@ -50,18 +46,19 @@
   }
 
   .host__brand:focus-visible {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
+    outline: none;
     border-radius: var(--r-sm);
+    box-shadow: var(--focus-ring);
   }
 
   .host__bar-actions {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
     justify-content: flex-end;
     flex-wrap: nowrap;
     min-width: 0;
-    gap: 12px;
+    gap: var(--sp-2);
   }
 
   .host__who {
@@ -75,9 +72,9 @@
   }
 
   .host__main {
-    width: min(720px, 100%);
+    width: min(var(--measure-read), 100%);
     margin: 0 auto;
-    padding: clamp(28px, 6vw, 64px) clamp(20px, 5vw, 32px) 72px;
+    padding: clamp(28px, 6vw, 64px) var(--gutter-page) 72px;
     display: flex;
     flex-direction: column;
     gap: 28px;
@@ -174,21 +171,6 @@
     letter-spacing: 0.16em;
   }
 
-  .host__forgot {
-    display: inline-flex;
-    align-items: center;
-    align-self: flex-start;
-    min-height: var(--h-ctl-sm);
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    text-underline-offset: 3px;
-    transition: color var(--dur-fast) var(--ease-soft);
-  }
-
-  .host__forgot:hover {
-    color: var(--ink);
-  }
-
   .host__muted {
     margin: 0;
     color: var(--ink-3);
@@ -196,37 +178,8 @@
     line-height: 1.5;
   }
 
-  .host__error {
-    margin: 0;
-    padding: 12px 14px;
-    border: 1px solid var(--danger-line);
-    border-radius: var(--r-md);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-md);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-
-  .host__error .btn {
-    flex-shrink: 0;
-  }
-
   .host__join-form > .host__error {
     flex-basis: 100%;
-  }
-
-  .host__notice {
-    margin: 0;
-    padding: 12px 14px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    color: var(--success);
-    font-size: var(--text-md);
   }
 
   .host__card a.btn {
@@ -350,13 +303,6 @@
     gap: var(--sp-2);
   }
 
-  .host__verify-error {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
   .host__spaces {
     list-style: none;
     margin: 0;
@@ -408,21 +354,13 @@
     align-self: stretch;
   }
 
-  .host__badge {
-    /* The base badge supplies the shell; only the status ink stays local. */
-    color: var(--ink-3);
-  }
-
   .host__space-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .host__space-actions {
     justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    flex-shrink: 0;
   }
 
   .host__operator {
@@ -466,22 +404,6 @@
     overflow-wrap: anywhere;
   }
 
-  /* An email that still needs verifying keeps the inbox closed and names the
-     Account page, instead of reading as an empty inbox. */
-  .host__unverified {
-    display: grid;
-    justify-items: start;
-    gap: var(--sp-3);
-    padding: var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
-  }
-
-  .host__unverified p {
-    margin: 0;
-  }
-
   .host__quota {
     width: 100%;
   }
@@ -493,6 +415,12 @@
 
   .host__account-head .page__head-inner {
     flex-wrap: wrap;
+  }
+
+  /* The Admin verification banner stacks its title over the one-line hint. */
+  .host__verify-banner .banner__text {
+    display: grid;
+    gap: var(--sp-1);
   }
 
   .host__admin-stack {
@@ -536,84 +464,6 @@
   .host__generated-actions {
     display: flex;
     justify-content: flex-end;
-  }
-
-  .host__space-invite-details {
-    margin: 0;
-    display: grid;
-    border-top: 1px solid var(--line);
-  }
-
-  .host__space-invite-details > div {
-    display: grid;
-    grid-template-columns: minmax(88px, 32%) minmax(0, 1fr);
-    gap: 12px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .host__space-invite-details dt {
-    color: var(--ink-3);
-    font-size: var(--text-md);
-  }
-
-  .host__space-invite-details dd {
-    min-width: 0;
-    margin: 0;
-    color: var(--ink);
-    font-size: var(--text-md);
-    overflow-wrap: anywhere;
-  }
-
-  .host__space-invite-details .host__address {
-    white-space: normal;
-  }
-
-  .host__space-invite-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .host__space-invite-actions .btn {
-    flex: 1 1 auto;
-  }
-
-  .host__space-invite-link-actions {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .host__space-invite-link {
-    display: grid;
-    gap: var(--sp-3);
-    padding-top: var(--sp-4);
-    border-top: 1px solid var(--line);
-  }
-
-  .host__space-invite-link-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--sp-3);
-  }
-
-  .host__space-invite-link-head h2 {
-    margin: 0;
-    font-size: var(--text-title);
-    font-weight: 600;
-    letter-spacing: var(--tracking-tight);
-  }
-
-  .host__space-invite-link-head p {
-    margin-top: 4px;
-  }
-
-  .host__space-invite-url {
-    min-width: 0;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
   }
 
   .host__invitations {
@@ -825,10 +675,6 @@
     gap: var(--sp-3);
   }
 
-  .host__billing-grid-full {
-    grid-column: 1 / -1;
-  }
-
   .host__billing-actions {
     display: flex;
     flex-wrap: wrap;
@@ -852,17 +698,6 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .host__billing-price-form {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .host__billing-price-inputs {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-2);
   }
 
@@ -935,13 +770,6 @@
   .host__compute-row .field {
     flex: 1 1 160px;
     min-width: 0;
-  }
-
-  .host__space-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--sp-2);
   }
 
   .host__system-grid {
@@ -1085,19 +913,7 @@
     background: var(--ink-hover-soft);
   }
 
-  .host__billing-manual {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
-  .host__billing-manual > summary {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  /* Plugins administration: catalog, discovery policy, and Connectors. */
+  /* Plugins administration: catalog, discovery policy, and official OAuth clients. */
 
   .host__plugins-lead {
     display: grid;
@@ -1135,12 +951,6 @@
     align-items: center;
     gap: var(--sp-2);
     flex: none;
-  }
-
-  /* The embedded Switch keeps its real input stretched over the control; the
-     decorative track must not take the pointer away from it. */
-  .host__plugins-toggle-control .switch__track {
-    pointer-events: none;
   }
 
   .host__plugins-onoff {
@@ -1458,24 +1268,6 @@
   }
 
   @media (max-width: 560px) {
-    .console__bar {
-      padding: 14px 16px;
-      gap: 10px;
-    }
-
-    .console__bar .host__who {
-      display: none;
-    }
-
-    .host__bar {
-      gap: var(--sp-2);
-      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
-    }
-
-    .host .input {
-      font-size: 16px;
-    }
-
     .host__space-delete-actions .btn,
     .host__space-leave-actions .btn {
       flex: 1 1 140px;
@@ -1492,10 +1284,6 @@
     .host__space {
       align-items: stretch;
       flex-direction: column;
-    }
-
-    .host__space-actions {
-      justify-content: flex-end;
     }
 
     .host__invite-form {
@@ -1539,19 +1327,6 @@
       width: 100%;
     }
 
-    .host__space-invite-link-head {
-      align-items: stretch;
-      flex-direction: column;
-    }
-
-    .host__space-invite-link-head .btn {
-      align-self: flex-end;
-    }
-
-    .host__space-invite-link-actions .btn {
-      width: 100%;
-    }
-
     .host__invitation {
       align-items: stretch;
       flex-direction: column;
@@ -1559,10 +1334,6 @@
 
     .host__invitation .btn {
       align-self: flex-end;
-    }
-
-    .host__error {
-      align-items: flex-start;
     }
 
     .host__verify-head {
@@ -1654,7 +1425,6 @@
     }
 
     .host__billing-grid,
-    .host__billing-price-inputs,
     .host__kpis {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -1675,11 +1445,6 @@
   }
 
   @media (max-width: 360px) {
-    .host__space-invite-details > div {
-      grid-template-columns: 72px minmax(0, 1fr);
-      gap: 8px;
-    }
-
     .host__email-field {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--sp-2);
@@ -1691,14 +1456,21 @@
   }
 
   @media (max-width: 900px) {
+    /* The Console bar keeps the shared 52px rail and adds the device's safe
+       insets because the entry owns the page edge. The actions may shrink:
+       the account name folds away and Back becomes one square glyph, so the
+       single line never pushes the header past 320px. */
+    .console__bar {
+      gap: var(--sp-2);
+      padding: calc(10px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 10px
+        calc(var(--gutter-page) + var(--safe-left));
+    }
+
     .host .input {
       font-size: 16px;
     }
-
-    .host__forgot {
-      min-height: var(--h-ctl-md);
-    }
   }
+
   /* ==========================================================================
    Console shell
    The Deployment's own surface pairs a quiet left navigation with the section's
@@ -1718,7 +1490,7 @@
     gap: clamp(24px, 4vw, 48px);
     width: min(var(--measure-wide), 100%);
     margin: 0 auto;
-    padding: clamp(28px, 5vw, 56px) clamp(20px, 5vw, 32px) 72px;
+    padding: clamp(28px, 5vw, 56px) var(--gutter-page) 72px;
   }
 
   .console__brand {
@@ -1747,6 +1519,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .console__back-icon {
+    display: none;
   }
 
   .console__nav {
@@ -1783,8 +1559,8 @@
   }
 
   .console__nav-item:focus-visible {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 
   .console__nav-count {
@@ -1823,6 +1599,53 @@
     .console__nav-item {
       flex: none;
       white-space: nowrap;
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* The actions may shrink: the account name folds away and Back becomes one
+       square glyph, so the single-line Console bar never overflows at 320px. */
+    .console__bar .page__actions,
+    .host__bar-actions {
+      flex: 1 1 auto;
+      justify-content: flex-end;
+    }
+
+    .console__bar .host__who {
+      display: none;
+    }
+
+    .console__back {
+      flex: 0 0 auto;
+      min-width: var(--h-ctl-md);
+      max-width: none;
+    }
+
+    .console__back-icon {
+      display: inline;
+    }
+
+    .console__back-label {
+      display: none;
+    }
+
+    /* The brand link keeps a 40px hit area even when its name folds away. */
+    .console__bar .host__brand {
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      justify-content: center;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .console__brand-name {
+      display: none;
+    }
+
+    .console__bar.page__head,
+    .console__bar .page__head-inner,
+    .host__bar-actions {
+      gap: var(--sp-1);
     }
   }
 }

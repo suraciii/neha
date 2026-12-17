@@ -12,6 +12,9 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
+  initialTab?: "info" | "share";
+  soloLocal?: boolean;
+  mobile?: boolean;
   memories?: MemoryList;
   models?: Model[];
   onRename?: (name: string) => Promise<boolean>;
@@ -28,6 +31,9 @@ function renderPanel(options: Options = {}) {
   standing.supported = options.standingSupported ?? true;
   return render(() => (
     <BotPanel
+      initialTab={options.initialTab}
+      soloLocal={options.soloLocal}
+      mobile={options.mobile}
       account={space.account}
       boards={[]}
       commands={commands}
@@ -121,6 +127,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   forgetShortcutLayers();
+  history.replaceState(null, "", "/");
 });
 
 describe("the Bot settings home", () => {
@@ -138,6 +145,7 @@ describe("the Bot settings home", () => {
     expect(view.container.textContent).toContain("Model");
     expect(view.container.textContent).toContain("Notifications");
     expect(view.container.textContent).toContain("Who can use it");
+    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeTruthy();
     // Advanced settings stay folded until asked for.
     expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeNull();
     flush(() =>
@@ -151,6 +159,24 @@ describe("the Bot settings home", () => {
     expect(view.container.textContent).toContain("Usage & runs");
     expect(view.container.textContent).toContain("Approval rules");
     expect(view.container.textContent).toContain("Automations");
+  });
+
+  it("hides who can use it and sends the access page home in a personal Local Deployment", () => {
+    const view = renderPanel({ soloLocal: true, initialTab: "share" });
+    expect(panel(view).getAttribute("data-bot-section")).toBe("info");
+    expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Who can use it");
+    // The Group response mode stays reachable on the settings home.
+    expect(view.container.querySelector('fieldset[aria-label="Group response mode"]')).toBeTruthy();
+    view.unmount();
+
+    // A phone section recorded before this Deployment also falls back home.
+    history.pushState({ view: "bots", bot: space.bot.id, nehaBotSection: "share" }, "");
+    const remembered = renderPanel({ soloLocal: true, mobile: true });
+    expect(panel(remembered).getAttribute("data-bot-section")).toBe("info");
+    expect(
+      remembered.container.querySelector('fieldset[aria-label="Group response mode"]'),
+    ).toBeTruthy();
   });
 
   it("saves the instructions when the editor loses focus and swaps Undo and Redo", async () => {

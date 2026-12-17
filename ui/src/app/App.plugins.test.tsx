@@ -675,6 +675,9 @@ describe("Plugins Added and Manual add", () => {
     expect(detail?.textContent).toContain("create_diagram");
     expect(detail?.textContent).toContain("Showing 1 of 3 tools.");
     expect(detail?.querySelector("[data-package-server]")?.textContent).toContain(url);
+    // A manual URL preview carries no directory verification.
+    expect(detail?.querySelector("[data-directory-badge]")).toBeNull();
+    expect(detail?.querySelector("[data-url-preview-documentation]")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_url");
 
     // Confirming installs the exact inputs and digest the preview stated.

@@ -68,6 +68,8 @@ const PEEK_HIDE_MS = 110;
 
 interface RosterProps {
   account: Account;
+  // A one-person Local Deployment has no other people to add to a new Group.
+  soloLocal?: boolean;
   // Every Bot the User owns or may use, in record order.
   bots: Bot[];
   // The Space's Users, so a row names the owner of a Bot this User does not
@@ -1365,6 +1367,7 @@ export default function Roster(props: RosterProps) {
       <Show when={newGroupOpen()}>
         <NewGroupSheet
           account={props.account}
+          soloLocal={props.soloLocal}
           users={props.users ?? []}
           bots={props.bots}
           computers={props.computers}

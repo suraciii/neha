@@ -11,6 +11,7 @@ use neha_space::commands::responses::{
     McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
     McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
 };
+use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
 use super::escape_text;
 use super::operator::OAuthClientAuthMethod;
@@ -80,8 +81,9 @@ pub(super) enum OAuthCommand {
     ///
     /// The client secret comes from NEHA_MCP_OAUTH_SECRET, or from a prompt
     /// that hides it at a terminal; it is never an argument. An empty secret
-    /// configures a public client. Only the Admin, or the owner of a personal
-    /// server, may configure it.
+    /// configures a public client, and `--auth-method none` configures one
+    /// without reading or asking for a secret. Only the Admin, or the owner of
+    /// a personal server, may configure it.
     Set {
         /// The server identifier.
         server: Id,
@@ -238,7 +240,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 auth_method,
                 send_resource,
             } => {
-                let client_secret = mcp_oauth_client_secret()?;
+                let client_secret = oauth_client_secret_for(auth_method, mcp_oauth_client_secret)?;
                 let result: McpOAuthClientResult = client::command_typed(
                     &credential,
                     CommandCall::McpOAuthClientSet {
@@ -624,6 +626,42 @@ async fn mcp_sign_in(
         receiver,
     )
     .await
+    .map_err(loopback_sign_in_error)
+}
+
+/// The fixed error a terminal sign-in reports when the authorization server
+/// requires a Client ID Metadata Document.
+///
+/// A terminal flow returns the browser to this command's loopback receiver, so
+/// it cannot use the Space's public Client ID Metadata Document even when the
+/// Space serves one at a public HTTPS origin. The Space's own refusal names the
+/// public HTTPS origin a browser sign-in needs; the command reports the
+/// loopback limit and the two ways forward instead.
+const CLIENT_METADATA_LOOPBACK_ERROR: &str = "the authorization server requires a Client ID \
+     Metadata Document, which a terminal sign-in cannot use because its callback is on loopback; \
+     configure an OAuth client for the server with `neha mcp oauth set`, or sign in from the Space \
+     in a browser";
+
+/// Rewrites the Space's refusal of a terminal sign-in whose authorization
+/// server requires a Client ID Metadata Document.
+///
+/// The Space refuses any flow without a Client ID Metadata Document origin,
+/// which also covers a browser sign-in on a Space with no public HTTPS origin.
+/// A terminal sign-in always has a loopback callback, so in this command the
+/// refusal means the loopback callback cannot use a Client ID Metadata
+/// Document, not that the Space lacks a public origin.
+fn loopback_sign_in_error(error: anyhow::Error) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<client::SpaceRefusal>() else {
+        return error;
+    };
+    if refusal.message != CLIENT_METADATA_ORIGIN_REQUIRED {
+        return error;
+    }
+
+    anyhow::Error::new(client::SpaceRefusal {
+        code: refusal.code.clone(),
+        message: CLIENT_METADATA_LOOPBACK_ERROR.to_owned(),
+    })
 }
 
 /// The server a tokenless `neha mcp add` names, when the Space already holds it.
@@ -791,6 +829,25 @@ fn mcp_oauth_client_secret() -> Result<Option<VaultSecret>> {
     Ok(oauth_client_secret(secret))
 }
 
+/// The client secret one `mcp oauth set` sends for the chosen authentication
+/// method.
+///
+/// An explicit `none` method configures a public client, so the command reads
+/// no secret from `NEHA_MCP_OAUTH_SECRET` and asks for none: a stale
+/// environment value must not be attached to a public client. A confidential
+/// method, or an omitted one whose historical default depends on the secret,
+/// reads the secret as before.
+fn oauth_client_secret_for(
+    auth_method: Option<OAuthClientAuthMethod>,
+    read_secret: impl FnOnce() -> Result<Option<VaultSecret>>,
+) -> Result<Option<VaultSecret>> {
+    if matches!(auth_method, Some(OAuthClientAuthMethod::None)) {
+        return Ok(None);
+    }
+
+    read_secret()
+}
+
 /// The secret one `mcp oauth set` sends: an empty value configures a public
 /// client, which authenticates with its identifier alone.
 fn oauth_client_secret(secret: String) -> Option<VaultSecret> {
@@ -807,16 +864,18 @@ mod tests {
         McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
         McpOAuthClientView, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
     };
+    use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
     use crate::cli::{Cli, Top};
 
     use super::sign_in::mcp_sign_in_start;
     use super::{
-        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, OAuthClientAuthMethod,
-        OAuthCommand, anonymous_mcp_add, existing_mcp_add, existing_server, existing_server_row,
-        mcp_add_lines, mcp_add_plan, mcp_existing_lines, mcp_oauth_clear_lines,
-        mcp_oauth_set_lines, mcp_oauth_show_lines, mcp_remove_lines, mcp_row, mcp_rows,
-        oauth_client_secret,
+        AnonymousMcpAdd, CLIENT_METADATA_LOOPBACK_ERROR, ExistingMcpAdd, McpAddPlan, McpCommand,
+        OAuthClientAuthMethod, OAuthCommand, anonymous_mcp_add, existing_mcp_add, existing_server,
+        existing_server_row, loopback_sign_in_error, mcp_add_lines, mcp_add_plan,
+        mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_client_secret, mcp_oauth_set_lines,
+        mcp_oauth_show_lines, mcp_remove_lines, mcp_row, mcp_rows, oauth_client_secret,
+        oauth_client_secret_for,
     };
 
     /// Parses a CLI command line.
@@ -897,6 +956,7 @@ mod tests {
             issuer: "https://auth.example.com".to_owned(),
             redirect_uri: "https://neha.example.com/api/mcp/signin/key/callback".to_owned(),
             registration_supported: false,
+            client_id_metadata_document_supported: false,
             scopes_supported: vec!["https://mail.example.com/read".to_owned()],
             oauth_client,
             sign_in_ready,
@@ -1631,6 +1691,134 @@ mod tests {
         };
         let shown = format!("{call:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn an_explicit_none_auth_method_ignores_a_stale_secret_without_a_terminal() {
+        // The environment is read by a child test process: setting a variable
+        // in this process would be unsafe under the crate's `unsafe_code`
+        // forbid, and its stdin is closed so no terminal prompt can succeed.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::mcp::tests::oauth_client_secret_environment_probe_child",
+            ])
+            .env("NEHA_TEST_OAUTH_SECRET_PROBE", "1")
+            .env("NEHA_MCP_OAUTH_SECRET", "stale")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child test process starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "the secret environment probe failed: {stdout}"
+        );
+    }
+
+    #[test]
+    fn oauth_client_secret_environment_probe_child() {
+        if std::env::var_os("NEHA_TEST_OAUTH_SECRET_PROBE").is_none() {
+            return;
+        }
+        let server = Id::new().to_string();
+        let Top::Mcp {
+            command:
+                McpCommand::OAuth {
+                    command: OAuthCommand::Set { auth_method, .. },
+                },
+        } = parse(&[
+            "mcp",
+            "oauth",
+            "set",
+            server.as_str(),
+            "--client-id",
+            "cid",
+            "--auth-method",
+            "none",
+        ])
+        else {
+            panic!("`mcp oauth set --auth-method none` parses");
+        };
+        assert_eq!(auth_method, Some(OAuthClientAuthMethod::None));
+        let secret = oauth_client_secret_for(auth_method, mcp_oauth_client_secret)
+            .expect("an explicit none method needs no secret");
+        assert!(secret.is_none(), "a public client receives no secret");
+
+        // A secret-requiring method still reads the same environment value.
+        let secret = oauth_client_secret_for(
+            Some(OAuthClientAuthMethod::ClientSecretBasic),
+            mcp_oauth_client_secret,
+        )
+        .expect("a confidential method reads the environment secret");
+        assert!(secret.is_some(), "a confidential method sends its secret");
+    }
+
+    #[test]
+    fn an_omitted_or_confidential_auth_method_still_reads_the_secret() {
+        for method in [
+            None,
+            Some(OAuthClientAuthMethod::ClientSecretBasic),
+            Some(OAuthClientAuthMethod::ClientSecretPost),
+        ] {
+            let mut read = false;
+            let secret = oauth_client_secret_for(method, || {
+                read = true;
+                Ok(oauth_client_secret("hunter2".to_owned()))
+            })
+            .unwrap();
+            assert!(read, "{method:?} reads the client secret");
+            assert!(secret.is_some(), "{method:?} sends the secret");
+        }
+    }
+
+    #[test]
+    fn a_loopback_sign_in_refusal_for_a_client_metadata_document_names_the_loopback_limit() {
+        let refusal = anyhow::Error::new(crate::client::SpaceRefusal {
+            code: "invalid_argument".to_owned(),
+            message: CLIENT_METADATA_ORIGIN_REQUIRED.to_owned(),
+        });
+        let error = loopback_sign_in_error(refusal);
+        let refusal = error
+            .downcast_ref::<crate::client::SpaceRefusal>()
+            .expect("the refusal keeps its Space refusal class");
+        assert_eq!(refusal.code, "invalid_argument");
+        assert_eq!(refusal.message, CLIENT_METADATA_LOOPBACK_ERROR);
+        assert!(refusal.message.contains("loopback"), "{}", refusal.message);
+        assert!(
+            refusal.message.contains("neha mcp oauth set"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            !refusal
+                .message
+                .contains("needs a public HTTPS Space origin"),
+            "a terminal flow does not report the browser-only origin requirement: {}",
+            refusal.message
+        );
+
+        // Any other refusal is the Space's own answer and passes through.
+        for message in [
+            "the authorization server does not support dynamic registration or a client metadata \
+             document",
+            "the MCP server's authorization metadata could not be read",
+        ] {
+            let error = loopback_sign_in_error(anyhow::Error::new(crate::client::SpaceRefusal {
+                code: "invalid_argument".to_owned(),
+                message: message.to_owned(),
+            }));
+            assert_eq!(
+                error
+                    .downcast_ref::<crate::client::SpaceRefusal>()
+                    .unwrap()
+                    .message,
+                message
+            );
+        }
+
+        // A failure that is not a Space refusal passes through unchanged.
+        let error = loopback_sign_in_error(anyhow::anyhow!("the browser sign-in did not finish"));
+        assert_eq!(error.to_string(), "the browser sign-in did not finish");
     }
 
     #[test]

@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/timeZone";
 import PreferencesSection from "./PreferencesSection";
 
-function renderSection() {
+function renderSection(extra: Partial<Parameters<typeof PreferencesSection>[0]> = {}) {
   return render(() => (
     <PreferencesSection
       shown
@@ -13,6 +13,7 @@ function renderSection() {
       busy={false}
       onInFlightMode={async () => true}
       onNote={() => {}}
+      {...extra}
     />
   ));
 }
@@ -73,6 +74,36 @@ describe("PreferencesSection", () => {
     expect(view.container.querySelector('input[name="run_details"]')).toBeNull();
     expect(view.getByRole("button", { name: /While a Bot is working/ })).toBeTruthy();
     expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
+  });
+
+  it("offers the Space Automations switch only in a solo Local Space", async () => {
+    const hosted = renderSection();
+    expect(hosted.queryByRole("switch", { name: "Automations" })).toBeNull();
+    hosted.unmount();
+
+    const onStandingWorkPaused = vi.fn(async () => true);
+    const solo = renderSection({
+      soloLocal: true,
+      standingWorkPaused: false,
+      standingLoaded: true,
+      standingStatus: "ready",
+      canManageStanding: true,
+      onStandingWorkPaused,
+    });
+    const synced = solo
+      .getByRole("heading", { name: "Synced across all devices" })
+      .closest(".settings-group");
+    const automations = within(synced as HTMLElement).getByRole("switch", {
+      name: "Automations",
+    }) as HTMLInputElement;
+    expect(automations.checked).toBe(true);
+
+    // Pausing asks once with the personal copy, then writes the pause.
+    flush(() => fireEvent.click(automations));
+    expect(onStandingWorkPaused).not.toHaveBeenCalled();
+    expect(solo.getByText("Pause Automations?")).toBeTruthy();
+    flush(() => fireEvent.click(solo.getByRole("button", { name: "Pause Automations?" })));
+    await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
   it("groups choices by where they survive in the app and in a browser", () => {

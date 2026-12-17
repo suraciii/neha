@@ -270,10 +270,32 @@ describe("reading tokens.css", () => {
     expect(Object.values(tokens.light).some((value) => value.includes("/fonts/"))).toBe(false);
   });
 
-  it("fails loudly on a var() cycle or a missing token", () => {
-    expect(() => parseThemeTokens(":root { --a: var(--b); --b: var(--a); }")).toThrow(/cycle/);
-    expect(() => parseThemeTokens(":root { --a: 1px; --b: var(--missing); }")).toThrow(
-      /unknown token --missing/,
+  it("fails loudly when a read token has a var() cycle or a missing reference", () => {
+    const cyclic = parseThemeTokens(":root { --a: var(--b); --b: var(--a); }");
+    expect(() => cyclic.light["--a"]).toThrow(/cycle/);
+    const missing = parseThemeTokens(":root { --a: 1px; --b: var(--missing); }");
+    expect(() => missing.light["--b"]).toThrow(/unknown token --missing/);
+  });
+
+  it("leaves an unrelated malformed, nested, or cyclic token unread", () => {
+    // An unrelated token the host style map never asks for may hold a broken
+    // var() chain; the real stylesheet still resolves every mapped token.
+    const augmented = rawTokens.replace(
+      ":root {",
+      `:root {
+        --unrelated-missing: var(--never-defined);
+        --unrelated-nested: var(--bg, var(--also-never-defined));
+        --unrelated-cycle-a: var(--unrelated-cycle-b);
+        --unrelated-cycle-b: var(--unrelated-cycle-a);`,
     );
+    expect(augmented).not.toBe(rawTokens);
+    const tokens = parseThemeTokens(augmented);
+    expect(tokens.light["--bg"]).toBe("#ffffff");
+    expect(tokens.dark["--bg"]).toBe("#0d0d0d");
+    expect(tokens.light["--ink"]).toBe("#0a0a0a");
+    expect(tokens.light["--elev-card"]).toContain("rgb(");
+    // Asking for a broken token directly still reports the problem.
+    expect(() => tokens.light["--unrelated-missing"]).toThrow(/unknown token --never-defined/);
+    expect(() => tokens.light["--unrelated-cycle-a"]).toThrow(/cycle/);
   });
 });

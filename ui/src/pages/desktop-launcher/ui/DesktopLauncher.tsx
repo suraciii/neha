@@ -9,11 +9,15 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
+import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
+import Button from "@/shared/ui/Button";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
+import PageHeader from "@/shared/ui/PageHeader";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./DesktopLauncher.css";
 import RemoteAccessSection from "./RemoteAccessSection";
@@ -310,19 +314,17 @@ export default function DesktopLauncher() {
         aria-busy={waiting() !== null ? "true" : undefined}
         onSubmit={(event) => void connect(event)}
       >
-        <div class="field">
-          <label class="field__label" for="space-url">
-            {props.welcome ? t("desktop.remote.url") : t("spaces.add.url")}
-          </label>
+        <Field
+          label={props.welcome ? t("desktop.remote.url") : t("spaces.add.url")}
+          error={addError() ?? undefined}
+        >
           <div class="desktop__remote">
             <Icon name="link" size="sm" />
-            <input
+            <Input
               ref={(element) => {
                 input = element;
                 addressField = element;
               }}
-              id="space-url"
-              class="input"
               name="space_url"
               inputmode="url"
               autocomplete="off"
@@ -331,8 +333,6 @@ export default function DesktopLauncher() {
               placeholder={t("spaces.add.placeholder")}
               value={remoteUrl()}
               readonly={connecting() || waiting() !== null}
-              aria-invalid={addError() ? "true" : undefined}
-              aria-describedby={addError() ? "space-error" : undefined}
               onInput={(event) => editAddress(event.currentTarget.value)}
             />
             <Show when={props.welcome && remoteUrl() && !connecting() && !waiting()}>
@@ -348,12 +348,7 @@ export default function DesktopLauncher() {
               />
             </Show>
           </div>
-          <Show when={addError()}>
-            <p id="space-error" class="banner banner--error" role="alert">
-              {addError()}
-            </p>
-          </Show>
-        </div>
+        </Field>
         <Show when={waiting()}>
           <p class="desktop__waiting" role="status">
             {t("spaces.add.waiting")}
@@ -369,47 +364,42 @@ export default function DesktopLauncher() {
             fallback={
               <>
                 <Show when={!props.welcome}>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={busy()}
-                    onClick={cancelAdd}
-                  >
+                  <Button variant="quiet" type="button" disabled={busy()} onClick={cancelAdd}>
                     {t("common.cancel")}
-                  </button>
+                  </Button>
                 </Show>
-                <button
-                  class="btn btn--primary"
+                <Button
+                  variant="primary"
                   type="submit"
                   disabled={busy() || !remoteUrl().trim()}
+                  iconEnd={props.welcome ? "arrow-right" : undefined}
                 >
                   {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                  <Show when={props.welcome}>
-                    <Icon name="arrow-right" />
-                  </Show>
-                </button>
+                </Button>
                 <Show when={canGoBack}>
-                  <button
-                    class="btn btn--ghost"
+                  <Button
+                    variant="ghost"
+                    icon="chevron-left"
                     type="button"
                     disabled={busy()}
                     onClick={cancelAdd}
                   >
-                    <Icon name="chevron-left" size="sm" />
                     {t("common.back")}
-                  </button>
+                  </Button>
                 </Show>
               </>
             }
           >
-            <button
-              ref={cancelWaitButton}
-              class="btn btn--quiet"
+            <Button
+              ref={(element) => {
+                cancelWaitButton = element;
+              }}
+              variant="quiet"
               type="button"
               onClick={() => void cancelWaiting()}
             >
               {t("common.cancel")}
-            </button>
+            </Button>
           </Show>
         </div>
       </form>
@@ -427,29 +417,31 @@ export default function DesktopLauncher() {
         <Show when={!showAddress()} fallback={<AddressForm welcome />}>
           <div class="launcher__choices">
             <Show when={localError()}>
-              <p class="banner banner--error" role="alert">
-                {localError()}
-              </p>
+              <Banner tone="error">{localError()}</Banner>
             </Show>
-            <button
-              class="btn btn--primary desktop__choice"
+            <Button
+              variant="primary"
+              wide
+              class="desktop__choice"
+              icon="monitor"
               type="button"
               disabled={busy()}
               onClick={chooseLocal}
             >
-              <Icon name="monitor" />
               {starting() ? t("desktop.starting") : t("desktop.local.start")}
-            </button>
-            <button
-              ref={addButton}
-              class="btn btn--ghost"
+            </Button>
+            <Button
+              ref={(element) => {
+                addButton = element;
+              }}
+              variant="ghost"
+              iconEnd="chevron-right"
               type="button"
               disabled={busy()}
               onClick={startAdd}
             >
               {t("desktop.remote.title")}
-              <Icon name="chevron-right" size="sm" />
-            </button>
+            </Button>
           </div>
         </Show>
       </div>
@@ -458,10 +450,14 @@ export default function DesktopLauncher() {
 
   return (
     <div class="launcher">
-      <header class="launcher__head">
-        <Brand wordmarkOnly={isFirstRun() && !(remoteViewOpen() && hasRemoteAccessBridge())} />
-        <LocaleSwitch />
-      </header>
+      <PageHeader
+        class="launcher__head"
+        measure="full"
+        start={
+          <Brand wordmarkOnly={isFirstRun() && !(remoteViewOpen() && hasRemoteAccessBridge())} />
+        }
+        actions={<LocaleSwitch />}
+      />
 
       <section class="launcher__body">
         <Show
@@ -469,9 +465,9 @@ export default function DesktopLauncher() {
           fallback={
             <div class="launcher__card desktop__card">
               <h2>{t("desktop.spaces.title")}</h2>
-              <p class="banner desktop__unavailable" role="status">
+              <Banner tone="info" class="desktop__unavailable">
                 {t("desktop.unavailable")}
-              </p>
+              </Banner>
             </div>
           }
         >
@@ -496,35 +492,41 @@ export default function DesktopLauncher() {
                         </Show>
 
                         <Show when={listError()}>
-                          <p class="banner banner--error desktop__list-error" role="alert">
+                          <Banner tone="error" class="desktop__list-error">
                             {listError()}
-                          </p>
+                          </Banner>
                         </Show>
 
                         <Show
                           when={adding()}
                           fallback={
                             <div class="desktop__actions">
-                              <button
-                                ref={addButton}
-                                class="btn btn--quiet btn--wide desktop__add"
+                              <Button
+                                ref={(element) => {
+                                  addButton = element;
+                                }}
+                                variant="quiet"
+                                wide
+                                class="desktop__add"
+                                icon="plus"
                                 type="button"
                                 disabled={busy()}
                                 onClick={startAdd}
                               >
-                                <Icon name="plus" size="sm" />
                                 {t("spaces.add.button")}
-                              </button>
+                              </Button>
                               <Show when={launcher && !hasLocal()}>
-                                <button
-                                  class="btn btn--quiet btn--wide desktop__choice"
+                                <Button
+                                  variant="quiet"
+                                  wide
+                                  class="desktop__choice"
+                                  icon="monitor"
                                   type="button"
                                   disabled={busy()}
                                   onClick={chooseLocal}
                                 >
-                                  <Icon name="monitor" size="sm" />
                                   {starting() ? t("desktop.starting") : t("desktop.local.start")}
-                                </button>
+                                </Button>
                               </Show>
                             </div>
                           }
@@ -534,15 +536,18 @@ export default function DesktopLauncher() {
                       </Show>
 
                       <Show when={localError()}>
-                        <p class="banner banner--error desktop__local-error" role="alert">
+                        <Banner tone="error" class="desktop__local-error">
                           {localError()}
-                        </p>
+                        </Banner>
                       </Show>
 
                       <Show when={launcher && hasLocal() && hasRemoteAccessBridge()}>
                         <div class="desktop__settings-strip">
-                          <button
-                            ref={remoteNavRow}
+                          <Button
+                            ref={(element) => {
+                              remoteNavRow = element;
+                            }}
+                            variant="ghost"
                             class="desktop__nav-row"
                             type="button"
                             onClick={() => setRemoteViewOpen(true)}
@@ -559,7 +564,7 @@ export default function DesktopLauncher() {
                               </span>
                               <Icon name="chevron-right" size="sm" />
                             </span>
-                          </button>
+                          </Button>
                         </div>
                       </Show>
 

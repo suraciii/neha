@@ -4,11 +4,15 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
-import TabBar from "@/shared/ui/TabBar";
+import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { activeAdminTab, adminTabs } from "../model/adminTabs";
 import { invitationTime, statusLabel } from "../model/hostFormat";
@@ -121,10 +125,8 @@ export default function AdminView(props: AdminViewProps) {
           />
         </div>
         <Show when={!props.singleSpace && draftMode() === "open"}>
-          <label class="field host__admission-quota">
-            <span class="field__label">{t("console.admin.admission.quota")}</span>
-            <input
-              class="input"
+          <Field label={t("console.admin.admission.quota")} class="host__admission-quota">
+            <Input
               type="number"
               min={0}
               max={100}
@@ -132,11 +134,11 @@ export default function AdminView(props: AdminViewProps) {
               disabled={props.busy}
               onInput={(event) => setDraftQuota(event.currentTarget.value)}
             />
-          </label>
+          </Field>
         </Show>
-        <button class="btn btn--primary" type="submit" disabled={props.busy}>
+        <Button variant="primary" type="submit" disabled={props.busy}>
           {t("console.admin.admission.save")}
-        </button>
+        </Button>
       </form>
     </section>
   );
@@ -156,59 +158,57 @@ export default function AdminView(props: AdminViewProps) {
       />
 
       <Show when={props.emailVerification && !props.accountEmailVerified}>
-        <div class="banner" role="status">
-          <div class="banner__text">
-            <strong>{t("console.admin.verify.title")}</strong>
-            <p class="host__muted">{t("console.admin.verify.hint")}</p>
-          </div>
-          <a
-            class="btn btn--quiet"
-            href="/console/account"
-            onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.altKey ||
-                event.shiftKey
-              ) {
-                return;
-              }
-              event.preventDefault();
-              props.onOpenAccount();
-            }}
-          >
-            {t("console.admin.verify.action")}
-          </a>
-        </div>
+        <Banner
+          tone="info"
+          role="status"
+          class="host__verify-banner"
+          action={
+            <Button
+              variant="quiet"
+              href="/console/account"
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.altKey ||
+                  event.shiftKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                props.onOpenAccount();
+              }}
+            >
+              {t("console.admin.verify.action")}
+            </Button>
+          }
+        >
+          <strong>{t("console.admin.verify.title")}</strong>
+          <span class="host__muted">{t("console.admin.verify.hint")}</span>
+        </Banner>
       </Show>
 
       <TabBar class="host__tabs" label={t("console.admin.tabs_label")}>
         <For each={tabs()}>
           {(tab) => (
-            <button
-              class="tab-pill"
-              type="button"
-              role="tab"
+            <Tab
               id={`host-admin-tab-${tab}`}
-              aria-selected={activeTab() === tab ? "true" : "false"}
-              aria-controls={`host-admin-panel-${tab}`}
-              tabindex={activeTab() === tab ? 0 : -1}
+              controls={`host-admin-panel-${tab}`}
+              selected={activeTab() === tab}
               onClick={() => props.onTab(tab)}
             >
               {t(adminTabKeys[tab])}
-            </button>
+            </Tab>
           )}
         </For>
       </TabBar>
 
       <Show when={activeTab() === "invitations"}>
-        <div
+        <TabPanel
           id="host-admin-panel-invitations"
           class="host__admin-stack"
-          role="tabpanel"
-          aria-labelledby="host-admin-tab-invitations"
-          tabindex={0}
+          labelledBy="host-admin-tab-invitations"
         >
           {admissionCard()}
           <section class="host__section host__operator">
@@ -216,34 +216,29 @@ export default function AdminView(props: AdminViewProps) {
             <p class="host__muted">{t("console.admin.invitations.hint")}</p>
             {props.invitationControls()}
           </section>
-        </div>
+        </TabPanel>
       </Show>
 
       <Show when={activeTab() === "access"}>
-        <div
+        <TabPanel
           id="host-admin-panel-access"
           class="host__admin-stack"
-          role="tabpanel"
-          aria-labelledby="host-admin-tab-access"
-          tabindex={0}
+          labelledBy="host-admin-tab-access"
         >
           {admissionCard()}
-        </div>
+        </TabPanel>
       </Show>
 
       <Show when={activeTab() === "accounts"}>
-        <div
-          id="host-admin-panel-accounts"
-          role="tabpanel"
-          aria-labelledby="host-admin-tab-accounts"
-          tabindex={0}
-        >
+        <TabPanel id="host-admin-panel-accounts" labelledBy="host-admin-tab-accounts">
           <section class="host__section" aria-labelledby="host-admin-accounts-title">
             <h2 id="host-admin-accounts-title">{t("console.admin.accounts.title")}</h2>
             <p class="host__muted">{t("console.admin.accounts.hint")}</p>
             <Show
               when={props.adminAccounts.length > 0}
-              fallback={<p class="host__muted">{t("console.admin.accounts.empty")}</p>}
+              fallback={
+                <EmptyState align="start" size="sm" title={t("console.admin.accounts.empty")} />
+              }
             >
               <div class="host__table-wrap">
                 <table class="host__table">
@@ -407,22 +402,19 @@ export default function AdminView(props: AdminViewProps) {
               </div>
             </Show>
           </section>
-        </div>
+        </TabPanel>
       </Show>
 
       <Show when={activeTab() === "spaces"}>
-        <div
-          id="host-admin-panel-spaces"
-          role="tabpanel"
-          aria-labelledby="host-admin-tab-spaces"
-          tabindex={0}
-        >
+        <TabPanel id="host-admin-panel-spaces" labelledBy="host-admin-tab-spaces">
           <section class="host__section" aria-labelledby="host-admin-spaces-title">
             <h2 id="host-admin-spaces-title">{t("console.admin.spaces.title")}</h2>
             <p class="host__muted">{t("console.admin.spaces.hint")}</p>
             <Show
               when={props.adminSpaces.length > 0}
-              fallback={<p class="host__muted">{t("console.admin.spaces.empty")}</p>}
+              fallback={
+                <EmptyState align="start" size="sm" title={t("console.admin.spaces.empty")} />
+              }
             >
               <div class="host__table-wrap">
                 <table class="host__table">
@@ -574,7 +566,7 @@ export default function AdminView(props: AdminViewProps) {
               </div>
             </Show>
           </section>
-        </div>
+        </TabPanel>
       </Show>
       <Show when={activeTab() === "models"}>
         <AdminModelsTab billing={props.billing} busy={props.busy} />

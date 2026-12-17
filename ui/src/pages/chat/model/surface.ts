@@ -43,6 +43,10 @@ export interface ChatThreadRequest {
 // own lifecycle, the route's viewport and overview, the surfaces another page
 // composes, and the navigation calls that change the shell.
 export interface ChatShellPorts {
+  // Whether this is a one-person Local Deployment, so the Chat's views drop
+  // the multi-human sharing shell while keeping Groups and Bots.
+  soloLocal: Accessor<boolean>;
+
   session: {
     account: Accessor<Account>;
   };
