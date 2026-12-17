@@ -952,12 +952,22 @@ pub async fn read_standing_prompt_source(
 }
 
 /// Reads one event page, filtering out unknown presentation-class rows.
+///
+/// Reads the physical event page BEFORE checking `meta.floor_seq` so that
+/// under PostgreSQL `READ COMMITTED`, if a concurrent retention pass commits
+/// `TX 1: meta.floor_seq = candidate` followed by `TX 2: DELETE <= candidate`,
+/// any read that could miss a pruned row is guaranteed to observe
+/// `floor_seq > cursor` and fail closed with [`StoreError::CursorExpired`].
 pub async fn read_events_from(
     exec: &mut DbExec<'_>,
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
     let page = read_raw_events_from(exec, cursor, limit).await?;
+    let floor_seq = super::auxiliary::read_floor_seq(exec).await?;
+    if cursor < floor_seq {
+        return Err(StoreError::CursorExpired { cursor, floor_seq });
+    }
     Ok(EventPage {
         events: page
             .events

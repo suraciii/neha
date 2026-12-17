@@ -123,7 +123,8 @@ async fn command_idempotency_and_fingerprint_conflicts<F: ContractFixture>() {
         .await
         .unwrap();
     assert!(repeated.existing);
-    assert_eq!(repeated.events, first.events);
+    assert!(repeated.events.is_empty());
+    assert_eq!(repeated.last_seq, first.last_seq);
     assert_eq!(repeated.result, first.result);
     assert_eq!(fixture.store.last_seq().await.unwrap(), before);
 

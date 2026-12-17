@@ -3607,6 +3607,16 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
         return;
     };
     let owner = fixture.account().await;
+    // The Host compute-pool gate is under test, not the Space store's supported
+    // schema window: a fake cold backend keeps this build from opening a store
+    // at historical `compute_pools_space - 1` (45) once `SCHEMA_VERSION >= 48`.
+    let backend = Arc::new(ColdOwnerBackend {
+        key: fixture.hosting.cp.key,
+        owner: owner.id,
+    });
+    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.space_backend = backend;
+    });
     let space_version = neha_space::schema::SCHEMA_VERSION;
     let host_version = neha_host::HOST_SCHEMA_VERSION;
     // The test fixture starts fully contracted: the first allocation succeeds.

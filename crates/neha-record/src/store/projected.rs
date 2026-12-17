@@ -513,6 +513,33 @@ impl ProjectedStore {
         })
     }
 
+    /// Advances `meta.floor_seq` (when eligible) and prunes historical `events`
+    /// rows in bounded 5,000-row transactions.
+    pub async fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> Result<super::PruneEventsReport, StoreError> {
+        self.inner
+            .record
+            .prune_events(retention_days, min_keep_events, now)
+            .await
+    }
+
+    /// Prunes settled `commands` idempotency receipts older than `ttl_days` in
+    /// bounded 5,000-row transactions.
+    pub async fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> Result<u64, StoreError> {
+        self.inner
+            .record
+            .prune_expired_commands(ttl_days, now)
+            .await
+    }
+
     /// Publishes each newly committed sequence at most once.
     ///
     /// Production appends publish inside [`ProjectedStore::append`]; this seam
@@ -1715,6 +1742,23 @@ impl RecordBackend for ProjectedStore {
         from_seq: Seq,
     ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.inner.record.catch_up_projections(state, from_seq)
+    }
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<super::PruneEventsReport, StoreError>> {
+        self.inner
+            .record
+            .prune_events(retention_days, min_keep_events, now)
+    }
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        self.inner.record.prune_expired_commands(ttl_days, now)
     }
     fn replay<'a>(
         &'a self,

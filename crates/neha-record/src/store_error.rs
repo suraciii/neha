@@ -2,6 +2,7 @@
 //! Record backends.
 
 use neha::id::Id;
+use neha::seq::Seq;
 use thiserror::Error;
 
 /// The record cannot be read or written.
@@ -16,6 +17,14 @@ pub enum StoreError {
     /// A command identifier was reused with different parameters.
     #[error("command {0} was reused with different parameters")]
     IdempotencyConflict(Id),
+    /// A client or reader requested events starting before the pruned `floor_seq`.
+    #[error("event cursor {cursor:?} was pruned (floor_seq={floor_seq:?})")]
+    CursorExpired {
+        /// The caller's requested cursor.
+        cursor: Seq,
+        /// The Space's current durable `floor_seq`.
+        floor_seq: Seq,
+    },
     /// The record holds an authority event this version does not know.
     #[error("this version must understand the recorded event kind {kind}")]
     UpgradeRequired {

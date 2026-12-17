@@ -9,9 +9,10 @@ use sqlx::{Connection, SqliteConnection};
 use neha::search::normalize_search_character;
 
 pub use neha::schema::{
-    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, SCHEMA_VERSION,
+    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -833,6 +834,18 @@ pub const V47_EVENTS_AT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_at ON e
 /// the column are skipped safely.
 const VERSION_FORTY_SEVEN_STATEMENTS: [&str; 0] = [];
 
+/// Supports bounded TTL pruning of settled `commands` idempotency receipts.
+pub const V48_COMMANDS_CREATED_AT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS commands_created_at ON commands(created_at)";
+
+/// Version 48 adds `commands.created_at` and its `commands_created_at` index
+/// for bounded 7-day idempotency receipt TTL cleanup.
+///
+/// The column and index are installed by [`ensure_v48_commands_column`] inside
+/// [`ensure_v37_columns`] so synthetic partial restore fixtures without a
+/// `commands` table are skipped safely.
+const VERSION_FORTY_EIGHT_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -888,6 +901,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_FIVE_STATEMENTS,
     &VERSION_FORTY_SIX_STATEMENTS,
     &VERSION_FORTY_SEVEN_STATEMENTS,
+    &VERSION_FORTY_EIGHT_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1072,6 +1086,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v43_tainted_column(connection).await?;
     ensure_v44_tables(connection).await?;
     ensure_v45_tables(connection).await?;
+    ensure_v48_commands_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1304,6 +1319,35 @@ async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    Ok(())
+}
+
+/// Adds `commands.created_at` and its `commands_created_at` index to an
+/// existing SQLite Space database when `commands` is present.
+async fn ensure_v48_commands_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'commands'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('commands')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if !columns.iter().any(|column| column == "created_at") {
+        sqlx::query("ALTER TABLE commands ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    sqlx::query(V48_COMMANDS_CREATED_AT_INDEX)
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 

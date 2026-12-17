@@ -814,6 +814,7 @@ async fn insert_zero_seq_command_in_tx(
         .col("first_seq", 0_i64)
         .col("last_seq", 0_i64)
         .col("result", stored)
+        .col("created_at", neha::time::Timestamp::now().as_microseconds())
         .finish();
     exec.execute(q).await?;
     Ok(())

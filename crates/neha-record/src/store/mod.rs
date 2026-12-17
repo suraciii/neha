@@ -553,20 +553,39 @@ impl AppendRequest {
     }
 }
 
-/// The events one append wrote, or the ones the same command wrote before.
+/// The outcome of appending a command to the Space record.
+///
+/// For a fresh append (`existing == false`), `events` contains the newly
+/// written events and `last_seq` is the final sequence allocated to them.
+/// For an idempotent hit (`existing == true`), `events` is empty (so duplicate
+/// commands never depend on physical retention of old `events` rows) and
+/// `last_seq` is the cursor recorded on the command receipt.
 #[derive(Clone, Debug)]
 pub struct AppendResult {
-    /// The recorded events.
+    /// The newly written events (`Vec::new()` on an idempotent hit).
     pub events: Vec<Event>,
+    /// The final sequence written by this command (`Seq::ZERO` for zero-seq commands).
+    pub last_seq: Seq,
     /// Whether this call found the command already recorded.
     pub existing: bool,
     /// The command's result, when the record holds it.
     pub result: Option<serde_json::Value>,
 }
 
+/// Summary of one bounded `events` retention pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneEventsReport {
+    /// The durable `meta.floor_seq` after the pass.
+    pub floor_seq: Seq,
+    /// Total physical `events` rows deleted across bounded batches.
+    pub deleted_events: u64,
+}
+
 /// A backend append that also returns the plan validated before COMMIT.
 pub struct PlannedAppend {
-    /// The recorded events, or the events a repeated command already wrote.
+    /// The recorded events for a fresh append, or the recorded receipt
+    /// (`existing = true`, `events = []`, `last_seq`, `result`) for a repeated
+    /// command.
     pub result: AppendResult,
     /// The validated plan for a new append; idempotent hits have none.
     pub plan: Option<CommitPlan>,
@@ -1326,6 +1345,22 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         state: State,
         from_seq: Seq,
     ) -> BoxFuture<'_, Result<(State, Seq), StoreError>>;
+    /// Advances `meta.floor_seq` (when eligible) and prunes physical `events`
+    /// rows `<= floor_seq` in bounded 5,000-row transactions.
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<PruneEventsReport, StoreError>>;
+    /// Prunes settled `commands` idempotency receipts older than `ttl_days` in
+    /// bounded 5,000-row transactions, preserving in-flight/unsettled rows and
+    /// active Run receipts.
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>>;
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
@@ -2596,6 +2631,21 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         from_seq: Seq,
     ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         (**self).catch_up_projections(state, from_seq)
+    }
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<PruneEventsReport, StoreError>> {
+        (**self).prune_events(retention_days, min_keep_events, now)
+    }
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        (**self).prune_expired_commands(ttl_days, now)
     }
     fn replay<'a>(
         &'a self,

@@ -291,12 +291,15 @@ pub fn expiry_draft(request: DueRequest) -> EventDraft {
 }
 
 /// Writes a due request's expiry event. The caller holds the Bot gate.
+///
+/// Returns the final sequence of the recorded expiry command when a due
+/// request was expired, or `None` when the request was not due.
 pub async fn expire_request(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     expiry: &Expiry,
     wait: ExpirableWait,
-) -> Result<Option<Vec<neha::record::Event>>, String> {
+) -> Result<Option<neha::seq::Seq>, String> {
     let request = {
         let state = state.read().map_err(|_| "state lock".to_owned())?;
         let Some(request) = due_request(&state, expiry, wait) else {
@@ -311,7 +314,7 @@ async fn append_expiry(
     store: &ProjectedStore,
     _state: neha_record::state::StateRef<'_>,
     request: DueRequest,
-) -> Result<Vec<neha::record::Event>, String> {
+) -> Result<neha::seq::Seq, String> {
     let kind = request.wait.expiry_event_kind();
     let appended = store
         .append(AppendRequest::new(
@@ -321,7 +324,7 @@ async fn append_expiry(
         ))
         .await
         .map_err(|error| error.to_string())?;
-    Ok(appended.events)
+    Ok(appended.last_seq)
 }
 
 pub type Deadline = (Timestamp, ExpirableWait);

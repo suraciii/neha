@@ -1229,7 +1229,8 @@ async fn the_same_command_returns_its_recorded_events() {
     let conflict = store.append(changed).await;
 
     assert!(again.existing);
-    assert_eq!(again.events, recorded.events);
+    assert!(again.events.is_empty());
+    assert_eq!(again.last_seq, recorded.last_seq);
     assert!(matches!(conflict, Err(StoreError::IdempotencyConflict(_))));
 }
 
@@ -1364,19 +1365,21 @@ async fn a_completion_confirms_its_command_in_one_transaction() {
 }
 
 #[tokio::test]
-async fn an_unknown_completion_rolls_the_events_back() {
+async fn an_unknown_or_expired_completion_warns_and_commits_the_events() {
     let (_dir, _home, store) = open().await;
     let before = store.last_seq().await.unwrap();
 
-    let error = store
+    let appended = store
         .append(
             AppendRequest::new(Id::new(), "finish", vec![draft(EventKind::RunFinished)])
                 .with_confirmation(Id::new(), serde_json::json!({"status": "failed"})),
         )
-        .await;
+        .await
+        .unwrap();
 
-    assert!(error.is_err());
-    assert_eq!(store.last_seq().await.unwrap(), before);
+    assert!(!appended.existing);
+    assert_eq!(appended.last_seq, before.next().unwrap());
+    assert_eq!(store.last_seq().await.unwrap(), before.next().unwrap());
 }
 
 #[tokio::test]

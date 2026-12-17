@@ -193,6 +193,8 @@ async fn sqlite_append_applies_once_and_a_retry_does_not_publish_twice() {
 
     let repeated = projected.append(request).await.unwrap();
     assert!(repeated.existing);
+    assert!(repeated.events.is_empty());
+    assert_eq!(repeated.last_seq, appended.last_seq);
     projected.publish_recorded(&repeated.events);
     assert_eq!(
         projected.shared_state().read().unwrap().user_order,
@@ -743,6 +745,8 @@ async fn postgres_projected_append_orders_work_and_refuses_before_commit() {
     );
     let repeated = projected.append(request).await.unwrap();
     assert!(repeated.existing);
+    assert!(repeated.events.is_empty());
+    assert_eq!(repeated.last_seq, appended.last_seq);
     let marker_after_retry: Option<String> = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await

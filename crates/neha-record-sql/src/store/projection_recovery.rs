@@ -5798,3 +5798,646 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn sqlite_event_retention_and_commands_ttl_preserve_idempotency_and_active_state() {
+    let (directory, home, record, projected) = sqlite_fixture().await;
+    let now = Timestamp::now();
+    let day_us = 86_400_000_000_i64;
+    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+    // 1. Append an old command (events 1..=3) whose events will be pruned, plus a fresh command (events 4..=6).
+    let old_cmd = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let first = projected
+        .append(
+            AppendRequest::new(
+                old_cmd,
+                "retention:old-cmd".to_owned(),
+                vec![
+                    joined(owner, "Alice"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "computer": computer,
+                            "name": "helper",
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+            )
+            .with_at(old_ts)
+            .with_result(json!({"ok": true, "tag": "old-cmd"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.last_seq, Seq::from_i64(3).unwrap());
+
+    let fresh_cmd = Id::new();
+    let run_id = Id::new();
+    let msg_id = Id::new();
+    let run_cmd = Id::new();
+    projected
+        .append(
+            AppendRequest::new(
+                fresh_cmd,
+                "retention:fresh-cmd".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": msg_id, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run_cmd,
+                            "message": msg_id,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(fresh_ts)
+            .with_result(json!({"ok": true, "tag": "fresh"})),
+        )
+        .await
+        .unwrap();
+
+    // 2. retention_days=0 disables events pruning.
+    let disabled = projected.prune_events(0, 2, now).await.unwrap();
+    assert_eq!(disabled.floor_seq, Seq::ZERO);
+    assert_eq!(disabled.deleted_events, 0);
+
+    // 3. Prune with retention_days=7, min_keep_events=3 -> floor_seq advances to 3, deletes seq 1..=3.
+    let report = projected.prune_events(7, 3, now).await.unwrap();
+    assert_eq!(report.floor_seq, Seq::from_i64(3).unwrap());
+    assert_eq!(report.deleted_events, 3);
+
+    // 4. events_from(cursor < floor_seq) returns CursorExpired; events_from(floor_seq) succeeds.
+    let expired = record
+        .events_from(Seq::from_i64(2).unwrap(), 10)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            expired,
+            neha_record::store::StoreError::CursorExpired { cursor, floor_seq }
+                if cursor == Seq::from_i64(2).unwrap() && floor_seq == Seq::from_i64(3).unwrap()
+        ),
+        "{expired}"
+    );
+    let retained = record
+        .events_from(Seq::from_i64(3).unwrap(), 10)
+        .await
+        .unwrap();
+    assert_eq!(retained.events.len(), 3);
+    assert_eq!(retained.events[0].seq, Seq::from_i64(4).unwrap());
+
+    // 5. Idempotency replay after events 1..=3 are physically gone succeeds from `commands` alone.
+    let replayed = projected
+        .append(
+            AppendRequest::new(
+                old_cmd,
+                "retention:old-cmd".to_owned(),
+                vec![joined(Id::new(), "Dup")],
+            )
+            .with_result(json!({"ignored": true})),
+        )
+        .await
+        .unwrap();
+    assert!(replayed.existing);
+    assert!(replayed.events.is_empty());
+    assert_eq!(replayed.last_seq, Seq::from_i64(3).unwrap());
+    assert_eq!(replayed.result, Some(json!({"ok": true, "tag": "old-cmd"})));
+    let conflict = projected
+        .append(AppendRequest::new(
+            old_cmd,
+            "retention:wrong-fp".to_owned(),
+            vec![joined(Id::new(), "Dup2")],
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        conflict,
+        neha_record::store::StoreError::IdempotencyConflict(id) if id == old_cmd
+    ));
+
+    // 6. Simulate crash between TX 1 (`floor_seq` persisted) and TX 2 (residue still in `events`),
+    //    then confirm the next prune pass drains the residue cleanly.
+    let pool = sqlite_pool(&directory).await;
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'space_updated', 'authority', 1, ?, '{}', NULL, NULL, '{}')",
+    )
+    .bind(old_ts.as_microseconds())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let drained = projected.prune_events(7, 3, now).await.unwrap();
+    assert_eq!(drained.floor_seq, Seq::from_i64(3).unwrap());
+    assert_eq!(drained.deleted_events, 1);
+
+    // 7. Exercise commands 7-day TTL exclusions & eligible deletions.
+    let old_us = old_ts.as_microseconds();
+    let fresh_us = fresh_ts.as_microseconds();
+    let cmd_in_flight = Id::new();
+    let cmd_internal_null_result = Id::new();
+    let cmd_unsettled_running = Id::new();
+    let cmd_unsettled_queued = Id::new();
+    let cmd_settled_queued = Id::new();
+    let cmd_corrupt_json = Id::new();
+    let cmd_legacy_pruned = Id::new();
+    let cmd_legacy_null_result = Id::new();
+    let cmd_legacy_retained = Id::new();
+
+    for (id, last_seq, result, created_at) in [
+        (cmd_in_flight, 0_i64, None, old_us),
+        (cmd_internal_null_result, 2, None, old_us),
+        (
+            cmd_unsettled_running,
+            0,
+            Some(r#"{"status":"running"}"#),
+            old_us,
+        ),
+        (
+            cmd_unsettled_queued,
+            0,
+            Some(r#"{"status":"queued","settled":false}"#),
+            old_us,
+        ),
+        (
+            cmd_settled_queued,
+            0,
+            Some(r#"{"status":"queued","settled":true}"#),
+            old_us,
+        ),
+        (cmd_corrupt_json, 0, Some("not-json-at-all"), old_us),
+        (run_cmd, 0, Some(r#"{"ok":true}"#), old_us),
+        (cmd_legacy_pruned, 2, Some(r#"{"ok":true}"#), 0),
+        (cmd_legacy_null_result, 2, None, 0),
+        (cmd_legacy_retained, 5, Some(r#"{"ok":true}"#), 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO commands (command_id, fingerprint, first_seq, last_seq, result, created_at) \
+             VALUES (?, 'fp', ?, ?, ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(last_seq)
+        .bind(last_seq)
+        .bind(result)
+        .bind(created_at)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE commands SET created_at = ? WHERE command_id = ?")
+        .bind(fresh_us)
+        .bind(fresh_cmd.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let pruned_cmds = projected.prune_expired_commands(7, now).await.unwrap();
+    assert_eq!(pruned_cmds, 6);
+
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT command_id FROM commands")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    for must_keep in [
+        fresh_cmd,
+        cmd_in_flight,
+        cmd_unsettled_running,
+        cmd_unsettled_queued,
+        run_cmd,
+        cmd_legacy_retained,
+    ] {
+        assert!(
+            remaining.iter().any(|id| id == &must_keep.to_string()),
+            "protected command {must_keep} was unexpectedly pruned: {remaining:?}"
+        );
+    }
+    for must_drop in [
+        old_cmd,
+        cmd_internal_null_result,
+        cmd_settled_queued,
+        cmd_corrupt_json,
+        cmd_legacy_pruned,
+        cmd_legacy_null_result,
+    ] {
+        assert!(
+            !remaining.iter().any(|id| id == &must_drop.to_string()),
+            "expired command {must_drop} should have been pruned"
+        );
+    }
+
+    close_sqlite(record, projected).await;
+    let verified = crate::store::sqlite::verify_database(&home).await.unwrap();
+    assert_eq!(verified.floor_seq, 3);
+    assert_eq!(verified.event_count, 3);
+    assert_eq!(verified.status, "ok");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_event_retention_respects_non_monotonic_timestamps() {
+    let directory = tempdir().unwrap();
+    let home = directory.path().join("space.db");
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+
+    let now = Timestamp::now();
+    let day_us = 86_400_000_000_i64;
+    let cutoff_ts = Timestamp::from_microseconds(now.as_microseconds() - 7 * day_us).unwrap();
+    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+    // seq 1: old, seq 2: at exact cutoff boundary (must be retained),
+    // seq 3: out-of-order older timestamp, seq 4: fresh.
+    for (idx, ts) in [old_ts, cutoff_ts, old_ts, fresh_ts]
+        .into_iter()
+        .enumerate()
+    {
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("non-mono:{idx}"),
+                    vec![joined(Id::new(), &format!("User{idx}"))],
+                )
+                .with_at(ts),
+            )
+            .await
+            .unwrap();
+    }
+
+    let report = projected.prune_events(7, 1, now).await.unwrap();
+    assert_eq!(
+        report.floor_seq,
+        Seq::from_i64(1).unwrap(),
+        "must stop before the earliest fresh event (seq 2) even when seq 3 has an older timestamp"
+    );
+    assert_eq!(report.deleted_events, 1);
+
+    let remaining = record
+        .events_from(Seq::from_i64(1).unwrap(), 10)
+        .await
+        .unwrap();
+    let seqs: Vec<i64> = remaining.events.iter().map(|e| e.seq.as_i64()).collect();
+    assert_eq!(seqs, vec![2, 3, 4]);
+
+    close_sqlite(record, projected).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+
+    let space = Id::new();
+    let now = Timestamp::now();
+    let day_us = 86_400_000_000_i64;
+    let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
+    let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
+
+    // 1. Lower min_reader_version to 46 -> both prune_events (>=47) and prune_expired_commands (>=48) are gated off.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    let old_cmd = Id::new();
+    let fresh_cmd = Id::new();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run_id = Id::new();
+    let msg_id = Id::new();
+    let pg_run_cmd = Id::new();
+    projected
+        .append(
+            AppendRequest::new(
+                old_cmd,
+                "pg-ret:old".to_owned(),
+                vec![
+                    joined(owner, "PgAlice"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "computer": computer,
+                            "name": "pg-helper",
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+            )
+            .with_at(old_ts)
+            .with_result(json!({"ok": true})),
+        )
+        .await
+        .unwrap();
+    projected
+        .append(
+            AppendRequest::new(
+                fresh_cmd,
+                "pg-ret:fresh".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": msg_id, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": pg_run_cmd,
+                            "message": msg_id,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(fresh_ts)
+            .with_result(json!({"ok": true})),
+        )
+        .await
+        .unwrap();
+
+    let gated_events = projected.prune_events(7, 3, now).await.unwrap();
+    assert_eq!(gated_events.floor_seq, Seq::ZERO);
+    assert_eq!(gated_events.deleted_events, 0);
+    assert_eq!(projected.prune_expired_commands(7, now).await.unwrap(), 0);
+
+    // 2. Advance min_reader_version to 47 -> events pruning opens, commands TTL stays gated until 48.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 47")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pruned = projected.prune_events(7, 3, now).await.unwrap();
+    assert_eq!(pruned.floor_seq, Seq::from_i64(3).unwrap());
+    assert_eq!(pruned.deleted_events, 3);
+    assert_eq!(projected.prune_expired_commands(7, now).await.unwrap(), 0);
+
+    // Cursor < floor_seq returns CursorExpired; idempotent replay after pruning succeeds.
+    assert!(matches!(
+        record.events_from(Seq::from_i64(2).unwrap(), 10).await,
+        Err(neha_record::store::StoreError::CursorExpired { .. })
+    ));
+    let replay = projected
+        .append(AppendRequest::new(
+            old_cmd,
+            "pg-ret:old".to_owned(),
+            vec![joined(Id::new(), "Dup")],
+        ))
+        .await
+        .unwrap();
+    assert!(replay.existing);
+    assert!(replay.events.is_empty());
+    assert_eq!(replay.last_seq, Seq::from_i64(3).unwrap());
+    assert_eq!(replay.result, Some(json!({"ok": true})));
+
+    // 3. Advance min_reader_version to 48 -> commands TTL opens and respects PG exclusions + pg_input_is_valid.
+    sqlx::query("UPDATE neha_schema SET min_reader_version = 48")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let cmd_in_flight = Id::new();
+    let cmd_internal_null_result = Id::new();
+    let cmd_unsettled = Id::new();
+    let cmd_corrupt_json = Id::new();
+    let cmd_settled_queued = Id::new();
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            .await
+            .unwrap();
+        for (id, last_seq, result) in [
+            (cmd_in_flight, 0_i64, None),
+            (cmd_internal_null_result, 2, None),
+            (cmd_unsettled, 0, Some(r#"{"status":"running"}"#)),
+            (cmd_corrupt_json, 0, Some("not-json")),
+            (
+                cmd_settled_queued,
+                0,
+                Some(r#"{"status":"queued","settled":true}"#),
+            ),
+            (pg_run_cmd, 0, Some(r#"{"ok":true}"#)),
+        ] {
+            sqlx::query(
+                "INSERT INTO commands (space_id, command_id, fingerprint, first_seq, last_seq, result, created_at) \
+                 VALUES ($1, $2, 'fp', $3, $3, $4, $5)",
+            )
+            .bind(*space.as_uuid())
+            .bind(id.to_string())
+            .bind(last_seq)
+            .bind(result)
+            .bind(old_ts.as_microseconds())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+    let deleted_cmds = projected.prune_expired_commands(7, now).await.unwrap();
+    assert_eq!(deleted_cmds, 4);
+    let remaining_pg: Vec<String> = {
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT command_id FROM commands WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        rows
+    };
+    for must_keep in [fresh_cmd, cmd_in_flight, cmd_unsettled, pg_run_cmd] {
+        assert!(
+            remaining_pg.iter().any(|id| id == &must_keep.to_string()),
+            "protected PG command {must_keep} was unexpectedly pruned: {remaining_pg:?}"
+        );
+    }
+    for must_drop in [
+        old_cmd,
+        cmd_internal_null_result,
+        cmd_corrupt_json,
+        cmd_settled_queued,
+    ] {
+        assert!(
+            !remaining_pg.iter().any(|id| id == &must_drop.to_string()),
+            "expired PG command {must_drop} should have been pruned"
+        );
+    }
+    drop(projected);
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    // 4. Batched cold-Space purge over >5,000 events (multi-batch) preserves fencing tombstone & is retry-idempotent.
+    let purge_space = Id::new();
+    let record = Arc::new(
+        Store::open_postgres((*pool).clone(), purge_space)
+            .await
+            .unwrap(),
+    );
+    let projected = ProjectedStore::open(record.clone()).await.unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "pg-purge:seed".to_owned(),
+            vec![joined(Id::new(), "Seed")],
+        ))
+        .await
+        .unwrap();
+    drop(projected);
+    assert!(matches!(
+        crate::store::postgres::purge(&pool, purge_space).await,
+        Err(crate::store::SqlError::AlreadyOwned)
+    ));
+    Arc::try_unwrap(record)
+        .ok()
+        .expect("record released")
+        .close()
+        .await
+        .unwrap();
+
+    {
+        let mut tx = crate::db::ScopedPgTx::begin_space_tx(&admin, purge_space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO events (space_id, seq, kind, class, version, at, author, acting, command, data) \
+             SELECT $1, g, 'space_updated', 'authority', 1, 0, '{}', NULL, NULL, '{}' \
+             FROM generate_series(2, 5201) AS g",
+        )
+        .bind(*purge_space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE space_cursors SET last_seq = 5201 WHERE space_id = $1")
+            .bind(*purge_space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let token_before: i64 =
+        sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
+            .bind(*purge_space.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+
+    crate::store::postgres::purge(&pool, purge_space)
+        .await
+        .unwrap();
+
+    let remaining_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*purge_space.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let remaining_meta: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+        .bind(*purge_space.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    let remaining_cursors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_cursors WHERE space_id = $1")
+            .bind(*purge_space.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        (remaining_events, remaining_meta, remaining_cursors),
+        (0, 0, 0)
+    );
+
+    let tombstone: (Option<uuid::Uuid>, i64, bool) = sqlx::query_as(
+        "SELECT owner_pod_id, fencing_token, draining FROM space_leases WHERE space_id = $1",
+    )
+    .bind(*purge_space.as_uuid())
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(tombstone, (None, token_before + 1, true));
+
+    crate::store::postgres::purge(&pool, purge_space)
+        .await
+        .unwrap();
+    let token_after_retry: i64 =
+        sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
+            .bind(*purge_space.as_uuid())
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(token_after_retry, token_before + 2);
+
+    admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}

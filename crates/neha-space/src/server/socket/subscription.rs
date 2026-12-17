@@ -274,7 +274,9 @@ pub(super) fn spawn_forwarder(
                 let _ = out.send(oversized_event_frame(event)).await;
                 return ForwarderEnd::Completed;
             }
-            Err(StreamError::Closed) => return ForwarderEnd::Completed,
+            Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                return ForwarderEnd::Completed;
+            }
             Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
         };
@@ -301,7 +303,9 @@ pub(super) fn spawn_forwarder(
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                    Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                    Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                        return ForwarderEnd::Completed;
+                    }
                     Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
                 }
                 continue;
@@ -322,7 +326,9 @@ pub(super) fn spawn_forwarder(
                         return ForwarderEnd::Completed;
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                    Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                    Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                        return ForwarderEnd::Completed;
+                    }
                     Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
                 }
                 continue;
@@ -392,7 +398,9 @@ pub(super) fn spawn_forwarder(
                                 return ForwarderEnd::Completed;
                             }
                             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                            Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                            Err(StreamError::Closed | StreamError::CursorExpired(_)) => {
+                                return ForwarderEnd::Completed;
+                            }
                             Err(StreamError::SessionGone) => {
                                 return ForwarderEnd::SessionGone;
                             }
@@ -609,7 +617,7 @@ async fn recover_at(
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
     match recovery(cursor, last_seq, context.capabilities) {
-        Recovery::History => catch_up_checked(
+        Recovery::History => match catch_up_checked(
             context.reader,
             context.out,
             cursor,
@@ -621,7 +629,34 @@ async fn recover_at(
             revocations,
         )
         .await
-        .map(Some),
+        {
+            Ok(next) => Ok(Some(next)),
+            Err(StreamError::CursorExpired(floor_seq)) => {
+                if context.capabilities.contains(CURSOR_EXPIRY_CAPABILITY) {
+                    send_checked(
+                        context.out,
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::CursorExpired,
+                            message: "the subscription cursor was pruned; resync from snapshot"
+                                .to_owned(),
+                        },
+                        Some((context.server, context.account, context.session)),
+                    )
+                    .await?;
+                    Ok(None)
+                } else {
+                    send_tail(
+                        context.out,
+                        last_seq.max(floor_seq),
+                        Some((context.server, context.account, context.session)),
+                    )
+                    .await
+                    .map(Some)
+                }
+            }
+            Err(error) => Err(error),
+        },
         Recovery::Tail(last_seq) => send_tail(
             context.out,
             last_seq,
@@ -720,6 +755,7 @@ async fn recover_subscription(
 #[derive(Debug)]
 pub(crate) enum StreamError {
     Store,
+    CursorExpired(neha::seq::Seq),
     Oversized(neha::seq::Seq),
     Closed,
     SessionGone,
@@ -823,20 +859,26 @@ async fn catch_up_checked(
             } else {
                 None
             };
-            let page = reader
-                .events_from(cursor, page_size)
-                .await
-                .map_err(|error| {
-                    crate::metrics::install().store_error("subscription_read");
-                    tracing::error!(
-                        target: "neha::store",
-                        event = "store.fail",
-                        operation = "subscription_read",
-                        error_message = scrub_error(&error.to_string()).as_str(),
-                        "a subscription read failed"
-                    );
-                    StreamError::Store
-                })?;
+            let page =
+                reader
+                    .events_from(cursor, page_size)
+                    .await
+                    .map_err(|error| match error {
+                        crate::store::StoreError::CursorExpired { floor_seq, .. } => {
+                            StreamError::CursorExpired(floor_seq)
+                        }
+                        error => {
+                            crate::metrics::install().store_error("subscription_read");
+                            tracing::error!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "subscription_read",
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "a subscription read failed"
+                            );
+                            StreamError::Store
+                        }
+                    })?;
             let (routing, view) = visibility.authorize(reader, account, &page.events).await?;
             (page, routing, view)
         };
@@ -3272,6 +3314,166 @@ mod tests {
             .expect("frame");
         assert!(matches!(frame, ServerFrame::Snapshot { .. }));
         task.await.unwrap().unwrap();
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pruned_cursor_emits_cursor_expired_or_tail_snapshot() {
+        use crate::store::AppendRequest;
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::seq::Seq;
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+        let account: crate::identity::Account =
+            serde_json::from_value(signed_in["account"].clone()).unwrap();
+        let session = crate::server::test_support::authenticated(
+            &running,
+            signed_in["token"].as_str().unwrap(),
+        )
+        .await
+        .session;
+        for _ in 0..4 {
+            running
+                .server
+                .store
+                .append(AppendRequest::new(
+                    Id::new(),
+                    format!("seed-pruned:{}", Id::new()),
+                    vec![EventDraft::new(
+                        EventKind::SpaceUpdated,
+                        Author::User(account.id),
+                        json!({"welcome_bot": false, "standing_work_paused": false}),
+                    )],
+                ))
+                .await
+                .unwrap();
+        }
+        let future_now = neha::time::Timestamp::from_microseconds(
+            neha::time::Timestamp::now()
+                .as_microseconds()
+                .saturating_add(10 * 86_400_000_000),
+        )
+        .unwrap();
+        let report = running
+            .server
+            .store
+            .prune_events(7, 2, future_now)
+            .await
+            .unwrap();
+        assert!(
+            report.floor_seq >= Seq::from_i64(2).unwrap(),
+            "expected floor_seq >= 2, got {:?}",
+            report.floor_seq
+        );
+        assert!(report.deleted_events >= 2);
+        let expired_cursor = Seq::from_i64(report.floor_seq.as_i64() - 1).unwrap();
+
+        // Client with `cursor_expiry` receives ErrorCode::CursorExpired and ends cleanly.
+        let (out, mut frames) = mpsc::channel(8);
+        let reader = running.server.store.reader();
+        let caps_with_expiry: HashSet<String> = [CURSOR_EXPIRY_CAPABILITY.to_owned()].into();
+        let context = CatchUp {
+            reader: &reader,
+            out: &out,
+            server: &running.server,
+            session: &session,
+            limit: Some(256),
+            account: account.id,
+            capabilities: &caps_with_expiry,
+            visibility: VisibilitySource::Hot(&running.server.state),
+        };
+        let mut revocations = running.server.revocations.subscribe();
+        let outcome = start_subscription(
+            running.server.store.as_ref(),
+            &context,
+            &mut revocations,
+            Some(expired_cursor),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.is_none());
+        let frame = frames.recv().await.expect("cursor_expired frame");
+        assert!(
+            matches!(
+                frame,
+                ServerFrame::Error {
+                    code: ErrorCode::CursorExpired,
+                    ..
+                }
+            ),
+            "expected CursorExpired frame, got {frame:?}"
+        );
+
+        // Legacy client without `cursor_expiry` falls back to a tail Snapshot.
+        let (out, mut frames) = mpsc::channel(8);
+        let empty_caps = HashSet::new();
+        let context = CatchUp {
+            reader: &reader,
+            out: &out,
+            server: &running.server,
+            session: &session,
+            limit: Some(256),
+            account: account.id,
+            capabilities: &empty_caps,
+            visibility: VisibilitySource::Hot(&running.server.state),
+        };
+        let mut revocations = running.server.revocations.subscribe();
+        let outcome = start_subscription(
+            running.server.store.as_ref(),
+            &context,
+            &mut revocations,
+            Some(expired_cursor),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Some(running.server.store.last_seq().await.unwrap())
+        );
+        let frame = frames.recv().await.expect("tail snapshot frame");
+        assert!(matches!(frame, ServerFrame::Snapshot { .. }), "{frame:?}");
+
+        // Exact `cursor == floor_seq` succeeds and catches up the retained tail.
+        let (out, mut frames) = mpsc::channel(8);
+        let context = CatchUp {
+            reader: &reader,
+            out: &out,
+            server: &running.server,
+            session: &session,
+            limit: Some(256),
+            account: account.id,
+            capabilities: &caps_with_expiry,
+            visibility: VisibilitySource::Hot(&running.server.state),
+        };
+        let mut revocations = running.server.revocations.subscribe();
+        let outcome = start_subscription(
+            running.server.store.as_ref(),
+            &context,
+            &mut revocations,
+            Some(report.floor_seq),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Some(running.server.store.last_seq().await.unwrap())
+        );
+        let frame = frames.recv().await.expect("history batch frame");
+        assert!(
+            matches!(
+                frame,
+                ServerFrame::Event { .. } | ServerFrame::Snapshot { .. }
+            ),
+            "{frame:?}"
+        );
+
         running.shutdown().await;
     }
 }

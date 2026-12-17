@@ -472,6 +472,13 @@ If startup reports `plugin.import_failed` or `plugin.store_unavailable` for `nam
 
 A record without its objects loses the bytes of every File. Objects without the record lose the File names. Restore both.
 
+## Event retention and command receipt TTL
+
+Each live Space runs a bounded background maintenance loop that keeps both `events` and `commands` bounded:
+
+- **`events` retention (`NEHA_EVENT_RETENTION_DAYS`)**: defaults to `7` days (valid range `0..=3650`; setting `0` disables `events` pruning). When active, Neha retains the wider of `NEHA_EVENT_RETENTION_DAYS` and the latest `20,000` events behind `last_seq`, and never prunes past `projection_seq`. Each pass commits `meta.floor_seq` first and then deletes rows `<= floor_seq` in bounded 5,000-row transactions (`neha_prune_space_events` on PostgreSQL). A WebSocket subscriber requesting a cursor `< floor_seq` receives `cursor_expired` (or a tail snapshot for legacy clients without the `cursor_expiry` capability) so it resyncs from snapshot instead of skipping pruned events.
+- **`commands` receipt TTL (7 days)**: idempotent command replays read only the `commands` receipt (`last_seq` and `result`) and never re-scan `events`. Settled receipts older than 7 days are pruned in bounded 5,000-row transactions while always preserving in-flight claims (`result IS NULL`), unsettled `running`/`queued` placeholders, and receipts referenced by active (`queued`/`running`/`waiting`) Runs. Legacy pre-schema-48 receipts (`created_at = 0`) are only swept once their `last_seq <= meta.floor_seq`.
+
 ## Verify database integrity offline
 
 Hot startup checks `events` boundaries in O(1) against the primary-key index (no full-table `COUNT(*)` scan). When a projection cursor lags `last_seq` at or above `meta.floor_seq`, startup hydrates the projected state and replays only the tail incrementally (`projection_seq + 1 ..= last_seq`). Once `meta.floor_seq > 0` (after event pruning), startup refuses any `seq=0` rebuild and fails closed rather than clearing authoritative tables. For unpruned Spaces (`meta.floor_seq = 0`), a rebuild deletes rows in bounded 5,000-row transactions, evicts cold history between replay batches, and checkpoints `meta.rebuild_cursor` so an interrupted rebuild resumes cleanly.

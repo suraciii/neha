@@ -103,6 +103,7 @@ pub mod plane;
 pub(crate) mod process_sessions_loop;
 pub(crate) mod processes;
 pub mod responses;
+pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
 use crate::commands::runs::offered_tools;

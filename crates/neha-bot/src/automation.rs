@@ -509,10 +509,8 @@ impl<'a> StandingOps<'a> {
             .append_for_standing(request)
             .await
             .map_err(BotError::from_store_error)?;
-        if !applied {
-            if !appended.existing {
-                BotError::apply(self.state, &appended.events)?;
-            }
+        if !applied && !appended.existing {
+            BotError::apply(self.state, &appended.events)?;
             match self.control.host() {
                 Some(host) => host.publish(&appended.events),
                 None => {

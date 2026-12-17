@@ -1276,8 +1276,23 @@ async fn catch_up(context: &PushContext, cursor: &mut Seq) {
     let reader = context.store.reader();
     loop {
         let before = *cursor;
-        let Ok(page) = reader.events_from(before, 256).await else {
-            return;
+        let page = match reader.events_from(before, 256).await {
+            Ok(page) => page,
+            Err(crate::store::StoreError::CursorExpired { floor_seq, .. }) => {
+                if floor_seq <= before {
+                    return;
+                }
+                tracing::warn!(
+                    target: "neha::push",
+                    event = "push.cursor_expired",
+                    cursor = before.as_i64(),
+                    floor_seq = floor_seq.as_i64(),
+                    "push follower cursor fell behind pruned events floor; advancing to floor_seq"
+                );
+                *cursor = floor_seq;
+                continue;
+            }
+            Err(_) => return,
         };
         if !page.events.is_empty() {
             process_batch(context, page.events, cursor).await;

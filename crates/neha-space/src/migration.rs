@@ -439,6 +439,7 @@ impl SourceSpace {
     ) -> Result<Vec<TablePlan>, MigrationError> {
         build_space_plans(
             connection,
+            &self.columns,
             self.can_copy_projections(),
             self.can_copy_v38(),
             self.can_copy_v40(),
@@ -1091,8 +1092,15 @@ async fn postgres_v37_checksum(
     Ok(finish_checksum(hasher, rows_hashed))
 }
 
+/// Additive Space columns that an N-1 stopped SQLite source may lack. When
+/// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
+/// present, migration copies them faithfully.
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 1] = [("commands", "created_at")];
+
+#[allow(clippy::too_many_arguments)]
 async fn build_space_plans(
     connection: &mut PgConnection,
+    source_columns: &BTreeMap<String, BTreeSet<String>>,
     include_projections: bool,
     include_v38: bool,
     include_v40: bool,
@@ -1119,9 +1127,17 @@ async fn build_space_plans(
                 .is_some_and(|column| column.name == "space_id" && column.data_type == "uuid"),
             || format!("PostgreSQL table {table} does not start with space_id UUID"),
         )?;
+        let source_table_columns = source_columns.get(table);
         let columns: Vec<TargetColumn> = columns
             .into_iter()
-            .filter(|column| column.name != "space_id")
+            .filter(|column| {
+                if column.name == "space_id" {
+                    return false;
+                }
+                let present =
+                    source_table_columns.is_some_and(|cols| cols.contains(column.name.as_str()));
+                present || !OPTIONAL_SPACE_SOURCE_COLUMNS.contains(&(table, column.name.as_str()))
+            })
             .collect();
         for column in &columns {
             require(
@@ -1294,8 +1310,8 @@ pub async fn verify_target_space_version(
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, v40, v42, v44, v45, and
-/// v46 objects present.
+/// Validates that target Space schema has v37, v38, v40, v42, v44, v45, v46,
+/// and v48 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1308,9 +1324,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v44_tables_present(connection).await?
         || !postgres::v45_tables_present(connection).await?
         || !postgres::v46_schema_present(connection).await?
+        || !postgres::v48_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, or 48 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
