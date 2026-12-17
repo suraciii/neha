@@ -109,11 +109,22 @@ ui-check: ui-deps
 desktop-deps:
     pnpm --dir apps/desktop install --frozen-lockfile
 
-# Type-check the desktop shell's main process and run its unit checks.
+# Type-check the desktop shell's main process and run its unit checks inside a
+# per-run TMPDIR, failing when any test leaves temporary files behind.
 [group('check')]
 desktop-check: desktop-deps
+    #!/usr/bin/env bash
+    set -euo pipefail
     pnpm --dir apps/desktop run check
-    pnpm --dir apps/desktop test
+    base="${TMPDIR:-/tmp}"
+    tmp="$(mktemp -d "${base%/}/neha-desktop-test.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    TMPDIR="$tmp" pnpm --dir apps/desktop test
+    leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'node-compile-cache' -print)"
+    if [ -n "$leaked" ]; then
+        printf 'desktop tests leaked temporary paths:\n%s\n' "$leaked" >&2
+        exit 1
+    fi
 
 # Fast Android shell lint for pull requests: syntax-check the web assets, compile
 # the plain-Java address/list rules for Java 8, and parse JSON configuration.
@@ -244,10 +255,25 @@ checks: checks-docs checks-rust ui-check desktop-check checks-android test-deplo
 # RUST_MIN_STACK matches the 8 MiB the `neha` and `neha-worker` binaries give
 # their runtime threads: a debug-build async chain reaches deeper than the
 # 2 MiB a test thread gets by default, and the gate must not fail on that.
+# Running inside a per-run TMPDIR keeps stray files off the host `/tmp` on
+# interruption and fails the gate when any test leaks temporary paths (other
+# than the shared SQLite schema template cache).
 [group('test')]
 test:
-    RUST_MIN_STACK=8388608 cargo nextest run --locked --workspace --all-features
-    RUST_MIN_STACK=8388608 cargo test --locked --workspace --all-features --doc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="${TMPDIR:-/tmp}"
+    tmp="$(mktemp -d "${base%/}/neha-test.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    export TMPDIR="$tmp"
+    export RUST_MIN_STACK=8388608
+    cargo nextest run --locked --workspace --all-features
+    cargo test --locked --workspace --all-features --doc
+    leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' -print)"
+    if [ -n "$leaked" ]; then
+        printf 'workspace tests leaked temporary paths:\n%s\n' "$leaked" >&2
+        exit 1
+    fi
 
 # Run the real PostgreSQL multi-process failover and N/N-1 rollout suite.
 # This is deliberately outside the default gate: ten lease-expiry rounds take

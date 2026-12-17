@@ -1351,15 +1351,11 @@ async fn one_computer_serves_two_bots_on_two_displays() {
 async fn a_desktop_that_cannot_start_is_reported_and_serves_nothing() {
     let root = tempfile::tempdir().expect("a temporary workspace");
     // A program that exits at once stands in for a machine without an X server.
-    let missing = std::env::temp_dir().join(format!("neha-screen-missing-{}", std::process::id()));
-    std::fs::write(&missing, "#!/bin/sh\nexit 0\n").expect("the script is written");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o755)).expect("executable");
     let displays = TestDisplays::new(2);
     let settings = DesktopSettings {
-        server: missing.to_string_lossy().into_owned(),
-        window_manager: missing.to_string_lossy().into_owned(),
-        browser: missing.to_string_lossy().into_owned(),
+        server: "true".to_owned(),
+        window_manager: "true".to_owned(),
+        browser: "true".to_owned(),
         displays: displays.range(),
         ready_limit: Duration::from_millis(300),
         ..DesktopSettings::default()
@@ -1368,7 +1364,6 @@ async fn a_desktop_that_cannot_start_is_reported_and_serves_nothing() {
     let error = desktops.ensure("bot-1").await.expect_err("no X server");
     assert!(error.to_string().contains("did not start"), "{error}");
     assert!(desktops.address("bot-1").is_none());
-    let _ = std::fs::remove_file(missing);
 }
 
 /// Returns the desktop's whole keyboard mapping, level for level.

@@ -78,23 +78,126 @@ function exposeMain(context) {
   }
 }
 
+const FAKE_UI_DIR = path.join(__dirname, "fake-ui");
+const homeSettlers = new Map();
+
 function loadMain(t, options = {}) {
   // A test may reopen the same desktop profile by passing `home`; the load
   // that created it owns its removal.
+  const ownHome = options.home === undefined;
   const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
-  // A background pairing transaction can still write into the home while the
-  // test ends; retry the removal instead of failing the test on that race.
-  if (options.home === undefined) {
-    t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const activeTimeouts = new Set();
+  const activeIntervals = new Set();
+  const clearTrackedTimers = () => {
+    for (const id of activeTimeouts) clearTimeout(id);
+    activeTimeouts.clear();
+    for (const id of activeIntervals) clearInterval(id);
+    activeIntervals.clear();
+  };
+  let context = null;
+  let settled = false;
+  async function settleBackgroundWork() {
+    if (settled) return;
+    settled = true;
+    clearTrackedTimers();
+    let pending = [];
+    if (context !== null) {
+      try {
+        pending = vm.runInContext(
+          `(() => {
+            quitting = true;
+            const waits = [];
+            if (typeof pairingSessions !== "undefined") {
+              for (const session of pairingSessions) {
+                session.cancelled = true;
+                session.abort?.abort();
+                if (session.done) waits.push(session.done);
+              }
+            }
+            if (typeof computerControllers !== "undefined") {
+              for (const controller of computerControllers.values()) {
+                if (controller.restartTimer !== undefined) {
+                  clearTimeout(controller.restartTimer);
+                  controller.restartTimer = undefined;
+                }
+                controller.watcher?.abort?.();
+              }
+            }
+            if (typeof driverTask !== "undefined" && driverTask) {
+              waits.push(driverTask);
+            }
+            return waits;
+          })()`,
+          context,
+        );
+      } catch {
+        // A test may stub or partially initialize the VM context.
+      }
+    }
+    if (pending.length > 0) {
+      let guard;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise((resolve) => {
+          guard = setTimeout(resolve, 2000);
+          guard.unref();
+        }),
+      ]);
+      clearTimeout(guard);
+    }
+    clearTrackedTimers();
   }
-  // The shell starts the Local Space only after finding the three client
-  // entry points. A test must not depend on a built `ui/dist`, so it points
-  // the shell at its own minimal client directory.
-  const ui = fs.mkdtempSync(path.join(os.tmpdir(), "neha-ui-"));
-  for (const file of ["index.html", "desktop.html", "spaces.html"]) {
-    fs.writeFileSync(path.join(ui, file), "");
+
+  let settlers = homeSettlers.get(home);
+  if (settlers === undefined) {
+    settlers = new Set();
+    homeSettlers.set(home, settlers);
   }
-  t.after(() => fs.rmSync(ui, { recursive: true, force: true }));
+  settlers.add(settleBackgroundWork);
+
+  // Registered right after creating `home` so a throw during `main.js`
+  // evaluation still clears timers and deletes the temporary profile.
+  if (ownHome) {
+    t.after(async () => {
+      const group = homeSettlers.get(home);
+      homeSettlers.delete(home);
+      if (group !== undefined) {
+        await Promise.all([...group].map((fn) => fn()));
+      }
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+  } else {
+    t.after(async () => {
+      const group = homeSettlers.get(home);
+      if (group !== undefined) {
+        group.delete(settleBackgroundWork);
+        if (group.size === 0) homeSettlers.delete(home);
+      }
+      await settleBackgroundWork();
+    });
+  }
+
+  const trackedSetTimeout = (fn, delay, ...args) => {
+    const id = setTimeout(() => {
+      activeTimeouts.delete(id);
+      fn(...args);
+    }, delay);
+    activeTimeouts.add(id);
+    return id;
+  };
+  const trackedClearTimeout = (id) => {
+    activeTimeouts.delete(id);
+    clearTimeout(id);
+  };
+  const trackedSetInterval = (fn, delay, ...args) => {
+    const id = setInterval(fn, delay, ...args);
+    activeIntervals.add(id);
+    return id;
+  };
+  const trackedClearInterval = (id) => {
+    activeIntervals.delete(id);
+    clearInterval(id);
+  };
   const handlers = new Map();
   const ipc = new Map();
   const dialogs = [];
@@ -210,7 +313,7 @@ function loadMain(t, options = {}) {
     ...(options.childProcess ?? require("node:child_process")),
   };
   const fileSystem = options.fs ?? fs;
-  const context = vm.createContext({
+  context = vm.createContext({
     // The shell publishes its surface for the lifecycle tests, which evaluate
     // main.js in this context and reach the shell by name.
     __nehaTestBridge: {},
@@ -231,7 +334,7 @@ function loadMain(t, options = {}) {
       env: {
         NEHA_DESKTOP_HOME: home,
         NEHA_BIN: path.join(__dirname, "fake-neha.js"),
-        NEHA_UI_DIR: ui,
+        NEHA_UI_DIR: FAKE_UI_DIR,
       },
       pid: process.pid,
       platform: process.platform,
@@ -246,14 +349,20 @@ function loadMain(t, options = {}) {
     fetch: options.fetch ?? fetch,
     TextDecoder,
     Date,
-    setTimeout: options.timers?.setTimeout ?? setTimeout,
-    clearTimeout: options.timers?.clearTimeout ?? clearTimeout,
-    setInterval: options.timers?.setInterval ?? setInterval,
-    clearInterval: options.timers?.clearInterval ?? clearInterval,
+    setTimeout: options.timers?.setTimeout ?? trackedSetTimeout,
+    clearTimeout: options.timers?.clearTimeout ?? trackedClearTimeout,
+    setInterval: options.timers?.setInterval ?? trackedSetInterval,
+    clearInterval: options.timers?.clearInterval ?? trackedClearInterval,
     setImmediate,
   });
   vm.runInContext(fs.readFileSync(path.join(source, "main.js"), "utf8"), context);
   exposeMain(context);
+  // Keep unit tests off live GitHub/npm driver downloads unless a test
+  // explicitly opts into the driver installer with a local fixture.
+  if (!options.allowDriverInstall) {
+    vm.runInContext("installDriver = () => {};", context);
+  }
+
   return {
     context,
     handlers,
@@ -274,6 +383,12 @@ function loadMain(t, options = {}) {
     electron,
     quitCalls: () => quitCalls,
     cleanup() {
+      clearTrackedTimers();
+      const group = homeSettlers.get(home);
+      if (group !== undefined) {
+        group.delete(settleBackgroundWork);
+        if (group.size === 0) homeSettlers.delete(home);
+      }
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };

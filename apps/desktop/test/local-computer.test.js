@@ -415,11 +415,16 @@ test("recognizes only the daemon's credential-rejection record", () => {
 });
 
 test("the native menu follows the daemon without a Stop for this computer", { timeout: 5000 }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-local-menu-"));
   const updates = new EventEmitter();
   let menu;
   let daemon;
+  t.after(() => {
+    if (daemon && daemon.exitCode === null && daemon.signalCode === null) daemon.kill();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   const electron = {
-    app: { requestSingleInstanceLock: () => false, quit() {}, getPath: os.tmpdir },
+    app: { requestSingleInstanceLock: () => false, quit() {}, getPath: () => home },
     protocol: { registerSchemesAsPrivileged() {} },
     Menu: { buildFromTemplate: value => value, setApplicationMenu(template) {
       menu = template.find(item => item.label === "Local Computer").submenu;
@@ -464,7 +469,6 @@ test("the native menu follows the daemon without a Stop for this computer", { ti
   // The in-use state must lapse on its own once the Action stream stops.
   vm.runInContext("REMOTE_ACTION_ACTIVE_MS = 40", context);
   vm.runInContext('runLocalComputer(computerController("local"), "http://127.0.0.1:7337")', context);
-  t.after(() => { if (daemon.exitCode === null && daemon.signalCode === null) daemon.kill(); });
   assert.equal(menu[0].label, "Offline");
   const emit = async (event, fields, label) => {
     const next = once(updates, "menu");
