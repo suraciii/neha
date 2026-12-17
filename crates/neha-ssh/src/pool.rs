@@ -5,7 +5,10 @@
 //! concurrently: the first dial holds a per-Computer gate and the others find
 //! the finished connection behind it. An idle connection is closed after five
 //! minutes, and the sweeper holds only a [`Weak`] pool so it stops once the
-//! Space drops the pool.
+//! Space drops the pool. A connection that stalls or times out is removed from
+//! the cache before it is closed, so the next action dials a fresh one, and
+//! the client's inactivity deadline closes a session whose host stopped
+//! answering.
 //!
 //! Every connection also belongs to a *generation* of its Computer's settings
 //! and credential: [`SshPool::evict`] starts a new one, and a dial that began
@@ -66,6 +69,14 @@ pub(super) const MAX_CONNECTION_AGE: Duration = Duration::from_secs(50 * 60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 /// How long a connection may be unused before it is closed.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a connection may go without receiving anything before russh
+/// closes it.
+///
+/// The client sends a keepalive every 30 seconds and gives up after three
+/// unanswered ones; this deadline covers them and bounds a connection whose
+/// send buffer is full because the host stopped reading, instead of letting
+/// the session wait indefinitely.
+const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many channels one Computer runs at once.
 pub(super) const MAX_CHANNELS: usize = 4;
 /// The sentence an action gets when its Computer changed while it was being
@@ -147,6 +158,8 @@ struct PoolState {
 
 /// One authenticated connection and what limits its use.
 pub(super) struct Connection {
+    /// The Computer this connection was made for.
+    computer: Id,
     handle: tokio::sync::Mutex<Handle<PinnedHostKeyHandler>>,
     /// The connection settings this connection was made with.
     digest: String,
@@ -162,6 +175,11 @@ pub(super) struct Connection {
 
 /// One action's hold on a connection.
 pub(super) struct SshLease {
+    /// The pool that caches this connection; the lease removes its entry
+    /// without waiting for another action holding the connection's handle.
+    pool: Weak<SshPool>,
+    /// The Computer the connection belongs to.
+    computer: Id,
     connection: Arc<Connection>,
     _permit: OwnedSemaphorePermit,
 }
@@ -172,12 +190,48 @@ impl SshLease {
         &self.connection
     }
 
-    /// Closes the connection in the background after a setup step stalled.
+    /// Evicts the connection from the pool and closes it in the background.
     ///
-    /// A session that never answered the step may never answer again, so it
-    /// must not stay cached for the next action.
+    /// A session that never answered a step or ran past its deadline may
+    /// never answer again, so it must not stay cached for the next action.
+    /// The cached entry is removed synchronously under the state lock,
+    /// without waiting for the connection's handle: a handle held by a
+    /// stalled action would otherwise leave the closed connection cached and
+    /// make every later action reuse it and fail as lost. The Computer's
+    /// generation stays where it is because a stalled connection is not a
+    /// settings change.
     pub(super) fn disconnect(&self) {
-        spawn_disconnect(Arc::clone(&self.connection));
+        // Wake every action waiting for a channel slot: this connection will
+        // not open another one. Closing the slots does not wait for the handle.
+        self.connection.slots.close();
+        let removed = self.pool.upgrade().and_then(|pool| {
+            let mut state = pool.lock_state();
+            if !state
+                .connections
+                .get(&self.computer)
+                .is_some_and(|connection| Arc::ptr_eq(connection, &self.connection))
+            {
+                return None;
+            }
+            // A cached connection is never reported Unreachable, so its
+            // status returns to Ready with its entry.
+            state.statuses.remove(&self.computer);
+            state.connections.remove(&self.computer)
+        });
+        if let Some(connection) = removed {
+            spawn_disconnect(connection);
+        } else if self.pool.strong_count() == 0 {
+            // The pool is gone, so closing this last reference is all that
+            // remains. An entry removed earlier was already closed by whoever
+            // removed it.
+            spawn_disconnect(Arc::clone(&self.connection));
+        }
+    }
+
+    /// The connection this lease holds (tests only).
+    #[cfg(test)]
+    pub(super) fn connection_arc_for_test(&self) -> Arc<Connection> {
+        Arc::clone(&self.connection)
     }
 }
 
@@ -211,6 +265,11 @@ impl Connection {
         self.slots.close();
         let handle = self.handle.lock().await;
         let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+        tracing::debug!(
+            target: "neha::ssh",
+            computer = %self.computer,
+            "closed an SSH connection"
+        );
     }
 
     /// Whether the session behind this connection has ended.
@@ -269,6 +328,7 @@ impl SshPool {
         setup_timeout: Duration,
     ) -> Arc<Self> {
         let config = Arc::new(russh::client::Config {
+            inactivity_timeout: Some(INACTIVITY_TIMEOUT),
             keepalive_interval: Some(Duration::from_secs(30)),
             keepalive_max: 3,
             ..russh::client::Config::default()
@@ -651,7 +711,7 @@ impl SshPool {
     ///
     /// Returns why the connection could not be made.
     pub(super) async fn acquire(
-        &self,
+        self: &Arc<Self>,
         target: &SshTarget,
         generation: u64,
     ) -> Result<SshLease, SshError> {
@@ -674,6 +734,8 @@ impl SshPool {
         connection.touch();
 
         Ok(SshLease {
+            pool: Arc::downgrade(self),
+            computer: target.computer,
             connection,
             _permit: permit,
         })
@@ -735,6 +797,7 @@ impl SshPool {
                 None
             } else {
                 let connection = Arc::new(Connection {
+                    computer: target.computer,
                     handle: tokio::sync::Mutex::new(handle.take().expect("a dialed handle")),
                     digest,
                     generation,
@@ -792,6 +855,7 @@ impl SshPool {
                     if connection.digest == digest
                         && connection.generation == generation
                         && !connection.is_closed()
+                        && !connection.slots.is_closed()
                         && !connection.is_expired(now) =>
                 {
                     connection.touch();
@@ -1024,6 +1088,29 @@ impl SshPool {
             .map(|connection| connection.in_use.load(Ordering::SeqCst))
     }
 
+    /// Whether this Computer currently has a cached connection (tests only).
+    #[cfg(test)]
+    pub(super) fn has_cached_connection_for_test(&self, computer: Id) -> bool {
+        self.lock_state().connections.contains_key(&computer)
+    }
+
+    /// Closes the cached connection's slots without removing its entry.
+    ///
+    /// Reproduces a connection whose slots closed before its cache entry was
+    /// removed, which the next acquire must replace rather than reuse.
+    #[cfg(test)]
+    pub(super) fn close_cached_slots_for_test(&self, computer: Id) {
+        if let Some(connection) = self.lock_state().connections.get(&computer) {
+            connection.slots.close();
+        }
+    }
+
+    /// The russh client configuration this pool dials with (tests only).
+    #[cfg(test)]
+    pub(super) fn client_config_for_test(&self) -> &russh::client::Config {
+        &self.config
+    }
+
     /// Whether the cached connection reports its session closed (tests only).
     ///
     /// The client's session task ends shortly after the server disconnects, so
@@ -1034,6 +1121,14 @@ impl SshPool {
             .connections
             .get(&computer)
             .is_none_or(|connection| connection.is_closed())
+    }
+}
+
+#[cfg(test)]
+impl Connection {
+    /// How many actions hold this connection right now (tests only).
+    pub(super) fn in_use_for_test(&self) -> usize {
+        self.in_use.load(Ordering::SeqCst)
     }
 }
 

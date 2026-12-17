@@ -18,6 +18,7 @@ use russh::keys::{Algorithm, PrivateKey};
 
 use crate::{SshCredentialStore, SshSecret};
 
+use super::exec::{kill_channel_for_test, test_cleanup::CleanupStall};
 use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
 use super::pool::{
     CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE,
@@ -1154,6 +1155,198 @@ async fn a_closed_connection_is_replaced_on_the_next_action() {
 }
 
 #[tokio::test]
+async fn a_cancelled_timeout_cleanup_still_evicts_the_connection_and_releases_its_slot() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    // Warm the connection so the test can watch its slot count after the
+    // cancelled action is dropped.
+    let warm = fixture.pool.acquire(&target, generation).await.unwrap();
+    let connection = warm.connection_arc_for_test();
+    drop(warm);
+    let runtime = Arc::new(SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_millis(300),
+        test_encoder,
+    ));
+    let stall = CleanupStall::new();
+    let action = tokio::spawn(stall.clone().scope(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "sleep 30".to_owned(),
+            })
+            .await
+    }));
+    tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
+        .await
+        .expect("the timed-out command reached its TERM cleanup");
+
+    // Cancel the action while its timeout cleanup is still running.
+    action.abort();
+    let _ = action.await;
+
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the cancelled cleanup still evicted the connection"
+    );
+    assert_eq!(
+        connection.in_use_for_test(),
+        0,
+        "the cancelled action released its slot"
+    );
+    assert_eq!(fixture.pool.generation(computer), generation);
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.pool.acquire(&target, generation),
+    )
+    .await
+    .expect("the next acquire does not wait for the cancelled cleanup")
+    .expect("the next acquire dials a fresh connection");
+    assert!(!Arc::ptr_eq(&next.connection_arc_for_test(), &connection));
+    assert_eq!(server.connections(), 2);
+    stall.release();
+    drop(next);
+}
+
+#[tokio::test]
+async fn a_kill_cancelled_mid_cleanup_still_schedules_the_channel_cleanup() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let lease = fixture.pool.acquire(&target, generation).await.unwrap();
+    let channel = lease
+        .connection()
+        .open_session()
+        .await
+        .expect("a session channel");
+    let stall = CleanupStall::new();
+    let task = tokio::spawn(stall.clone().scope(kill_channel_for_test(channel)));
+    tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
+        .await
+        .expect("kill reached its KILL cleanup step");
+
+    // Cancel kill while its KILL step is held. The write half must survive
+    // in the shell, so dropping the shell still schedules the cleanup.
+    task.abort();
+    let _ = task.await;
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_signal_times(&server, "TERM"),
+    )
+    .await
+    .expect("the dropped shell still schedules its channel cleanup");
+    stall.release();
+    drop(lease);
+}
+
+#[tokio::test]
+async fn a_connection_removed_while_its_handle_is_held_is_replaced_at_once() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        channel_open_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let lease = fixture.pool.acquire(&target, generation).await.unwrap();
+    let connection = lease.connection_arc_for_test();
+    // A stalled channel open holds the connection's handle, so the pool
+    // cannot close that handle to remove the connection.
+    let opening = tokio::spawn({
+        let connection = Arc::clone(&connection);
+        async move {
+            let _ = connection.open_session().await;
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
+        .await
+        .expect("the channel open reached the host while holding the handle");
+
+    lease.disconnect();
+
+    // The cache entry is removed without waiting for the handle, so the next
+    // acquire dials a fresh connection rather than reusing the closed one.
+    assert!(!fixture.pool.has_cached_connection_for_test(computer));
+    assert_eq!(
+        fixture.pool.generation(computer),
+        generation,
+        "evicting a stalled connection is not a settings change"
+    );
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.pool.acquire(&target, generation),
+    )
+    .await
+    .expect("the next acquire does not wait for the stalled handle")
+    .expect("the next acquire dials a fresh connection");
+    assert!(!Arc::ptr_eq(&next.connection_arc_for_test(), &connection));
+    assert_eq!(server.connections(), 2);
+    assert_eq!(connection.in_use_for_test(), 1);
+    drop(lease);
+    assert_eq!(
+        connection.in_use_for_test(),
+        0,
+        "dropping the old lease releases its slot on the evicted connection"
+    );
+
+    drop(next);
+    opening.abort();
+    gate.release();
+}
+
+#[tokio::test]
+async fn a_connection_whose_slots_closed_is_replaced_on_the_next_acquire() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    drop(fixture.pool.acquire(&target, generation).await.unwrap());
+    assert_eq!(server.connections(), 1);
+
+    // A connection whose slots closed while its cache entry remained would
+    // fail every later acquire as lost if cached returned it.
+    fixture.pool.close_cached_slots_for_test(computer);
+    let lease = fixture
+        .pool
+        .acquire(&target, generation)
+        .await
+        .expect("the next acquire replaces a connection with closed slots");
+
+    assert_eq!(server.connections(), 2);
+    assert_eq!(fixture.pool.in_use_for_test(computer), Some(1));
+    drop(lease);
+}
+
+#[tokio::test]
+async fn the_ssh_client_config_bounds_inactivity_and_keeps_its_keepalives() {
+    let fixture = Fixture::new(true).await;
+    let config = fixture.pool.client_config_for_test();
+    let keepalive = config
+        .keepalive_interval
+        .expect("the client still sends keepalives");
+    assert_eq!(keepalive, Duration::from_secs(30));
+    assert_eq!(config.keepalive_max, 3);
+    let inactivity = config
+        .inactivity_timeout
+        .expect("the client bounds how long a silent session may live");
+    assert_eq!(inactivity, Duration::from_secs(120));
+    assert!(
+        inactivity > keepalive * config.keepalive_max as u32,
+        "the inactivity deadline covers every unanswered keepalive"
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_wait_for_a_channel_slot_leaves_no_count() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
@@ -1250,23 +1443,31 @@ async fn a_timeout_covers_the_channel_before_the_command_starts() {
     .await;
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
     let generation = fixture.pool.generation(target.computer);
+    // Warm the pool so the test holds the connection whose slot and cache
+    // entry the timed-out action must release and evict.
+    let warm = fixture.pool.acquire(&target, generation).await.unwrap();
+    let connection = warm.connection_arc_for_test();
+    drop(warm);
     let runtime = SshRuntime::new(
         Arc::clone(&fixture.pool),
-        target,
+        target.clone(),
         generation,
         Duration::from_millis(100),
         test_encoder,
     );
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(2),
         runtime.execute(Action::Shell {
             command: "printf ok".to_owned(),
         }),
     )
     .await
-    .expect("the command's deadline covers opening its channel");
+    .expect("the command's deadline covers opening its channel and its cleanup is bounded");
 
+    assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(result.status, ActionStatus::TimedOut);
     assert!(
         tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
@@ -1274,6 +1475,37 @@ async fn a_timeout_covers_the_channel_before_the_command_starts() {
             .is_ok(),
         "the timeout fired while the host held the channel open"
     );
+    assert_eq!(
+        connection.in_use_for_test(),
+        0,
+        "the timed-out action released its slot"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the stalled connection was evicted"
+    );
+    assert_eq!(
+        fixture.pool.status(computer),
+        SshStatus::Ready,
+        "an evicted connection's status returns to Ready"
+    );
+    assert_eq!(
+        fixture.pool.generation(computer),
+        generation,
+        "evicting a stalled connection is not a settings change"
+    );
+
+    // With the host answering again, the next action dials a fresh
+    // connection instead of reusing the evicted one.
+    gate.release();
+    let next = fixture
+        .runtime(target)
+        .execute(Action::Shell {
+            command: "printf ok".to_owned(),
+        })
+        .await;
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert_eq!(server.connections(), 2);
 }
 
 #[tokio::test]
@@ -2072,10 +2304,11 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
     std::fs::write(server.root().join("stall.txt"), "hello").unwrap();
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
-    let generation = fixture.pool.generation(target.computer);
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
     let runtime = SshRuntime::new(
         Arc::clone(&fixture.pool),
-        target,
+        target.clone(),
         generation,
         Duration::from_millis(300),
         test_encoder,
@@ -2106,6 +2339,31 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
             .is_ok(),
         "the host stalled the action after the earlier requests"
     );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the timed-out SFTP action evicts its connection"
+    );
+    assert_eq!(fixture.pool.generation(computer), generation);
+
+    // Once the host answers again, the next action dials a fresh connection.
+    gate.release();
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        SshRuntime::new(
+            Arc::clone(&fixture.pool),
+            target,
+            generation,
+            Duration::from_secs(5),
+            test_encoder,
+        )
+        .execute(Action::ReadFile {
+            path: "stall.txt".to_owned(),
+        }),
+    )
+    .await
+    .expect("the next read completes on a fresh connection");
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert_eq!(server.connections(), 2);
 }
 
 #[tokio::test]
@@ -2122,7 +2380,8 @@ async fn a_write_that_drags_past_its_time_limit_is_unknown() {
     .await;
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
-    let generation = fixture.pool.generation(target.computer);
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
     // Warm the pooled connection first, so the action's own deadline covers
     // the write path rather than the dial the test cannot hold.
     drop(fixture.pool.acquire(&target, generation).await.unwrap());
@@ -2169,6 +2428,10 @@ async fn a_write_that_drags_past_its_time_limit_is_unknown() {
         MAX_SFTP_WRITE,
         "the first write request landed on the host before the deadline"
     );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the timed-out write evicts its connection"
+    );
 }
 
 #[tokio::test]
@@ -2182,7 +2445,8 @@ async fn a_transfer_write_that_drags_past_its_time_limit_is_lost() {
     .await;
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
-    let generation = fixture.pool.generation(target.computer);
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
     // Warm the pooled connection first: the action's deadline is about the
     // write requests, not the dial.
     drop(fixture.pool.acquire(&target, generation).await.unwrap());
@@ -2215,6 +2479,10 @@ async fn a_transfer_write_that_drags_past_its_time_limit_is_lost() {
             .is_ok(),
         "the host stalled after the first write request"
     );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the timed-out transfer write evicts its connection"
+    );
 }
 
 #[tokio::test]
@@ -2229,7 +2497,8 @@ async fn a_stalled_byte_read_is_timed_out() {
     std::fs::write(server.root().join("stall.txt"), "hello").unwrap();
     let fixture = Fixture::new(true).await;
     let target = fixture.target(&server, false, "").await;
-    let generation = fixture.pool.generation(target.computer);
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
     let runtime = SshRuntime::new(
         Arc::clone(&fixture.pool),
         target,
@@ -2254,6 +2523,10 @@ async fn a_stalled_byte_read_is_timed_out() {
             .await
             .is_ok(),
         "the host stalled the action after the earlier requests"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the timed-out byte read evicts its connection"
     );
 }
 

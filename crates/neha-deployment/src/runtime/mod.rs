@@ -873,6 +873,40 @@ pub(crate) async fn pause_reclaim_orphan_before_lock(id: Id) {
     }
 }
 
+/// Pauses the next open after its opening cell initialized and while it still
+/// holds the per-Space publication gate, before it validates and publishes.
+#[cfg(test)]
+static AFTER_OPEN_INIT_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses the next open after its opening cell initialized.
+#[cfg(test)]
+pub(crate) fn pause_after_open_init_for_test(id: Id) -> OpenPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    AFTER_OPEN_INIT_PAUSES
+        .lock()
+        .expect("the after-open pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+/// Pauses the next open after its opening cell initialized.
+#[cfg(test)]
+pub(crate) async fn pause_after_open_init(id: Id) {
+    let pause = AFTER_OPEN_INIT_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
 /// Pauses the next open before its recovery starts, when a test asked to.
 #[cfg(test)]
 pub(crate) async fn pause_before_recovery(id: Id) {

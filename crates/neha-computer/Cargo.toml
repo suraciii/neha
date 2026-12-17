@@ -31,6 +31,7 @@ daemon = [
     "dep:rand",
     "dep:reqwest",
     "dep:rustls",
+    "dep:socket2",
     "dep:tar",
     "dep:tokio-tungstenite",
     "dep:tracing-opentelemetry",
@@ -54,6 +55,7 @@ rustls = { workspace = true, features = ["aws-lc-rs"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+socket2 = { version = "0.6", optional = true }
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tar = { workspace = true, optional = true }
 tempfile.workspace = true
