@@ -282,11 +282,13 @@ export default function ActivityCard(props: ActivityCardProps) {
   // A Group's non-acting viewer sees only coarse state: no plan, actions,
   // Files, or failure details of someone else's Run.
   const observer = () => Boolean(props.showBot) && !props.onOpenRun;
-  // Why the Run failed: its own reason, else the last action that failed.
+  // Why the Run failed: its own reason, else the last action that failed. Only
+  // a failed Run names a failure reason; an intermediate tool error during a
+  // working, completed, or stopped Run belongs to that action row, not the Run.
   // A Local Computer that is offline answers with a server sentence meant for
   // the Model; the reader gets the same fact in their own language instead.
   const reason = () => {
-    if (observer()) return null;
+    if (observer() || !props.failed) return null;
     const why = runFailure(props.activity);
     if (!why) return null;
     const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;

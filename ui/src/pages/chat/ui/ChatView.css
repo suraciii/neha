@@ -1716,13 +1716,19 @@
 
   /* Runs share a bounded strip above the draft: the live row and its opened
      list stay inside the height cap so the stream, header, and composer keep
-     their place. */
+     their place. Zero top padding lets a sticky summary seal the scrollport's
+     top edge without scrolled guide lines peeking above it, while the
+     summary's own top inset keeps room for its focus ring. */
   .chat__live {
     max-height: min(36vh, 260px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-1);
+    padding: 0 var(--sp-1) var(--sp-1);
     margin-bottom: var(--sp-1);
+  }
+
+  .chat__live .activity__summary {
+    padding-top: var(--sp-1);
   }
 
   .composer {
