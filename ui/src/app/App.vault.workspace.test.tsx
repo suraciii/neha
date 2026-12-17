@@ -127,11 +127,24 @@ function pageBody(view: View, kind: "create" | "edit" | "replace"): HTMLElement 
   return found;
 }
 
-// The page's own Back, on a wide pane; a phone's Settings head carries it.
+// The page's own Back: the Settings head carries it when the Vault is embedded.
 function backToVault(view: View) {
-  const back = view.baseElement.querySelector<HTMLButtonElement>(".vault-page__back");
+  const back =
+    view.baseElement.querySelector<HTMLButtonElement>(".settings__back") ??
+    view.baseElement.querySelector<HTMLButtonElement>(".vault-page__back");
   if (!back) throw new Error("no Vault page Back");
   flush(() => fireEvent.click(back));
+}
+
+// The title of the open Vault page: the Settings head when it names the page,
+// or the standalone page's own row.
+function pageTitle(view: View): string {
+  const title =
+    view.baseElement.querySelector<HTMLElement>(".subpage-head__title") ??
+    view.baseElement.querySelector<HTMLElement>(".vault-page__title") ??
+    view.baseElement.querySelector<HTMLElement>(".settings .dialog__title");
+  if (!title) throw new Error("no Vault page title on screen");
+  return title.textContent ?? "";
 }
 
 function submitPage(view: View): HTMLButtonElement {
@@ -182,7 +195,7 @@ function group(view: View, name: GroupName): HTMLButtonElement {
 }
 
 function groupCount(view: View, name: GroupName): string {
-  const count = group(view, name).querySelector<HTMLElement>(".vault-group__count");
+  const count = group(view, name).querySelector<HTMLElement>(".chip__count");
   if (!count) throw new Error(`no ${name} group count`);
   return count.textContent ?? "";
 }
@@ -218,7 +231,7 @@ function openSearch(view: View) {
 }
 
 function searchInput(view: View): HTMLInputElement {
-  return element<HTMLInputElement>(view, ".vault-search__input");
+  return element<HTMLInputElement>(view, ".vault-search__input input");
 }
 
 function searchScope(view: View): HTMLSelectElement {
@@ -266,12 +279,13 @@ describe("App Vault workspace", () => {
     expect(row(view, "Old key").textContent).toContain("Needs attention");
     expect(row(view, "Site login").textContent).not.toContain("Needs attention");
     expect(groupCount(view, "all")).toBe("3");
+    expect(group(view, "all").classList.contains("chip--button")).toBe(true);
 
     // A row is the entry's way in: its page names the type, the values, the
     // hint, the granted Bots, the name a Bot uses, and the last use.
     openEntry(view, "Prod bastion");
     await waitFor(() => expect(detail(view)).toBeTruthy());
-    expect(element(view, ".vault-page__title").textContent).toBe("SSH key");
+    expect(pageTitle(view)).toBe("SSH key");
     expect(element(view, ".vault-detail__name").textContent).toBe("Prod bastion");
     const shown = detail(view);
     expect(shown.textContent).toContain("prod-bastion");
@@ -298,7 +312,7 @@ describe("App Vault workspace", () => {
     expect(settingsSection(view, "凭证库").getAttribute("aria-current")).toBe("page");
     openEntry(view, "Prod bastion");
     await waitFor(() => expect(detail(view)).toBeTruthy());
-    expect(element(view, ".vault-page__title").textContent).toBe("SSH 密钥");
+    expect(pageTitle(view)).toBe("SSH 密钥");
     expect(detailValue(view, "主机")).toBe("10.0.1.5");
   });
 
@@ -306,6 +320,8 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     const trigger = view.baseElement.querySelector<HTMLButtonElement>(".vault__add");
     if (!trigger) throw new Error("no Add credential button in the Vault");
+    expect(trigger.classList.contains("btn--primary")).toBe(true);
+    expect(trigger.classList.contains("btn--sm")).toBe(true);
     expect(document.querySelector(".vault-add__pop")).toBeNull();
 
     flush(() => fireEvent.keyDown(trigger, { key: "ArrowDown" }));
@@ -317,6 +333,9 @@ describe("App Vault workspace", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent?.trim()),
     ).toEqual(["Website login", "Contact", "API key", "SSH key", "Database", "Custom"]);
+    expect(
+      within(element<HTMLElement>(view, ".vault-add__pop")).getByRole("separator"),
+    ).toBeTruthy();
   });
 
   it("starts the first credential from the template the add menu names", async () => {
@@ -331,7 +350,7 @@ describe("App Vault workspace", () => {
     pickTemplate(view, "SSH key");
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     // The menu chose the template; the form never offers another one.
-    expect(element(view, ".vault-page__title").textContent).toBe("Add SSH key");
+    expect(pageTitle(view)).toBe("Add SSH key");
     expect(view.baseElement.querySelector('[name="vault_create_template"]')).toBeNull();
     const create = pageBody(view, "create");
 
@@ -533,6 +552,7 @@ describe("App Vault workspace", () => {
 
     openSearch(view);
     await waitFor(() => expect(searchInput(view)).toBeTruthy());
+    expect(view.baseElement.querySelector(".vault-search .search-input")).toBeTruthy();
     typeInto(searchInput(view), "10.0.1.5");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
     // Every group counts the entries the search reaches, so a narrow answer

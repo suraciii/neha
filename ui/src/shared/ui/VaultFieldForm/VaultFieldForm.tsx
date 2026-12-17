@@ -3,6 +3,7 @@ import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isMultilineField, isOneTimeCodeField, isSecretField } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -230,19 +231,17 @@ function VaultField(props: VaultFieldProps) {
           </Show>
         }
       >
-        <label class="check">
-          <input
-            id={props.id}
-            name={props.id}
-            type="checkbox"
-            checked={props.value === true}
-            disabled={props.disabled}
-            aria-label={props.spec.title}
-            aria-required={props.required ? "true" : undefined}
-            aria-invalid={props.error !== null ? "true" : undefined}
-            aria-describedby={describedBy()}
-            onChange={(event) => props.onChange(event.currentTarget.checked)}
-          />
+        <Checkbox
+          id={props.id}
+          name={props.id}
+          checked={props.value === true}
+          disabled={props.disabled}
+          ariaLabel={props.spec.title}
+          ariaRequired={props.required}
+          ariaInvalid={props.error !== null}
+          ariaDescribedBy={describedBy()}
+          onChange={(checked) => props.onChange(checked)}
+        >
           <span class="vault-field__title">
             {props.spec.title}
             <Show when={props.required}>
@@ -251,7 +250,7 @@ function VaultField(props: VaultFieldProps) {
               </span>
             </Show>
           </span>
-        </label>
+        </Checkbox>
       </Show>
       <Show when={description()}>
         {(hint) => (

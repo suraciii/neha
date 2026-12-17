@@ -14,7 +14,11 @@ export interface SubpageFormFootProps {
   onConfirm?: () => void;
   /** Disables both actions and marks the bar busy while a change saves. */
   busy?: boolean;
+  /** Disables only the confirm action, such as while required fields are missing. */
+  confirmDisabled?: boolean;
   disabled?: boolean;
+  /** Hides the left action when the subpage has no exit of its own. */
+  showCancel?: boolean;
   tone?: "primary" | "danger";
   /** Failure shown above the actions; announced as an alert. */
   error?: string;
@@ -46,9 +50,11 @@ export default function SubpageFormFoot(props: SubpageFormFootProps) {
       </Show>
       <div class="subpage-form-foot__bar">
         <div class="subpage-form-foot__start">
-          <Button variant="quiet" disabled={blocked()} onClick={() => props.onCancel()}>
-            {props.cancelLabel}
-          </Button>
+          <Show when={props.showCancel !== false}>
+            <Button variant="quiet" disabled={blocked()} onClick={() => props.onCancel()}>
+              {props.cancelLabel}
+            </Button>
+          </Show>
         </div>
         <div class="subpage-form-foot__end">
           {props.children}
@@ -58,7 +64,7 @@ export default function SubpageFormFoot(props: SubpageFormFootProps) {
                 variant={props.tone === "danger" ? "danger" : "primary"}
                 type={props.type ?? "button"}
                 form={props.form}
-                disabled={blocked()}
+                disabled={blocked() || Boolean(props.confirmDisabled)}
                 ariaBusy={props.busy}
                 onClick={() => props.onConfirm?.()}
               >

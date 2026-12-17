@@ -18,7 +18,8 @@ import type {
 import { t } from "@/shared/i18n";
 import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import { vaultCreateTitle } from "../model/display";
 import { effectiveTemplate } from "../model/templates";
@@ -107,6 +108,7 @@ export default function VaultPage(props: VaultPageProps) {
   const entryOf = (id: string): VaultEntry | null =>
     entries().find((entry) => entry.entry === id) ?? null;
   const openId = (): string | null => viewEntryId(view());
+  const showHead = () => props.onHead === undefined;
 
   function openList() {
     workspace.clearError();
@@ -260,26 +262,28 @@ export default function VaultPage(props: VaultPageProps) {
         <h2 class="settings-section__title">{t("vault.title")}</h2>
         <Show when={workspace.note()}>
           {(note) => (
-            <p class="vault__note" role="status">
-              <Icon name="check" size="sm" />
+            <Banner tone="success" role="status" class="vault__note">
               {t(note())}
-            </p>
+            </Banner>
           )}
         </Show>
         <Show when={workspace.error()}>
           {(message) => (
-            <p class="vault__error" role="alert">
+            <Banner tone="error" role="alert" class="vault__error">
               {message()}
-            </p>
+            </Banner>
           )}
         </Show>
         <Show when={props.status() === "error"}>
-          <div class="vault__status" role="alert">
-            <span>{t("vault.error.read")}</span>
-            <button class="btn btn--quiet" type="button" onClick={() => void props.onRefresh()}>
-              {t("common.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            role="alert"
+            class="vault__status"
+            retryLabel={t("common.retry")}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("vault.error.read")}
+          </Banner>
         </Show>
         <VaultList
           workspace={workspace}
@@ -295,16 +299,15 @@ export default function VaultPage(props: VaultPageProps) {
           <section class="vault-mcp" aria-label={t("vault.mcp.title")}>
             <h3>{t("vault.mcp.title")}</h3>
             <Show when={workspace.mcpStatus() === "error"}>
-              <div class="vault__status" role="alert">
-                <span>{t("vault.mcp.error")}</span>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  onClick={() => void workspace.refreshMcp()}
-                >
-                  {t("common.retry")}
-                </button>
-              </div>
+              <Banner
+                tone="error"
+                role="alert"
+                class="vault__status"
+                retryLabel={t("common.retry")}
+                onRetry={() => void workspace.refreshMcp()}
+              >
+                {t("vault.mcp.error")}
+              </Banner>
             </Show>
             <Show when={workspace.mcpServers().length > 0}>
               <ul class="vault-rows">
@@ -322,6 +325,7 @@ export default function VaultPage(props: VaultPageProps) {
             botNames={botNames()}
             busy={workspace.busy()}
             error={workspace.error()}
+            showHead={showHead()}
             onBack={openList}
             onEdit={() => startEdit(entry)}
             onReplace={() => startReplace(entry)}
@@ -339,6 +343,7 @@ export default function VaultPage(props: VaultPageProps) {
             entries={entries()}
             busy={workspace.busy()}
             error={workspace.error()}
+            showHead={showHead()}
             onBack={openList}
             onSubmit={create}
           />
@@ -355,6 +360,7 @@ export default function VaultPage(props: VaultPageProps) {
             error={workspace.error()}
             conflict={workspace.conflict()}
             latest={latest()}
+            showHead={showHead()}
             onLoadLatest={loadLatestAccess}
             onBack={() => setView({ kind: "detail", id: entry.entry })}
             onSave={update}
@@ -368,6 +374,7 @@ export default function VaultPage(props: VaultPageProps) {
             entry={entry}
             busy={workspace.busy()}
             error={workspace.error()}
+            showHead={showHead()}
             onBack={() => setView({ kind: "detail", id: entry.entry })}
             onSubmit={async (change) => {
               if (!(await workspace.replaceValue(entry.entry, change))) return false;
@@ -395,10 +402,9 @@ function ForMcp(props: { servers: McpServer[]; onOpenPlugins: () => void }) {
               <Show when={server.credential}>{(kind) => <> · {credentialLabel(kind())}</>}</Show>
             </span>
           </span>
-          <button class="btn btn--ghost" type="button" onClick={props.onOpenPlugins}>
+          <Button variant="ghost" size="sm" iconEnd="external" onClick={props.onOpenPlugins}>
             {t("vault.mcp.manage")}
-            <Icon name="external" size="sm" />
-          </button>
+          </Button>
         </li>
       )}
     </For>

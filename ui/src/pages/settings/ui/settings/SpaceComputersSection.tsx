@@ -3,7 +3,10 @@ import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { formatHourlyRate } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
+import { Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
 import type { createSpaceComputersSectionState } from "./sectionState";
@@ -233,17 +236,14 @@ export default function SpaceComputersSection(props: {
     >
       <h2 class="settings-section__title">{t("settings.section.space-computers")}</h2>
       <Show when={props.status === "error"}>
-        <div class="settings-error-bar">
-          <p class="panel__note">{t("settings.read.error")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy}
-            onClick={() => void props.onRefresh()}
-          >
-            {t("common.retry")}
-          </button>
-        </div>
+        <Banner
+          tone="error"
+          retryLabel={t("common.retry")}
+          retryDisabled={props.busy}
+          onRetry={() => void props.onRefresh()}
+        >
+          {t("settings.read.error")}
+        </Banner>
       </Show>
       <Show when={props.status === "idle" || props.status === "loading"}>
         <p class="rows__empty" role="status">
@@ -267,9 +267,15 @@ export default function SpaceComputersSection(props: {
               <h3 class="panel__subtitle">{t("settings.computers.quotas.title")}</h3>
             </div>
             <Show when={!editingQuotas()}>
-              <button ref={quotaTrigger} class="btn btn--quiet" type="button" onClick={beginQuotas}>
+              <Button
+                ref={(element) => {
+                  quotaTrigger = element;
+                }}
+                variant="quiet"
+                onClick={beginQuotas}
+              >
                 {t("settings.computers.quotas.change")}
-              </button>
+              </Button>
             </Show>
           </div>
           <Show
@@ -296,19 +302,19 @@ export default function SpaceComputersSection(props: {
             }
           >
             <div class="field-row">
-              <label class="field">
+              <label class="field" for="desktop-quotas-per-user">
                 <span class="field__label">{t("settings.computers.quotas.perUser")}</span>
-                <input
+                <Input
+                  id="desktop-quotas-per-user"
                   ref={setQuotaInput}
-                  class="input"
                   type="number"
                   min={1}
                   max={MAX_QUOTA}
-                  step={1}
+                  step="1"
                   name="desktop_quotas_per_user"
                   value={quotaUserDraft()}
-                  aria-invalid={perUserQuota() === null || relationInvalid() ? "true" : "false"}
-                  aria-describedby={quotaUserDescribedBy()}
+                  ariaInvalid={perUserQuota() === null || relationInvalid()}
+                  ariaDescribedBy={quotaUserDescribedBy()}
                   onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
@@ -318,18 +324,18 @@ export default function SpaceComputersSection(props: {
                   </span>
                 </Show>
               </label>
-              <label class="field">
+              <label class="field" for="desktop-quotas-per-space">
                 <span class="field__label">{t("settings.computers.quotas.perSpace")}</span>
-                <input
-                  class="input"
+                <Input
+                  id="desktop-quotas-per-space"
                   type="number"
                   min={1}
                   max={MAX_QUOTA}
-                  step={1}
+                  step="1"
                   name="desktop_quotas_per_space"
                   value={quotaSpaceDraft()}
-                  aria-invalid={perSpaceQuota() === null || relationInvalid() ? "true" : "false"}
-                  aria-describedby={quotaSpaceDescribedBy()}
+                  ariaInvalid={perSpaceQuota() === null || relationInvalid()}
+                  ariaDescribedBy={quotaSpaceDescribedBy()}
                   onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
@@ -346,22 +352,20 @@ export default function SpaceComputersSection(props: {
               </span>
             </Show>
             <div class="panel__foot panel__foot--end">
-              <button
-                class="btn btn--quiet"
-                type="button"
+              <Button
+                variant="quiet"
                 disabled={props.busy || savingQuotas()}
                 onClick={cancelQuotas}
               >
                 {t("common.cancel")}
-              </button>
-              <button
-                class="btn btn--primary"
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
                 disabled={props.busy || savingQuotas() || !quotasValid()}
                 onClick={() => void saveQuotas()}
               >
                 {props.busy ? t("common.working") : t("common.save")}
-              </button>
+              </Button>
             </div>
           </Show>
         </fieldset>

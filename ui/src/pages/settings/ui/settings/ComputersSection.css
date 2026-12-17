@@ -15,12 +15,6 @@
     display: none;
   }
 
-  .computer-rows {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    min-width: 0;
-  }
-
   .computer-device {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -431,7 +425,7 @@
     color: var(--ink-3);
   }
 
-  .computer-device__details > summary {
+  .computer-device__details > .disclosure__trigger {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -439,26 +433,14 @@
     padding: var(--sp-2) 0;
     color: var(--ink-2);
     font-size: var(--text-md);
-    cursor: pointer;
-    list-style: none;
   }
 
-  .computer-device__details > summary::-webkit-details-marker {
-    display: none;
+  .computer-device__details > .disclosure__content {
+    padding: 0;
   }
 
-  .computer-device__details > summary > .icon:first-child {
+  .computer-device__details > .disclosure__trigger > .disclosure__summary > .icon:first-child {
     color: var(--ink-3);
-  }
-
-  .computer-device__details-chevron {
-    margin-inline-start: auto;
-    color: var(--ink-4);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .computer-device__details[open] .computer-device__details-chevron {
-    transform: rotate(180deg);
   }
 
   .computer-device__permission-detail {
@@ -589,12 +571,6 @@
     min-width: 0;
   }
 
-  .settings--adding-computer .settings__actions {
-    flex: 1;
-    max-width: none;
-    margin-inline-start: var(--sp-4);
-  }
-
   .computers-add__back {
     flex: none;
   }
@@ -677,15 +653,6 @@
   }
 
   @media (max-width: 900px) {
-    .settings.settings--adding-computer > .dialog__head > .dialog__title {
-      display: none;
-    }
-
-    .settings--adding-computer > .dialog__head .settings__actions {
-      margin-inline-start: 0;
-      max-width: none;
-    }
-
     .computers-add__back {
       min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);

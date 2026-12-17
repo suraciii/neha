@@ -11,12 +11,16 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SearchInput from "@/shared/ui/SearchInput";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import { addedMatches, browseEntryFor, matchesAdded } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
@@ -125,7 +129,9 @@ function rowContent(props: {
         <div class="added__title">
           <h3 class="added__name">{props.name()}</h3>
           <Show when={props.update()}>
-            <span class="badge added__update">{t("plugins.updateAvailable")}</span>
+            <Badge tone="warning" class="added__update">
+              {t("plugins.updateAvailable")}
+            </Badge>
           </Show>
         </div>
         <Show when={props.description()}>
@@ -371,15 +377,15 @@ export default function AddedView(props: AddedViewProps) {
           onSignIn: () => run(() => props.onPackageOpen(pkg.plugin)),
           disabled: () => props.busy,
         })}
-        <button
+        <Button
+          variant="ghost"
           class="plugin-row__action"
-          type="button"
-          aria-label={t("plugins.added.openNamed", {
+          ariaLabel={t("plugins.added.openNamed", {
             name: displayPackageName(pkg.name, pkg.source),
           })}
           disabled={props.busy}
           onClick={() => run(() => props.onPackageOpen(pkg.plugin))}
-        ></button>
+        />
       </div>
     );
   }
@@ -398,11 +404,11 @@ export default function AddedView(props: AddedViewProps) {
             update: () => false,
             bots: () => serverBots(server),
           })}
-          <button
+          <Button
+            variant="ghost"
             class="plugin-row__action"
-            type="button"
-            aria-label={t("plugins.added.manageNamed", { name: server.name })}
-            aria-expanded={compact ? undefined : open() ? "true" : "false"}
+            ariaLabel={t("plugins.added.manageNamed", { name: server.name })}
+            ariaExpanded={compact ? undefined : open()}
             disabled={compact ? props.busy || props.onManage === undefined : props.busy}
             onClick={() => {
               if (compact) {
@@ -411,7 +417,7 @@ export default function AddedView(props: AddedViewProps) {
               }
               toggle("server", server.server);
             }}
-          ></button>
+          />
         </div>
         <Show when={!compact && open()}>
           <div class="added__manage" data-manage-server={server.server}>
@@ -479,11 +485,11 @@ export default function AddedView(props: AddedViewProps) {
             update: () => false,
             bots: () => skillUsers(skill()),
           })}
-          <button
+          <Button
+            variant="ghost"
             class="plugin-row__action"
-            type="button"
-            aria-label={t("plugins.added.manageNamed", { name: skill().name })}
-            aria-expanded={compact ? undefined : open() ? "true" : "false"}
+            ariaLabel={t("plugins.added.manageNamed", { name: skill().name })}
+            ariaExpanded={compact ? undefined : open()}
             disabled={compact ? props.busy || props.onManage === undefined : props.busy}
             onClick={() => {
               if (compact) {
@@ -492,19 +498,19 @@ export default function AddedView(props: AddedViewProps) {
               }
               toggle("skill", skill().id);
             }}
-          ></button>
+          />
         </div>
         <Show when={!compact && open()}>
           <div class="added__manage" data-manage-skill={skill().id}>
             <Show when={removableSkill(skill())}>
-              <button
-                class="link-btn"
-                type="button"
-                aria-label={t("skills.editNamed", { name: skill().name })}
+              <Button
+                variant="link"
+                size="sm"
+                ariaLabel={t("skills.editNamed", { name: skill().name })}
                 onClick={(event) => editSkill(skill(), event.currentTarget)}
               >
                 {t("skills.edit")}
-              </button>
+              </Button>
             </Show>
             <Show when={skill().scripts.length > 0}>
               <div class="fact">
@@ -571,19 +577,20 @@ export default function AddedView(props: AddedViewProps) {
           <div class="added__head">
             <h2>
               {t("plugins.tab.added")}
-              <span class="added__count">{overviewCount()}</span>
+              <Badge class="added__count" tone="subtle" count={overviewCount()} />
             </h2>
-            <button
+            <Button
+              variant="ghost"
+              size="sm"
               class="added__manage-button"
-              type="button"
               data-plugins-tab-button="added"
-              aria-label={t("plugins.managePlugins")}
+              ariaLabel={t("plugins.managePlugins")}
+              iconEnd="chevron-right"
               disabled={props.onManage === undefined}
               onClick={() => props.onManage?.()}
             >
               {t("plugins.manage")}
-              <Icon name="chevron-right" size="sm" />
-            </button>
+            </Button>
           </div>
           <div class="added__list">
             <For each={overviewMatch().packages}>{(pkg) => packageRow(pkg, true)}</For>
@@ -599,24 +606,24 @@ export default function AddedView(props: AddedViewProps) {
     return (
       <div class="library added added--dedicated" data-plugins-tab="added">
         <Show when={props.error}>
-          <p class="banner banner--error" role="alert">
-            <Icon name="alert" size="sm" />
+          <Banner tone="error" role="alert">
             {props.error}
-          </p>
+          </Banner>
         </Show>
         <Show
           when={!loading()}
-          fallback={
-            <p class="muted library__loading" role="status">
-              {t("library.loading")}
-            </p>
-          }
+          fallback={<LoadingState class="library__loading" label={t("library.loading")} />}
         >
           <Show
             when={totalAdded() > 0}
             fallback={
               <Show when={props.error === null}>
-                <p class="muted added__empty-line">{t("plugins.added.empty")}</p>
+                <EmptyState
+                  class="added__empty-line"
+                  size="sm"
+                  align="start"
+                  title={t("plugins.added.empty")}
+                />
               </Show>
             }
           >
@@ -650,12 +657,17 @@ export default function AddedView(props: AddedViewProps) {
             </div>
 
             <Show when={!anyShown() && filtered()}>
-              <div class="added__no-match" role="status">
-                <p>{t("plugins.added.noMatch")}</p>
-                <Button variant="quiet" size="sm" onClick={clearFilters}>
-                  {t("browse.filter.clear")}
-                </Button>
-              </div>
+              <EmptyState
+                class="added__no-match"
+                live
+                align="start"
+                title={t("plugins.added.noMatch")}
+                action={
+                  <Button variant="quiet" size="sm" onClick={clearFilters}>
+                    {t("browse.filter.clear")}
+                  </Button>
+                }
+              />
             </Show>
 
             <Show when={shownPackages().length > 0}>
@@ -667,7 +679,7 @@ export default function AddedView(props: AddedViewProps) {
                 <div class="added__group-head">
                   <h2>
                     {t("plugins.packages")}
-                    <span class="added__count">{shownPackages().length}</span>
+                    <Badge class="added__count" tone="subtle" count={shownPackages().length} />
                   </h2>
                 </div>
                 <For each={shownPackages()}>{(pkg) => packageRow(pkg, false)}</For>
@@ -682,7 +694,7 @@ export default function AddedView(props: AddedViewProps) {
                 <div class="added__group-head">
                   <h2>
                     {t("plugins.customMcp.title")}
-                    <span class="added__count">{shownServers().length}</span>
+                    <Badge class="added__count" tone="subtle" count={shownServers().length} />
                   </h2>
                 </div>
                 <For each={shownServers()}>{(server) => serverRow(server, false)}</For>
@@ -697,7 +709,7 @@ export default function AddedView(props: AddedViewProps) {
                 <div class="added__group-head">
                   <h2>
                     {t("plugins.customSkill.title")}
-                    <span class="added__count">{shownSkillRows().length}</span>
+                    <Badge class="added__count" tone="subtle" count={shownSkillRows().length} />
                   </h2>
                 </div>
                 <For each={shownSkillRows()}>{(row) => skillRow(row, false)}</For>

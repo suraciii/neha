@@ -721,7 +721,7 @@ describe("SettingsDialog section boundaries", () => {
     const select = (label: RegExp) =>
       flush(() => fireEvent.click(screen.getByRole("button", { name: label })));
     const previous = () =>
-      flush(() => fireEvent.click(view.baseElement.querySelector(".computers-add__back")!));
+      flush(() => fireEvent.click(view.baseElement.querySelector(".settings__back")!));
     add();
     select(/Hosted Computer/);
     type(field(view.baseElement, "computer_name"), "Personal Desktop");
@@ -952,7 +952,7 @@ describe("SettingsDialog section boundaries", () => {
       providers: [],
       allowPersonalProviders: true,
     });
-    const view = render(() => (
+    render(() => (
       <SettingsDialog
         {...base}
         state={state}
@@ -1132,12 +1132,14 @@ describe("SettingsDialog section boundaries", () => {
 
     expect(view.baseElement.textContent).toContain("$87.50");
     // Admin cannot edit the Owner's quota row, only the Member's.
-    const rows = Array.from(view.baseElement.querySelectorAll<HTMLTableRowElement>("tbody tr"));
+    const rows = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".space-usage__member-item"),
+    );
     const ownerRow = rows.find((row) => row.textContent?.includes("Ada"));
     const memberRow = rows.find((row) => row.textContent?.includes("Linus"));
     if (!ownerRow || !memberRow) throw new Error("missing quota rows");
     expect(ownerRow.querySelector("button")).toBeNull();
-    fireEvent.click(button(memberRow, "Edit"));
+    fireEvent.click(within(memberRow).getByRole("button", { name: /^Edit / }));
     flush();
 
     const memberMode = memberRow.querySelector<HTMLSelectElement>('[name="member_quota_mode_u3"]');

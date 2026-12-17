@@ -49,6 +49,7 @@ export default function ConnectedProviderCards(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
+  onConfigure?: (model: Model) => void;
   modelsFor: (provider: string) => Model[];
   totalFor?: (provider: string) => number;
   enabledFor?: (provider: string) => number;
@@ -91,6 +92,7 @@ export default function ConnectedProviderCards(props: {
             onSet={props.onSet}
             onReset={props.onReset}
             onDefault={props.onDefault}
+            onConfigure={props.onConfigure}
           />
         )}
       </For>

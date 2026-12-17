@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createEffect, createSignal, Errored, For, Show } from "solid-js";
+import { createEffect, createSignal, Errored, For, Show } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
@@ -44,6 +44,8 @@ import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from
 import { type MessageKey, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -52,6 +54,7 @@ import type {
   ProviderConnectInput,
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
+import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
@@ -68,7 +71,6 @@ import GeneralSection from "./settings/GeneralSection";
 import MembersSection from "./settings/MembersSection";
 import NotificationsSection from "./settings/NotificationsSection";
 import PreferencesSection from "./settings/PreferencesSection";
-import { SettingsActionHost } from "./settings/SettingsAction";
 import SpaceComputersSection from "./settings/SpaceComputersSection";
 import SpaceUsageSection from "./settings/SpaceUsageSection";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
@@ -422,8 +424,8 @@ export interface SettingsDialogActions {
 export interface SettingsDialogProps {
   vaultPanel: () => JSX.Element;
   /**
-   * A section may name the phone's head while it owns the pane: the page that
-   * is open, one action for it, and what Back does. A wide pane ignores this.
+   * The Vault section owns its subpages, so the page it renders names the open
+   * one, one action for it, and what Back does. Both widths read this head.
    */
   sectionHead?: () => SettingsSectionHead | null;
   /** Property getters preserve Solid's original per-read reactivity. */
@@ -445,7 +447,6 @@ export interface SettingsDialogProps {
 function SettingsPane(props: {
   title: string;
   section: SettingsSection;
-  actionHost: Accessor<HTMLElement | undefined>;
   error: string | null;
   note: string | null;
   onClose: () => void;
@@ -461,10 +462,9 @@ function SettingsPane(props: {
   return (
     <div class="settings__content">
       <Show when={props.error}>
-        <div class="banner banner--error dialog__error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" class="dialog__error">
           {props.error}
-        </div>
+        </Banner>
       </Show>
       <Show when={props.note}>
         <p class="dialog__note" role="status">
@@ -472,32 +472,29 @@ function SettingsPane(props: {
         </p>
       </Show>
       <section ref={pane} class="settings__pane" aria-label={props.title}>
-        <SettingsActionHost value={props.actionHost}>
-          <Errored
-            fallback={(_error, reset) => (
-              <div class="select-chat" role="alert">
-                <p class="select-chat__text">{t("fault.text")}</p>
-                <div class="select-chat__actions">
-                  <button class="btn btn--primary" type="button" onClick={reset}>
-                    {t("fault.retry")}
-                  </button>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => {
-                      props.onClose();
-                      reset();
-                    }}
-                  >
-                    {t("fault.close")}
-                  </button>
-                </div>
+        <Errored
+          fallback={(_error, reset) => (
+            <div class="select-chat" role="alert">
+              <p class="select-chat__text">{t("fault.text")}</p>
+              <div class="select-chat__actions">
+                <Button variant="primary" onClick={reset}>
+                  {t("fault.retry")}
+                </Button>
+                <Button
+                  variant="quiet"
+                  onClick={() => {
+                    props.onClose();
+                    reset();
+                  }}
+                >
+                  {t("fault.close")}
+                </Button>
               </div>
-            )}
-          >
-            {props.children}
-          </Errored>
-        </SettingsActionHost>
+            </div>
+          )}
+        >
+          {props.children}
+        </Errored>
       </section>
     </div>
   );
@@ -507,15 +504,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Section state belongs to the dialog, so a phone's Back can unmount the
   // pane without losing a one-time invitation or an unfinished form.
   const sections = createSettingsSectionState();
-  const [actionHost, setActionHost] = createSignal<HTMLElement>();
-  // A section may own a page above its list on a phone. Computers uses this for
-  // its detail page; a wide pane draws the same head in its content instead.
+  // A section that opens pages of its own declares the open page's head; both
+  // widths read the same declaration.
   const [computersHead, setComputersHead] = createSignal<SettingsSectionHead | null>(null);
   const [invitationHead, setInvitationHead] = createSignal<SettingsSectionHead | null>(null);
-  const addingComputer = () =>
-    shown() === "computers" &&
-    sections.computers.addOpen() &&
-    sections.computers.addOrigin() === "add";
+  // Every section that owns an action declares it through the same head
+  // protocol instead of portaling a control into the dialog header.
+  const [usageHead, setUsageHead] = createSignal<SettingsSectionHead | null>(null);
+  const [spaceUsageHead, setSpaceUsageHead] = createSignal<SettingsSectionHead | null>(null);
+  const [modelsHead, setModelsHead] = createSignal<SettingsSectionHead | null>(null);
+  const [channelsHead, setChannelsHead] = createSignal<SettingsSectionHead | null>(null);
   // The one note above the panes. Sections keep their drafts and confirmations,
   // and tell the dialog when a write replaces or clears this shared message.
   const [note, setNote] = createSignal<string | null>(null);
@@ -562,12 +560,29 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return t(`settings.section.${section}`);
   }
 
-  // A section that opens pages of its own names the open one in the head; the
-  // sections that stay on one page leave the head as it is.
+  // One declarative head for the right pane: the page title, an optional Back,
+  // and at most one action. A section that opens pages of its own names the
+  // open one; a plain section contributes only its action, if it has one.
   const sectionHead = (): SettingsSectionHead | null => {
-    if (shown() === "computers") return computersHead();
-    if (shown() === "members" && administers()) return invitationHead();
-    return props.mobile && shown() === "vault" ? (props.sectionHead?.() ?? null) : null;
+    switch (shown()) {
+      case "computers":
+        return computersHead();
+      case "members":
+        return administers() ? invitationHead() : null;
+      case "usage":
+        return usageHead();
+      case "space-usage":
+        return spaceUsageHead();
+      case "models":
+      case "personal-models":
+        return modelsHead();
+      case "channels":
+        return channelsHead();
+      case "vault":
+        return props.sectionHead?.() ?? null;
+      default:
+        return null;
+    }
   };
 
   // Whether this User may read one section. A section this build does not know
@@ -723,7 +738,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       titleId="settings-title"
       closeLabel={t("settings.close")}
       size="lg"
-      class={addingComputer() ? "settings settings--adding-computer" : "settings"}
+      class="settings"
       busy={props.state.busy}
       closeDisabled={false}
       rawBody
@@ -739,7 +754,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       initialFocus={() => closeButton}
       onClose={props.actions.onClose}
       headerStart={
-        <Show when={props.mobile && props.section !== null && !addingComputer()}>
+        <Show when={props.mobile && props.section !== null}>
           <IconButton
             icon="chevron-left"
             label={sectionHead()?.backLabel ?? t("settings.back")}
@@ -754,22 +769,22 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       }
       headerActions={
         <>
-          <Show when={!props.mobile && !addingComputer()}>
-            <Show when={sectionHead()?.onBack}>
-              <IconButton
-                icon="chevron-left"
-                label={sectionHead()?.backLabel ?? t("settings.back")}
-                class="page__back settings__back settings__heading-back"
-                onClick={() => sectionHead()?.onBack?.()}
-              />
-            </Show>
-            <h2 class="settings__heading">
-              {sectionHead()?.title ?? titleOf(active() ?? shown())}
-            </h2>
+          <Show when={!props.mobile}>
+            <SubpageHeader
+              class="settings__head"
+              title={sectionHead()?.title ?? titleOf(active() ?? shown())}
+              titleClass="settings__heading"
+              onBack={sectionHead()?.onBack}
+              backLabel={sectionHead()?.backLabel ?? t("settings.back")}
+              backClass="settings__back"
+              action={sectionHead()?.action}
+              actionClass="settings__actions"
+            />
           </Show>
-          <div class="settings__actions" ref={setActionHost} />
-          <Show when={shown() === "vault" && props.sectionHead?.()?.action}>
-            {(action) => <div class="settings__actions">{action()}</div>}
+          <Show when={props.mobile}>
+            <Show when={sectionHead()?.action}>
+              {(action) => <div class="settings__actions">{action()}</div>}
+            </Show>
           </Show>
         </>
       }
@@ -823,7 +838,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
           <SettingsPane
             title={titleOf(shown())}
             section={shown()}
-            actionHost={actionHost}
             error={props.state.error}
             note={note()}
             onClose={props.actions.onClose}
@@ -860,6 +874,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
             <UsageSection
               shown={shown() === "usage"}
+              onHead={setUsageHead}
               period={props.state.usagePeriod ?? "month"}
               kind={props.state.myUsageKind ?? "all"}
               summary={props.state.myUsage ?? null}
@@ -884,6 +899,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
             <Show when={shown() === "models" || shown() === "personal-models"}>
               <ModelWorkbench
+                onHead={setModelsHead}
                 allowPersonalProviders={allowPersonal()}
                 memberCount={memberCount()}
                 initialScope={shown() === "personal-models" ? "personal" : undefined}
@@ -926,6 +942,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
             <SpaceUsageSection
               shown={shown() === "space-usage" && administers()}
+              onHead={setSpaceUsageHead}
               account={props.state.account}
               period={props.state.spaceUsagePeriod ?? "month"}
               summary={props.state.spaceUsage ?? null}
@@ -1036,7 +1053,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               devicePush={props.devicePush}
             />
 
-            <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
+            <ChannelsSection
+              shown={shown() === "channels"}
+              bots={props.state.bots}
+              onHead={setChannelsHead}
+            />
 
             <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
 

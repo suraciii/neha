@@ -164,23 +164,31 @@ function openPicker(view: View): HTMLButtonElement {
 }
 
 function pickerOf(): HTMLElement {
-  // The chooser is a portaled popover, so it lives beside the rendered view
-  // rather than inside its container.
-  const picker = document.querySelector<HTMLElement>(".model-picker");
+  // The chooser is a portaled Combobox popover, so it lives beside the rendered
+  // view rather than inside its container.
+  const picker = document.querySelector<HTMLElement>(".combobox__popover");
   if (!picker) throw new Error("no Model picker");
   return picker;
 }
 
 function pickerSearch(): HTMLInputElement {
-  const input = pickerOf().querySelector<HTMLInputElement>('input[type="search"]');
+  const input = pickerOf().querySelector<HTMLInputElement>('input[role="combobox"]');
   if (!input) throw new Error("no picker search");
   return input;
 }
 
-function radio(value: string): HTMLInputElement {
-  const input = pickerOf().querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`);
-  if (!input) throw new Error(`no Model radio ${value}`);
-  return input;
+function options(): HTMLButtonElement[] {
+  return Array.from(pickerOf().querySelectorAll<HTMLButtonElement>('[role="option"]'));
+}
+
+function optionTexts(): string[] {
+  return options().map((option) => option.textContent ?? "");
+}
+
+function option(label: string): HTMLButtonElement {
+  const found = options().find((entry) => entry.textContent?.includes(label));
+  if (!found) throw new Error(`no option ${label}`);
+  return found;
 }
 
 function typeSearch(value: string) {
@@ -223,12 +231,9 @@ describe("the default Model card", () => {
     expect(card?.textContent).toContain("Atlas · OpenAI");
 
     openPicker(view);
-    const sources = [...pickerOf().querySelectorAll(".model-picker__group, .model-picker__id")].map(
-      (source) => source.textContent,
-    );
-    expect(sources).toEqual(["OpenAI", "Anthropic"]);
+    expect(optionTexts()).toEqual(["Atlas · OpenAI", "o3 · OpenAI", "Atlas · Anthropic"]);
 
-    flush(() => fireEvent.click(radio("m5")));
+    flush(() => fireEvent.click(option("Atlas · Anthropic")));
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m5"));
   });
 
@@ -255,23 +260,23 @@ describe("the default Model card", () => {
     await waitFor(() => expect(document.activeElement).toBe(searchBox));
 
     typeSearch("  gPt-4  ");
-    let picker = within(pickerOf());
-    expect(picker.getByText("GPT-4o")).toBeTruthy();
-    expect(picker.getByText("OpenAI")).toBeTruthy();
-    expect(picker.queryByText("o3")).toBeNull();
-    expect(picker.queryByText("Claude Sonnet")).toBeNull();
-    expect(picker.queryByText("api.anthropic.com")).toBeNull();
+    expect(optionTexts().some((text) => text.includes("GPT-4o"))).toBe(true);
+    expect(optionTexts().some((text) => text.includes("OpenAI"))).toBe(true);
+    expect(optionTexts().some((text) => text.includes("o3"))).toBe(false);
+    expect(optionTexts().some((text) => text.includes("Claude Sonnet"))).toBe(false);
+    expect(optionTexts().some((text) => text.includes("api.anthropic.com"))).toBe(false);
 
     typeSearch("  cLaUdE ");
-    picker = within(pickerOf());
-    expect(picker.getByText("Claude Sonnet")).toBeTruthy();
-    expect(picker.getByText("Anthropic")).toBeTruthy();
-    expect(picker.queryByText("GPT-4o")).toBeNull();
+    expect(optionTexts().some((text) => text.includes("Claude Sonnet"))).toBe(true);
+    expect(optionTexts().some((text) => text.includes("Anthropic"))).toBe(true);
+    expect(optionTexts().some((text) => text.includes("GPT-4o"))).toBe(false);
 
     typeSearch("  oPeNaI ");
-    picker = within(pickerOf());
-    expect(picker.getAllByRole("radio")).toHaveLength(3);
-    expect(picker.queryByText("Claude Sonnet")).toBeNull();
+    expect(options()).toHaveLength(3);
+    expect(optionTexts().some((text) => text.includes("Claude Sonnet"))).toBe(false);
+    // A Model that cannot call tools stays visible but cannot be chosen.
+    const noTools = options().find((entry) => entry.textContent?.includes("No tools"));
+    expect(noTools?.disabled).toBe(true);
   });
 
   it("shows an empty state when no Model or Provider matches", () => {
@@ -281,32 +286,25 @@ describe("the default Model card", () => {
     typeSearch("  missing  ");
 
     const picker = pickerOf();
-    expect(picker.querySelector('[role="radiogroup"]')).toBeNull();
-    expect(picker.querySelector(".model-picker__empty")?.getAttribute("role")).toBe("status");
-    expect(picker.querySelector(".model-picker__empty")?.textContent).toContain("missing");
+    expect(picker.querySelector('[role="listbox"]')).toBeNull();
+    expect(picker.querySelector(".empty-state__title")?.textContent).toContain("missing");
     expect(onDefault).not.toHaveBeenCalled();
   });
 
-  it("moves only between enabled radios and commits on Space or Enter", async () => {
+  it("moves only between enabled options and commits on Enter", async () => {
     const onDefault = vi.fn(async () => true);
     const view = renderSection({ onDefault });
     const trigger = openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
 
-    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
-    expect(onDefault).not.toHaveBeenCalled();
-
     fireEvent.keyDown(pickerSearch(), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio("m1"));
+    flush();
+    expect(pickerSearch().getAttribute("aria-activedescendant")).toBe(option("o3").id);
     expect(onDefault).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(radio("m1"), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio("m3"));
-    expect(onDefault).not.toHaveBeenCalled();
-
-    fireEvent.keyDown(radio("m3"), { key: " " });
+    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
-    expect(document.querySelector(".model-picker")).toBeNull();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector(".settings-models__note")?.textContent).toBe(
         "Default Model saved",
@@ -316,10 +314,12 @@ describe("the default Model card", () => {
 
     openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
-    fireEvent.keyDown(pickerSearch(), { key: "ArrowUp" });
-    expect(document.activeElement).toBe(radio("m4"));
+    // The chosen default starts highlighted; one step up lands on the last option.
+    fireEvent.keyDown(pickerSearch(), { key: "End" });
+    flush();
+    expect(pickerSearch().getAttribute("aria-activedescendant")).toBe(option("Claude Sonnet").id);
     expect(onDefault).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(radio("m4"), { key: "Enter" });
+    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledTimes(2));
     expect(onDefault).toHaveBeenLastCalledWith("m4");
   });
@@ -333,7 +333,7 @@ describe("the default Model card", () => {
 
     fireEvent.keyDown(pickerSearch(), { key: "Enter" });
     await waitFor(() => expect(onDefault).toHaveBeenCalledWith("m3"));
-    expect(document.querySelector(".model-picker")).toBeNull();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
   });
 
   it("closes on the first Escape, returns focus, and leaves the next Escape to Settings", async () => {
@@ -342,7 +342,7 @@ describe("the default Model card", () => {
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
 
     view.escape();
-    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".combobox__popover")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(view.settingsEscape).not.toHaveBeenCalled();
 
@@ -357,17 +357,21 @@ describe("the default Model card", () => {
     const outside = view.getByRole("button", { name: "Outside" });
 
     fireEvent.pointerDown(outside);
-    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".combobox__popover")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("waits for a busy trigger before restoring focus after a choice", async () => {
     const view = renderSection();
     const trigger = openPicker(view);
-    fireEvent.keyDown(radio("m3"), { key: "Enter" });
+    await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
+    fireEvent.keyDown(pickerSearch(), { key: "ArrowDown" });
+    flush();
+    fireEvent.keyDown(pickerSearch(), { key: "Enter" });
+    flush();
     view.setBusy(true);
 
-    await waitFor(() => expect(document.querySelector(".model-picker")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".combobox__popover")).toBeNull());
     expect(trigger.disabled).toBe(true);
     expect(document.activeElement).not.toBe(trigger);
 

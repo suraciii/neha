@@ -38,7 +38,7 @@ async function openDetails(view: View) {
   const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
   await waitFor(() => expect(manage.disabled).toBe(false));
   click(manage);
-  await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+  await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy());
 }
 
 function botSwitch(view: View, bot: string): HTMLInputElement {
@@ -47,7 +47,7 @@ function botSwitch(view: View, bot: string): HTMLInputElement {
 
 // Tools are collapsed per server until the reader opens them.
 function showTools(view: View) {
-  for (const control of view.container.querySelectorAll<HTMLButtonElement>(
+  for (const control of view.baseElement.querySelectorAll<HTMLButtonElement>(
     ".package-detail__server-toggle",
   )) {
     if (control.getAttribute("aria-expanded") === "false") click(control);
@@ -64,8 +64,8 @@ describe("installed package details", () => {
     expect(element(view, ".library__head h1").textContent).toBe("reports");
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Disable")).toBeNull();
-    expect(view.container.textContent).toContain("Sign-in required");
-    expect(view.container.querySelector('[data-connection-server="s2"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain("Sign-in required");
+    expect(view.baseElement.querySelector('[data-connection-server="s2"]')).toBeTruthy();
 
     click(button(view, "Use access token"));
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
@@ -82,7 +82,7 @@ describe("installed package details", () => {
     expect(space.sent.at(-1)).toEqual({ server: "s2", credential: "member-token" });
     await waitFor(() =>
       expect(
-        view.container
+        view.baseElement
           .querySelector('[data-connection-server="s2"] [data-connection-state]')
           ?.getAttribute("data-connection-state"),
       ).toBe("connected"),
@@ -111,7 +111,7 @@ describe("installed package details", () => {
     });
     expect(space.asked).not.toContain("mcp_connect");
     expect(token.value).toBe("");
-    expect(view.container.innerHTML).not.toContain("space-token");
+    expect(view.baseElement.innerHTML).not.toContain("space-token");
   });
 
   it("uses mcp_connect when an Admin chooses a personal token", async () => {
@@ -162,7 +162,7 @@ describe("installed package details", () => {
     );
     const view = renderApp();
     await openDetails(view);
-    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "user-server-token");
@@ -188,7 +188,7 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
+    expect(view.baseElement.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
       "Connected",
     );
     click(button(view, "Use my account"));
@@ -222,7 +222,7 @@ describe("installed package details", () => {
     click(button(view, "Try again"));
     await waitFor(() =>
       expect(
-        view.container
+        view.baseElement
           .querySelector('[data-connection-server="s2"] [data-connection-state]')
           ?.getAttribute("data-connection-state"),
       ).toBe("connected"),
@@ -239,15 +239,15 @@ describe("installed package details", () => {
     await openDetails(view);
 
     click(button(view, "Remove"));
-    expect(view.container.textContent).toContain("Bots that use it");
-    expect(view.container.textContent).toContain("credentials are cleared");
+    expect(view.baseElement.textContent).toContain("Bots that use it");
+    expect(view.baseElement.textContent).toContain("credentials are cleared");
     expect(space.asked).not.toContain("plugin_remove");
 
     click(button(view, "Remove reports"));
     await waitFor(() => expect(space.asked).toContain("plugin_remove"));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull());
     expect(space.packages.some((pkg) => pkg.plugin === "g1")).toBe(false);
-    expect(view.container.textContent).toContain("Some files could not be cleaned up");
+    expect(view.baseElement.textContent).toContain("Some files could not be cleaned up");
   });
 
   it("enables and disables the package from its own page", async () => {
@@ -257,7 +257,7 @@ describe("installed package details", () => {
     click(button(view, "Disable"));
     await waitFor(() => expect(button(view, "Enable")).toBeTruthy());
     expect(space.packages.find((pkg) => pkg.plugin === "g1")?.enabled).toBe(false);
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "Disabled",
     );
 
@@ -293,7 +293,7 @@ describe("installed package details", () => {
 
     const details = element<HTMLDetailsElement>(view, "[data-technical-details]");
     expect(details.open).toBe(false);
-    expect(view.container.querySelector(".package-detail__facts")?.textContent).not.toContain(
+    expect(view.baseElement.querySelector(".package-detail__facts")?.textContent).not.toContain(
       "Content digest",
     );
     click(element(view, "[data-technical-details] summary"));
@@ -312,22 +312,22 @@ describe("installed package details", () => {
     showTools(view);
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-group="tools"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-group="tools"]')?.textContent).toContain(
         "build_report",
       ),
     );
-    expect(view.container.querySelector('[data-group="tools"]')?.textContent).toContain(
+    expect(view.baseElement.querySelector('[data-group="tools"]')?.textContent).toContain(
       "Build a report.",
     );
     await waitFor(() =>
-      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-group="skills"]')?.textContent).toContain(
         "schema.json",
       ),
     );
-    expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+    expect(view.baseElement.querySelector('[data-group="skills"]')?.textContent).toContain(
       "template.md",
     );
-    expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+    expect(view.baseElement.querySelector('[data-group="skills"]')?.textContent).toContain(
       "report.py",
     );
     expect(maybeButton(view, "Edit Skill")).toBeNull();
@@ -347,11 +347,11 @@ describe("installed package details", () => {
     await openDetails(view);
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "This server cannot be reached. Check the address and try again.",
       ),
     );
-    expect(view.container.textContent).toContain("Connection failed");
+    expect(view.baseElement.textContent).toContain("Connection failed");
   });
 
   it("rereads tools when details reopen after the server recovers", async () => {
@@ -359,7 +359,7 @@ describe("installed package details", () => {
     const view = renderApp();
     await openDetails(view);
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "Sign in to view this server's tools.",
       ),
     );
@@ -371,20 +371,20 @@ describe("installed package details", () => {
       server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
     );
     click(element(view, "[data-plugins-back]"));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull());
     expect(element(view, ".library__head h1").textContent).toBe("Added");
     const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
     await waitFor(() => expect(document.activeElement).toBe(manage));
     click(manage);
     await waitFor(() =>
       expect(
-        view.container.querySelector('[data-tool-server="s2"] .package-detail__server-toggle'),
+        view.baseElement.querySelector('[data-tool-server="s2"] .package-detail__server-toggle'),
       ).toBeTruthy(),
     );
     showTools(view);
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "recovered_report",
       ),
     );
@@ -412,7 +412,7 @@ describe("installed package details", () => {
     await openDetails(view);
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-group="skills"]')?.textContent).toContain(
         "Some script contents are not loaded.",
       ),
     );
@@ -438,37 +438,37 @@ describe("installed package details", () => {
     await openDetails(view);
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "The tool list is too large.",
       ),
     );
     await waitFor(() =>
       expect(
-        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+        view.baseElement.querySelector('[data-package-skill-detail="k1"]')?.textContent,
       ).toContain("The Skill is too large."),
     );
 
     delete space.refuse.mcp_tools;
     delete space.refuse.skill_detail;
     const toolRetry = [
-      ...view.container.querySelectorAll<HTMLButtonElement>('[data-tool-server="s3"] button'),
+      ...view.baseElement.querySelectorAll<HTMLButtonElement>('[data-tool-server="s3"] button'),
     ].find((known) => known.textContent?.trim() === "Try again");
     if (!toolRetry) throw new Error("no tool retry button");
     click(toolRetry);
     await waitFor(() =>
       expect(
-        view.container.querySelector('[data-tool-server="s3"] .package-detail__server-toggle'),
+        view.baseElement.querySelector('[data-tool-server="s3"] .package-detail__server-toggle'),
       ).toBeTruthy(),
     );
     showTools(view);
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "write_report",
       ),
     );
 
     const skillRetry = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(
+      ...view.baseElement.querySelectorAll<HTMLButtonElement>(
         '[data-package-skill-detail="k1"] button',
       ),
     ].find((known) => known.textContent?.trim() === "Try again");
@@ -476,7 +476,7 @@ describe("installed package details", () => {
     click(skillRetry);
     await waitFor(() =>
       expect(
-        view.container.querySelector('[data-package-skill-detail="k1"]')?.textContent,
+        view.baseElement.querySelector('[data-package-skill-detail="k1"]')?.textContent,
       ).toContain("report.py"),
     );
   });
@@ -486,7 +486,7 @@ describe("installed package details", () => {
     await openDetails(view);
     showTools(view);
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "write_report",
       ),
     );
@@ -501,12 +501,12 @@ describe("installed package details", () => {
     record("neha.skill.updated", { skill: "k1" });
 
     await waitFor(() =>
-      expect(view.container.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-tool-server="s3"]')?.textContent).toContain(
         "archive_report",
       ),
     );
     await waitFor(() =>
-      expect(view.container.querySelector('[data-group="skills"]')?.textContent).toContain(
+      expect(view.baseElement.querySelector('[data-group="skills"]')?.textContent).toContain(
         "Updated report instructions.",
       ),
     );
@@ -532,7 +532,9 @@ describe("installed package details", () => {
 
     click(button(view, "Update"));
     await waitFor(() =>
-      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+        "1.3.0",
+      ),
     );
     const names = space.frames.slice(start).map((frame) => frame.name);
     expect(names.indexOf("plugin_preview_index")).toBeLessThan(
@@ -558,12 +560,12 @@ describe("installed package details", () => {
 
     click(button(view, "Update"));
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
+      expect(view.baseElement.textContent).toContain(
         "The index does not declare a newer package version.",
       ),
     );
     expect(space.asked).not.toContain("plugin_install_index");
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
   });
 
   it("gives a changed server URL a new id and clears its credential and Bot binding", async () => {
@@ -587,7 +589,9 @@ describe("installed package details", () => {
 
     click(button(view, "Update"));
     await waitFor(() =>
-      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+        "1.3.0",
+      ),
     );
     const installed = space.packages.find((pkg) => pkg.plugin === "g1");
     const reports = installed?.servers.find((server) => server.name === "Reports");
@@ -621,7 +625,9 @@ describe("installed package details", () => {
 
     click(button(view, "Update"));
     await waitFor(() =>
-      expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.3.0"),
+      expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
+        "1.3.0",
+      ),
     );
     expect(space.packages.find((pkg) => pkg.plugin === "g1")?.servers[0]?.server).toBe("s2");
     expect(space.servers.find((server) => server.server === "s2")?.credential).toBe("space");
@@ -648,7 +654,7 @@ describe("installed package details", () => {
       await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
       release();
       await waitFor(() =>
-        expect(view.container.textContent).toContain(
+        expect(view.baseElement.textContent).toContain(
           "The installed plugin changed before the update could finish.",
         ),
       );
@@ -673,8 +679,8 @@ describe("installed package details", () => {
     await openDetails(view);
 
     click(button(view, "Update"));
-    await waitFor(() => expect(view.container.textContent).toContain("update refused"));
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("update refused"));
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain("1.2.0");
     expect(button(view, "Update")).toBeTruthy();
   });
 
@@ -692,7 +698,7 @@ describe("installed package details", () => {
 
       release();
       await waitFor(() =>
-        expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+        expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
           "1.3.0",
         ),
       );
@@ -733,7 +739,7 @@ describe("OAuth client settings", () => {
 
     // The row still offers the one-button sign-in; only the settings fold away.
     expect(button(view, "Sign in")).toBeTruthy();
-    expect(view.container.querySelector('[data-oauth-toggle="s3"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-oauth-toggle="s3"]')).toBeNull();
 
     const panel = await openOAuth(view);
     expect(panel.textContent).toContain("Signing in needs an OAuth client. Add one here.");
@@ -760,7 +766,7 @@ describe("OAuth client settings", () => {
     // The secret leaves the field before the answer arrives and no later read
     // can show it again.
     await waitFor(() => expect(secret.value).toBe(""));
-    expect(view.container.innerHTML).not.toContain("client-secret-xyz");
+    expect(view.baseElement.innerHTML).not.toContain("client-secret-xyz");
 
     // The write refreshes mcp_list, and the refreshed page closes the panel;
     // reopening reads the saved public metadata and drops the hint.
@@ -810,8 +816,8 @@ describe("OAuth client settings", () => {
     const view = renderApp();
     await openDetails(view);
 
-    expect(view.container.querySelector("[data-oauth-toggle]")).toBeNull();
-    expect(view.container.querySelector("[data-oauth-settings]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-oauth-toggle]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-oauth-settings]")).toBeNull();
     expect(button(view, "Sign in")).toBeTruthy();
     expect(space.asked).not.toContain("mcp_oauth_info");
   });
@@ -826,7 +832,8 @@ describe("OAuth client settings", () => {
       expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain(oauthRedirectUri()),
     );
 
-    click(button(view, "Copy redirect URI"));
+    const copy = element<HTMLButtonElement>(view, 'button[aria-label="Copy redirect URI"]');
+    click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(oauthRedirectUri()));
     await waitFor(() =>
       expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain(
@@ -847,7 +854,7 @@ describe("OAuth client settings", () => {
     );
     // The page banner carries the Space's reason; the form does not wait on
     // the failed read.
-    expect(view.container.textContent).toContain("OAuth discovery is unavailable");
+    expect(view.baseElement.textContent).toContain("OAuth discovery is unavailable");
 
     type(element<HTMLInputElement>(view, 'input[name="oauth_client_id_s2"]'), "manual-client");
     click(button(view, "No secret"));

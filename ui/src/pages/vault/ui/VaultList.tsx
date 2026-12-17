@@ -8,9 +8,13 @@ import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import { Input, Select } from "@/shared/ui/Field";
+import { Select } from "@/shared/ui/Field";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import SearchInput from "@/shared/ui/SearchInput";
+import { LoadingState } from "@/shared/ui/Spinner";
 import { vaultCreateTitle } from "../model/display";
 import { effectiveTemplate, VAULT_CATEGORIES, type VaultCategory } from "../model/templates";
 import type { createVaultWorkspace } from "../model/workspace";
@@ -87,16 +91,15 @@ export default function VaultList(props: {
           <fieldset class="vault-groups" aria-label={t("vault.filter.template")}>
             <For each={VAULT_CATEGORIES}>
               {(group) => (
-                <button
-                  type="button"
+                <FilterChip
                   class="vault-group"
                   data-group={group}
-                  aria-pressed={w.category() === group ? "true" : "false"}
+                  active={w.category() === group}
+                  count={w.counts()[group]}
                   onClick={() => w.setCategory(group)}
                 >
                   {t(CATEGORY_LABEL[group])}
-                  <span class="vault-group__count">{w.counts()[group]}</span>
-                </button>
+                </FilterChip>
               )}
             </For>
           </fieldset>
@@ -106,14 +109,12 @@ export default function VaultList(props: {
 
       <Show when={w.searchOpen()}>
         <div class="vault-search">
-          <Input
-            type="search"
+          <SearchInput
             class="vault-search__input"
             ariaLabel={t("vault.search")}
             placeholder={t("vault.search")}
-            autocomplete="off"
             value={w.query()}
-            onInput={(event) => w.setQuery(event.currentTarget.value)}
+            onInput={(value) => w.setQuery(value)}
             ref={(element) => {
               // Returning to filtered results shouldn't summon the phone keyboard.
               if (!w.hasSearch()) queueMicrotask(() => element.focus());
@@ -144,14 +145,14 @@ export default function VaultList(props: {
               </For>
             </Select>
           </Show>
-          <button
-            type="button"
-            class="btn btn--ghost btn--sm"
-            aria-label={t("search.close")}
+          <Button
+            variant="ghost"
+            size="sm"
+            ariaLabel={t("search.close")}
             onClick={props.onCloseSearch}
           >
             {t("common.close")}
-          </button>
+          </Button>
         </div>
       </Show>
 
@@ -160,8 +161,8 @@ export default function VaultList(props: {
           <For each={w.visible()} keyed={(entry) => entry.entry}>
             {(entry) => (
               <li class="vault-entry" data-vault-entry={entry().entry}>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
                   class="vault-entry__button"
                   onClick={() => props.onOpen(entry())}
                 >
@@ -186,7 +187,7 @@ export default function VaultList(props: {
                     {vaultBotsLabel(entry().bots, props.botNames)}
                   </span>
                   <Icon name="chevron-right" size="sm" />
-                </button>
+                </Button>
               </li>
             )}
           </For>
@@ -211,13 +212,9 @@ export default function VaultList(props: {
               action={
                 <Show when={emptyTemplate()} keyed>
                   {(template) => (
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      onClick={() => props.onCreate(template)}
-                    >
+                    <Button variant="quiet" onClick={() => props.onCreate(template)}>
                       {vaultCreateTitle(template)}
-                    </button>
+                    </Button>
                   )}
                 </Show>
               }
@@ -230,24 +227,21 @@ export default function VaultList(props: {
             title={t("vault.noMatch.title")}
             description={t("vault.noMatch.text")}
             action={
-              <button
-                type="button"
-                class="btn btn--quiet"
+              <Button
+                variant="quiet"
                 onClick={() => {
                   w.setCategory("all");
                   props.onCloseSearch();
                 }}
               >
                 {t("vault.filter.clear")}
-              </button>
+              </Button>
             }
           />
         </Show>
       </Show>
       <Show when={(w.status() === "idle" || w.status() === "loading") && w.entries().length === 0}>
-        <p class="vault-empty__line" role="status">
-          {t("vault.loading")}
-        </p>
+        <LoadingState class="vault-empty__line" label={t("vault.loading")} />
       </Show>
     </div>
   );

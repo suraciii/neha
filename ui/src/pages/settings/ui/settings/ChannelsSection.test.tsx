@@ -90,6 +90,36 @@ describe("the WeChat channel section", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("names the QR scan in the Settings head when the surface owns one", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+      auth_id: "a1",
+      qrcode_content: "weixin://qr/a1",
+      expires_in: 300,
+    });
+    vi.spyOn(api, "pollChannelAuth").mockResolvedValue({ status: "wait", connection: null });
+    const heads: Array<{ title?: string; backLabel?: string; onBack?: () => void }> = [];
+    const view = render(() => (
+      <ChannelsSection
+        shown
+        bots={bots}
+        onHead={(head) => {
+          heads.push(head ?? {});
+        }}
+      />
+    ));
+
+    fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+    await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
+    const head = heads.at(-1);
+    expect(head?.title).toBe("Connect WeChat");
+    expect(head?.backLabel).toBe("Close");
+    // The surface owns the head, so the scan page draws no second one.
+    expect(view.container.querySelector(".subpage-head")).toBeNull();
+    flush(() => head?.onBack?.());
+    await waitFor(() => expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy());
+  });
+
   it("states that the Space does not enable the channel", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: false, channels: [] });
     const view = renderSection();
@@ -239,7 +269,7 @@ describe("the WeChat channel section", () => {
       fireEvent.click(view.getByRole("button", { name: "Connect WeChat" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(document.body.textContent).toContain("Waiting for scan…");
-      expect(document.querySelector(".dialog")).toBeTruthy();
+      expect(document.querySelector(".channels-scan")).toBeTruthy();
 
       // The Space names the lifetime in seconds, so a two-second code expires
       // after two seconds rather than lasting two milliseconds.
@@ -252,8 +282,8 @@ describe("the WeChat channel section", () => {
 
       fireEvent.click(within(document.body).getByRole("button", { name: "Refresh QR code" }));
       await vi.advanceTimersByTimeAsync(0);
-      // The dialog never leaves while the new code is requested.
-      expect(document.querySelector(".dialog")).toBeTruthy();
+      // The scan page never leaves while the new code is requested.
+      expect(document.querySelector(".channels-scan")).toBeTruthy();
       expect(document.body.textContent).toContain("Creating QR code…");
       expect(start).toHaveBeenCalledTimes(2);
       expect(start).toHaveBeenLastCalledWith({});
@@ -364,7 +394,7 @@ describe("the WeChat channel section", () => {
     await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "wx-1" }));
   });
 
-  it("stops polling the login when the QR dialog closes", async () => {
+  it("stops polling the login when the QR scan page closes", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
     vi.spyOn(api, "startChannelAuth").mockResolvedValue({
       auth_id: "a1",
@@ -377,8 +407,10 @@ describe("the WeChat channel section", () => {
     fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
 
-    const close = document.querySelector<HTMLButtonElement>(".dialog__close");
-    if (!close) throw new Error("no close control on the QR dialog");
+    const close = document.querySelector<HTMLButtonElement>(
+      ".channels-scan__head .subpage-head__back",
+    );
+    if (!close) throw new Error("no Back control on the QR scan page");
     const clear = vi.spyOn(globalThis, "clearInterval");
     fireEvent.click(close);
 
@@ -593,7 +625,7 @@ describe("the WeChat channel section", () => {
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
   });
 
-  it("ignores a late failure and unlocks connect after the QR dialog closes mid-refresh", async () => {
+  it("ignores a late failure and unlocks connect after the QR scan page closes mid-refresh", async () => {
     vi.useFakeTimers();
     try {
       vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
@@ -625,22 +657,25 @@ describe("the WeChat channel section", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(document.body.textContent).toContain("Creating QR code…");
 
-      // Close the dialog before the refresh settles.
-      const close = document.querySelector<HTMLButtonElement>(".dialog__close");
-      if (!close) throw new Error("no close control on the QR dialog");
+      // Close the scan page before the refresh settles.
+      const close = document.querySelector<HTMLButtonElement>(
+        ".channels-scan__head .subpage-head__back",
+      );
+      if (!close) throw new Error("no Back control on the QR scan page");
       fireEvent.click(close);
       await vi.advanceTimersByTimeAsync(0);
 
       // Closing immediately re-enables Connect WeChat, and a late rejection
       // from the abandoned refresh leaves no stray alert behind.
-      expect(connect.hasAttribute("disabled")).toBe(false);
+      const reconnected = view.getByRole("button", { name: "Connect WeChat" });
+      expect(reconnected.hasAttribute("disabled")).toBe(false);
       refreshed.reject(new Error("abandoned"));
       await vi.advanceTimersByTimeAsync(0);
       flush();
       expect(view.queryByRole("alert")).toBeNull();
 
       // Starting again opens a fresh QR flow.
-      fireEvent.click(connect);
+      fireEvent.click(reconnected);
       await vi.advanceTimersByTimeAsync(0);
       expect(document.body.textContent).toContain("Waiting for scan…");
       expect(start).toHaveBeenCalledTimes(3);

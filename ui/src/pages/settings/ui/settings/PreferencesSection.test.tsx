@@ -22,7 +22,7 @@ function choose(view: ReturnType<typeof renderSection>, label: string | RegExp) 
 }
 
 function timeZonePopover(): HTMLElement {
-  const element = document.querySelector<HTMLElement>(".time-zone-picker__popover");
+  const element = document.querySelector<HTMLElement>(".combobox__popover");
   if (!element) throw new Error("no time zone popover");
   return element;
 }

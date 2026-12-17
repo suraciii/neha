@@ -120,8 +120,8 @@
   }
 
   .browse__more:focus-within {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 
   .browse__more-select {
@@ -132,7 +132,6 @@
     border: 0;
     opacity: 0;
     cursor: pointer;
-    font-size: 16px;
   }
 
   .browse__refresh {
@@ -265,34 +264,8 @@
     min-width: 62px;
   }
 
-  /* A state is not a button: the update available line and the installed mark
-     stay quiet text beside the row's content. */
-  .browse__action--status {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    padding: 0 4px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
   .browse__no-match {
-    display: grid;
-    justify-items: start;
-    gap: var(--sp-3);
     margin-top: var(--sp-6);
-    padding: var(--sp-5) 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .browse__no-match-title {
-    color: var(--ink);
-    font-size: var(--text-md);
-    font-weight: 600;
   }
 
   /* The public directory search is its own on-demand section: a soft panel
@@ -349,14 +322,8 @@
   }
 
   .browse__verification {
-    display: inline-flex;
-    align-items: center;
     align-self: flex-start;
-    gap: var(--sp-1);
     margin-top: var(--sp-1);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
   }
 
   .browse__open--static {

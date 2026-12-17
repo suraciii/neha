@@ -11,7 +11,7 @@ import type {
   UrlPreviewView,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
 import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
@@ -515,10 +515,9 @@ export default function LibraryPage(props: LibraryPageProps) {
         <>
           <Show when={library.libraryError() ?? library.browseError()}>
             {(error) => (
-              <p class="banner banner--error" role="alert">
-                <Icon name="alert" size="sm" />
+              <Banner tone="error" role="alert">
                 {error()}
-              </p>
+              </Banner>
             )}
           </Show>
           <ManualAdd
@@ -554,23 +553,21 @@ export default function LibraryPage(props: LibraryPageProps) {
       <>
         <Show when={discover() && !nested() ? library.libraryError() : null}>
           {(error) => (
-            <div class="banner banner--error library__error" role="alert">
-              <Icon name="alert" size="sm" />
-              <span>{error()}</span>
-              <button
-                class="btn btn--quiet btn--sm"
-                type="button"
-                disabled={library.libraryBusy()}
-                onClick={() => {
-                  const retry = retryRead();
-                  actions.clearError();
-                  if (retry !== null) void retry();
-                  else void actions.reloadLibraries();
-                }}
-              >
-                {t("common.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              role="alert"
+              class="library__error"
+              retryLabel={t("common.retry")}
+              retryDisabled={library.libraryBusy()}
+              onRetry={() => {
+                const retry = retryRead();
+                actions.clearError();
+                if (retry !== null) void retry();
+                else void actions.reloadLibraries();
+              }}
+            >
+              {error()}
+            </Banner>
           )}
         </Show>
         <Show when={discover()}>{directory()}</Show>
@@ -696,15 +693,14 @@ export default function LibraryPage(props: LibraryPageProps) {
       >
         <Show when={library.signInFallback()}>
           {(address) => (
-            <p class="banner library__signin" role="status" data-sign-in-fallback>
-              <Icon name="link" size="sm" />
+            <Banner tone="info" role="status" class="library__signin" data-sign-in-fallback>
               <span>
                 {t("integrations.signInBlocked")}{" "}
                 <a href={address()} target="_blank" rel="noopener noreferrer">
                   {address()}
                 </a>
               </span>
-            </p>
+            </Banner>
           )}
         </Show>
 

@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import "./FilterChip.css";
 
 // A narrowing that can be on or off: a 32px pill (40px on a phone) with an
@@ -7,12 +8,15 @@ export default function FilterChip(props: {
   active?: boolean;
   count?: number;
   disabled?: boolean;
+  class?: string;
   onClick?: () => void;
   children?: JSX.Element;
+  [key: `data-${string}`]: string | boolean | undefined;
 }) {
   return (
     <button
-      class="chip chip--button"
+      {...dataAttrs(props)}
+      class={["chip", "chip--button", props.class ?? ""].filter(Boolean).join(" ")}
       type="button"
       aria-pressed={props.active ? "true" : "false"}
       disabled={props.disabled}

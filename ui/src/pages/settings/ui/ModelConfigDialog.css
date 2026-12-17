@@ -1,12 +1,20 @@
 @layer pages {
-  /* One Model's configuration: a 520px dialog whose sections read top to
+  /* One Model's configuration: an in-pane subpage whose sections read top to
      bottom in the order a reader thinks about a Model — specs, capabilities,
      reasoning, price. The foot keeps Cancel left of Save. */
 
-  .model-config .dialog__body {
+  .model-config-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+
+  .model-config {
     display: flex;
     flex-direction: column;
     gap: var(--gap-group);
+    min-width: 0;
   }
 
   .model-config__subtitle {
@@ -143,6 +151,15 @@
     display: flex;
     justify-content: flex-start;
     padding-top: var(--sp-2);
+    border-top: 1px solid var(--line);
+  }
+
+  .model-config__foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
   }
 

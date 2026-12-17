@@ -8,13 +8,18 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createMediaQuery } from "@/shared/lib/viewport";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import { Input, Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
+import StatePill from "@/shared/ui/StatePill";
 import {
   type BrowseFilter,
   browseFilterStart,
@@ -244,10 +249,14 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         <Show when={entry.description}>
           {(text) => <span class="browse__description">{text()}</span>}
         </Show>
-        <span class="browse__verification" data-directory-badge={verificationTone(entry)}>
-          <Icon name={entry.first_party ? "shield" : "globe"} size="sm" />
+        <Badge
+          class="browse__verification"
+          data-directory-badge={verificationTone(entry)}
+          tone={entry.first_party ? "success" : entry.official ? "subtle" : "neutral"}
+          icon={entry.first_party ? "shield" : "globe"}
+        >
           {verificationLabel(entry)}
-        </span>
+        </Badge>
       </span>
     );
     return (
@@ -278,10 +287,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         </Show>
         <div class="browse__actions">
           <Show when={entry.auth_required}>
-            <span class="browse__action browse__action--status">
-              <Icon name="lock" size="sm" />
-              {t("plugins.connection.authRequired")}
-            </span>
+            <StatePill
+              class="browse__action"
+              state="attention"
+              label={t("plugins.connection.authRequired")}
+            />
           </Show>
           <Show when={props.isAdmin}>
             <Button
@@ -343,9 +353,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         <Show
           when={props.isAdmin}
           fallback={
-            <span class="browse__action browse__action--status">
-              {t("plugins.updateAvailable")}
-            </span>
+            <StatePill
+              class="browse__action"
+              state="attention"
+              label={t("plugins.updateAvailable")}
+            />
           }
         >
           <Button
@@ -382,10 +394,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           </Show>
         }
       >
-        <span class="browse__action browse__action--status">
-          <Icon name="check" size="sm" />
-          {t("browse.installed")}
-        </span>
+        <StatePill class="browse__action" state="connected" label={t("browse.installed")} />
       </Show>
     );
   }
@@ -439,16 +448,14 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       data-plugins-tab="discover"
     >
       <Show when={props.error}>
-        <p class="banner banner--error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" role="alert">
           {props.error}
-        </p>
+        </Banner>
       </Show>
       <Show when={!props.packagesLoaded && !props.busy}>
-        <p class="banner banner--error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" role="alert">
           {t("plugins.install.unconfirmed")}
-        </p>
+        </Banner>
       </Show>
 
       <Show when={!props.isAdmin}>
@@ -511,15 +518,16 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
             </div>
           </Show>
           <Show when={hiddenCategories().length > 0}>
-            <label
+            <div
               class={`browse__more${hiddenChoice() === undefined ? "" : " is-active"}`}
               data-browse-more
             >
               <span>{hiddenChoice()?.label ?? t("browse.more")}</span>
               <Icon name="chevron-down" size="sm" />
-              <select
+              <Select
+                id="browse-more-categories"
                 class="browse__more-select"
-                aria-label={t("browse.moreCategories")}
+                ariaLabel={t("browse.moreCategories")}
                 value={hiddenChoice()?.value ?? ""}
                 onChange={(event) => change({ category: event.currentTarget.value })}
               >
@@ -529,8 +537,8 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 <For each={hiddenCategories()}>
                   {(choice) => <option value={choice.value}>{choice.label}</option>}
                 </For>
-              </select>
-            </label>
+              </Select>
+            </div>
           </Show>
           <div
             class="browse__measure"
@@ -601,13 +609,16 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               data-form="directory-search"
               onSubmit={submitDirectorySearch}
             >
-              <label class="field browse__directory-field">
-                <span class="field__label">{t("plugins.directory.queryLabel")}</span>
-                <input
+              <div class="field browse__directory-field">
+                <label class="field__label" for="browse-directory-search">
+                  {t("plugins.directory.queryLabel")}
+                </label>
+                <Input
+                  id="browse-directory-search"
                   ref={(element) => {
                     directoryInput = element;
                   }}
-                  class="input mono"
+                  class="mono"
                   name="directory_search"
                   type="search"
                   autocomplete="off"
@@ -624,7 +635,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                     ? t("plugins.directory.min")
                     : t("plugins.directory.privacy")}
                 </span>
-              </label>
+              </div>
               <Button
                 variant="primary"
                 size="sm"
@@ -638,10 +649,9 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           </Show>
           <Show when={props.directoryError}>
             {(error) => (
-              <p class="banner banner--error" role="alert">
-                <Icon name="alert" size="sm" />
+              <Banner tone="error" role="alert">
                 {error()}
-              </p>
+              </Banner>
             )}
           </Show>
           <Show when={props.directory}>
@@ -655,7 +665,14 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 </Show>
                 <Show
                   when={answer().entries.length > 0}
-                  fallback={<p class="muted browse__empty">{t("plugins.directory.empty")}</p>}
+                  fallback={
+                    <EmptyState
+                      class="browse__empty"
+                      size="sm"
+                      align="start"
+                      title={t("plugins.directory.empty")}
+                    />
+                  }
                 >
                   <div class="browse__list browse__directory-list">
                     <For each={answer().entries}>{(entry) => directoryRow(entry)}</For>
@@ -698,14 +715,13 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 <div class="browse__indexes">
                   <For each={unavailable()}>
                     {(index) => (
-                      <p class="browse__index-warning">
-                        <Icon name="alert" size="sm" />
+                      <Banner tone="warning" class="browse__index-warning">
                         <span>
                           <span>{t("browse.index.unavailable")}</span>{" "}
                           <span class="mono browse__index-url">{index.url}</span>
                           <Show when={index.error}>{(error) => <span> {error()}</span>}</Show>
                         </span>
-                      </p>
+                      </Banner>
                     )}
                   </For>
                 </div>
@@ -715,10 +731,20 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 <p class="browse__truncated">{t("browse.truncated")}</p>
               </Show>
               <Show when={indexes().length === 0}>
-                <p class="muted browse__empty">{t("browse.empty.indexes")}</p>
+                <EmptyState
+                  class="browse__empty"
+                  size="sm"
+                  align="start"
+                  title={t("browse.empty.indexes")}
+                />
               </Show>
               <Show when={indexes().length > 0 && packages().length === 0}>
-                <p class="muted browse__empty">{t("browse.empty")}</p>
+                <EmptyState
+                  class="browse__empty"
+                  size="sm"
+                  align="start"
+                  title={t("browse.empty")}
+                />
               </Show>
 
               <Show when={entries().length > 0}>
@@ -758,9 +784,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </Show>
 
       <Show when={props.data === null && props.loading}>
-        <p class="muted library__loading" role="status">
-          {t("library.loading")}
-        </p>
+        <LoadingState class="library__loading" label={t("library.loading")} />
       </Show>
     </div>
   );

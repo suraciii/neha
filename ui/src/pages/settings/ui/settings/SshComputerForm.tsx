@@ -9,8 +9,11 @@ import type {
   SshProbeResult,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { Textarea } from "@/shared/ui/Field";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import { Input, Textarea } from "@/shared/ui/Field";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { createComputersSectionState } from "./sectionState";
 
 // The Space refuses an SSH Computer past this per-User limit (enforced by
@@ -442,10 +445,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         <p class="panel__note">{t("settings.computers.ssh.publicOnly")}</p>
       </Show>
       <div class="field-row">
-        <label class="field">
+        <label class="field" for="ssh-name">
           <span class="field__label">{t("settings.computers.create.name")}</span>
-          <input
-            class="input"
+          <Input
+            id="ssh-name"
             disabled={pending()}
             name="ssh_name"
             maxlength={64}
@@ -468,17 +471,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         </div>
       </div>
       <div class="field-row">
-        <label class="field">
+        <label class="field" for="ssh-host">
           <span class="field__label">{t("settings.computers.ssh.host")}</span>
-          <input
-            class="input mono"
+          <Input
+            id="ssh-host"
+            class="mono"
             disabled={pending()}
             name="ssh_host"
             autocomplete="off"
             spellcheck={false}
             value={sshHost()}
-            aria-invalid={showErrors() && hostMissing() ? "true" : undefined}
-            aria-describedby={showErrors() && hostMissing() ? "ssh-host-error" : undefined}
+            ariaInvalid={showErrors() && hostMissing()}
+            ariaDescribedBy={showErrors() && hostMissing() ? "ssh-host-error" : undefined}
             onInput={(event) => {
               setSshHost(event.currentTarget.value);
               forgetEndpoint();
@@ -490,17 +494,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             </span>
           </Show>
         </label>
-        <label class="field">
+        <label class="field" for="ssh-port">
           <span class="field__label">{t("settings.computers.ssh.port")}</span>
-          <input
-            class="input mono"
+          <Input
+            id="ssh-port"
+            class="mono"
             disabled={pending()}
             name="ssh_port"
             inputmode="numeric"
             maxlength={5}
             value={sshPort()}
-            aria-invalid={showErrors() && !portValid() ? "true" : undefined}
-            aria-describedby={showErrors() && !portValid() ? "ssh-port-error" : undefined}
+            ariaInvalid={showErrors() && !portValid()}
+            ariaDescribedBy={showErrors() && !portValid() ? "ssh-port-error" : undefined}
             onInput={(event) => {
               setSshPort(event.currentTarget.value);
               forgetEndpoint();
@@ -513,18 +518,19 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </Show>
         </label>
       </div>
-      <label class="field">
+      <label class="field" for="ssh-username">
         <span class="field__label">{t("settings.computers.ssh.username")}</span>
-        <input
-          class="input mono"
+        <Input
+          id="ssh-username"
+          class="mono"
           disabled={pending()}
           name="ssh_username"
           autocomplete="off"
           spellcheck={false}
           value={sshUsername()}
-          aria-invalid={showErrors() && usernameMissing() ? "true" : undefined}
-          aria-describedby={showErrors() && usernameMissing() ? "ssh-username-error" : undefined}
-          aria-required="true"
+          ariaInvalid={showErrors() && usernameMissing()}
+          ariaDescribedBy={showErrors() && usernameMissing() ? "ssh-username-error" : undefined}
+          ariaRequired
           onInput={(event) => {
             setSshUsername(event.currentTarget.value);
             forgetTest();
@@ -539,14 +545,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
 
       <Show when={confirmationNeeded()}>
         <div class="panel__foot panel__foot--end">
-          <button
-            class={fingerprintShown() ? "btn btn--quiet" : "btn btn--primary"}
-            type="button"
+          <Button
+            variant={fingerprintShown() ? "quiet" : "primary"}
             disabled={props.busy || pending()}
             onClick={() => void checkHost()}
           >
             {checking() ? t("settings.computers.ssh.checking") : t("settings.computers.ssh.check")}
-          </button>
+          </Button>
         </div>
       </Show>
 
@@ -566,17 +571,15 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </span>
         </Show>
         <span class="field__hint">{t("settings.computers.ssh.fingerprint.hint")}</span>
-        <label class="check">
-          <input
-            type="checkbox"
-            checked={sshFingerprintConfirmed()}
-            onChange={(event) => {
-              setSshFingerprintConfirmed(event.currentTarget.checked);
-              if (!event.currentTarget.checked) setSshTested(false);
-            }}
-          />
+        <Checkbox
+          checked={sshFingerprintConfirmed()}
+          onChange={(checked) => {
+            setSshFingerprintConfirmed(checked);
+            if (!checked) setSshTested(false);
+          }}
+        >
           <span>{t("settings.computers.ssh.fingerprint.confirm")}</span>
-        </label>
+        </Checkbox>
       </Show>
 
       <Show when={trusted()}>
@@ -599,17 +602,17 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         <Show
           when={sshAuthKind() === "private_key"}
           fallback={
-            <label class="field">
+            <label class="field" for="ssh-password">
               <span class="field__label">{t("settings.computers.ssh.password")}</span>
-              <input
-                class="input"
+              <Input
+                id="ssh-password"
                 disabled={pending()}
                 name="ssh_password"
                 type="password"
                 autocomplete="off"
                 value={sshPassword()}
-                aria-invalid={showErrors() && credentialMissing() ? "true" : undefined}
-                aria-describedby={
+                ariaInvalid={showErrors() && credentialMissing()}
+                ariaDescribedBy={
                   showErrors() && credentialMissing() ? "ssh-password-error" : undefined
                 }
                 onInput={(event) => {
@@ -655,10 +658,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               </span>
             </Show>
           </label>
-          <label class="field">
+          <label class="field" for="ssh-passphrase">
             <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
-            <input
-              class="input"
+            <Input
+              id="ssh-passphrase"
               disabled={pending()}
               name="ssh_passphrase"
               type="password"
@@ -681,17 +684,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </Show>
         </Show>
 
-        <label class="field">
+        <label class="field" for="ssh-workspace">
           <span class="field__label">{t("settings.computers.ssh.workspace")}</span>
-          <input
-            class="input mono"
+          <Input
+            id="ssh-workspace"
+            class="mono"
             disabled={pending()}
             name="ssh_workspace"
             autocomplete="off"
             spellcheck={false}
             value={sshWorkspace()}
-            aria-invalid={showErrors() && workspaceInvalid() ? "true" : undefined}
-            aria-describedby="ssh-workspace-hint"
+            ariaInvalid={showErrors() && workspaceInvalid()}
+            ariaDescribedBy="ssh-workspace-hint"
             onInput={(event) => setSshWorkspace(event.currentTarget.value)}
           />
           <span
@@ -705,51 +709,41 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </span>
         </label>
 
-        <label class="check">
-          <input
-            type="checkbox"
-            checked={sshReadOnly()}
-            disabled={pending()}
-            onChange={(event) => setSshReadOnly(event.currentTarget.checked)}
-          />
+        <Checkbox checked={sshReadOnly()} disabled={pending()} onChange={setSshReadOnly}>
           <span>{t("settings.computers.ssh.readOnly")}</span>
-        </label>
+        </Checkbox>
         <span class="field__hint">{t("settings.computers.ssh.readOnly.hint")}</span>
 
-        <div class="panel__foot panel__foot--end">
-          <Show when={props.onClose !== undefined}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={saving()}
-              onClick={() => cancel()}
-            >
-              {t("common.cancel")}
-            </button>
-          </Show>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy || pending() || credentialBlocked()}
-            onClick={() => void testSignIn()}
-          >
-            {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
-          </button>
-          <Show when={credentialBlocked()}>
-            <span class="field__error" role="alert">
-              {t("settings.computers.ssh.test.credentialRequired")}
-            </span>
-          </Show>
-          <button class="btn btn--primary" type="submit" disabled={!canSubmit()}>
-            {sshEditing() === null
+        <SubpageFormFoot
+          class="ssh-form__foot"
+          showCancel={props.onClose !== undefined}
+          cancelLabel={t("common.cancel")}
+          onCancel={cancel}
+          confirmLabel={
+            sshEditing() === null
               ? saving()
                 ? t("settings.computers.ssh.creating")
                 : t("settings.computers.ssh.create")
               : saving()
                 ? t("common.working")
-                : t("common.save")}
-          </button>
-        </div>
+                : t("common.save")
+          }
+          type="submit"
+          busy={saving()}
+          confirmDisabled={!canSubmit()}
+          error={
+            sshError() ??
+            (credentialBlocked() ? t("settings.computers.ssh.test.credentialRequired") : undefined)
+          }
+        >
+          <Button
+            variant="quiet"
+            disabled={props.busy || pending() || credentialBlocked()}
+            onClick={() => void testSignIn()}
+          >
+            {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
+          </Button>
+        </SubpageFormFoot>
         <Show when={sshEditing() === null}>
           <span class="field__hint">
             {t("settings.computers.ssh.limit", {
@@ -763,19 +757,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       <Show when={blockedReason()}>{(reason) => <span class="field__hint">{reason()}</span>}</Show>
 
       <Show when={sshEditing() !== null && !trusted()}>
-        <div class="panel__foot panel__foot--end">
-          <button class="btn btn--quiet" type="button" disabled={saving()} onClick={() => cancel()}>
-            {t("common.cancel")}
-          </button>
-        </div>
-      </Show>
-
-      <Show when={sshError()}>
-        {(message) => (
-          <p class="field__error" role="alert">
-            {message()}
-          </p>
-        )}
+        <SubpageFormFoot
+          class="ssh-form__foot"
+          cancelLabel={t("common.cancel")}
+          onCancel={cancel}
+          busy={saving()}
+          error={sshError() ?? undefined}
+        />
       </Show>
     </form>
   );

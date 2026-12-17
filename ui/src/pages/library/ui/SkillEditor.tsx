@@ -2,8 +2,11 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { Skill, SkillUpdateInput } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { Field, Input, Textarea } from "@/shared/ui/Field";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { SkillDetailRead } from "../model/capabilities";
 
 export interface SkillEditorProps {
@@ -41,9 +44,9 @@ export default function SkillEditor(props: SkillEditorProps) {
   let scriptSequence = 0;
   let initialized = false;
   let descriptionField: HTMLInputElement | undefined;
-  let alertField: HTMLParagraphElement | undefined;
+  let alertField: HTMLDivElement | undefined;
   const scriptFields = new Map<number, HTMLTextAreaElement>();
-  const scriptAlerts = new Map<number, HTMLParagraphElement>();
+  const scriptAlerts = new Map<number, HTMLDivElement>();
 
   function draft(name = "", content?: string): ScriptDraft {
     scriptSequence += 1;
@@ -153,51 +156,48 @@ export default function SkillEditor(props: SkillEditorProps) {
           </p>
         </Match>
         <Match when={props.read?.status === "error"}>
-          <p
-            class="banner banner--error"
+          <Banner
+            tone="error"
             role="alert"
-            tabindex={-1}
+            tabIndex={-1}
             ref={(field) => {
               alertField = field;
             }}
           >
             {props.read?.error ?? t("plugins.skills.failed")}
-          </p>
-          <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
+          </Banner>
+          <Button variant="quiet" onClick={props.onRetry}>
             {t("common.retry")}
-          </button>
+          </Button>
         </Match>
         <Match when={props.read?.status === "ready" && props.read.detail !== null}>
-          <label class="field">
-            <span class="field__label">{t("skills.description")}</span>
-            <input
-              class="input"
+          <Field label={t("skills.description")}>
+            <Input
               name="skill_edit_description"
               maxlength={1024}
               required
               disabled={props.busy || saving()}
-              aria-invalid={props.error ? "true" : undefined}
-              aria-describedby={props.error ? errorId() : undefined}
+              ariaInvalid={props.error !== null}
+              ariaDescribedBy={props.error ? errorId() : undefined}
               ref={(field) => {
                 descriptionField = field;
               }}
               value={description()}
               onInput={(event) => setDescription(event.currentTarget.value)}
             />
-          </label>
-          <label class="field">
-            <span class="field__label">{t("skills.instructions")}</span>
-            <textarea
-              class="input library__textarea"
+          </Field>
+          <Field label={t("skills.instructions")}>
+            <Textarea
+              class="library__textarea"
               name="skill_edit_body"
               rows={6}
               disabled={props.busy || saving()}
-              aria-invalid={props.error ? "true" : undefined}
-              aria-describedby={props.error ? errorId() : undefined}
+              ariaInvalid={props.error !== null}
+              ariaDescribedBy={props.error ? errorId() : undefined}
               value={body()}
               onInput={(event) => setBody(event.currentTarget.value)}
             />
-          </label>
+          </Field>
           <div class="library__scripts">
             <Show when={props.read?.detail?.truncated}>
               <p class="muted">{t("plugins.skills.truncated")}</p>
@@ -225,31 +225,29 @@ export default function SkillEditor(props: SkillEditorProps) {
                     data-script-id={script.id}
                     data-script-name={script.sourceName}
                   >
-                    <label class="field">
-                      <span class="field__label">{t("skills.script.name")}</span>
-                      <input
-                        class="input mono"
+                    <Field label={t("skills.script.name")}>
+                      <Input
+                        class="mono"
                         name={`skill_edit_script_name_${index()}`}
                         maxlength={255}
                         required
                         disabled={props.busy || saving()}
-                        aria-invalid={props.error ? "true" : undefined}
-                        aria-describedby={props.error ? errorId() : undefined}
+                        ariaInvalid={props.error !== null}
+                        ariaDescribedBy={props.error ? errorId() : undefined}
                         value={script.name}
                         onInput={(event) =>
                           updateScript(script.id, "name", event.currentTarget.value)
                         }
                       />
-                    </label>
+                    </Field>
                     <Show
                       when={script.content() !== undefined}
                       fallback={
                         <div class="field">
                           <span class="field__label">{t("skills.script.content")}</span>
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            aria-label={t("plugins.skills.loadScriptNamed", {
+                          <Button
+                            variant="quiet"
+                            ariaLabel={t("plugins.skills.loadScriptNamed", {
                               name: script.sourceName,
                             })}
                             disabled={props.busy || saving() || script.loading()}
@@ -258,33 +256,32 @@ export default function SkillEditor(props: SkillEditorProps) {
                             {script.loading()
                               ? t("plugins.skills.loadingScript")
                               : t("plugins.skills.loadScript")}
-                          </button>
+                          </Button>
                           <Show when={script.error()}>
                             {(error) => (
-                              <p
-                                class="banner banner--error"
+                              <Banner
+                                tone="error"
                                 role="alert"
-                                tabindex={-1}
+                                tabIndex={-1}
                                 ref={(field) => {
                                   scriptAlerts.set(script.id, field);
                                 }}
                               >
                                 {error()}
-                              </p>
+                              </Banner>
                             )}
                           </Show>
                         </div>
                       }
                     >
-                      <label class="field">
-                        <span class="field__label">{t("skills.script.content")}</span>
-                        <textarea
-                          class="input mono library__script__content"
+                      <Field label={t("skills.script.content")}>
+                        <Textarea
+                          class="mono library__script__content"
                           name={`skill_edit_script_content_${index()}`}
                           rows={3}
                           disabled={props.busy || saving()}
-                          aria-invalid={props.error ? "true" : undefined}
-                          aria-describedby={props.error ? errorId() : undefined}
+                          ariaInvalid={props.error !== null}
+                          ariaDescribedBy={props.error ? errorId() : undefined}
                           ref={(field) => {
                             scriptFields.set(script.id, field);
                           }}
@@ -293,21 +290,19 @@ export default function SkillEditor(props: SkillEditorProps) {
                             updateScript(script.id, "content", event.currentTarget.value)
                           }
                         />
-                      </label>
+                      </Field>
                     </Show>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      aria-label={t("skills.script.remove")}
+                    <Button
+                      variant="quiet"
+                      icon="minus"
+                      ariaLabel={t("skills.script.remove")}
                       disabled={props.busy || saving()}
                       onClick={() =>
                         setScripts((current) =>
                           current.filter((candidate) => candidate.id !== script.id),
                         )
                       }
-                    >
-                      <Icon name="minus" size="sm" />
-                    </button>
+                    />
                   </div>
                 )}
               </For>
@@ -317,56 +312,52 @@ export default function SkillEditor(props: SkillEditorProps) {
                 <p class="muted">{t("skills.edit.loadAll")}</p>
               </Show>
               <div class="plugin-manual__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
                   disabled={props.busy || saving() || scripts().length === 0}
                   onClick={() => setScripts([])}
                 >
                   {t("skills.edit.clearScripts")}
-                </button>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                </Button>
+                <Button
+                  variant="quiet"
+                  icon="plus"
                   disabled={props.busy || saving()}
                   onClick={() => setScripts((current) => [...current, draft("", "")])}
                 >
-                  <Icon name="plus" size="sm" />
                   {t("skills.addScript")}
-                </button>
+                </Button>
               </div>
             </Show>
           </div>
           <Show when={props.error !== null}>
-            <p
-              class="banner banner--error"
+            <Banner
+              tone="error"
               role="alert"
               id={errorId()}
-              tabindex={-1}
+              tabIndex={-1}
               ref={(field) => {
                 alertField = field;
               }}
             >
               {props.error ?? t("skills.edit.failed")}
-            </p>
+            </Banner>
           </Show>
-          <div class="plugin-manual__actions">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={saving()}
-              onClick={props.onClose}
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
+          <SubpageFormFoot
+            class="plugin-skill-editor__foot"
+            cancelLabel={t("common.cancel")}
+            busy={saving()}
+            onCancel={props.onClose}
+          >
+            <Button
+              variant="primary"
               type="submit"
+              loading={saving()}
               disabled={props.busy || saving() || !ready()}
             >
               {saving() ? t("skills.edit.saving") : t("common.save")}
-            </button>
-          </div>
+            </Button>
+          </SubpageFormFoot>
         </Match>
       </Switch>
     </form>

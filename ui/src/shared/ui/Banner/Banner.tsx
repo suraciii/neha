@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { children, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import "./Banner.css";
@@ -17,7 +18,11 @@ export interface BannerProps {
   retryLabel?: string;
   retryDisabled?: boolean;
   onRetry?: () => void;
+  id?: string;
+  tabIndex?: number;
+  ref?: (element: HTMLDivElement) => void;
   children?: JSX.Element;
+  [key: `data-${string}`]: string | boolean | undefined;
 }
 
 export default function Banner(props: BannerProps) {
@@ -30,6 +35,10 @@ export default function Banner(props: BannerProps) {
 
   return (
     <div
+      {...dataAttrs(props)}
+      ref={(element) => props.ref?.(element)}
+      id={props.id}
+      tabindex={props.tabIndex}
       class={["banner", `banner--${tone()}`, props.class ?? ""].filter(Boolean).join(" ")}
       role={resolvedRole()}
     >

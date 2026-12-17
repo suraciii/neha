@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import VendorPicker from "./VendorPicker";
 
-afterEach(cleanup);
+afterEach(() => {
+  closeShortcutLayer();
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("VendorPicker", () => {
   const options = [
@@ -32,7 +36,7 @@ describe("VendorPicker", () => {
 
     flush(() => fireEvent.click(trigger));
     const search = await waitFor(() => {
-      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
       if (!input) throw new Error("missing search input");
       return input;
     });
@@ -41,13 +45,13 @@ describe("VendorPicker", () => {
 
     // Escape closes the popover and returns focus to the trigger.
     flush(() => closeShortcutLayer());
-    await waitFor(() => expect(document.querySelector(".vendor-picker__popover")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".combobox__popover")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
 
     // Reopen, filter to one match, and confirm with Enter.
     flush(() => fireEvent.click(trigger));
     const reopenedSearch = await waitFor(() => {
-      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
       if (!input) throw new Error("missing search input");
       return input;
     });
@@ -57,23 +61,35 @@ describe("VendorPicker", () => {
 
     flush(() => fireEvent.keyDown(reopenedSearch, { key: "Enter" }));
     expect(value()).toBe("anthropic");
-    expect(trigger.textContent).toContain("Anthropic (8/18)");
+    expect(trigger.textContent).toContain("Anthropic");
     expect(view.container.querySelector<HTMLInputElement>('input[name="vendor"]')?.value).toBe(
       "anthropic",
     );
     await waitFor(() => expect(document.activeElement).toBe(trigger));
 
-    // ArrowDown navigates options and emptyLabel resets the selection.
+    // The highlighted option moves virtually with the arrow keys and Enter
+    // chooses it; the empty choice resets the selection.
     flush(() => fireEvent.click(trigger));
     const searchAgain = await waitFor(() => {
-      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
       if (!input) throw new Error("missing search input");
       return input;
     });
-    flush(() => fireEvent.keyDown(searchAgain, { key: "ArrowDown" }));
-    const noneOption = document.querySelector<HTMLButtonElement>('[role="option"]');
-    expect(document.activeElement).toBe(noneOption);
-    flush(() => fireEvent.click(noneOption as HTMLButtonElement));
+    flush(() => fireEvent.keyDown(searchAgain, { key: "End" }));
+    expect(searchAgain.getAttribute("aria-activedescendant")).toBe(
+      document.querySelectorAll<HTMLButtonElement>('[role="option"]')[3]?.id,
+    );
+    flush(() => fireEvent.keyDown(searchAgain, { key: "Enter" }));
+    expect(value()).toBe("deepseek");
+
+    flush(() => fireEvent.click(trigger));
+    const reopened = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>('input[role="combobox"]');
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    flush(() => fireEvent.input(reopened, { target: { value: "None" } }));
+    flush(() => fireEvent.keyDown(reopened, { key: "Enter" }));
     expect(value()).toBe("");
     expect(trigger.textContent).toContain("None");
   });
@@ -92,6 +108,6 @@ describe("VendorPicker", () => {
     const trigger = view.getByRole("button", { name: "Provider" }) as HTMLButtonElement;
     expect(trigger.disabled).toBe(true);
     flush(() => fireEvent.click(trigger));
-    expect(document.querySelector(".vendor-picker__popover")).toBeNull();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
   });
 });

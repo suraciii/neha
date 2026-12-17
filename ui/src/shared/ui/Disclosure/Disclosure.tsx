@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId } from "solid-js";
 
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import Icon from "@/shared/ui/Icon";
 import "./Disclosure.css";
 
@@ -17,6 +18,7 @@ export interface DisclosureProps {
   id?: string;
   class?: string;
   children?: JSX.Element;
+  [key: `data-${string}`]: string | boolean | undefined;
 }
 
 // One fold for the client: a native <details> whose summary is the trigger, so
@@ -47,6 +49,7 @@ export default function Disclosure(props: DisclosureProps) {
 
   return (
     <details
+      {...dataAttrs(props)}
       ref={(element) => {
         details = element;
       }}

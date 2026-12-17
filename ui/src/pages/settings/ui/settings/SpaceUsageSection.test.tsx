@@ -217,12 +217,16 @@ function renderSection(
 }
 
 function ledgerRows(view: ReturnType<typeof renderSection>): HTMLElement[] {
-  return Array.from(view.container.querySelectorAll<HTMLElement>(".usage-ledger__item"));
+  return Array.from(
+    view.container.querySelectorAll<HTMLElement>(".usage-ledger__item, .space-usage__member-item"),
+  );
 }
 
 function ledgerRow(view: ReturnType<typeof renderSection>, name: string): HTMLElement {
   const row = ledgerRows(view).find((element) =>
-    element.querySelector(".usage-ledger__name")?.textContent?.includes(name),
+    element
+      .querySelector(".usage-ledger__name, .space-usage__member-name")
+      ?.textContent?.includes(name),
   );
   if (!row) throw new Error(`missing usage row: ${name}`);
   return row;
@@ -236,12 +240,11 @@ function openLedgerRow(view: ReturnType<typeof renderSection>, name: string) {
   return row;
 }
 
-function memberTableRow(view: ReturnType<typeof renderSection>, name: string): HTMLTableRowElement {
-  const row = [
-    ...view.container.querySelectorAll<HTMLTableRowElement>(
-      ".space-usage__table--members tbody tr",
-    ),
-  ].find((candidate) => candidate.textContent?.includes(name));
+function memberTableRow(view: ReturnType<typeof renderSection>, name: string): HTMLElement {
+  const row = [...view.container.querySelectorAll<HTMLElement>(".space-usage__member-item")].find(
+    (candidate) =>
+      candidate.querySelector(".space-usage__member-name")?.textContent?.includes(name),
+  );
   if (!row) throw new Error(`missing quota row: ${name}`);
   return row;
 }
@@ -275,11 +278,15 @@ describe("SpaceUsageSection bill", () => {
     );
 
     const ada = ledgerRow(view, "Ada");
-    expect(ada.querySelector(".usage-ledger__amount")?.textContent).toBe("$1.00+");
+    expect(
+      ada.querySelector(".usage-ledger__amount, .space-usage__member-amount")?.textContent,
+    ).toBe("$1.00+");
     expect(ada.textContent).toContain("You");
     expect(ada.textContent).toContain("Owner");
     const linus = ledgerRow(view, "Linus");
-    expect(linus.querySelector(".usage-ledger__amount")?.textContent).toBe("$0.00");
+    expect(
+      linus.querySelector(".usage-ledger__amount, .space-usage__member-amount")?.textContent,
+    ).toBe("$0.00");
   });
 
   it("keeps a Member's month, calls, split, and token counters in the row detail", () => {
@@ -298,9 +305,9 @@ describe("SpaceUsageSection bill", () => {
         ],
       }),
     });
-    expect(view.container.querySelector<HTMLDetailsElement>(".usage-ledger__details")?.open).toBe(
-      false,
-    );
+    expect(
+      view.container.querySelector<HTMLDetailsElement>(".space-usage__member-details")?.open,
+    ).toBe(false);
     const row = openLedgerRow(view, "Ada");
     expect(row.textContent).toContain("Month spend");
     expect(row.textContent).toContain("$1.00+");
@@ -346,9 +353,11 @@ describe("SpaceUsageSection bill", () => {
       }),
     });
     const former = ledgerRow(view, "Former members");
-    expect(former.querySelector(".usage-ledger__amount")?.textContent).toBe("$5.00");
+    expect(
+      former.querySelector(".usage-ledger__amount, .space-usage__member-amount")?.textContent,
+    ).toBe("$5.00");
     expect(former.textContent).toContain("2 members");
-    expect(former.classList.contains("usage-ledger__item--muted")).toBe(true);
+    expect(former.classList.contains("space-usage__member-item--muted")).toBe(true);
     expect(view.container.textContent).not.toContain("Former One");
     expect(view.container.textContent).not.toContain("Former Two");
   });
@@ -446,11 +455,7 @@ describe("SpaceUsageSection bill", () => {
         ],
       }),
     });
-    const rows = [
-      ...view.container.querySelectorAll<HTMLTableRowElement>(
-        ".space-usage__table--members tbody tr",
-      ),
-    ];
+    const rows = [...view.container.querySelectorAll<HTMLElement>(".space-usage__member-item")];
     expect(rows.some((row) => row.textContent?.includes("Former Member"))).toBe(false);
     expect(rows.some((row) => row.textContent?.includes("Linus"))).toBe(true);
     // The ledger still folds the departed spend into one name-free total.
@@ -511,12 +516,17 @@ describe("SpaceUsageSection bill", () => {
       "Hosted Computers 1h",
     );
     for (const name of ["Ada", "Former members"]) {
-      expect(ledgerRow(view, name).querySelector(".usage-ledger__amount")?.textContent).toBe("30m");
+      expect(
+        ledgerRow(view, name).querySelector(".usage-ledger__amount, .space-usage__member-amount")
+          ?.textContent,
+      ).toBe("30m");
     }
 
     click(view.getByRole("button", { name: "Space Computers" }));
     expect(
-      ledgerRow(view, "Default Computer").querySelector(".usage-ledger__amount")?.textContent,
+      ledgerRow(view, "Default Computer").querySelector(
+        ".usage-ledger__amount, .space-usage__member-amount",
+      )?.textContent,
     ).toBe("1h");
   });
 
@@ -609,9 +619,10 @@ describe("SpaceUsageSection bill", () => {
     expect(memberRow.textContent).not.toContain("$0.00 · 1h");
 
     click(view.getByRole("button", { name: "Space Computers" }));
-    expect(ledgerRow(view, "Build").querySelector(".usage-ledger__amount")?.textContent).toBe(
-      "10m",
-    );
+    expect(
+      ledgerRow(view, "Build").querySelector(".usage-ledger__amount, .space-usage__member-amount")
+        ?.textContent,
+    ).toBe("10m");
   });
 });
 

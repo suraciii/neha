@@ -11,6 +11,9 @@ import type {
 import { t } from "@/shared/i18n";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
+import Banner from "@/shared/ui/Banner";
+import Disclosure from "@/shared/ui/Disclosure";
+import { Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -364,17 +367,14 @@ export default function MembersSection(
       <section class="settings-section settings-members">
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
         <Show when={props.status === "error"}>
-          <div class="settings-error-bar">
-            <p class="panel__note">{t("settings.read.error")}</p>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy || props.status === "loading"}
-              onClick={() => void props.onRefresh()}
-            >
-              {t("common.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={props.busy || props.status === "loading"}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("settings.read.error")}
+          </Banner>
         </Show>
         <Show when={props.status === "idle" || props.status === "loading"}>
           <p class="rows__empty" role="status">
@@ -516,18 +516,18 @@ export default function MembersSection(
         <Show when={owns() && transferTo()}>
           <div class="settings-section__block settings-members__ownership">
             <h3 class="panel__subtitle">{t("settings.members.ownership")}</h3>
-            <details
+            <Disclosure
               class="settings-members__transfer"
-              onToggle={(event) => {
-                if (!event.currentTarget.open) setArmedTransfer(null);
+              title={t("settings.people.transfer.summary")}
+              onToggle={(open) => {
+                if (!open) setArmedTransfer(null);
               }}
             >
-              <summary>{t("settings.people.transfer.summary")}</summary>
               <div class="settings-members__transfer-body">
-                <label class="field">
+                <label class="field" for="members-transfer-to">
                   <span class="field__label">{t("settings.people.transfer.to")}</span>
-                  <select
-                    class="input"
+                  <Select
+                    id="members-transfer-to"
                     value={transferTo()?.local_user_id ?? ""}
                     disabled={props.busy || armedTransfer() !== null}
                     onChange={(event) => setTransferChoice(event.currentTarget.value)}
@@ -537,7 +537,7 @@ export default function MembersSection(
                         <option value={member.local_user_id}>{member.display_name}</option>
                       )}
                     </For>
-                  </select>
+                  </Select>
                 </label>
                 <Show when={transferTo()}>
                   {(entry) => (
@@ -561,7 +561,7 @@ export default function MembersSection(
                   )}
                 </Show>
               </div>
-            </details>
+            </Disclosure>
           </div>
         </Show>
 

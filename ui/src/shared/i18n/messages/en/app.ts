@@ -2135,6 +2135,7 @@ const app = {
   "settings.members.remove.pending": "Member removed; cleanup will finish in the background.",
   "settings.models.catalog.summary": "{state} · {count} vendors",
   "settings.models.collapse": "Collapse",
+  "settings.models.config.back": "Back to Models",
   "settings.models.config.capabilities": "Capabilities",
   "settings.models.config.customized": "Customized",
   "settings.models.config.description": "Changes apply to this Model only and survive a refresh.",

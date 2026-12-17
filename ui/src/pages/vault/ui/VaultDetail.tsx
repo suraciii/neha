@@ -5,6 +5,8 @@ import { createSignal, For, Show } from "solid-js";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { vaultLastUsedLabel } from "../model/display";
@@ -18,6 +20,8 @@ export default function VaultDetail(props: {
   busy: boolean;
   // The Space's words after a refused action, kept on the page that asked.
   error: string | null;
+  // A shell head names the page when it embeds the Vault; standalone pages draw their own.
+  showHead: boolean;
   onBack: () => void;
   onEdit: () => void;
   onReplace: () => void;
@@ -41,7 +45,9 @@ export default function VaultDetail(props: {
 
   return (
     <>
-      <VaultPageHead title={typeName()} onBack={props.onBack} />
+      <Show when={props.showHead}>
+        <VaultPageHead title={typeName()} onBack={props.onBack} />
+      </Show>
       <div class="vault-page__body vault-detail">
         <div class="vault-detail__intro">
           <span class="vault-detail__mark" aria-hidden="true">
@@ -51,13 +57,10 @@ export default function VaultDetail(props: {
         </div>
 
         <Show when={broken()}>
-          <div class="vault-detail__alert" role="alert">
-            <Icon name="alert" size="sm" />
-            <div>
-              <p>{t("vault.row.needsAttention.title")}</p>
-              <p class="vault-detail__alert-text">{t("vault.row.needsAttention.text")}</p>
-            </div>
-          </div>
+          <Banner tone="error" role="alert" class="vault-detail__alert">
+            <span>{t("vault.row.needsAttention.title")}</span>
+            <span class="vault-detail__alert-text">{t("vault.row.needsAttention.text")}</span>
+          </Banner>
         </Show>
 
         <dl class="vault-detail__group">
@@ -99,29 +102,37 @@ export default function VaultDetail(props: {
 
         <Show when={props.error}>
           {(message) => (
-            <p class="vault-detail__error" role="alert">
+            <Banner tone="error" role="alert" class="vault-detail__error">
               {message()}
-            </p>
+            </Banner>
           )}
         </Show>
 
         <div class="vault-detail__actions">
-          <button type="button" class="vault-detail__action" onClick={props.onEdit}>
-            <Icon name="edit" size="sm" />
-            <span>{t("vault.action.edit")}</span>
-            <Icon name="chevron-right" size="sm" />
-          </button>
+          <Button
+            variant="quiet"
+            class="vault-detail__action"
+            icon="edit"
+            iconEnd="chevron-right"
+            onClick={props.onEdit}
+          >
+            {t("vault.action.edit")}
+          </Button>
           <Show when={holdsSecret()}>
-            <button type="button" class="vault-detail__action" onClick={props.onReplace}>
-              <Icon name="key" size="sm" />
-              <span>{broken() ? t("vault.replace.title") : t("vault.action.replace")}</span>
-              <Icon name="chevron-right" size="sm" />
-            </button>
+            <Button
+              variant="quiet"
+              class="vault-detail__action"
+              icon="key"
+              iconEnd="chevron-right"
+              onClick={props.onReplace}
+            >
+              {broken() ? t("vault.replace.title") : t("vault.action.replace")}
+            </Button>
           </Show>
           <InlineConfirm
             armed={armed()}
             label={t("common.remove")}
-            actionClass="vault-detail__action vault-detail__action--danger"
+            actionClass="btn btn--quiet vault-detail__action vault-detail__action--danger"
             confirmLabel={t("vault.remove.confirm")}
             hint={t("vault.remove.hint", { name: props.entry.name })}
             disabled={props.busy}

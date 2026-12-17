@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { roleLabel } from "@/shared/account";
 import type {
   Account,
@@ -19,9 +27,18 @@ import {
   parseUsdInputToMicroUsd,
   scopeCoverage,
 } from "@/shared/lib/usage";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import UsageCounts from "@/shared/ui/UsageCounts";
 import type { SettingsReadStatus } from "../../model/store";
+import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
 import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
@@ -85,6 +102,8 @@ const DIMENSION_LABEL: Record<Dimension, MessageKey> = {
 // succeeded.
 export default function SpaceUsageSection(props: {
   shown: boolean;
+  /** Declares the period control in the Settings head instead of the pane. */
+  onHead?: (head: SettingsSectionHead | null) => void;
   account: Account;
   period: UsagePeriod;
   summary: UsageSummaryResult | null;
@@ -107,6 +126,28 @@ export default function SpaceUsageSection(props: {
   onOpenModels: () => void;
 }) {
   const [dimension, setDimension] = createSignal<Dimension>("member");
+  const head = createMemo<SettingsSectionHead | null>(() =>
+    props.onHead && props.shown
+      ? {
+          action: (
+            <UsagePeriodPicker
+              period={props.period}
+              disabled={props.summaryStatus === "loading"}
+              onPeriod={props.onPeriod}
+            />
+          ),
+        }
+      : null,
+  );
+  createEffect(
+    () => (props.shown ? head() : null),
+    (value) => {
+      props.onHead?.(value);
+    },
+  );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
   const [editingDefault, setEditingDefault] = createSignal(false);
   const [defaultDraft, setDefaultDraft] = createSignal("");
   const [defaultError, setDefaultError] = createSignal<string | null>(null);
@@ -508,13 +549,23 @@ export default function SpaceUsageSection(props: {
     };
   };
 
-  const memberRows = createMemo((): UsageLedgerRow[] => {
+  interface MemberListEntry {
+    key: string;
+    identity: MemberUsageRow | null;
+    roster: MemberUsageRow | undefined;
+    spend: MemberUsageRow | undefined;
+    line: UsageLedgerRow;
+    periodSpent: number;
+    muted: boolean;
+    formerCount?: number;
+  }
+
+  const memberEntries = createMemo((): MemberListEntry[] => {
     const answer = summary();
-    if (answer == null) return [];
-    const rows = answer.by_member ?? [];
+    const rows = answer?.by_member ?? [];
     const named = rows.filter((row) => !formerFlag(row));
     const former = rows.filter((row) => formerFlag(row));
-    const lines: UsageLedgerRow[] = [];
+    const entries: MemberListEntry[] = [];
     if (quotaReady()) {
       // A roster that still names someone the ledger already marks as former
       // reads from the ledger: one authoritative answer per person.
@@ -522,27 +573,72 @@ export default function SpaceUsageSection(props: {
       const roster = (props.quota?.members ?? []).filter((row) => !formerIds.has(row.user_id));
       const byUser = new Map(named.map((row) => [row.user_id, row]));
       const listed = new Set<string>();
-      const current: MemberEntry[] = roster.map((rosterRow) => {
+      const current: MemberListEntry[] = roster.map((rosterRow) => {
         listed.add(rosterRow.user_id);
-        return memberEntry(rosterRow, byUser.get(rosterRow.user_id), rosterRow);
+        const entry = memberEntry(rosterRow, byUser.get(rosterRow.user_id), rosterRow);
+        return {
+          key: `member:${rosterRow.user_id}`,
+          identity: rosterRow,
+          roster: rosterRow,
+          spend: byUser.get(rosterRow.user_id),
+          line: entry.line,
+          periodSpent: entry.periodSpent,
+          muted: false,
+        };
       });
       current.sort((left, right) => right.periodSpent - left.periodSpent);
-      lines.push(...current.map((entry) => entry.line));
+      entries.push(...current);
       // A roster can lag a Member who just joined. Their spend stays named
       // rather than being folded into the former total or hidden.
-      const extra: MemberEntry[] = named
+      const extra: MemberListEntry[] = named
         .filter((row) => !listed.has(row.user_id))
-        .map((row) => memberEntry(row, row, undefined));
+        .map((row) => {
+          const entry = memberEntry(row, row, undefined);
+          return {
+            key: `member:${row.user_id}`,
+            identity: row,
+            roster: undefined,
+            spend: row,
+            line: entry.line,
+            periodSpent: entry.periodSpent,
+            muted: false,
+          };
+        });
       extra.sort((left, right) => right.periodSpent - left.periodSpent);
-      lines.push(...extra.map((entry) => entry.line));
+      entries.push(...extra);
     } else {
       // Without a confirmed roster every row stays named, so a failed quota
       // read never hides costs that the period summary can still explain.
-      lines.push(...named.map((row) => memberEntry(row, row, undefined).line));
+      entries.push(
+        ...named.map((row) => {
+          const entry = memberEntry(row, row, undefined);
+          return {
+            key: `member:${row.user_id}`,
+            identity: row,
+            roster: undefined,
+            spend: row,
+            line: entry.line,
+            periodSpent: entry.periodSpent,
+            muted: false,
+          };
+        }),
+      );
     }
-    if (former.length > 0) lines.push(formerEntry(former));
-    return lines;
+    if (former.length > 0) {
+      entries.push({
+        key: "former-members",
+        identity: null,
+        roster: undefined,
+        spend: undefined,
+        line: formerEntry(former),
+        periodSpent: 0,
+        muted: true,
+        formerCount: former.length,
+      });
+    }
+    return entries;
   });
+  const memberRows = createMemo((): UsageLedgerRow[] => memberEntries().map((entry) => entry.line));
 
   const modelRows = createMemo((): UsageLedgerRow[] => modelUsageRows(summary()?.by_model ?? []));
 
@@ -693,6 +789,15 @@ export default function SpaceUsageSection(props: {
     return usage && hasUsage(usage) ? usage : null;
   };
 
+  const memberMonthText = (entry: MemberListEntry): string => {
+    const periodRow = entry.spend;
+    const row = entry.roster ?? entry.identity;
+    const monthSpent = row?.month_spent_micro_usd ?? 0;
+    return props.period === "month"
+      ? formatCostCoverage(monthSpent, periodRow?.unpriced_calls ?? 0, periodRow?.calls ?? 0)
+      : formatMicroUsd(monthSpent);
+  };
+
   const empty = (answer: UsageSummaryResult): boolean =>
     answer.call_count === 0 &&
     answer.run_count === 0 &&
@@ -711,11 +816,13 @@ export default function SpaceUsageSection(props: {
         aria-busy={props.summaryStatus === "loading" ? "true" : undefined}
       >
         <h2 class="settings-section__title">{t("settings.spaceUsage.title")}</h2>
-        <UsagePeriodPicker
-          period={props.period}
-          disabled={props.summaryStatus === "loading"}
-          onPeriod={props.onPeriod}
-        />
+        <Show when={!props.onHead}>
+          <UsagePeriodPicker
+            period={props.period}
+            disabled={props.summaryStatus === "loading"}
+            onPeriod={props.onPeriod}
+          />
+        </Show>
 
         <Show when={feedback()}>
           <p class="panel__note" role="status">
@@ -723,32 +830,27 @@ export default function SpaceUsageSection(props: {
           </p>
         </Show>
         <Show when={writeError()}>
-          <p class="panel__note space-usage__error" role="alert">
-            {writeError()}
-          </p>
+          <Banner tone="error">{writeError()}</Banner>
         </Show>
 
         <Show when={props.summaryStatus === "error" || props.quotaStatus === "error"}>
-          <div class="space-usage__read-error">
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={busy()}
+            onRetry={() => void props.onRefresh()}
+          >
             <Show when={props.summaryStatus === "error"}>
-              <p class="panel__note" role="alert">
+              <span class="space-usage__read-error-line">
                 {t("settings.spaceUsage.read.usageError")}
-              </p>
+              </span>
             </Show>
             <Show when={props.quotaStatus === "error"}>
-              <p class="panel__note" role="alert">
+              <span class="space-usage__read-error-line">
                 {t("settings.spaceUsage.read.quotaError")}
-              </p>
+              </span>
             </Show>
-            <button
-              class="btn btn--quiet btn--sm"
-              type="button"
-              disabled={busy()}
-              onClick={() => void props.onRefresh()}
-            >
-              {t("common.retry")}
-            </button>
-          </div>
+          </Banner>
         </Show>
 
         <Show when={awaitingSummary()}>
@@ -761,7 +863,11 @@ export default function SpaceUsageSection(props: {
           {(answer) => (
             <>
               <Show when={empty(answer())}>
-                <p class="rows__empty">{t("settings.spaceUsage.summary.empty")}</p>
+                <EmptyState
+                  title={t("settings.spaceUsage.summary.empty")}
+                  size="sm"
+                  align="start"
+                />
               </Show>
 
               <Show when={!empty(answer())}>
@@ -799,15 +905,280 @@ export default function SpaceUsageSection(props: {
                         onChange={(value) => setDimension(value)}
                       />
                     </Show>
-                    <UsageLedger
-                      rows={activeRows()}
-                      label={t(DIMENSION_LABEL[activeDimension()])}
-                    />
+                    <Show when={activeDimension() !== "member"}>
+                      <UsageLedger
+                        rows={activeRows()}
+                        label={t(DIMENSION_LABEL[activeDimension()])}
+                      />
+                    </Show>
                   </div>
                 </Show>
               </Show>
             </>
           )}
+        </Show>
+
+        <Show when={activeDimension() === "member" && (quotaReady() || memberEntries().length > 0)}>
+          <div class="space-usage__members">
+            <div class="space-usage__block-head">
+              <h3 class="space-usage__title">{t("settings.spaceUsage.members.title")}</h3>
+              <span class="space-usage__meta">{monthLabel(props.quota?.month_key)}</span>
+            </div>
+            <Show
+              when={memberEntries().length > 0}
+              fallback={
+                <EmptyState title={t("settings.spaceUsage.members.none")} size="sm" align="start" />
+              }
+            >
+              <ul
+                class="space-usage__member-list"
+                aria-label={t("settings.spaceUsage.members.title")}
+              >
+                <For each={memberEntries()}>
+                  {(entry) => {
+                    let modeInput: HTMLSelectElement | undefined;
+                    const roster = () => entry.roster;
+                    const editing = () =>
+                      roster() !== undefined && editingMember() === roster()?.user_id;
+                    const editable = () => {
+                      const row = roster();
+                      return row !== undefined && canEditMember(row) && quotaReady();
+                    };
+                    const hasDetail = () =>
+                      (entry.line.facts?.length ?? 0) > 0 ||
+                      (entry.line.usage !== undefined && hasUsage(entry.line.usage));
+                    return (
+                      <li
+                        class={[
+                          "space-usage__member-item",
+                          entry.muted ? "space-usage__member-item--muted" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        data-member={entry.identity?.user_id}
+                      >
+                        <div class="space-usage__member-row">
+                          <div class="space-usage__member-identity">
+                            <span class="space-usage__member-name">{entry.line.name}</span>
+                            <Show when={entry.line.sub}>
+                              {(sub) => <span class="space-usage__member-sub">{sub()}</span>}
+                            </Show>
+                            <Show
+                              when={
+                                entry.identity !== null &&
+                                summaryMembers().get(entry.identity.user_id) !== undefined &&
+                                props.period !== "month"
+                              }
+                            >
+                              <span class="space-usage__member-sub">
+                                {t("settings.spaceUsage.members.periodNote", {
+                                  period: t(periodLabel(props.period)),
+                                  spend: formatCostCoverage(
+                                    summaryMembers().get(entry.identity?.user_id ?? "")
+                                      ?.period_spent_micro_usd ?? 0,
+                                    summaryMembers().get(entry.identity?.user_id ?? "")
+                                      ?.unpriced_calls ?? 0,
+                                    summaryMembers().get(entry.identity?.user_id ?? "")?.calls ?? 0,
+                                  ),
+                                })}
+                              </span>
+                            </Show>
+                          </div>
+                          <dl class="space-usage__member-figures">
+                            <div class="space-usage__figure">
+                              <dt>{t("settings.spaceUsage.members.periodSpend")}</dt>
+                              <dd class="space-usage__member-amount">{entry.line.amount}</dd>
+                            </div>
+                            <Show when={entry.identity}>
+                              <div class="space-usage__figure">
+                                <dt>{t("settings.spaceUsage.members.monthSpend")}</dt>
+                                <dd class="space-usage__figure-value">{memberMonthText(entry)}</dd>
+                              </div>
+                              <div class="space-usage__figure">
+                                <dt>{t("settings.spaceUsage.members.limit")}</dt>
+                                <dd class="space-usage__limit-cell">
+                                  <Show
+                                    when={roster()}
+                                    fallback={<span class="space-usage__limit-value">—</span>}
+                                  >
+                                    {(row) => (
+                                      <Show
+                                        when={editing()}
+                                        fallback={
+                                          <>
+                                            <span class="space-usage__limit-value">
+                                              {row().effective_limit_micro_usd != null
+                                                ? formatMicroUsd(
+                                                    row().effective_limit_micro_usd ?? 0,
+                                                  )
+                                                : t("settings.spaceUsage.mode.unlimited")}
+                                            </span>
+                                            <Show when={row().mode !== "unlimited"}>
+                                              <Badge>{t(modeLabel(row().mode))}</Badge>
+                                            </Show>
+                                          </>
+                                        }
+                                      >
+                                        <span class="space-usage__editor">
+                                          <Select
+                                            ref={(element) => {
+                                              modeInput = element;
+                                            }}
+                                            size="sm"
+                                            name={`member_quota_mode_${row().user_id}`}
+                                            ariaLabel={t("settings.spaceUsage.members.limit")}
+                                            value={memberMode()}
+                                            disabled={
+                                              busy() || armedClearMember() === row().user_id
+                                            }
+                                            onChange={(event) => {
+                                              setMemberMode(
+                                                event.currentTarget.value as MemberQuotaMode,
+                                              );
+                                              setMemberError(null);
+                                            }}
+                                          >
+                                            <option value="default">{defaultModeLabel()}</option>
+                                            <option value="custom">
+                                              {t("settings.spaceUsage.mode.custom")}
+                                            </option>
+                                            <option value="unlimited">
+                                              {t("settings.spaceUsage.mode.unlimited")}
+                                            </option>
+                                          </Select>
+                                          <Show when={memberMode() === "custom"}>
+                                            <span class="sr-only" id={memberHintId}>
+                                              {t("settings.spaceUsage.input.hint")}
+                                            </span>
+                                            <Input
+                                              size="sm"
+                                              class="space-usage__input"
+                                              name={`member_quota_usd_${row().user_id}`}
+                                              ariaLabel={t("settings.spaceUsage.members.limit")}
+                                              ariaInvalid={Boolean(memberError())}
+                                              ariaDescribedBy={memberHintId}
+                                              inputmode="decimal"
+                                              placeholder="0.00"
+                                              value={memberDraft()}
+                                              disabled={busy()}
+                                              onInput={(event) => {
+                                                setMemberDraft(event.currentTarget.value);
+                                                setMemberError(null);
+                                              }}
+                                            />
+                                          </Show>
+                                          <Show when={memberError()}>
+                                            {(error) => (
+                                              <span class="space-usage__error" role="alert">
+                                                {error()}
+                                              </span>
+                                            )}
+                                          </Show>
+                                        </span>
+                                      </Show>
+                                    )}
+                                  </Show>
+                                </dd>
+                              </div>
+                            </Show>
+                          </dl>
+                          <div class="space-usage__member-actions">
+                            <Show when={editable() && !editing()}>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy()}
+                                ariaLabel={t("settings.spaceUsage.members.editNamed", {
+                                  name: entry.line.name,
+                                })}
+                                onClick={() => {
+                                  const row = roster();
+                                  if (row) startEditMember(row);
+                                }}
+                              >
+                                {t("settings.models.edit")}
+                              </Button>
+                            </Show>
+                            <Show when={editing() && armedClearMember() !== roster()?.user_id}>
+                              <Button
+                                variant="quiet"
+                                size="sm"
+                                disabled={busy()}
+                                onClick={cancelEditMember}
+                              >
+                                {t("common.cancel")}
+                              </Button>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                disabled={busy()}
+                                onClick={() => {
+                                  const row = roster();
+                                  if (row) void saveMemberLimit(row);
+                                }}
+                              >
+                                {t("common.save")}
+                              </Button>
+                            </Show>
+                            <Show when={editing() && armedClearMember() === roster()?.user_id}>
+                              <InlineConfirm
+                                armed
+                                hiddenTrigger
+                                tone="neutral"
+                                label={t("settings.spaceUsage.defaultLimit.clear")}
+                                confirmLabel={t("settings.spaceUsage.clearConfirm")}
+                                hint={t("settings.spaceUsage.member.clearHint", {
+                                  name: entry.line.name,
+                                })}
+                                disabled={busy()}
+                                onArm={() => setArmedClearMember(roster()?.user_id ?? null)}
+                                onCancel={() => setArmedClearMember(null)}
+                                fallback={() => modeInput}
+                                onConfirm={() => {
+                                  const row = roster();
+                                  return row
+                                    ? writeMemberLimit(row.user_id, memberMode(), null)
+                                    : Promise.resolve();
+                                }}
+                              />
+                            </Show>
+                          </div>
+                        </div>
+                        <Show when={hasDetail()}>
+                          <Disclosure
+                            class="space-usage__member-details"
+                            title={t("settings.usage.row.showDetails")}
+                          >
+                            <Show when={(entry.line.facts?.length ?? 0) > 0}>
+                              <dl class="space-usage__member-facts">
+                                <For each={entry.line.facts}>
+                                  {(fact) => (
+                                    <div class="space-usage__member-fact">
+                                      <dt>{fact.label}</dt>
+                                      <dd>{fact.value}</dd>
+                                    </div>
+                                  )}
+                                </For>
+                              </dl>
+                            </Show>
+                            <Show
+                              when={
+                                entry.line.usage && hasUsage(entry.line.usage)
+                                  ? entry.line.usage
+                                  : null
+                              }
+                            >
+                              {(usage) => <UsageCounts usage={usage()} />}
+                            </Show>
+                          </Disclosure>
+                        </Show>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </Show>
+          </div>
         </Show>
 
         {/* The credit balance and the unpriced-Model warning belong to the
@@ -820,21 +1191,14 @@ export default function SpaceUsageSection(props: {
                 count: String(unpriced().length),
               })}
             </p>
-            <button class="btn btn--quiet btn--sm" type="button" onClick={props.onOpenModels}>
+            <Button variant="quiet" size="sm" onClick={() => props.onOpenModels()}>
               {t("settings.spaceUsage.openModels")}
-            </button>
+            </Button>
           </div>
         </Show>
 
         <Show when={credit()}>
           {(balance) => {
-            const pct = () =>
-              balance().granted_micro_usd > 0
-                ? Math.min(
-                    100,
-                    Math.round((balance().spent_micro_usd / balance().granted_micro_usd) * 100),
-                  )
-                : 100;
             return (
               <div class="space-usage__credit">
                 <div class="space-usage__credit-head">
@@ -852,12 +1216,17 @@ export default function SpaceUsageSection(props: {
                     })}
                   </span>
                 </div>
-                <div class="space-usage__meter" aria-hidden="true">
-                  <div
-                    class={`space-usage__meter-fill${balance().exhausted ? " space-usage__meter-fill--danger" : ""}`}
-                    style={{ width: `${pct()}%` }}
-                  />
-                </div>
+                <Meter
+                  class="space-usage__meter"
+                  label={t("settings.spaceUsage.credit.title")}
+                  value={balance().spent_micro_usd}
+                  max={balance().granted_micro_usd}
+                  tone={balance().exhausted ? "danger" : "accent"}
+                  valueText={t("settings.spaceUsage.credit.detail", {
+                    spent: formatMicroUsd(balance().spent_micro_usd),
+                    granted: formatMicroUsd(balance().granted_micro_usd),
+                  })}
+                />
                 <Show when={hasCompute() && !props.isLocalDeployment}>
                   <p class="space-usage__meta">
                     {t("settings.spaceUsage.credit.split", {
@@ -895,14 +1264,9 @@ export default function SpaceUsageSection(props: {
             <div class="space-usage__block-head">
               <h3 class="space-usage__title">{t("settings.spaceUsage.defaultLimit.title")}</h3>
               <Show when={isOwner() && !editingDefault()}>
-                <button
-                  class="btn btn--quiet btn--sm"
-                  type="button"
-                  disabled={busy()}
-                  onClick={startEditDefault}
-                >
+                <Button variant="quiet" size="sm" disabled={busy()} onClick={startEditDefault}>
                   {t("settings.models.edit")}
-                </button>
+                </Button>
               </Show>
             </div>
 
@@ -929,18 +1293,18 @@ export default function SpaceUsageSection(props: {
                 }}
               >
                 <Show when={!armedClearDefault()}>
-                  <label class="space-usage__field">
+                  <label class="space-usage__field" for="default-quota-usd">
                     <span class="space-usage__field-label">
                       {t("settings.spaceUsage.input.label")}
                     </span>
-                    <input
-                      class="input space-usage__input"
-                      type="text"
+                    <Input
+                      id="default-quota-usd"
+                      class="space-usage__input"
                       inputmode="decimal"
                       name="default_quota_usd"
-                      aria-label={t("settings.spaceUsage.input.label")}
-                      aria-invalid={defaultError() ? "true" : undefined}
-                      aria-describedby={defaultHintId}
+                      ariaLabel={t("settings.spaceUsage.input.label")}
+                      ariaInvalid={Boolean(defaultError())}
+                      ariaDescribedBy={defaultHintId}
                       placeholder="0.00"
                       value={defaultDraft()}
                       disabled={busy()}
@@ -958,21 +1322,16 @@ export default function SpaceUsageSection(props: {
                     {defaultError() ?? t("settings.spaceUsage.defaultLimit.hint")}
                   </p>
                   <div class="space-usage__actions">
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={busy()}
-                      onClick={cancelEditDefault}
-                    >
+                    <Button variant="quiet" disabled={busy()} onClick={cancelEditDefault}>
                       {t("common.cancel")}
-                    </button>
-                    <button
-                      class="btn btn--primary"
+                    </Button>
+                    <Button
+                      variant="primary"
                       type="submit"
                       disabled={busy() || armedClearDefault()}
                     >
                       {t("settings.spaceUsage.defaultLimit.save")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
                 <Show when={defaultLimit() != null}>
@@ -999,215 +1358,6 @@ export default function SpaceUsageSection(props: {
                   </div>
                 </Show>
               </form>
-            </Show>
-          </div>
-
-          <div class="space-usage__block">
-            <div class="space-usage__block-head">
-              <h3 class="space-usage__title">{t("settings.spaceUsage.members.title")}</h3>
-              <span class="space-usage__meta">{monthLabel(props.quota?.month_key)}</span>
-            </div>
-
-            <Show
-              when={members().length > 0}
-              fallback={<p class="rows__empty">{t("settings.spaceUsage.members.none")}</p>}
-            >
-              <div class="space-usage__table-wrap">
-                <table class="space-usage__table space-usage__table--members">
-                  <thead>
-                    <tr>
-                      <th scope="col">{t("settings.spaceUsage.members.member")}</th>
-                      <th scope="col" class="space-usage__num">
-                        {t("settings.spaceUsage.members.monthSpend")}
-                      </th>
-                      <th scope="col" class="space-usage__num">
-                        {t("settings.spaceUsage.members.limit")}
-                      </th>
-                      <th scope="col">
-                        <span class="sr-only">{t("settings.spaceUsage.col.actions")}</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={members()}>
-                      {(row) => {
-                        let modeInput: HTMLSelectElement | undefined;
-                        const editing = () => canEditMember(row) && editingMember() === row.user_id;
-                        const periodRow = () => summaryMembers().get(row.user_id);
-                        return (
-                          <>
-                            <tr>
-                              <td class="space-usage__member-cell">
-                                <span class="space-usage__member">
-                                  <span>{row.display_name}</span>
-                                  <span class="badge">{roleLabel(row.role)}</span>
-                                </span>
-                                <Show when={periodRow() && props.period !== "month"}>
-                                  <span class="space-usage__member-sub">
-                                    {t("settings.spaceUsage.members.periodNote", {
-                                      period: t(periodLabel(props.period)),
-                                      spend: formatCostCoverage(
-                                        periodRow()?.period_spent_micro_usd ?? 0,
-                                        periodRow()?.unpriced_calls ?? 0,
-                                        periodRow()?.calls ?? 0,
-                                      ),
-                                    })}
-                                  </span>
-                                </Show>
-                              </td>
-                              <td
-                                class="space-usage__num"
-                                data-label={t("settings.spaceUsage.members.monthSpend")}
-                              >
-                                {/* Calls from a week or all time cannot describe this month's cap. */}
-                                {props.period === "month"
-                                  ? formatCostCoverage(
-                                      row.month_spent_micro_usd,
-                                      periodRow()?.unpriced_calls ?? 0,
-                                      periodRow()?.calls ?? 0,
-                                    )
-                                  : formatMicroUsd(row.month_spent_micro_usd)}
-                              </td>
-                              <td
-                                class="space-usage__num"
-                                data-label={t("settings.spaceUsage.members.limit")}
-                              >
-                                <Show
-                                  when={editing()}
-                                  fallback={
-                                    <span class="space-usage__limit-cell">
-                                      <span>
-                                        {row.effective_limit_micro_usd != null
-                                          ? formatMicroUsd(row.effective_limit_micro_usd)
-                                          : t("settings.spaceUsage.mode.unlimited")}
-                                      </span>
-                                      <Show when={row.mode !== "unlimited"}>
-                                        <span class="badge">{t(modeLabel(row.mode))}</span>
-                                      </Show>
-                                    </span>
-                                  }
-                                >
-                                  <span class="space-usage__editor">
-                                    <select
-                                      ref={modeInput}
-                                      class="input input--sm"
-                                      name={`member_quota_mode_${row.user_id}`}
-                                      aria-label={t("settings.spaceUsage.members.limit")}
-                                      value={memberMode()}
-                                      disabled={busy() || armedClearMember() === row.user_id}
-                                      onChange={(event) => {
-                                        setMemberMode(event.currentTarget.value as MemberQuotaMode);
-                                        setMemberError(null);
-                                      }}
-                                    >
-                                      <option value="default">{defaultModeLabel()}</option>
-                                      <option value="custom">
-                                        {t("settings.spaceUsage.mode.custom")}
-                                      </option>
-                                      <option value="unlimited">
-                                        {t("settings.spaceUsage.mode.unlimited")}
-                                      </option>
-                                    </select>
-                                    <Show when={memberMode() === "custom"}>
-                                      <span class="sr-only" id={memberHintId}>
-                                        {t("settings.spaceUsage.input.hint")}
-                                      </span>
-                                      <input
-                                        class="input input--sm space-usage__input"
-                                        type="text"
-                                        name={`member_quota_usd_${row.user_id}`}
-                                        aria-label={t("settings.spaceUsage.members.limit")}
-                                        aria-invalid={memberError() ? "true" : undefined}
-                                        aria-describedby={memberHintId}
-                                        inputmode="decimal"
-                                        placeholder="0.00"
-                                        value={memberDraft()}
-                                        disabled={busy()}
-                                        onInput={(event) => {
-                                          setMemberDraft(event.currentTarget.value);
-                                          setMemberError(null);
-                                        }}
-                                      />
-                                    </Show>
-                                    <Show when={memberError()}>
-                                      <span class="panel__note space-usage__error" role="alert">
-                                        {memberError()}
-                                      </span>
-                                    </Show>
-                                  </span>
-                                </Show>
-                              </td>
-                              <td
-                                class={`space-usage__row-actions${editing() ? " space-usage__row-actions--editing" : ""}`}
-                              >
-                                <Show when={canEditMember(row) && !editing()}>
-                                  <button
-                                    class="btn btn--ghost btn--sm"
-                                    type="button"
-                                    disabled={busy()}
-                                    aria-label={t("settings.spaceUsage.members.editNamed", {
-                                      name: row.display_name,
-                                    })}
-                                    onClick={() => startEditMember(row)}
-                                  >
-                                    {t("settings.models.edit")}
-                                  </button>
-                                </Show>
-                                <Show when={editing() && armedClearMember() !== row.user_id}>
-                                  <div class="space-usage__actions">
-                                    <button
-                                      class="btn btn--quiet btn--sm"
-                                      type="button"
-                                      disabled={busy()}
-                                      onClick={cancelEditMember}
-                                    >
-                                      {t("common.cancel")}
-                                    </button>
-                                    <button
-                                      class="btn btn--primary btn--sm"
-                                      type="button"
-                                      disabled={busy() || armedClearMember() === row.user_id}
-                                      onClick={() => void saveMemberLimit(row)}
-                                    >
-                                      {t("common.save")}
-                                    </button>
-                                  </div>
-                                </Show>
-                              </td>
-                            </tr>
-                            <Show when={editing()}>
-                              <tr
-                                class="space-usage__confirm-row"
-                                hidden={armedClearMember() !== row.user_id}
-                              >
-                                <td colspan="4" class="space-usage__confirm-cell">
-                                  <InlineConfirm
-                                    armed={armedClearMember() === row.user_id}
-                                    hiddenTrigger
-                                    tone="neutral"
-                                    label={t("settings.spaceUsage.defaultLimit.clear")}
-                                    confirmLabel={t("settings.spaceUsage.clearConfirm")}
-                                    hint={t("settings.spaceUsage.member.clearHint", {
-                                      name: row.display_name,
-                                    })}
-                                    disabled={busy()}
-                                    onArm={() => setArmedClearMember(row.user_id)}
-                                    onCancel={() => setArmedClearMember(null)}
-                                    fallback={() => modeInput}
-                                    onConfirm={() =>
-                                      writeMemberLimit(row.user_id, memberMode(), null)
-                                    }
-                                  />
-                                </td>
-                              </tr>
-                            </Show>
-                          </>
-                        );
-                      }}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
             </Show>
           </div>
         </Show>

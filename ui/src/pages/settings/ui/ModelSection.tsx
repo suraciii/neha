@@ -4,7 +4,7 @@
 // endpoint), and the catalog's own status stays one quiet footer line. Every
 // decision a reader makes here is a Model they can use, not a protocol field.
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogStatus,
@@ -23,28 +23,31 @@ import { type MessageKey, t } from "@/shared/i18n";
 import {
   modelEnabled,
   modelLabel,
-  modelNeedsSource,
   modelProviderSource,
   providerEnabled,
   providerSourceName,
   safeProviderName,
 } from "@/shared/lib/modelPresentation";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { formatMicroUsd } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
-import ModelCaps from "@/shared/ui/ModelCaps";
-import Popover from "@/shared/ui/Popover";
+import Meter from "@/shared/ui/Meter";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import SearchInput from "@/shared/ui/SearchInput";
+import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsReadStatus } from "../model/store";
+import ModelConfigDialog from "./ModelConfigDialog";
+import type { SettingsSectionHead } from "./SettingsDialog";
 import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
 import ModelRow from "./settings/ModelRow";
-import SettingsAction from "./settings/SettingsAction";
 import type { createModelSectionState } from "./settings/sectionState";
 
 const USAGE_GUIDE =
@@ -64,6 +67,8 @@ function SectionShell(props: { embedded?: boolean; children: JSX.Element }) {
 
 export interface ModelSectionProps {
   state: ReturnType<typeof createModelSectionState>;
+  /** Declares Add Provider in the Settings head instead of the list row. */
+  onHead?: (head: SettingsSectionHead | null) => void;
   providers: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
@@ -145,16 +150,82 @@ export default function ModelSection(props: ModelSectionProps) {
     }
     setOpenProvider(provider);
   };
-  const [picking, setPicking] = createSignal(false);
-  const [query, setQuery] = createSignal("");
   const [restoreFocus, setRestoreFocus] = createSignal(false);
   const [note, setNote] = createSignal<string | null>(null);
+  // The one Model whose configuration page replaces the list while open.
+  const [configuring, setConfiguring] = createSignal<Model | null>(null);
 
-  let trigger: HTMLButtonElement | undefined;
-  let picker: HTMLDivElement | undefined;
-  let search: HTMLInputElement | undefined;
+  let defaultPicker: HTMLDivElement | undefined;
   let addTrigger: HTMLButtonElement | undefined;
   let addForm: HTMLDivElement | undefined;
+  let configRoot: HTMLDivElement | undefined;
+
+  const providerOf = (model: Model) => props.providers.find((entry) => entry.id === model.provider);
+  function openConfig(model: Model) {
+    setAdding(false);
+    setConfiguring(model);
+  }
+  function closeConfig() {
+    const model = configuring();
+    setConfiguring(null);
+    if (!model) return;
+    queueMicrotask(() => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>(".model-row")).find(
+        (element) => element.dataset.model === model.id,
+      );
+      row?.querySelector<HTMLButtonElement>('button[aria-label^="Configure "]')?.focus();
+    });
+  }
+
+  const head = createMemo<SettingsSectionHead | null>(() => {
+    if (!props.onHead) return null;
+    const model = configuring();
+    if (model) {
+      return {
+        title: modelLabel(model),
+        backLabel: t("settings.models.config.back"),
+        onBack: closeConfig,
+      };
+    }
+    if (!props.admin || adding()) return null;
+    return {
+      action: (
+        <Button
+          ref={(element) => {
+            addTrigger = element;
+          }}
+          variant="quiet"
+          disabled={props.busy || props.providersStatus === "loading"}
+          onClick={() => {
+            setNote(null);
+            setAdding(true);
+          }}
+        >
+          <Icon name="plus" size="sm" />
+          {t("settings.providers.add")}
+        </Button>
+      ),
+    };
+  });
+  createEffect(
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
+    },
+  );
+  createEffect(
+    () => configuring(),
+    (model) => {
+      if (!model) return;
+      queueMicrotask(() => {
+        configRoot?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
+      });
+      return openShortcutLayer({ id: "model-config", close: closeConfig });
+    },
+  );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
 
   const deploymentProviders = createMemo(() =>
     props.providers.filter((provider) => provider.scope === "deployment"),
@@ -181,40 +252,42 @@ export default function ModelSection(props: ModelSectionProps) {
       (model) => model.tools && modelEnabled(model) && providerActive(model.provider),
     ),
   );
-  const defaultSource = () => {
-    const model = defaultModel();
-    return model === undefined
-      ? ""
-      : modelProviderSource(model, spaceAndDeploymentModels(), props.providers, props.vendors);
-  };
-  // A chooser row names its Provider only when another Provider offers a Model
-  // with the same label; otherwise its group heading already says it.
-  const modelSource = (model: Model) => {
-    if (!modelNeedsSource(model, spaceAndDeploymentModels())) return "";
-    return modelProviderSource(model, spaceAndDeploymentModels(), props.providers, props.vendors);
-  };
   const modelsOf = (provider: string) =>
     props.models.filter((model) => model.provider === provider);
-
-  function showPicker(open: boolean, restore = false) {
-    if (open === picking()) return;
-    setRestoreFocus(false);
-    setPicking(open);
-    if (open) {
-      setQuery("");
-      queueMicrotask(() => {
-        if (picking()) search?.focus();
-      });
-    } else if (restore) setRestoreFocus(true);
-  }
+  const defaultOptions = createMemo<ComboboxOption[]>(() =>
+    spaceProviders()
+      .concat(deploymentProviders())
+      .filter((provider) => providerEnabled(provider))
+      .flatMap((provider) => {
+        const providerName = providerSourceName(provider, props.vendors, props.providers);
+        return modelsOf(provider.id)
+          .filter((model) => modelEnabled(model))
+          .map((model) => {
+            const source = modelProviderSource(
+              model,
+              spaceAndDeploymentModels(),
+              props.providers,
+              props.vendors,
+            );
+            return {
+              value: model.id,
+              label: source === "" ? modelLabel(model) : `${modelLabel(model)} · ${source}`,
+              ...(model.tools ? {} : { description: t("settings.models.setDefault.noTools") }),
+              keywords: [model.name, model.display_name ?? "", providerName].join(" "),
+              disabled: !model.tools || props.busy,
+            };
+          });
+      }),
+  );
 
   createEffect(
-    () => restoreFocus() && !picking() && !props.busy,
+    () => restoreFocus() && !props.busy,
     (canRestore) => {
       if (!canRestore) return;
       queueMicrotask(() => {
-        if (!restoreFocus() || picking() || props.busy) return;
+        if (!restoreFocus() || props.busy) return;
         setRestoreFocus(false);
+        const trigger = defaultPicker?.querySelector<HTMLButtonElement>(".model-default");
         if (trigger?.isConnected) trigger.focus();
       });
     },
@@ -233,27 +306,6 @@ export default function ModelSection(props: ModelSectionProps) {
       });
     },
   );
-
-  const filteredGroups = createMemo(() => {
-    const needle = query().trim().toLowerCase();
-    return spaceProviders()
-      .concat(deploymentProviders())
-      .flatMap((provider) => {
-        if (!providerEnabled(provider)) return [];
-        const name = providerSourceName(provider, props.vendors, props.providers);
-        const models = modelsOf(provider.id).filter(
-          (model) =>
-            modelEnabled(model) &&
-            (model.name.trim().toLowerCase().includes(needle) ||
-              (model.display_name ?? "").trim().toLowerCase().includes(needle) ||
-              name.trim().toLowerCase().includes(needle)),
-        );
-        const heading = models.some((model) => !modelNeedsSource(model, spaceAndDeploymentModels()))
-          ? name
-          : null;
-        return models.length === 0 ? [] : [{ heading, models, vendor: provider.vendor }];
-      });
-  });
 
   async function refresh(provider: string) {
     if (props.busy) return false;
@@ -274,59 +326,10 @@ export default function ModelSection(props: ModelSectionProps) {
   }
 
   async function makeDefault(model: string) {
-    if (props.busy || !picking()) return;
+    if (props.busy || model === defaultModel()?.id) return;
     setNote(null);
-    showPicker(false, true);
+    setRestoreFocus(true);
     if (await props.onDefault(model)) setNote(t("settings.models.setDefault.done"));
-  }
-
-  function enabledRadios(): HTMLInputElement[] {
-    return Array.from(
-      picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
-    );
-  }
-
-  function searchKeyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const radios = enabledRadios();
-      const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
-      if (!next) return;
-      event.preventDefault();
-      next.focus();
-      return;
-    }
-    if (event.key !== "Enter") return;
-    const matches = filteredGroups().reduce((count, group) => count + group.models.length, 0);
-    const only = enabledRadios()[0];
-    if (matches !== 1 || !only) return;
-    event.preventDefault();
-    void makeDefault(only.value);
-  }
-
-  function radioKeyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement) || target.type !== "radio" || target.disabled) {
-      return;
-    }
-    if (event.key === " " || event.key === "Enter") {
-      event.preventDefault();
-      void makeDefault(target.value);
-      return;
-    }
-    const step =
-      event.key === "ArrowDown" || event.key === "ArrowRight"
-        ? 1
-        : event.key === "ArrowUp" || event.key === "ArrowLeft"
-          ? -1
-          : 0;
-    if (step === 0) return;
-    event.preventDefault();
-    const radios = enabledRadios();
-    const at = radios.indexOf(target);
-    if (at === -1) return;
-    radios[(at + step + radios.length) % radios.length]?.focus();
   }
 
   async function connect(input: Parameters<ModelSectionProps["onConnect"]>[0]) {
@@ -367,234 +370,163 @@ export default function ModelSection(props: ModelSectionProps) {
 
   return (
     <SectionShell embedded={props.embedded}>
-      <Show when={!props.embedded}>
-        <div class="model-head">
-          <h2 class="settings-section__title">{t("settings.section.models")}</h2>
-        </div>
+      <Show when={configuring()}>
+        {(model) => (
+          <div
+            class="model-config-page"
+            ref={(element) => {
+              configRoot = element;
+            }}
+          >
+            <Show when={!props.onHead}>
+              <SubpageHeader
+                title={modelLabel(model())}
+                backLabel={t("settings.models.config.back")}
+                onBack={closeConfig}
+              />
+            </Show>
+            <ModelConfigDialog
+              model={model()}
+              vendor={providerOf(model())?.vendor ?? null}
+              protocol={providerOf(model())?.protocol ?? "chat_completions"}
+              busy={props.busy}
+              onClose={closeConfig}
+              onSet={props.onSet}
+              onReset={props.onReset}
+            />
+          </div>
+        )}
       </Show>
+      <Show when={!configuring()}>
+        <Show when={!props.embedded}>
+          <div class="model-head">
+            <h2 class="settings-section__title">{t("settings.section.models")}</h2>
+          </div>
+        </Show>
 
-      {/* The Space's default Model: the one value this page states at the top,
+        {/* The Space's default Model: the one value this page states at the top,
           with the hosted credit beside it when a Deployment funds the Space. */}
 
-      <section
-        class={`model-default-card${defaultModel() ? "" : " model-default-card--empty"}`}
-        aria-label={t("settings.models.default.title")}
-      >
-        <div class="model-default-card__text">
-          <span class="model-default-card__label">
-            <Show when={!defaultModel()}>
-              <Icon name="alert" size="sm" class="model-default-card__mark" />
-            </Show>
-            {t("settings.models.default")}
-          </span>
-          <button
-            ref={trigger}
-            class="model-default"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={picking() ? "true" : "false"}
-            disabled={!props.admin || availableDefaultModels().length === 0 || props.busy}
-            onClick={() => showPicker(!picking(), true)}
-          >
-            <span class="model-default__value">
-              <Show
-                when={defaultModel()}
-                fallback={<span>{t("settings.models.default.none")}</span>}
-              >
-                {(model) => (
-                  <>
-                    <span class="model-default__name">
-                      {modelLabel(model())}
-                      <Show when={defaultSource()}>
-                        {(source) => <span class="model-default-card__vendor"> · {source()}</span>}
-                      </Show>
-                    </span>
-                    <ModelCaps model={model()} />
-                  </>
-                )}
+        <section
+          class={`model-default-card${defaultModel() ? "" : " model-default-card--empty"}`}
+          aria-label={t("settings.models.default.title")}
+        >
+          <div class="model-default-card__text">
+            <span class="model-default-card__label">
+              <Show when={!defaultModel()}>
+                <Icon name="alert" size="sm" class="model-default-card__mark" />
               </Show>
+              {t("settings.models.default")}
             </span>
-            <Icon name={picking() ? "chevron-up" : "chevron-down"} size="sm" />
-          </button>
-          <Show
-            when={defaultModel()}
-            fallback={
-              <p class="model-default-card__hint">{t("settings.models.default.none.text")}</p>
-            }
-          >
-            <Show when={props.defaultThinking}>
-              <p class="model-default-card__hint">
-                {t("settings.models.default.thinking", {
-                  level: t(`level.${props.defaultThinking as ThinkingLevel}`),
-                })}
-              </p>
+            <div
+              class="model-default-card__chooser"
+              ref={(element) => {
+                defaultPicker = element;
+              }}
+            >
+              <Combobox
+                class="model-default-picker"
+                triggerClass="model-default"
+                label={t("settings.models.default.title")}
+                value={defaultModel()?.id ?? ""}
+                onChange={(model) => void makeDefault(model)}
+                items={defaultOptions()}
+                placeholder={t("settings.models.default.none")}
+                searchPlaceholder={t("settings.models.default.search")}
+                emptyLabel={(query) => t("settings.models.default.empty", { query: query.trim() })}
+                disabled={!props.admin || availableDefaultModels().length === 0 || props.busy}
+                align="end"
+                maxWidth={460}
+                onOpenChange={(open) => {
+                  if (!open) setRestoreFocus(true);
+                }}
+              />
+            </div>
+            <Show
+              when={defaultModel()}
+              fallback={
+                <p class="model-default-card__hint">{t("settings.models.default.none.text")}</p>
+              }
+            >
+              <Show when={props.defaultThinking}>
+                <p class="model-default-card__hint">
+                  {t("settings.models.default.thinking", {
+                    level: t(`level.${props.defaultThinking as ThinkingLevel}`),
+                  })}
+                </p>
+              </Show>
             </Show>
-          </Show>
-          <Show when={props.deploymentCredit}>
-            {(credit) => (
-              <div class="model-credit">
-                <div class="model-credit__line">
-                  <span>
-                    {t("settings.models.credit.progress", {
+            <Show when={props.deploymentCredit}>
+              {(credit) => (
+                <div class="model-credit">
+                  <div class="model-credit__line">
+                    <span>
+                      {t("settings.models.credit.progress", {
+                        remaining: formatMicroUsd(credit().remaining_micro_usd),
+                        granted: formatMicroUsd(credit().granted_micro_usd),
+                      })}
+                    </span>
+                    <Show when={credit().global_paused}>
+                      <span class="badge">{t("settings.models.deployment.paused")}</span>
+                    </Show>
+                    <Show when={!credit().global_paused && credit().suspended}>
+                      <span class="badge">{t("settings.models.deployment.suspended")}</span>
+                    </Show>
+                  </div>
+                  <Meter
+                    class="model-credit__meter"
+                    label={t("settings.models.credit.progress", {
                       remaining: formatMicroUsd(credit().remaining_micro_usd),
                       granted: formatMicroUsd(credit().granted_micro_usd),
                     })}
-                  </span>
-                  <Show when={credit().global_paused}>
-                    <span class="badge">{t("settings.models.deployment.paused")}</span>
-                  </Show>
-                  <Show when={!credit().global_paused && credit().suspended}>
-                    <span class="badge">{t("settings.models.deployment.suspended")}</span>
-                  </Show>
-                </div>
-                <div class="model-credit__track" aria-hidden="true">
-                  <span
-                    class="model-credit__fill"
-                    style={{
-                      width: `${Math.max(
-                        0,
-                        Math.min(
-                          100,
-                          credit().granted_micro_usd > 0
-                            ? (credit().remaining_micro_usd / credit().granted_micro_usd) * 100
-                            : 0,
-                        ),
-                      )}%`,
-                    }}
+                    value={credit().remaining_micro_usd}
+                    max={credit().granted_micro_usd}
+                    valueText={t("settings.models.credit.progress", {
+                      remaining: formatMicroUsd(credit().remaining_micro_usd),
+                      granted: formatMicroUsd(credit().granted_micro_usd),
+                    })}
                   />
                 </div>
-              </div>
-            )}
-          </Show>
-        </div>
-      </section>
+              )}
+            </Show>
+          </div>
+        </section>
 
-      <Popover
-        anchor={trigger}
-        open={picking()}
-        onClose={() => showPicker(false, true)}
-        align="end"
-        maxWidth={460}
-        role="dialog"
-        label={t("settings.models.default.title")}
-        class="model-picker"
-      >
-        <div ref={picker} class="model-picker__body">
-          <p class="model-picker__title">{t("settings.models.default.title")}</p>
-          <SearchInput
-            ref={(el) => {
-              search = el;
-            }}
-            size="sm"
-            class="model-picker__search"
-            name="default_model_search"
-            ariaLabel={t("settings.models.default.search")}
-            placeholder={t("settings.models.default.search")}
-            value={query()}
-            onInput={setQuery}
-            onKeyDown={searchKeyDown}
-          />
-          <Show
-            when={filteredGroups().length > 0}
-            fallback={
-              <p class="model-picker__empty" role="status">
-                {t("settings.models.default.empty", { query: query().trim() })}
-              </p>
-            }
-          >
-            <div
-              class="model-picker__list"
-              role="radiogroup"
-              aria-label={t("settings.models.default.title")}
-            >
-              <For each={filteredGroups()}>
-                {(group) => (
-                  <>
-                    <Show when={group.heading}>
-                      <p class="model-picker__group">{group.heading}</p>
-                    </Show>
-                    <For each={group.models}>
-                      {(model) => (
-                        <label
-                          class={`model-picker__row${model.is_default ? " is-active" : ""}`}
-                          title={model.tools ? undefined : t("settings.models.setDefault.noTools")}
-                        >
-                          <input
-                            type="radio"
-                            name="default_model"
-                            value={model.id}
-                            checked={model.is_default}
-                            disabled={!model.tools || !modelEnabled(model) || props.busy}
-                            onChange={() => void makeDefault(model.id)}
-                            onKeyDown={radioKeyDown}
-                          />
-                          <span class="model-picker__name">
-                            <span>{modelLabel(model)}</span>
-                            <Show when={modelSource(model)}>
-                              {(source) => (
-                                <span
-                                  class={
-                                    source() === group.heading ? "sr-only" : "model-picker__id"
-                                  }
-                                >
-                                  {source()}
-                                </span>
-                              )}
-                            </Show>
-                            <ModelCaps model={model} />
-                          </span>
-                          <Show when={model.is_default}>
-                            <span class="badge badge--accent">{t("model.default")}</span>
-                          </Show>
-                        </label>
-                      )}
-                    </For>
-                  </>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </Popover>
-
-      {/* Read state first: a failed or unfinished read never presents itself as
+        {/* Read state first: a failed or unfinished read never presents itself as
           an empty Space, and the retry stays next to the failure. */}
-      <Show when={props.providersStatus === "error"}>
-        <div class="settings-error-bar">
-          <p class="panel__note">{t("settings.read.error")}</p>
-          <Button
-            variant="quiet"
-            disabled={props.busy || props.providersStatus === "loading"}
-            onClick={() => void props.onRefreshProviders()}
+        <Show when={props.providersStatus === "error"}>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={props.busy || props.providersStatus === "loading"}
+            onRetry={() => void props.onRefreshProviders()}
           >
-            {t("common.retry")}
-          </Button>
-        </div>
-      </Show>
-      <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
-        <p class="rows__empty" role="status">
-          {t("common.loading")}
-        </p>
-      </Show>
+            {t("settings.read.error")}
+          </Banner>
+        </Show>
+        <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
 
-      <Show when={note()}>
-        <p class="panel__note settings-models__note" role="status">
-          {note()}
-        </p>
-      </Show>
+        <Show when={note()}>
+          <p class="panel__note settings-models__note" role="status">
+            {note()}
+          </p>
+        </Show>
 
-      {/* The Providers this Space can use come first. Adding is one deliberate
+        {/* The Providers this Space can use come first. Adding is one deliberate
           action in the same row as the count; in the dialog it moves beside the
           pane title, so the list itself stays quiet. */}
-      <Show when={spaceProviders().length > 0 || (props.admin && !adding())}>
-        <div class="model-list-head">
-          <Show when={spaceProviders().length > 0}>
-            <h3 class="model-list-head__title">
-              {t("settings.models.connected.count", { count: spaceProviders().length })}
-            </h3>
-          </Show>
-          <Show when={props.admin && !adding()}>
-            <SettingsAction>
+        <Show when={spaceProviders().length > 0 || (props.admin && !adding())}>
+          <div class="model-list-head">
+            <Show when={spaceProviders().length > 0}>
+              <h3 class="model-list-head__title">
+                {t("settings.models.connected.count", { count: spaceProviders().length })}
+              </h3>
+            </Show>
+            <Show when={props.admin && !adding() && !props.onHead}>
               <Button
                 ref={(element) => {
                   addTrigger = element;
@@ -609,139 +541,144 @@ export default function ModelSection(props: ModelSectionProps) {
                 <Icon name="plus" size="sm" />
                 {t("settings.providers.add")}
               </Button>
-            </SettingsAction>
-          </Show>
-        </div>
-      </Show>
-
-      <Show when={spaceProviders().length > 0}>
-        <ConnectedProviderCards
-          providers={spaceProviders()}
-          vendors={props.vendors}
-          admin={props.admin}
-          busy={props.busy}
-          openProvider={openProvider()}
-          onToggleProvider={toggleOpenProvider}
-          armedRemove={armedRemove()}
-          onArmRemove={setArmedRemove}
-          onCancelRemove={() => setArmedRemove(null)}
-          onRemove={remove}
-          onRefresh={refresh}
-          onTest={props.onTest}
-          onAddModels={props.onAddModels}
-          onRemoveModel={props.onRemoveModel}
-          onSetModelsEnabled={props.onSetModelsEnabled}
-          onTestProvider={props.onTestProvider}
-          onEdit={editProvider}
-          onSet={props.onSet}
-          onReset={props.onReset}
-          onDefault={props.onDefault}
-          modelsFor={(id) => modelsOf(id)}
-          totalFor={(id) => modelsOf(id).length}
-          enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
-          defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
-          onlyEnabledFor={isOnlyEnabled}
-          onToggleOnlyEnabled={toggleEnabledOnly}
-        />
-      </Show>
-
-      <Show
-        when={
-          !adding() &&
-          props.providersStatus === "ready" &&
-          spaceProviders().length === 0 &&
-          deploymentProviders().length === 0
-        }
-      >
-        <div class="side-empty">
-          <p class="side-empty__title">{t("settings.providers.empty.title")}</p>
-          <p class="side-empty__text">{t("settings.providers.empty.text")}</p>
-        </div>
-      </Show>
-
-      {/* The shared form asks its own first question: a Provider from the
-          catalog or a custom endpoint. It owns Cancel, so it exists only while
-          the reader is adding. */}
-      <Show when={props.admin}>
-        <Show when={adding()}>
-          <div
-            class="model-add"
-            ref={(element) => {
-              addForm = element;
-            }}
-            tabindex={-1}
-          >
-            <span class="model-add__title">{t("settings.providers.add")}</span>
-            <ProviderConnectForm
-              vendors={props.vendors}
-              busy={props.busy}
-              cancelInCustom
-              failure={props.failure}
-              initialMode="catalog"
-              onConnect={connect}
-              onProvider={connectCustom}
-              onPreviewCatalog={props.onPreviewCatalog}
-              onPreviewProvider={props.onPreviewProvider}
-              onTestProvider={props.onTestProvider}
-              onCancel={closeAdd}
-              submitLabel={t("setup.connect")}
-            />
+            </Show>
           </div>
         </Show>
+
+        <Show when={spaceProviders().length > 0}>
+          <ConnectedProviderCards
+            providers={spaceProviders()}
+            vendors={props.vendors}
+            admin={props.admin}
+            busy={props.busy}
+            openProvider={openProvider()}
+            onToggleProvider={toggleOpenProvider}
+            armedRemove={armedRemove()}
+            onArmRemove={setArmedRemove}
+            onCancelRemove={() => setArmedRemove(null)}
+            onRemove={remove}
+            onRefresh={refresh}
+            onTest={props.onTest}
+            onAddModels={props.onAddModels}
+            onRemoveModel={props.onRemoveModel}
+            onSetModelsEnabled={props.onSetModelsEnabled}
+            onTestProvider={props.onTestProvider}
+            onEdit={editProvider}
+            onSet={props.onSet}
+            onReset={props.onReset}
+            onDefault={props.onDefault}
+            onConfigure={openConfig}
+            modelsFor={(id) => modelsOf(id)}
+            totalFor={(id) => modelsOf(id).length}
+            enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
+            defaultFor={(id) => modelsOf(id).some((model) => model.is_default)}
+            onlyEnabledFor={isOnlyEnabled}
+            onToggleOnlyEnabled={toggleEnabledOnly}
+          />
+        </Show>
+
+        <Show
+          when={
+            !adding() &&
+            props.providersStatus === "ready" &&
+            spaceProviders().length === 0 &&
+            deploymentProviders().length === 0
+          }
+        >
+          <EmptyState
+            class="settings-models__empty"
+            title={t("settings.providers.empty.title")}
+            description={t("settings.providers.empty.text")}
+            size="sm"
+            align="start"
+          />
+        </Show>
+
+        {/* The shared form asks its own first question: a Provider from the
+          catalog or a custom endpoint. It owns Cancel, so it exists only while
+          the reader is adding. */}
+        <Show when={props.admin}>
+          <Show when={adding()}>
+            <div
+              class="model-add"
+              ref={(element) => {
+                addForm = element;
+              }}
+              tabindex={-1}
+            >
+              <span class="model-add__title">{t("settings.providers.add")}</span>
+              <ProviderConnectForm
+                vendors={props.vendors}
+                busy={props.busy}
+                cancelInCustom
+                failure={props.failure}
+                initialMode="catalog"
+                onConnect={connect}
+                onProvider={connectCustom}
+                onPreviewCatalog={props.onPreviewCatalog}
+                onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
+                onCancel={closeAdd}
+                submitLabel={t("setup.connect")}
+              />
+            </div>
+          </Show>
+        </Show>
+
+        <Show when={deploymentProviders().length > 0}>
+          <div class="model-list-head">
+            <h3 class="model-list-head__title">{t("settings.models.deployment.title")}</h3>
+          </div>
+          <p class="field__hint">{t("settings.models.deployment.hint")}</p>
+          <div class="model-list">
+            <For each={deploymentProviders()}>
+              {(provider) => (
+                <For each={modelsOf(provider.id)}>
+                  {(model) => (
+                    <ModelRow
+                      model={model}
+                      vendor={provider.vendor}
+                      protocol={provider.protocol}
+                      admin={props.admin}
+                      configurable={false}
+                      busy={props.busy}
+                      providerEnabled={providerEnabled(provider)}
+                      showPausedMark
+                      onSet={props.onSet}
+                      onReset={props.onReset}
+                      onDefault={props.admin ? props.onDefault : undefined}
+                      onConfigure={openConfig}
+                    />
+                  )}
+                </For>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={!props.admin}>
+          <p class="panel__note">{t("settings.providers.adminOnly")}</p>
+        </Show>
+
+        <p class="panel__note settings-models__usage">
+          <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
+            {t("settings.models.usage.link")}
+          </a>
+        </p>
+
+        <CatalogSection
+          catalog={props.catalog}
+          status={props.catalogLoadStatus}
+          admin={props.admin}
+          busy={props.busy}
+          onCatalog={props.onCatalog}
+          onRefresh={props.onRefreshCatalog}
+          onNote={(note) => {
+            setNote(null);
+            props.onNote(note);
+          }}
+        />
       </Show>
-
-      <Show when={deploymentProviders().length > 0}>
-        <div class="model-list-head">
-          <h3 class="model-list-head__title">{t("settings.models.deployment.title")}</h3>
-        </div>
-        <p class="field__hint">{t("settings.models.deployment.hint")}</p>
-        <div class="model-list">
-          <For each={deploymentProviders()}>
-            {(provider) => (
-              <For each={modelsOf(provider.id)}>
-                {(model) => (
-                  <ModelRow
-                    model={model}
-                    vendor={provider.vendor}
-                    protocol={provider.protocol}
-                    admin={props.admin}
-                    configurable={false}
-                    busy={props.busy}
-                    providerEnabled={providerEnabled(provider)}
-                    showPausedMark
-                    onSet={props.onSet}
-                    onReset={props.onReset}
-                    onDefault={props.admin ? props.onDefault : undefined}
-                  />
-                )}
-              </For>
-            )}
-          </For>
-        </div>
-      </Show>
-
-      <Show when={!props.admin}>
-        <p class="panel__note">{t("settings.providers.adminOnly")}</p>
-      </Show>
-
-      <p class="panel__note settings-models__usage">
-        <a href={USAGE_GUIDE} target="_blank" rel="noopener noreferrer">
-          {t("settings.models.usage.link")}
-        </a>
-      </p>
-
-      <CatalogSection
-        catalog={props.catalog}
-        status={props.catalogLoadStatus}
-        admin={props.admin}
-        busy={props.busy}
-        onCatalog={props.onCatalog}
-        onRefresh={props.onRefreshCatalog}
-        onNote={(note) => {
-          setNote(null);
-          props.onNote(note);
-        }}
-      />
     </SectionShell>
   );
 }

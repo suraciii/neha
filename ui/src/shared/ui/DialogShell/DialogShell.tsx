@@ -48,11 +48,14 @@ export interface DialogShellProps {
   customFooter?: JSX.Element;
   panelRef?: (element: HTMLDivElement) => void;
   closeRef?: (element: HTMLButtonElement) => void;
+  expandRef?: (element: HTMLButtonElement) => void;
   cancelRef?: (element: HTMLButtonElement) => void;
   confirmRef?: (element: HTMLButtonElement) => void;
   initialFocus?: () => HTMLElement | undefined;
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onClose: () => void;
+  /** Decide whether Escape closes the whole dialog; returning false keeps it open (a step back inside it). */
+  onEscape?: () => boolean;
   onSubmit?: (event: SubmitEvent) => void;
   children?: JSX.Element;
   footer?: {
@@ -151,6 +154,12 @@ export default function DialogShell(props: DialogShellProps) {
             releaseLayer = openShortcutLayer(shortcutLayer);
             return;
           }
+          if (props.onEscape?.() === false) {
+            // The caller handled the press inside the dialog (a step back to
+            // the previous view) and the same surface still owns Escape.
+            releaseLayer = openShortcutLayer(shortcutLayer);
+            return;
+          }
           close();
         },
       };
@@ -211,6 +220,7 @@ export default function DialogShell(props: DialogShellProps) {
             {props.headerActions}
             <Show when={props.expandable}>
               <IconButton
+                ref={(element) => props.expandRef?.(element)}
                 icon={expanded() ? "collapse" : "expand"}
                 label={
                   expanded()

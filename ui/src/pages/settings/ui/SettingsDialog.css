@@ -35,10 +35,6 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .settings-invite-form__hint {
-    grid-column: 1 / -1;
-  }
-
   .settings-models__usage {
     margin: 0;
     line-height: 1.5;
@@ -65,7 +61,7 @@
   .settings > .dialog__head {
     justify-content: flex-start;
     gap: 0;
-    min-height: 68px;
+    min-height: var(--h-head-page);
     padding: 0 var(--sp-5) 0 0;
   }
 
@@ -83,18 +79,16 @@
   .settings__heading {
     flex: 1;
     min-width: 0;
-    margin-inline: var(--settings-inset) var(--sp-3);
+    margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
     line-height: 1.3;
   }
 
-  .settings__heading-back {
-    margin-inline-start: var(--sp-5);
-  }
-
-  .settings__heading-back + .settings__heading {
-    margin-inline-start: var(--sp-2);
+  .settings > .dialog__head > .settings__head {
+    flex: 1;
+    min-width: 0;
+    padding-inline: var(--settings-inset) var(--sp-3);
   }
 
   .settings__actions {
@@ -114,35 +108,14 @@
     margin-inline-start: var(--sp-4);
   }
 
-  /* Let the native picker own the entire touch target. The displayed value
-     fits the current choice, not the width of the longest localized option. */
-  .usage-period.btn {
-    position: relative;
-    cursor: pointer;
-    min-height: var(--h-ctl-md);
+  /* The shared Select carries the period choice in the fixed head; it sizes to
+     its content instead of stretching across the action slot. */
+  .usage-period {
+    width: auto;
+    min-width: 140px;
   }
 
-  .usage-period__zone {
-    color: var(--ink-3);
-    font-weight: 400;
-  }
-
-  .usage-period > select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    opacity: 0;
-    cursor: inherit;
-    font-size: var(--text-lg);
-  }
-
-  .usage-period:has(:focus-visible) {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
-  }
-
-  .usage-period:has(:disabled) {
+  .usage-period:disabled {
     opacity: 0.6;
     cursor: wait;
   }
@@ -170,7 +143,8 @@
     background: var(--sidebar);
   }
 
-  .settings__item {
+  .settings__item,
+  .settings__nav-link {
     display: flex;
     align-items: center;
     gap: var(--sp-3);
@@ -181,14 +155,17 @@
     font-size: var(--text-md);
     font-weight: 500;
     text-align: start;
+    text-decoration: none;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       color var(--dur-fast) var(--ease-soft),
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  .settings__item:hover {
+  .settings__item:hover,
+  .settings__nav-link:hover {
     background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 
   .settings__item.is-active {
@@ -201,7 +178,8 @@
     transform: translateY(1px);
   }
 
-  .settings__item .icon {
+  .settings__item .icon,
+  .settings__nav-link .icon {
     color: var(--ink-4);
   }
 
@@ -231,30 +209,6 @@
     margin-top: auto;
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
-  }
-
-  .settings__nav-link {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 10px;
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    font-weight: 500;
-    text-decoration: none;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .settings__nav-link:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .settings__nav-link .icon {
-    color: var(--ink-4);
   }
 
   .settings__group-title {
@@ -351,9 +305,8 @@
     color: var(--ink-2);
   }
 
-  .model-default-card__vendor {
-    color: var(--ink-4);
-    font-weight: 400;
+  .model-default-card__chooser {
+    min-width: 0;
   }
 
   .model-default {
@@ -362,6 +315,7 @@
     justify-content: space-between;
     gap: var(--sp-3);
     width: 100%;
+    height: auto;
     min-height: var(--h-ctl-lg);
     padding: 8px 12px;
     border: 1px solid transparent;
@@ -390,27 +344,6 @@
     color: var(--ink-3);
   }
 
-  .model-default__value {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  .model-default__name {
-    min-width: 0;
-    overflow: hidden;
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .model-default .icon {
-    flex: none;
-    color: var(--ink-4);
-  }
-
   .model-default-card__hint {
     margin: 0;
     color: var(--ink-4);
@@ -429,131 +362,6 @@
     align-items: center;
     gap: 8px;
     color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .model-credit__track {
-    height: 4px;
-    overflow: hidden;
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-  }
-
-  .model-credit__fill {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--ink-2);
-  }
-
-  /* The default Model's chooser: one portaled popover under the value that
-     opened it. It escapes the pane's scroll box, so the list is never clipped
-     and the search field's focus edge keeps the popover's 12px viewport
-     gutter at every width. */
-
-  .model-picker {
-    width: min(460px, calc(100vw - 24px));
-    padding: 6px;
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    box-shadow: var(--elev-popover);
-  }
-
-  .model-picker__body {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    max-height: min(360px, calc(100vh - 48px));
-  }
-
-  .model-picker__title {
-    flex: none;
-    padding: 6px 8px 2px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .model-picker__search {
-    flex: none;
-    margin: 4px 2px 2px;
-  }
-
-  .model-picker__list {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: 2px 6px 8px;
-  }
-
-  .model-picker__empty {
-    padding: 12px 8px;
-    color: var(--ink-4);
-    font-size: var(--text-md);
-  }
-
-  .model-picker__group {
-    padding: 8px 8px 2px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .model-picker__row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 40px;
-    padding: 6px 8px;
-    border-radius: var(--r-sm);
-    color: var(--ink);
-    font-size: var(--text-md);
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .model-picker__row input {
-    width: 16px;
-    height: 16px;
-    flex: none;
-    accent-color: var(--accent);
-  }
-
-  .model-picker__row.is-active {
-    background: var(--accent-soft);
-  }
-
-  /* The chosen row fills with the same accent-soft step the default badge
-     already uses, so the badge would dissolve into its row in the dark
-     palette. The badge borrows the ink for its fill and the raised surface for
-     its label, which keeps its text above 4.5:1 in both themes and its shape
-     distinct from the row. */
-
-  .model-picker__row.is-active .badge--accent {
-    border-color: var(--ink);
-    background: var(--ink);
-    color: var(--raised);
-  }
-
-  .model-picker__row:has(input:disabled) {
-    color: var(--ink-4);
-    cursor: not-allowed;
-  }
-
-  .model-picker__row:hover:not(:has(input:disabled)):not(.is-active) {
-    background: var(--ink-hover-soft);
-  }
-
-  .model-picker__name {
-    display: grid;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .model-picker__id {
-    color: var(--ink-4);
     font-size: var(--text-sm);
   }
 
@@ -855,7 +663,7 @@
     }
 
     .settings > .dialog__head {
-      min-height: 60px;
+      min-height: var(--h-head-page);
       padding: var(--sp-2);
       border-bottom: 1px solid var(--line);
       gap: var(--sp-1);
@@ -885,11 +693,6 @@
 
     .settings__actions {
       max-width: 45%;
-    }
-
-    .usage-period > .icon:first-child,
-    .usage-period__zone {
-      display: none;
     }
 
     .settings__actions > .btn {
@@ -940,9 +743,6 @@
       min-height: var(--h-ctl-lg);
       margin-inline-start: auto;
     }
-    .model-picker__search .search-input__field {
-      font-size: 16px;
-    }
     .model-catalog__line {
       flex-wrap: wrap;
       row-gap: var(--sp-1);
@@ -959,22 +759,6 @@
 
   @media (max-width: 560px) {
     .model-default-card__label,
-    .model-default__value,
-    .model-default__value .model-caps {
-      flex-wrap: wrap;
-      row-gap: var(--sp-1);
-    }
-
-    .model-default__name {
-      flex-basis: 100%;
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
-
-    .model-default-card__vendor {
-      overflow-wrap: anywhere;
-    }
-
     .settings-invite-form {
       grid-template-columns: minmax(0, 1fr);
       align-items: stretch;
