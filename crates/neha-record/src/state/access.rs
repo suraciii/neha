@@ -770,17 +770,6 @@ pub trait StateAccess: StateCollections {
         None
     }
 
-    /// Returns whether a quiet Standing Work check Run already exists for
-    /// `(work, scheduled_at)` in resident Hot Runs, same-batch changes, or the
-    /// SQL preload snapshot.
-    fn has_quiet_standing_check(&self, work: Id, scheduled_at: Option<Timestamp>) -> bool {
-        self.runs().any(|run| {
-            run.quiet
-                && run.standing_work == Some(work)
-                && run.standing_scheduled_at == scheduled_at
-        })
-    }
-
     /// Removes the Runs a preload snapshot typed for one cascade scope.
     ///
     /// The Base State may not carry a Run the projection still holds, so the
@@ -1241,8 +1230,6 @@ macro_rules! define_state_access {
             preloaded_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
             /// The still-active Runs of each preloaded cascade scope.
             preloaded_active_run_ids: Option<&'a BTreeMap<RunScope, BTreeSet<Id>>>,
-            /// Evicted quiet Standing Work check occurrences found in SQL.
-            preloaded_standing_quiet_checks: Option<&'a BTreeSet<(Id, Timestamp)>>,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
@@ -1275,7 +1262,6 @@ macro_rules! define_state_access {
                     read_set,
                     preloaded_run_ids: None,
                     preloaded_active_run_ids: None,
-                    preloaded_standing_quiet_checks: None,
                     current_seq: Seq::ZERO,
                     checkpoint: None,
                 }
@@ -1620,9 +1606,6 @@ define_state_access! {
         get vault_entry; mut vault_entry_mut; iter vault;
         push push_vault_entry; remove remove_vault_entry; retain retain_vault;
     };
-    vec standing_admissions : StandingAdmissions, Id => (Id, Timestamp) {
-        push push_standing_admission;
-    };
     history messages : Messages, (Id, Id) => MessageView {
         first message; at message_at; push push_message;
         remove_scopes remove_messages_in_chats;
@@ -1647,9 +1630,6 @@ define_state_access! {
     };
     set script_runs : ScriptRuns, (Id, Id, Id, String) {
         insert insert_script_run; retain retain_script_runs;
-    };
-    set mcp_calls : McpCalls, (Id, Id, Id, String) {
-        insert insert_mcp_call; retain retain_mcp_calls;
     };
     set screen_runs : ScreenRuns, Id {
         insert insert_screen_run; remove remove_screen_run; retain retain_screen_runs;
@@ -1700,20 +1680,6 @@ impl StateAccess for OverlayState<'_> {
 
     fn preloaded_active_run_ids(&self) -> Option<&BTreeMap<RunScope, BTreeSet<Id>>> {
         self.preloaded_active_run_ids
-    }
-
-    fn has_quiet_standing_check(&self, work: Id, scheduled_at: Option<Timestamp>) -> bool {
-        if self.runs().any(|run| {
-            run.quiet
-                && run.standing_work == Some(work)
-                && run.standing_scheduled_at == scheduled_at
-        }) {
-            return true;
-        }
-        scheduled_at.is_some_and(|at| {
-            self.preloaded_standing_quiet_checks
-                .is_some_and(|checks| checks.contains(&(work, at)))
-        })
     }
 
     fn begin_event(&mut self, seq: Seq) {
@@ -1798,14 +1764,5 @@ impl<'a> OverlayState<'a> {
         active_run_ids: &'a BTreeMap<RunScope, BTreeSet<Id>>,
     ) {
         self.preloaded_active_run_ids = Some(active_run_ids);
-    }
-
-    /// Makes evicted quiet Standing Work check occurrences visible to
-    /// `RunQueued` so Watcher escalations transfer their admission slot.
-    pub fn use_preloaded_standing_quiet_checks(
-        &mut self,
-        standing_quiet_checks: &'a BTreeSet<(Id, Timestamp)>,
-    ) {
-        self.preloaded_standing_quiet_checks = Some(standing_quiet_checks);
     }
 }

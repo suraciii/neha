@@ -3018,3 +3018,98 @@ async fn upgrades_a_version_forty_seven_database_with_commands_created_at() {
     .unwrap();
     assert_eq!(idx, 1);
 }
+
+#[tokio::test]
+async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Roll the fresh database back to a schema 48 shape: drop v49 columns and
+    // index, recreate retired `proj_runs_standing_seq`, and seed historical Bot
+    // and User Messages before running the upgrade.
+    sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE proj_messages DROP COLUMN bot_id")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
+         ON proj_runs(standing_work_id, seq DESC)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_messages \
+         (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
+          mentions_json, all_bots, compacted) \
+         VALUES ('m-bot', 'chat-1', '{\"kind\":\"bot\",\"id\":\"bot-1\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0), \
+                ('m-user', 'chat-1', '{\"kind\":\"user\",\"id\":\"user-1\"}', 'yo', 'yo', 2, 2, '[]', '[]', 0, 0), \
+                ('m-bad', 'chat-1', '{not-json', 'bad', 'bad', 3, 3, '[]', '[]', 0, 0)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 48")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '48' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    let action_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    assert!(
+        action_cols.iter().any(|c| c == "screenshot_generation"),
+        "{action_cols:?}"
+    );
+    let bot_ids: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT message_id, bot_id FROM proj_messages ORDER BY seq")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        bot_ids,
+        vec![
+            ("m-bot".to_owned(), Some("bot-1".to_owned())),
+            ("m-user".to_owned(), None),
+            ("m-bad".to_owned(), None),
+        ]
+    );
+    let admitted_idx: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'proj_standing_firings_admitted'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(admitted_idx, 1);
+    let retired_idx: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'proj_runs_standing_seq'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        retired_idx, 0,
+        "retired proj_runs_standing_seq must be dropped"
+    );
+
+    // Repeated migrate is idempotent.
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+}

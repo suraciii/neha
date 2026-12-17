@@ -5500,12 +5500,13 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     preload_req.sql_pages.insert(page);
     preload_req.sql_runs.insert(finished_run);
     preload_req.sql_questions.insert(question);
-    preload_req.sql_standing_firings.insert(work);
+    preload_req
+        .sql_standing_firing_occurrences
+        .insert((work, sched_1));
     preload_req
         .sql_compactions
         .insert((group, Some(root_msg), bot));
     preload_req.sql_group_threads.insert((group, root_msg));
-    preload_req.standing_quiet_checks.insert((work, sched_1));
     preload_req.run_scopes.push(bot_scope.clone());
 
     let batch = reader.preload(preload_req).await.unwrap();
@@ -5530,7 +5531,6 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
             .contains_key(&(group, Some(root_msg), bot))
     );
     assert!(batch.group_threads.contains_key(&(group, root_msg)));
-    assert!(batch.standing_quiet_checks.contains(&(work, sched_1)));
     assert_eq!(
         batch.active_run_ids[&bot_scope],
         BTreeSet::from([queued_run, running_run, question_run, approval_run])

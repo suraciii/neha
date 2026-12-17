@@ -153,7 +153,6 @@ pub fn hydrate_hot_state_checked(
     let mut plugins: Vec<(u32, PluginView)> = Vec::new();
     let mut memories: Vec<(u32, MemoryView)> = Vec::new();
     let mut vault: Vec<(u32, VaultView)> = Vec::new();
-    let mut standing_admissions: Vec<(u32, (Id, neha::time::Timestamp))> = Vec::new();
 
     // Run child collections assembled after all ActiveRuns are decoded so row
     // order in `space_entities` never matters.
@@ -171,6 +170,12 @@ pub fn hydrate_hot_state_checked(
                 &row.entity_id,
                 "updated_seq is ahead of projection_seq".to_owned(),
             ));
+        }
+        // Retired hot collections remain ignored on read so existing Spaces
+        // and N-1 rolling-upgrade writers hydrate cleanly without bumping the
+        // manifest version.
+        if matches!(row.kind.as_str(), "mcp_call" | "standing_admission") {
+            continue;
         }
         let kind = EntityKindName::parse(&row.kind)
             .ok_or_else(|| invalid(&row.kind, &row.entity_id, "unknown entity kind".to_owned()))?;
@@ -546,11 +551,7 @@ pub fn hydrate_hot_state_checked(
                     .script_runs
                     .insert((dto.bot, dto.user, dto.skill, dto.script));
             }
-            EntityPayload::McpCall(dto) => {
-                state
-                    .mcp_calls
-                    .insert((dto.bot, dto.user, dto.server, dto.tool));
-            }
+            EntityPayload::McpCall(_) | EntityPayload::StandingAdmission(_) => {}
             EntityPayload::ScreenRun(dto) => {
                 state.screen_runs.insert(dto.run);
             }
@@ -575,9 +576,6 @@ pub fn hydrate_hot_state_checked(
             }
             EntityPayload::ScreenMove(dto) => {
                 state.insert_screen_moved_from(dto.bot, dto.from_computer);
-            }
-            EntityPayload::StandingAdmission(dto) => {
-                standing_admissions.push((dto.ordinal, (dto.run, dto.admitted_at)));
             }
             EntityPayload::StandingWork(dto) => {
                 let view = StandingWorkView::from(dto);
@@ -633,9 +631,6 @@ pub fn hydrate_hot_state_checked(
 
     vault.sort_by_key(|(ordinal, _)| *ordinal);
     state.vault = vault.into_iter().map(|(_, v)| v).collect();
-
-    standing_admissions.sort_by_key(|(ordinal, _)| *ordinal);
-    state.standing_admissions = standing_admissions.into_iter().map(|(_, v)| v).collect();
 
     for (run_id, mut replies) in run_replies {
         replies.sort_by_key(|(ordinal, _)| *ordinal);
@@ -804,9 +799,63 @@ fn hydrate_hot_projections(
         }
     }
 
-    // 3. Active Run steps, actions, and screenshot generations from proj_runs.
+    // 3. Active Run steps (from proj_runs) and actions + screenshot generations
+    //    (authoritatively from proj_run_actions, with legacy fallback to
+    //    proj_runs.actions_json for in-flight N-1 runs across rolling upgrades).
     let mut seen_proj_runs = BTreeSet::new();
     let mut seen_action_ids = HashSet::new();
+    let mut actions_by_run: HashMap<Id, Vec<(ActionView, Option<u64>)>> = HashMap::new();
+    for action_row in &hot_projections.active_run_actions {
+        let _seq = check_seq(
+            "proj_run_actions",
+            &action_row.action_id,
+            "seq",
+            action_row.seq,
+        )?;
+        let run_id = parse_id(
+            "proj_run_actions",
+            &action_row.action_id,
+            "run_id",
+            &action_row.run_id,
+        )?;
+        if !active_runs.contains(&run_id) {
+            return Err(invalid(
+                "proj_run_actions",
+                &action_row.action_id,
+                format!("parent active_run {run_id} is missing"),
+            ));
+        }
+        let action_id = parse_id(
+            "proj_run_actions",
+            &action_row.action_id,
+            "action_id",
+            &action_row.action_id,
+        )?;
+        if !seen_action_ids.insert(action_id) {
+            return Err(invalid(
+                "proj_run_actions",
+                &action_row.action_id,
+                format!("duplicate action id {action_id}"),
+            ));
+        }
+        let generation = match action_row.screenshot_generation {
+            Some(value) => Some(u64::try_from(value).map_err(|_| {
+                invalid(
+                    "proj_run_actions",
+                    &action_row.action_id,
+                    format!("negative screenshot_generation {value}"),
+                )
+            })?),
+            None => None,
+        };
+        let view = action_row.clone().into_view().map_err(|error| {
+            invalid("proj_run_actions", &action_row.action_id, error.to_string())
+        })?;
+        actions_by_run
+            .entry(run_id)
+            .or_default()
+            .push((view, generation));
+    }
     for row in &hot_projections.active_runs {
         let _seq = check_seq("proj_runs", &row.run_id, "seq", row.seq)?;
         let run_id = parse_id("proj_runs", &row.run_id, "run_id", &row.run_id)?;
@@ -857,28 +906,59 @@ fn hydrate_hot_projections(
             }
             steps.push(StepView::from(dto));
         }
-        let action_dtos: Vec<ActionDto> = serde_json::from_str(&row.actions_json)
-            .map_err(|error| invalid("proj_runs", &row.run_id, format!("actions_json: {error}")))?;
-        let mut actions = Vec::with_capacity(action_dtos.len());
-        for dto in action_dtos {
-            if dto.run != run_id {
-                return Err(invalid(
-                    "proj_runs",
-                    &row.run_id,
-                    format!("action run {} disagrees with run_id {run_id}", dto.run),
-                ));
+        let mut actions = Vec::new();
+        if let Some(proj_actions) = actions_by_run.remove(&run_id) {
+            let mut legacy_generations = HashMap::new();
+            if row.actions_json != "[]"
+                && let Ok(legacy_dtos) = serde_json::from_str::<Vec<ActionDto>>(&row.actions_json)
+            {
+                for dto in legacy_dtos {
+                    if dto.run == run_id
+                        && let Some(generation) = dto.screenshot_generation
+                    {
+                        legacy_generations.insert(dto.id, generation);
+                    }
+                }
             }
-            if !seen_action_ids.insert(dto.id) {
-                return Err(invalid(
-                    "proj_runs",
-                    &row.run_id,
-                    format!("duplicate action id {}", dto.id),
-                ));
+            actions.reserve(proj_actions.len());
+            for (action, generation) in proj_actions {
+                if let Some(screenshot_gen) =
+                    generation.or_else(|| legacy_generations.get(&action.id).copied())
+                {
+                    state
+                        .screenshot_generations
+                        .insert(action.id, screenshot_gen);
+                }
+                actions.push(action);
             }
-            if let Some(generation) = dto.screenshot_generation {
-                state.screenshot_generations.insert(dto.id, generation);
+        } else if row.actions_json != "[]" {
+            // Legacy fallback when an older synthetic fixture or N-1 row has
+            // populated `actions_json` without `proj_run_actions` rows.
+            let action_dtos: Vec<ActionDto> =
+                serde_json::from_str(&row.actions_json).map_err(|error| {
+                    invalid("proj_runs", &row.run_id, format!("actions_json: {error}"))
+                })?;
+            actions.reserve(action_dtos.len());
+            for dto in action_dtos {
+                if dto.run != run_id {
+                    return Err(invalid(
+                        "proj_runs",
+                        &row.run_id,
+                        format!("action run {} disagrees with run_id {run_id}", dto.run),
+                    ));
+                }
+                if !seen_action_ids.insert(dto.id) {
+                    return Err(invalid(
+                        "proj_runs",
+                        &row.run_id,
+                        format!("duplicate action id {}", dto.id),
+                    ));
+                }
+                if let Some(generation) = dto.screenshot_generation {
+                    state.screenshot_generations.insert(dto.id, generation);
+                }
+                actions.push(ActionView::from(dto));
             }
-            actions.push(ActionView::from(dto));
         }
         run.steps = steps;
         run.actions = actions;
@@ -1185,11 +1265,6 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.standing_work
     );
     check_eq!(
-        "standing_admissions",
-        hydrated.standing_admissions,
-        replayed.standing_admissions
-    );
-    check_eq!(
         "vault_answers",
         hydrated.vault_answers,
         replayed
@@ -1230,7 +1305,6 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.computer_grants
     );
     check_eq!("script_runs", hydrated.script_runs, replayed.script_runs);
-    check_eq!("mcp_calls", hydrated.mcp_calls, replayed.mcp_calls);
     check_eq!("screen_runs", hydrated.screen_runs, replayed.screen_runs);
     check_eq!(
         "app_control_runs",

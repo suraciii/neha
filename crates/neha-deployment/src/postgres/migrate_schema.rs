@@ -7,12 +7,12 @@ use neha_space::postgres::PostgresError;
 use neha_space::postgres::schema::{
     CONCURRENT_INDEX_SESSION_LOCK_KEY, EVENT_DELETE_GUARD_SIGNATURES,
     OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, acquire_schema_session_lock,
-    column_exists, configured_runtime_role, drop_retired_concurrent_space_indexes,
-    ensure_concurrent_space_indexes, event_guard_finalized, expand_space_in_tx,
-    finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
-    release_schema_session_lock, table_exists, v37_tables_present, v38_tables_present,
-    v40_tables_present, v42_tables_present, v44_tables_present, v45_tables_present,
-    v46_schema_present, v48_schema_present,
+    backfill_message_bot_ids, column_exists, configured_runtime_role,
+    drop_retired_concurrent_space_indexes, ensure_concurrent_space_indexes, event_guard_finalized,
+    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
+    quote_pg_identifier, release_schema_session_lock, table_exists, v37_tables_present,
+    v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
+    v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -168,6 +168,17 @@ pub(crate) async fn run_migrate_schema_on_connection(
     // CONCURRENTLY index phase.
     let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
     let outcome = async {
+        // Run the final delta backfill of `proj_messages.bot_id` BEFORE the
+        // contract transaction raises `neha_schema.min_reader_version` to 49
+        // once no N-1 pods remain alive to write `bot_id = NULL`.
+        if phase == SchemaMigration::Contract
+            && v49_schema_present(connection).await?
+            && table_exists(connection, "cluster_nodes").await?
+            && column_exists(connection, "cluster_nodes", "app_version").await?
+            && old_active_nodes(connection).await? == 0
+        {
+            backfill_message_bot_ids(connection).await?;
+        }
         let mut transaction = connection.begin().await?;
         let report = match apply(&mut transaction, phase).await {
             Ok(report) => report,
@@ -180,6 +191,7 @@ pub(crate) async fn run_migrate_schema_on_connection(
         match phase {
             SchemaMigration::Expand => {
                 ensure_concurrent_space_indexes(connection).await?;
+                backfill_message_bot_ids(connection).await?;
             }
             SchemaMigration::Contract => {
                 drop_retired_concurrent_space_indexes(connection).await?;
@@ -368,6 +380,7 @@ async fn verify_contract_objects_present(
         || !v45_tables_present(connection).await?
         || !v46_schema_present(connection).await?
         || !v48_schema_present(connection).await?
+        || !v49_schema_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
@@ -376,7 +389,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2200,14 +2213,49 @@ mod tests {
             !before_valid,
             "failed CONCURRENTLY build must leave proj_approvals_run indisvalid = false"
         );
-        // Recreate retired legacy `events_command` to prove Contract drops it concurrently.
+        // Recreate retired legacy `events_command` and `proj_runs_standing_seq`
+        // to prove Contract drops both concurrently, and plant a pre-expand Bot
+        // message with `bot_id IS NULL` to prove Expand backfills it.
         sqlx::query("CREATE INDEX IF NOT EXISTS events_command ON events(space_id, command)")
             .execute(&admin)
             .await
             .unwrap();
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
+             ON proj_runs(space_id, standing_work_id, seq DESC)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let backfill_space = neha::id::Id::new();
+        {
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)")
+                .bind(*backfill_space.as_uuid())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(backfill_space.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted, bot_id) \
+                 VALUES ($1, 'm-pre-expand', 'chat', '{\"kind\":\"bot\",\"id\":\"bot-1\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0, NULL)",
+            )
+            .bind(*backfill_space.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
 
         // 2. Run full Expand on an autocommit connection: recovers INVALID
-        // index, builds missing GIN index, and releases session advisory lock.
+        // index, builds missing GIN index, backfills `proj_messages.bot_id`,
+        // and releases session advisory lock.
         let mut conn = admin.acquire().await.unwrap();
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
@@ -2219,6 +2267,7 @@ mod tests {
             "proj_messages_text_trgm",
             "proj_files_name_trgm",
             "proj_file_scopes_name_trgm",
+            "proj_standing_firings_admitted",
         ] {
             let valid: Option<bool> = sqlx::query_scalar(
                 "SELECT i.indisvalid \
@@ -2236,6 +2285,36 @@ mod tests {
                 Some(true),
                 "{index} must exist and be indisvalid = true after migrate-schema expand"
             );
+        }
+        // Verify expand backfilled the pre-existing Bot message, then plant a
+        // post-expand N-1 delta Bot message (`bot_id IS NULL`) to prove Contract
+        // finishes the delta backfill before raising `min_reader_version`.
+        {
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(backfill_space.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let pre_expand_bot: Option<String> = sqlx::query_scalar(
+                "SELECT bot_id FROM proj_messages WHERE space_id = $1 AND message_id = 'm-pre-expand'",
+            )
+            .bind(*backfill_space.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(pre_expand_bot.as_deref(), Some("bot-1"));
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted, bot_id) \
+                 VALUES ($1, 'm-n1-delta', 'chat', '{\"kind\":\"bot\",\"id\":\"bot-2\"}', 'hi', 'hi', 2, 2, '[]', '[]', 0, 0, NULL)",
+            )
+            .bind(*backfill_space.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
         }
         // Verify session advisory lock `734_220_002` was cleanly released by
         // trying to acquire it from a separate connection.
@@ -2257,22 +2336,43 @@ mod tests {
             .unwrap();
         drop(peer);
 
-        // 3. Run full Contract on an autocommit connection: drops retired
-        // `events_command` concurrently and releases session advisory lock.
+        // 3. Run full Contract on an autocommit connection: finishes delta
+        // `proj_messages.bot_id` backfill, drops retired `events_command` and
+        // `proj_runs_standing_seq` concurrently, and releases advisory lock.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
             .await
             .unwrap();
-        let retired_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'events_command')",
-        )
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert!(
-            !retired_exists,
-            "retired events_command index must be dropped concurrently"
-        );
+        {
+            let mut tx = admin.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(backfill_space.to_string())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let delta_bot: Option<String> = sqlx::query_scalar(
+                "SELECT bot_id FROM proj_messages WHERE space_id = $1 AND message_id = 'm-n1-delta'",
+            )
+            .bind(*backfill_space.as_uuid())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(delta_bot.as_deref(), Some("bot-2"));
+            tx.commit().await.unwrap();
+        }
+        for retired in ["events_command", "proj_runs_standing_seq"] {
+            let retired_exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_indexes \
+                 WHERE schemaname = current_schema() AND indexname = $1)",
+            )
+            .bind(retired)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert!(
+                !retired_exists,
+                "retired {retired} index must be dropped concurrently"
+            );
+        }
         let mut peer = admin.acquire().await.unwrap();
         let locked_after_contract: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")

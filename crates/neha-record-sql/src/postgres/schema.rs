@@ -170,7 +170,7 @@ const SPACE_SCHEMA: &[&str] = &[
 const V37_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_entities (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, PRIMARY KEY(space_id, kind, entity_id))",
     "CREATE INDEX IF NOT EXISTS space_entities_kind_seq ON space_entities(space_id, kind, updated_seq)",
-    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, PRIMARY KEY(space_id, message_id))",
+    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, bot_id TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(space_id, run_id, seq)",
@@ -183,10 +183,9 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
     "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, PRIMARY KEY(space_id, run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
-    "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(space_id, status, started_at)",
-    "CREATE TABLE IF NOT EXISTS proj_run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, PRIMARY KEY(space_id, action_id))",
+    "CREATE TABLE IF NOT EXISTS proj_run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, screenshot_generation BIGINT, PRIMARY KEY(space_id, action_id))",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq ON proj_run_actions(space_id, run_id, step, seq)",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action ON proj_run_actions(space_id, run_id, action_id)",
     "CREATE TABLE IF NOT EXISTS proj_approvals (space_id UUID NOT NULL, approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY(space_id, approval_id))",
@@ -326,6 +325,8 @@ const V47_EVENTS_AT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_at ON event
 const V48_COMMANDS_CREATED_AT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS commands_created_at ON commands(space_id, created_at)";
 
+const V49_STANDING_FIRINGS_ADMITTED_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_standing_firings_admitted ON proj_standing_firings(space_id, fired_at DESC) WHERE run_id IS NOT NULL";
+
 #[cfg(test)]
 const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_text_trgm ON proj_messages USING gin (space_id, text_folded gin_trgm_ops)";
 
@@ -400,6 +401,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V46_RUNS_SUBAGENT_PARENT_INDEX,
         V47_EVENTS_AT_INDEX,
         V48_COMMANDS_CREATED_AT_INDEX,
+        V49_STANDING_FIRINGS_ADMITTED_INDEX,
     ] {
         push(statement);
     }
@@ -768,12 +770,13 @@ fn trgm_index_ddl(
     )
 }
 
-const CONCURRENT_SPACE_INDEX_NAMES: [&str; 8] = [
+const CONCURRENT_SPACE_INDEX_NAMES: [&str; 9] = [
     "proj_approvals_run",
     "proj_runs_chat_thread_seq",
     "proj_runs_subagent_parent",
     "events_at",
     "commands_created_at",
+    "proj_standing_firings_admitted",
     "proj_messages_text_trgm",
     "proj_files_name_trgm",
     "proj_file_scopes_name_trgm",
@@ -842,7 +845,7 @@ async fn ensure_concurrent_index(
     Ok(())
 }
 
-/// Ensures additive Space indexes (5 portable B-tree indexes + 3 composite
+/// Ensures additive Space indexes (6 portable B-tree indexes + 3 composite
 /// `(space_id, *_folded)` `pg_trgm` GIN indexes) non-blockingly using
 /// `CREATE INDEX CONCURRENTLY`. Must run outside a transaction on an autocommit
 /// connection while holding [`CONCURRENT_INDEX_SESSION_LOCK_KEY`].
@@ -886,6 +889,10 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
     let commands_created_at_sql = V48_COMMANDS_CREATED_AT_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    let standing_firings_admitted_sql = V49_STANDING_FIRINGS_ADMITTED_INDEX.replace(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
@@ -934,6 +941,15 @@ pub async fn ensure_concurrent_space_indexes(
         &commands_created_at_sql,
     )
     .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_standing_firings_admitted",
+        "proj_standing_firings",
+        &["space_id", "fired_at", "run_id"],
+        &standing_firings_admitted_sql,
+    )
+    .await?;
     for (index_name, table, col) in [
         ("proj_messages_text_trgm", "proj_messages", "text_folded"),
         ("proj_files_name_trgm", "proj_files", "name_folded"),
@@ -965,11 +981,13 @@ pub async fn drop_retired_concurrent_space_indexes(
 ) -> Result<(), SchemaError> {
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
-    let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.events_command");
-    sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
+    for index_name in ["events_command", "proj_runs_standing_seq"] {
+        let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.{index_name}");
+        sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 
@@ -1050,9 +1068,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v45_tables_present(connection).await?
         || !v46_schema_present(connection).await?
         || !v48_schema_present(connection).await?
+        || !v49_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, or 48 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, or 49 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1074,6 +1093,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
+    ensure_v49_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1090,6 +1110,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
+    ensure_v49_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1115,6 +1136,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
     ensure_v48_schema(connection).await?;
+    ensure_v49_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -1499,6 +1521,140 @@ pub(super) async fn ensure_v48_schema(connection: &mut PgConnection) -> Result<(
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(())
+}
+
+/// Adds `proj_run_actions.screenshot_generation BIGINT` and
+/// `proj_messages.bot_id TEXT` in place during expand/upgrade (nullable
+/// metadata-only additions on PostgreSQL 11+, non-blocking). Historical
+/// `proj_messages.bot_id` rows are backfilled in bounded autocommit batches
+/// by [`backfill_message_bot_ids`].
+pub(super) async fn ensure_v49_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if table_exists(connection, "proj_run_actions").await? {
+        sqlx::query(
+            "ALTER TABLE proj_run_actions ADD COLUMN IF NOT EXISTS screenshot_generation BIGINT",
+        )
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    }
+    if table_exists(connection, "proj_messages").await? {
+        sqlx::query("ALTER TABLE proj_messages ADD COLUMN IF NOT EXISTS bot_id TEXT")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+const BOT_ID_BACKFILL_BATCH_SIZE: u64 = 5_000;
+
+/// Backfills `proj_messages.bot_id` from `author` JSON in bounded 5,000-row
+/// per-Space transactions under `FORCE ROW LEVEL SECURITY`.
+///
+/// Safe to re-run idempotently during both `migrate-schema --expand` (bulk
+/// historical backfill) and `migrate-schema --contract` (final delta catch-up
+/// after N-1 pods have drained and before `min_reader_version` advances).
+pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u64, SchemaError> {
+    if !table_exists(connection, "space_cursors").await?
+        || !table_exists(connection, "proj_messages").await?
+        || !column_exists(connection, "proj_messages", "bot_id").await?
+    {
+        return Ok(0);
+    }
+    // `space_cursors` carries `FORCE ROW LEVEL SECURITY`, so a non-superuser
+    // owner (`NOSUPERUSER NOBYPASSRLS`) cannot enumerate Spaces without an
+    // owner-only read policy. Install it inside a short rolled-back
+    // transaction so the policy never commits or persists even on crash.
+    let spaces: Vec<uuid::Uuid> = {
+        let mut tx = connection
+            .begin()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        let owner: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        let owner = quote_pg_identifier(&owner);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE POLICY neha_v49_bot_id_space_list ON space_cursors FOR SELECT TO {owner} USING (true)"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        let rows: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        tx.rollback()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        rows
+    };
+    let mut total_updated = 0_u64;
+    for space_id in spaces {
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            // Keyset-paginate linearly over PK `(space_id, message_id)` and
+            // join the UPDATE by PK rather than `ctid`: User messages are
+            // scanned at most once (O(N)), and concurrent live updates cannot
+            // cause EPQ skips or early loop termination.
+            let (scanned, last_id, updated): (i64, Option<String>, i64) = sqlx::query_as(
+                "WITH page AS ( \
+                     SELECT message_id \
+                     FROM proj_messages \
+                     WHERE space_id = $1 \
+                       AND ($2::text IS NULL OR message_id > $2) \
+                     ORDER BY message_id ASC \
+                     LIMIT $3 \
+                 ), \
+                 updated AS ( \
+                     UPDATE proj_messages m \
+                     SET bot_id = (m.author::jsonb) ->> 'id' \
+                     FROM page p \
+                     WHERE m.space_id = $1 \
+                       AND m.message_id = p.message_id \
+                       AND m.bot_id IS NULL \
+                       AND ( \
+                           CASE WHEN pg_input_is_valid(m.author, 'jsonb') \
+                           THEN (m.author::jsonb) ->> 'kind' = 'bot' \
+                             AND NULLIF((m.author::jsonb) ->> 'id', '') IS NOT NULL \
+                           ELSE false END \
+                       ) \
+                     RETURNING 1 \
+                 ) \
+                 SELECT \
+                     (SELECT COUNT(*) FROM page) AS scanned, \
+                     (SELECT MAX(message_id) FROM page) AS last_id, \
+                     (SELECT COUNT(*) FROM updated) AS updated_count",
+            )
+            .bind(space_id)
+            .bind(cursor.as_deref())
+            .bind(BOT_ID_BACKFILL_BATCH_SIZE as i64)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            total_updated = total_updated.saturating_add(u64::try_from(updated).unwrap_or(0));
+            let Some(next_cursor) = last_id else {
+                break;
+            };
+            cursor = Some(next_cursor);
+            if u64::try_from(scanned).unwrap_or(0) < BOT_ID_BACKFILL_BATCH_SIZE {
+                break;
+            }
+        }
+    }
+    Ok(total_updated)
 }
 
 /// Drops the projection marker of each Space that signed a manifest which
@@ -2411,6 +2567,38 @@ pub async fn v48_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .map_err(crate::schema::schema_database)
 }
 
+/// Checks whether the schema 49 additive columns (`proj_run_actions.screenshot_generation`
+/// as nullable `BIGINT` and `proj_messages.bot_id` as nullable `TEXT`) are present
+/// and accessible to the active role.
+pub async fn v49_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    let present_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND NOT a.attnotnull \
+           AND ( \
+               (c.relname = 'proj_run_actions' \
+                AND a.attname = 'screenshot_generation' \
+                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint') \
+               OR \
+               (c.relname = 'proj_messages' \
+                AND a.attname = 'bot_id' \
+                AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text') \
+           ) \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(present_count == 2)
+}
+
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -2893,6 +3081,7 @@ mod tests {
 
         assert_v46_cluster_compute_pool_contract(&runtime, &admin).await;
         assert_v48_commands_created_at_contract(&runtime, &admin).await;
+        assert_v49_schema_contract(&runtime, &admin).await;
         assert_legacy_run_end_taint_upgrade(&runtime, &admin).await;
         assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
         assert_v45_archive_table_column_contract(&runtime, &admin).await;
@@ -3128,6 +3317,7 @@ mod tests {
             V46_RUNS_SUBAGENT_PARENT_INDEX,
             super::V47_EVENTS_AT_INDEX,
             super::V48_COMMANDS_CREATED_AT_INDEX,
+            super::V49_STANDING_FIRINGS_ADMITTED_INDEX,
             V46_MESSAGES_TEXT_TRGM_INDEX,
             V46_FILES_NAME_TRGM_INDEX,
             V46_FILE_SCOPES_NAME_TRGM_INDEX,
@@ -3573,6 +3763,159 @@ mod tests {
         super::ensure_concurrent_space_indexes(&mut connection)
             .await
             .unwrap();
+        drop(connection);
+        crate::postgres::verify_schema_versions(runtime)
+            .await
+            .unwrap();
+    }
+
+    async fn assert_v49_schema_contract(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(super::v49_schema_present(&mut connection).await.unwrap());
+
+        // Dropping either v49 column fails `v49_schema_present` and startup verification.
+        sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v49_schema_present(&mut connection).await.unwrap(),
+            "missing proj_run_actions.screenshot_generation must fail the v49 probe"
+        );
+        drop(connection);
+        let error = crate::postgres::verify_schema_versions(runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
+
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_v49_schema(&mut connection).await.unwrap();
+        assert!(super::v49_schema_present(&mut connection).await.unwrap());
+
+        sqlx::query("ALTER TABLE proj_messages DROP COLUMN bot_id")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v49_schema_present(&mut connection).await.unwrap(),
+            "missing proj_messages.bot_id must fail the v49 probe"
+        );
+        super::ensure_v49_schema(&mut connection).await.unwrap();
+        assert!(super::v49_schema_present(&mut connection).await.unwrap());
+        super::ensure_concurrent_space_indexes(&mut connection)
+            .await
+            .unwrap();
+
+        // Backfill works across multiple Spaces under FORCE ROW LEVEL SECURITY
+        // while keeping User messages NULL and ignoring malformed JSON safely.
+        let space_a = neha::id::Id::new();
+        let space_b = neha::id::Id::new();
+        for (space, msg_prefix) in [(space_a, "a"), (space_b, "b")] {
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 3)")
+                .bind(*space.as_uuid())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, false)")
+                .bind(space.to_string())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted, bot_id) \
+                 VALUES ($1, $2, 'chat', '{\"kind\":\"bot\",\"id\":\"bot-x\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0, NULL), \
+                        ($1, $3, 'chat', '{\"kind\":\"user\",\"id\":\"user-x\"}', 'yo', 'yo', 2, 2, '[]', '[]', 0, 0, NULL), \
+                        ($1, $4, 'chat', '{bad-json', 'bad', 'bad', 3, 3, '[]', '[]', 0, 0, NULL)",
+            )
+            .bind(*space.as_uuid())
+            .bind(format!("{msg_prefix}-bot"))
+            .bind(format!("{msg_prefix}-user"))
+            .bind(format!("{msg_prefix}-bad"))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+        sqlx::query("RESET neha.space_id")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let updated = super::backfill_message_bot_ids(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(updated, 2, "must backfill one Bot row per Space");
+        assert_eq!(
+            super::backfill_message_bot_ids(&mut connection)
+                .await
+                .unwrap(),
+            0,
+            "second backfill pass must be a no-op"
+        );
+        for (space, msg_prefix) in [(space_a, "a"), (space_b, "b")] {
+            sqlx::query("SELECT set_config('neha.space_id', $1, false)")
+                .bind(space.to_string())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT message_id, bot_id FROM proj_messages WHERE space_id = $1 ORDER BY seq",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (format!("{msg_prefix}-bot"), Some("bot-x".to_owned())),
+                    (format!("{msg_prefix}-user"), None),
+                    (format!("{msg_prefix}-bad"), None),
+                ]
+            );
+            sqlx::query("DELETE FROM proj_messages WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM space_cursors WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
+        sqlx::query("RESET neha.space_id")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+
+        // Retired `proj_runs_standing_seq` is dropped concurrently by contract.
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
+             ON proj_runs(space_id, standing_work_id, seq DESC)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        super::drop_retired_concurrent_space_indexes(&mut connection)
+            .await
+            .unwrap();
+        let retired_exists: bool =
+            sqlx::query_scalar("SELECT to_regclass('proj_runs_standing_seq') IS NOT NULL")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert!(
+            !retired_exists,
+            "retired proj_runs_standing_seq must be dropped concurrently"
+        );
         drop(connection);
         crate::postgres::verify_schema_versions(runtime)
             .await
@@ -4273,6 +4616,72 @@ mod tests {
                 .await
                 .unwrap();
         assert!(present, "the owner expansion created the table");
+
+        // Verify `backfill_message_bot_ids` enumerates Spaces and backfills
+        // `proj_messages.bot_id` as a `NOSUPERUSER NOBYPASSRLS` table owner
+        // without leaving any temporary RLS policy behind.
+        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted, bot_id) \
+                 VALUES ($1, $2, 'chat', '{\"kind\":\"bot\",\"id\":\"bot-owner\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0, NULL), \
+                        ($1, $3, 'chat', '{\"kind\":\"user\",\"id\":\"user-owner\"}', 'yo', 'yo', 2, 2, '[]', '[]', 0, 0, NULL), \
+                        ($1, $4, 'chat', '{bad-json', 'bad', 'bad', 3, 3, '[]', '[]', 0, 0, NULL)",
+            )
+            .bind(*space.as_uuid())
+            .bind(format!("{prefix}-bot"))
+            .bind(format!("{prefix}-user"))
+            .bind(format!("{prefix}-bad"))
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let mut owner_conn = owner.acquire().await.unwrap();
+        let backfilled = super::backfill_message_bot_ids(&mut owner_conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            backfilled, 2,
+            "NOSUPERUSER NOBYPASSRLS table owner must backfill Bot rows across Spaces"
+        );
+        let residual_backfill_policy: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_policies \
+             WHERE schemaname = $1 AND policyname = 'neha_v49_bot_id_space_list'",
+        )
+        .bind(&schema)
+        .fetch_one(&mut *owner_conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            residual_backfill_policy, 0,
+            "temporary space_cursors policy must roll back cleanly"
+        );
+        drop(owner_conn);
+        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, space)
+                .await
+                .unwrap();
+            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT message_id, bot_id FROM proj_messages WHERE space_id = $1 ORDER BY seq",
+            )
+            .bind(*space.as_uuid())
+            .fetch_all(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (format!("{prefix}-bot"), Some("bot-owner".to_owned())),
+                    (format!("{prefix}-user"), None),
+                    (format!("{prefix}-bad"), None),
+                ]
+            );
+        }
         owner.close().await;
         drop(superuser);
         let mut cleanup = PgConnection::connect(&url).await.unwrap();

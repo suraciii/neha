@@ -145,7 +145,7 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, None)
+        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, true)
     }
 
     /// Validates a replay batch after unknown presentation records were
@@ -159,7 +159,30 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, None)
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, true)
+    }
+
+    /// Validates a replay batch with explicit `omit_run_actions_json` control
+    /// (used by `migrate-db` when targeting an expanded N-1 PG baseline).
+    pub fn build_replay_with_options(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        preload: Option<PreloadBatch>,
+        omit_run_actions_json: bool,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            preload,
+            omit_run_actions_json,
+        )
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
@@ -173,7 +196,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload)
+        Self::build_inner(base, expected_seq, events, wakeup, now, true, preload, true)
     }
 
     /// Validates a contiguous batch over a State that may not carry every
@@ -192,9 +215,42 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, preload)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            preload,
+            true,
+        )
     }
 
+    /// Validates a contiguous batch with explicit `omit_run_actions_json`
+    /// control for mixed-version PG rollouts.
+    pub fn build_with_options(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        preload: Option<PreloadBatch>,
+        omit_run_actions_json: bool,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            preload,
+            omit_run_actions_json,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_inner(
         base: &State,
         expected_seq: Seq,
@@ -203,6 +259,7 @@ impl CommitPlan {
         now: Timestamp,
         replay: bool,
         preload: Option<PreloadBatch>,
+        omit_run_actions_json: bool,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -269,7 +326,6 @@ impl CommitPlan {
             overlay.use_preloaded_group_threads(&batch.group_threads);
             overlay.use_preloaded_run_ids(&batch.run_ids);
             overlay.use_preloaded_active_run_ids(&batch.active_run_ids);
-            overlay.use_preloaded_standing_quiet_checks(&batch.standing_quiet_checks);
         }
         let mutates_wakeup = events
             .iter()
@@ -326,11 +382,16 @@ impl CommitPlan {
             state: base,
             preload: preloaded.as_ref(),
         };
-        let projection_mutations =
-            ProjectionPlanner::mutations(&projection_base, &state_delta, &events, &run_scopes)
-                .map_err(|error| CommitPlanError::Projection {
-                    message: error.to_string(),
-                })?;
+        let projection_mutations = ProjectionPlanner::mutations_with_options(
+            &projection_base,
+            &state_delta,
+            &events,
+            &run_scopes,
+            omit_run_actions_json,
+        )
+        .map_err(|error| CommitPlanError::Projection {
+            message: error.to_string(),
+        })?;
         Ok(Self {
             expected_seq,
             events: events.into(),

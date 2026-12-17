@@ -214,7 +214,12 @@ impl ProjectionTable {
             ),
             Self::Actions => matches!(
                 column,
-                "step" | "seq" | "finished" | "truncated" | "omitted_bytes"
+                "step"
+                    | "seq"
+                    | "finished"
+                    | "truncated"
+                    | "omitted_bytes"
+                    | "screenshot_generation"
             ),
             Self::Approvals => matches!(
                 column,
@@ -435,6 +440,7 @@ pub struct MessageRow {
     pub compacted: i64,
     pub compacted_summary: Option<String>,
     pub automation_json: Option<String>,
+    pub bot_id: Option<String>,
 }
 projection_row!(
     MessageRow,
@@ -460,7 +466,8 @@ projection_row!(
         all_bots,
         compacted,
         compacted_summary,
-        automation_json
+        automation_json,
+        bot_id
     ]
 );
 
@@ -744,6 +751,7 @@ pub struct ActionRow {
     pub omitted_bytes: i64,
     pub error: Option<String>,
     pub image_sha256: Option<String>,
+    pub screenshot_generation: Option<i64>,
 }
 projection_row!(
     ActionRow,
@@ -768,7 +776,8 @@ projection_row!(
         truncated,
         omitted_bytes,
         error,
-        image_sha256
+        image_sha256,
+        screenshot_generation
     ]
 );
 
@@ -1093,6 +1102,10 @@ pub enum ProjectionMutation {
         stale_action_ids: Vec<Id>,
         delete_all: bool,
     },
+    /// Clears `screenshot_generation` on all actions of a finished Run.
+    RunClearScreenshotGenerations {
+        run_id: Id,
+    },
     ActionUpsert(Box<ActionRow>),
     ApprovalUpsert(Box<ApprovalRow>),
     ApprovalDelete(Id),
@@ -1220,6 +1233,12 @@ impl ProjectionMutation {
             Self::RunActionsReconcile { run_id, .. } => ProjectionRowKey {
                 table: ProjectionTable::Actions,
                 parts: vec![ProjectionKey::Reconcile(run_id.to_string())],
+            },
+            Self::RunClearScreenshotGenerations { run_id } => ProjectionRowKey {
+                table: ProjectionTable::Actions,
+                parts: vec![ProjectionKey::Reconcile(format!(
+                    "clear_screenshots:{run_id}"
+                ))],
             },
             Self::ActionUpsert(row) => row.key(),
             Self::ApprovalUpsert(row) => row.key(),

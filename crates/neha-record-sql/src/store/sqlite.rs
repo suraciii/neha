@@ -1469,6 +1469,10 @@ impl RecordBackend for SqliteStore {
         Box::pin(async { Ok(true) })
     }
 
+    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);
@@ -3365,7 +3369,7 @@ mod standing_tests {
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
                  usage_reasoning, steps_json, actions_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', ?, '[]')",
+                 0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -3378,7 +3382,6 @@ mod standing_tests {
             .bind(seed.scheduled_at)
             .bind(seed.status)
             .bind(seed.seq)
-            .bind(&seed.actions_json)
             .execute(pool)
             .await
             .unwrap();
@@ -3391,7 +3394,7 @@ mod standing_tests {
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
                  usage_reasoning, steps_json, actions_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', ?, '[]')",
+                 0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -3408,7 +3411,22 @@ mod standing_tests {
             .bind(seed.manual)
             .bind(seed.status)
             .bind(seed.seq)
-            .bind(&seed.actions_json)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        for (index, shell_json) in seed.action_shells.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO proj_run_actions (\
+                 action_id, run_id, step, seq, tool, arguments_json, finished, status, \
+                 output, shell_json, truncated, omitted_bytes\
+                 ) VALUES (?, ?, ?, ?, 'shell', '{}', 1, 'succeeded', '', ?, 0, 0)",
+            )
+            .bind(Id::new().to_string())
+            .bind(seed.run.to_string())
+            .bind(i64::try_from(index + 1).unwrap())
+            .bind(seed.seq + i64::try_from(index).unwrap())
+            .bind(shell_json.as_deref())
             .execute(pool)
             .await
             .unwrap();
@@ -3416,11 +3434,13 @@ mod standing_tests {
         if let Some(outcome) = &seed.outcome_json {
             sqlx::query(
                 "INSERT INTO proj_standing_firings \
-                 (work_id, scheduled_at, fired_at, outcome_json) VALUES (?, ?, 0, ?)",
+                 (work_id, scheduled_at, fired_at, outcome_json, run_id) \
+                 VALUES (?, ?, 0, ?, ?)",
             )
             .bind(work.to_string())
             .bind(seed.firing_scheduled_at)
             .bind(outcome)
+            .bind(seed.firing_run_id.map(|id| id.to_string()))
             .execute(pool)
             .await
             .unwrap();
@@ -4366,14 +4386,15 @@ mod runtime_read_tests {
         bot: Option<Id>,
     ) {
         sqlx::query(
-            "INSERT INTO proj_message_cursors \
-             (chat_id, message_id, seq, at, thread_id, bot_id, author, text) \
-             VALUES (?, ?, ?, 0, ?, ?, '{}', '')",
+            "INSERT INTO proj_messages \
+             (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted, bot_id) \
+             VALUES (?, ?, ?, '{}', '', '', 0, ?, '[]', '[]', 0, 0, ?)",
         )
-        .bind(chat.to_string())
         .bind(message.to_string())
-        .bind(seq)
+        .bind(chat.to_string())
         .bind(thread.map(|thread| thread.to_string()))
+        .bind(seq)
         .bind(bot.map(|bot| bot.to_string()))
         .execute(pool)
         .await
@@ -4898,19 +4919,10 @@ mod runtime_read_tests {
         let (chat, other_chat) = (Id::new(), Id::new());
         let (acting, other_acting) = (Id::new(), Id::new());
         let (thread, other_thread) = (Id::new(), Id::new());
-        // The Thread's latest human cursor is 10; a repeated Message ID's Bot
-        // rewrite at 20 uses the SAME message_id and must not hide it.
-        let repeated_user_message = Id::new();
-        insert_cursor(&pool, chat, repeated_user_message, 10, Some(thread), None).await;
-        insert_cursor(
-            &pool,
-            chat,
-            repeated_user_message,
-            20,
-            Some(thread),
-            Some(bot),
-        )
-        .await;
+        // The Thread's latest human Message is at seq 10; a later Bot Message
+        // at seq 20 carries `bot_id` and does not reset the human cursor.
+        insert_cursor(&pool, chat, Id::new(), 10, Some(thread), None).await;
+        insert_cursor(&pool, chat, Id::new(), 20, Some(thread), Some(bot)).await;
 
         // Active main Runs in `(bot, chat, acting)` are returned for Hot
         // point-read verification; another acting User or Bot is excluded.
@@ -4965,25 +4977,15 @@ mod runtime_read_tests {
             )
             .await;
         }
-        // A repeated anchor Message ID rewritten in another Chat or Thread
-        // keeps its earliest cursor's Thread (`thread`) in `chat`, matching
-        // Hot `State::message` (`get_first`).
+        // An anchor Message in `chat` resolves its own Thread (`thread`)
+        // independently of messages in `other_chat`.
         let queued_delivery = Id::new();
         let repeated_anchor = Id::new();
         insert_cursor(&pool, chat, repeated_anchor, 17, Some(thread), Some(bot)).await;
         insert_cursor(
             &pool,
-            chat,
-            repeated_anchor,
-            21,
-            Some(other_thread),
-            Some(bot),
-        )
-        .await;
-        insert_cursor(
-            &pool,
             other_chat,
-            repeated_anchor,
+            Id::new(),
             22,
             Some(other_thread),
             Some(bot),
@@ -5616,12 +5618,12 @@ mod runtime_read_tests {
         );
         let cursor_max = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
              WHERE chat_id = 'chat' AND thread_id = 'thread' AND bot_id IS NULL",
         )
         .await;
         assert!(
-            cursor_max.contains("proj_message_cursors_chat_thread_seq"),
+            cursor_max.contains("proj_messages_chat_thread_seq"),
             "{cursor_max}"
         );
         let delivery_budget = plan(
@@ -5631,14 +5633,48 @@ mod runtime_read_tests {
              WHERE r.chat_id = 'chat' AND r.seq > 10 \
                AND r.bot_id = 'bot' AND r.acting_id = 'acting' \
                AND r.origin = 'subagent_delivery' \
-               AND (SELECT c.thread_id FROM proj_message_cursors AS c \
-                    WHERE c.chat_id = r.chat_id AND c.message_id = r.message_id \
-                    ORDER BY c.seq ASC LIMIT 1) = 'thread'",
+               AND (SELECT m.thread_id FROM proj_messages AS m \
+                    WHERE m.message_id = r.message_id AND m.chat_id = r.chat_id) = 'thread'",
         )
         .await;
         assert!(
             delivery_budget.contains("proj_runs_chat_seq"),
             "{delivery_budget}"
+        );
+        let standing_admitted = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_standing_firings \
+             WHERE run_id IS NOT NULL AND fired_at > 10 AND fired_at <= 20",
+        )
+        .await;
+        assert!(
+            standing_admitted.contains("proj_standing_firings_admitted"),
+            "{standing_admitted}"
+        );
+        let standing_bounds = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT MIN(seq), MAX(seq) FROM events \
+             WHERE at > 10 AND at <= 20",
+        )
+        .await;
+        assert!(standing_bounds.contains("events_at"), "{standing_bounds}");
+        let standing_unfired = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs AS r \
+             INDEXED BY proj_runs_seq_desc \
+             JOIN events AS e ON e.seq = r.seq \
+             WHERE r.seq >= 1 AND r.seq <= 10 \
+               AND r.quiet = 1 AND r.origin = 'standing_work' \
+               AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL \
+               AND e.at > 10 AND e.at <= 20 \
+               AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f \
+                               WHERE f.work_id = r.standing_work_id \
+                                 AND f.scheduled_at = r.standing_scheduled_at)",
+        )
+        .await;
+        assert!(
+            standing_unfired.contains("proj_runs_seq_desc"),
+            "{standing_unfired}"
         );
         let place = plan(
             &mut connection,

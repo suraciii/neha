@@ -759,6 +759,9 @@ impl<'a> StandingOps<'a> {
             .iter()
             .any(|run| run.standing_work == Some(work.work));
         let active_count = active_all.len();
+        let admitted_in_hour = self
+            .admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
+            .await?;
         {
             let state = self
                 .state
@@ -785,8 +788,7 @@ impl<'a> StandingOps<'a> {
                 return Ok(Admission::Skip(StandingSkipReason::Active, None));
             }
             if active_count >= self.control.limits.standing_work_concurrent as usize
-                || state.standing_admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
-                    >= self.control.limits.standing_work_per_hour as usize
+                || admitted_in_hour >= self.control.limits.standing_work_per_hour as usize
             {
                 return Ok(Admission::Skip(StandingSkipReason::Throttled, None));
             }
@@ -964,6 +966,59 @@ impl<'a> StandingOps<'a> {
 
     /// Reads active (`queued`, `running`, `waiting`) Standing Work Runs via
     /// `proj_runs_standing_active` and point-reads each candidate from Hot.
+    async fn admitted_in_hour_excluding(
+        &self,
+        now: Timestamp,
+        excluded: Option<Id>,
+    ) -> Result<usize, BotError> {
+        let since =
+            Timestamp::from_microseconds(now.as_microseconds().saturating_sub(60 * 60 * 1_000_000))
+                .unwrap_or(Timestamp::UNIX_EPOCH);
+        if let Some(reader) = self.store.standing_reader() {
+            let count = reader
+                .standing_admissions_in_window(since, now, excluded)
+                .await
+                .map_err(BotError::from_store_error)?;
+            return Ok(usize::try_from(count).unwrap_or(usize::MAX));
+        }
+        let state = self
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?;
+        let mut fired_occurrences = std::collections::HashSet::new();
+        let mut count = 0_usize;
+        for (work_id, history) in &state.standing_firings {
+            for firing in history {
+                fired_occurrences.insert((*work_id, firing.scheduled_at));
+                let run_id = match firing.outcome {
+                    StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+                        Some(run)
+                    }
+                    StandingOutcome::Skipped { .. } => None,
+                };
+                if let Some(run_id) = run_id
+                    && Some(run_id) != excluded
+                    && firing.fired_at > since
+                    && firing.fired_at <= now
+                {
+                    count += 1;
+                }
+            }
+        }
+        for run in state.runs.values() {
+            if run.origin == RunOrigin::StandingWork
+                && run.quiet
+                && Some(run.id) != excluded
+                && let (Some(work_id), Some(scheduled_at)) =
+                    (run.standing_work, run.standing_scheduled_at)
+                && !fired_occurrences.contains(&(work_id, scheduled_at))
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     async fn active_runs_for(
         &self,
         work: Option<Id>,

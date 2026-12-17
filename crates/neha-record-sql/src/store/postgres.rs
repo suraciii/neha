@@ -31,7 +31,8 @@ use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions}
 use crate::projection::ProjectionMetadata;
 use crate::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
+    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
@@ -157,6 +158,39 @@ impl CommandTtlReady {
     }
 }
 
+/// One-way mixed-version gate for stopping `proj_runs.actions_json` writes and
+/// reading `proj_messages.bot_id` instead of `proj_message_cursors` (`>= 49`).
+#[derive(Debug, Default)]
+struct RunActionsSotReady(AtomicBool);
+
+impl RunActionsSotReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.0.store(true, Ordering::Release);
+        }
+        self.is_open()
+    }
+
+    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
+        if self.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(pool)
+                .await?;
+        Ok(self.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= RUN_ACTIONS_SOT_SCHEMA_VERSION),
+        ))
+    }
+}
+
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -187,6 +221,8 @@ pub struct PostgresStore {
     event_retention_ready: EventRetentionReady,
     /// Latches the mixed-version `commands` TTL gate open (`>= 48`).
     command_ttl_ready: CommandTtlReady,
+    /// Latches the mixed-version schema 49 gate open (`>= 49`) shared with readers.
+    run_actions_sot_ready: Arc<RunActionsSotReady>,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -216,6 +252,7 @@ pub struct PostgresStore {
 pub struct PostgresReader {
     pool: PgPool,
     space_id: Id,
+    run_actions_sot_ready: Arc<RunActionsSotReady>,
 }
 
 impl ReadBackend for PostgresReader {
@@ -258,9 +295,14 @@ impl ReadBackend for PostgresReader {
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
         Box::pin(async move {
-            read_projection_snapshot(&self.pool, self.space_id, request)
-                .await
-                .map_err(StoreError::from)
+            read_projection_snapshot_gated(
+                &self.pool,
+                self.space_id,
+                request,
+                &self.run_actions_sot_ready,
+            )
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -312,9 +354,14 @@ impl ReadBackend for PostgresStore {
         request: ReadRequest,
     ) -> BoxFuture<'_, Result<ReadResponse, StoreError>> {
         Box::pin(async move {
-            read_projection_snapshot(&self.pool, self.space_id, request)
-                .await
-                .map_err(StoreError::from)
+            read_projection_snapshot_gated(
+                &self.pool,
+                self.space_id,
+                request,
+                &self.run_actions_sot_ready,
+            )
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -377,6 +424,7 @@ impl PostgresStore {
                 workspace_archives_ready: WorkspaceArchivesReady::default(),
                 event_retention_ready: EventRetentionReady::default(),
                 command_ttl_ready: CommandTtlReady::default(),
+                run_actions_sot_ready: Arc::new(RunActionsSotReady::default()),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -1035,6 +1083,7 @@ impl PostgresStore {
             }
         };
 
+        let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
         while cursor < last {
             let page = {
                 let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
@@ -1067,13 +1116,14 @@ impl PostgresStore {
             } else {
                 PreloadBatch::empty_for_request(applied_seq, preload_req)
             };
-            let plan = CommitPlan::build_replay_with_preload(
+            let plan = CommitPlan::build_replay_with_options(
                 &state,
                 applied_seq,
                 events,
                 &wakeup,
                 Timestamp::now(),
                 Some(preload),
+                omit_run_actions_json,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -1179,6 +1229,7 @@ impl PostgresStore {
                 .map_err(SqlError::Corrupt)?
         };
 
+        let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
         let mut cursor = from_seq;
         let mut applied_seq = from_seq;
         let mut marked_seq = from_seq;
@@ -1214,13 +1265,14 @@ impl PostgresStore {
             } else {
                 PreloadBatch::empty_for_request(applied_seq, preload_req)
             };
-            let plan = CommitPlan::build_replay_with_preload(
+            let plan = CommitPlan::build_replay_with_options(
                 &state,
                 applied_seq,
                 events,
                 &wakeup,
                 Timestamp::now(),
                 Some(preload),
+                omit_run_actions_json,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -1361,6 +1413,7 @@ impl RecordBackend for PostgresStore {
         StoreReader::from_backend(Arc::new(PostgresReader {
             pool: self.pool.clone(),
             space_id: self.space_id,
+            run_actions_sot_ready: Arc::clone(&self.run_actions_sot_ready),
         }))
     }
 
@@ -2351,6 +2404,15 @@ impl RecordBackend for PostgresStore {
             (async move { self.archive_gate().await })
                 .await
                 .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.run_actions_sot_ready
+                .check(&self.pool)
+                .await
+                .map_err(StoreError::from)
         })
     }
 
@@ -4286,6 +4348,29 @@ async fn read_routing(pool: &PgPool, space_id: Id, ids: &RoutingIds) -> Result<R
     Ok(routing)
 }
 
+async fn read_projection_snapshot_gated(
+    pool: &PgPool,
+    space_id: Id,
+    request: ReadRequest,
+    run_actions_sot_ready: &RunActionsSotReady,
+) -> Result<ReadResponse, SqlError> {
+    let use_message_bot_id = if matches!(
+        request,
+        ReadRequest::BotReplied(_) | ReadRequest::HandoffCount(_) | ReadRequest::DeliveryContext(_)
+    ) {
+        run_actions_sot_ready.check(pool).await?
+    } else {
+        true
+    };
+    let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
+    let response =
+        reads::read_projection_snapshot_with_options(&mut tx.exec(), request, use_message_bot_id)
+            .await?;
+    tx.commit().await?;
+    Ok(response)
+}
+
+#[cfg(test)]
 async fn read_projection_snapshot(
     pool: &PgPool,
     space_id: Id,
@@ -4336,6 +4421,7 @@ pub async fn read_raw_events_from(
 pub async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
+    omit_run_actions_json: bool,
 ) -> Result<(), SqlError> {
     let uuid = *space_id.as_uuid();
     set_space_config(transaction, uuid).await?;
@@ -4343,7 +4429,7 @@ pub async fn rebuild_projections_in_transaction(
         conn: transaction,
         space_id: Some(uuid),
     };
-    projection_metadata::rebuild_projections_in_tx(&mut exec).await?;
+    projection_metadata::rebuild_projections_in_tx(&mut exec, omit_run_actions_json).await?;
     Ok(())
 }
 
@@ -4469,7 +4555,7 @@ mod tests {
                  cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
                  usage_output, usage_reasoning, steps_json, actions_json, plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', $13, '[]')",
+                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -4483,7 +4569,6 @@ mod tests {
             .bind(seed.scheduled_at)
             .bind(seed.status)
             .bind(seed.seq)
-            .bind(&seed.actions_json)
             .execute(tx.conn_mut())
             .await
             .unwrap();
@@ -4497,7 +4582,7 @@ mod tests {
                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
                  plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', $17, '[]')",
+                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -4515,7 +4600,23 @@ mod tests {
             .bind(seed.manual)
             .bind(seed.status)
             .bind(seed.seq)
-            .bind(&seed.actions_json)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        }
+        for (index, shell_json) in seed.action_shells.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO proj_run_actions (\
+                 space_id, action_id, run_id, step, seq, tool, arguments_json, finished, status, \
+                 output, shell_json, truncated, omitted_bytes\
+                 ) VALUES ($1, $2, $3, $4, $5, 'shell', '{}', 1, 'succeeded', '', $6, 0, 0)",
+            )
+            .bind(*space.as_uuid())
+            .bind(Id::new().to_string())
+            .bind(seed.run.to_string())
+            .bind(i32::try_from(index + 1).unwrap())
+            .bind(seed.seq + i64::try_from(index).unwrap())
+            .bind(shell_json.as_deref())
             .execute(tx.conn_mut())
             .await
             .unwrap();
@@ -4523,13 +4624,14 @@ mod tests {
         if let Some(outcome) = &seed.outcome_json {
             sqlx::query(
                 "INSERT INTO proj_standing_firings \
-                 (space_id, work_id, scheduled_at, fired_at, outcome_json) \
-                 VALUES ($1, $2, $3, 0, $4)",
+                 (space_id, work_id, scheduled_at, fired_at, outcome_json, run_id) \
+                 VALUES ($1, $2, $3, 0, $4, $5)",
             )
             .bind(*space.as_uuid())
             .bind(work.to_string())
             .bind(seed.firing_scheduled_at)
             .bind(outcome)
+            .bind(seed.firing_run_id.map(|id| id.to_string()))
             .execute(tx.conn_mut())
             .await
             .unwrap();
@@ -4630,6 +4732,7 @@ mod tests {
         let reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: space,
+            run_actions_sot_ready: Arc::default(),
         };
         let response = reader
             .projection_read(ReadRequest::SearchMessages(MessageSearch {
@@ -4805,6 +4908,7 @@ mod tests {
         let wrong_space = PostgresReader {
             pool: (*pool).clone(),
             space_id: Id::new(),
+            run_actions_sot_ready: Arc::default(),
         };
         assert!(
             wrong_space
@@ -5140,6 +5244,7 @@ mod tests {
         let reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: space,
+            run_actions_sot_ready: Arc::default(),
         };
         let routing = reader.routing_for(&ids).await.unwrap();
         assert_eq!(routing.runs.len(), 1);
@@ -5158,6 +5263,7 @@ mod tests {
         let other = PostgresReader {
             pool: (*pool).clone(),
             space_id: other_space,
+            run_actions_sot_ready: Arc::default(),
         };
         let other = other.routing_for(&ids).await.unwrap();
         assert_eq!(other.runs.len(), 1);
@@ -7505,6 +7611,7 @@ mod tests {
         let first_reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: first,
+            run_actions_sot_ready: Arc::default(),
         };
         let first_push = first_reader
             .projection_read(request())
@@ -7518,6 +7625,7 @@ mod tests {
         let second_reader = PostgresReader {
             pool: (*pool).clone(),
             space_id: second,
+            run_actions_sot_ready: Arc::default(),
         };
         let second_push = second_reader
             .projection_read(request())
@@ -8102,15 +8210,16 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_message_cursors \
-             (space_id, chat_id, message_id, seq, at, thread_id, bot_id, author, text) \
-             VALUES ($1, $2, $3, $4, 0, $5, $6, '{}', '')",
+            "INSERT INTO proj_messages \
+             (space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted, bot_id) \
+             VALUES ($1, $2, $3, $4, '{}', '', '', 0, $5, '[]', '[]', 0, 0, $6)",
         )
         .bind(*space.as_uuid())
-        .bind(chat.to_string())
         .bind(message.to_string())
-        .bind(seq)
+        .bind(chat.to_string())
         .bind(thread.map(|thread| thread.to_string()))
+        .bind(seq)
         .bind(bot.map(|bot| bot.to_string()))
         .execute(tx.conn_mut())
         .await
@@ -8132,29 +8241,10 @@ mod runtime_read_tests {
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
         let (queued, earlier, running, delivery_after, delivery_before) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
-        // Repeated Message ID: User cursor at seq 10, Bot rewrite of the SAME
-        // ID at seq 20 must not hide the human cursor at 10.
-        let repeated_user_msg = Id::new();
-        insert_scope_cursor(
-            &pool,
-            space,
-            chat,
-            repeated_user_msg,
-            10,
-            Some(thread),
-            None,
-        )
-        .await;
-        insert_scope_cursor(
-            &pool,
-            space,
-            chat,
-            repeated_user_msg,
-            20,
-            Some(thread),
-            Some(bot),
-        )
-        .await;
+        // User Message at seq 10, followed by a Bot Message at seq 20 whose
+        // `bot_id` must not reset the human cursor.
+        insert_scope_cursor(&pool, space, chat, Id::new(), 10, Some(thread), None).await;
+        insert_scope_cursor(&pool, space, chat, Id::new(), 20, Some(thread), Some(bot)).await;
         for (run, origin, status, seq) in [
             (running, "user", "running", 5),
             (delivery_before, "subagent_delivery", "succeeded", 8),
@@ -8491,9 +8581,9 @@ mod runtime_read_tests {
                 "proj_runs_active_bot",
             ),
             (
-                "EXPLAIN (FORMAT TEXT) SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+                "EXPLAIN (FORMAT TEXT) SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
                  WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 AND bot_id IS NULL",
-                "proj_message_cursors_chat_thread_seq",
+                "proj_messages_chat_thread_seq",
             ),
         ] {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -8999,5 +9089,278 @@ mod runtime_read_tests {
         projected.checkpoint().await.unwrap();
         drop(projected);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn v49_rolling_upgrade_gates_actions_json_and_message_bot_id_on_min_reader_version() {
+        use std::sync::Arc;
+
+        use neha::record::{Author, EventDraft, EventKind};
+
+        use crate::store::postgres::PostgresStore;
+        use crate::store::{AppendRequest, ProjectedStore, RecordBackend};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+
+        // Simulate post-expand, pre-contract rolling upgrade (`neha_schema = 48/48`).
+        sqlx::query("UPDATE neha_schema SET version = 48, min_reader_version = 48")
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let record = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
+        let (owner, computer, bot, chat, user_msg, bot_msg, run_v48, action_v48) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "v49-gate:pre-contract".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws"
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": user_msg, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({"message": bot_msg, "chat": chat, "text": "reply"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v48,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": user_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v48,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": user_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v48,
+                            "step": 1,
+                            "action": action_v48,
+                            "tool": "shell",
+                            "arguments": {"command": "echo v48"},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        // While min_reader_version == 48, `actions_json` MUST remain populated
+        // for N-1 pods, and `bot_replied_since` falls back to `proj_message_cursors`
+        // even if an N-1 pod left `proj_messages.bot_id` NULL.
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        let actions_v48: String = sqlx::query_scalar(
+            "SELECT actions_json FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(run_v48.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert!(
+            actions_v48.contains(&action_v48.to_string()),
+            "pre-contract must keep proj_runs.actions_json populated for N-1 pods: {actions_v48}"
+        );
+        // Simulate an N-1 pod writing a Bot message with `proj_messages.bot_id = NULL`.
+        sqlx::query(
+            "UPDATE proj_messages SET bot_id = NULL WHERE space_id = $1 AND message_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(bot_msg.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            record
+                .reader()
+                .bot_replied_since(crate::store::read::BotReplyQuery {
+                    chat,
+                    thread: None,
+                    after: Seq::from_i64(5).unwrap(),
+                    upto: Seq::from_i64(6).unwrap(),
+                })
+                .await
+                .unwrap(),
+            "pre-contract must still read proj_message_cursors when proj_messages.bot_id is NULL"
+        );
+
+        // Simulate `--contract`: backfill `proj_messages.bot_id` and raise `min_reader_version` to 49.
+        let mut admin_conn = admin.acquire().await.unwrap();
+        let backfilled = crate::postgres::schema::backfill_message_bot_ids(&mut admin_conn)
+            .await
+            .unwrap();
+        assert_eq!(backfilled, 1);
+        sqlx::query("UPDATE neha_schema SET version = 49, min_reader_version = 49")
+            .execute(&mut *admin_conn)
+            .await
+            .unwrap();
+        drop(admin_conn);
+
+        // On the next write/read after contract, the one-way latch flips to
+        // schema 49: `actions_json` is omitted ("[]") and `bot_replied_since`
+        // reads `proj_messages.bot_id` directly.
+        let (run_v49, action_v49) = (Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "v49-gate:post-contract".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run_v48, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v49,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": user_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v49,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": user_msg,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_v49,
+                            "step": 1,
+                            "action": action_v49,
+                            "tool": "shell",
+                            "arguments": {"command": "echo v49"},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+        let actions_v49: String = sqlx::query_scalar(
+            "SELECT actions_json FROM proj_runs WHERE space_id = $1 AND run_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(run_v49.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            actions_v49, "[]",
+            "post-contract must omit proj_runs.actions_json"
+        );
+        // Clear `proj_message_cursors` to prove post-contract reads `proj_messages.bot_id`.
+        sqlx::query("DELETE FROM proj_message_cursors WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            record
+                .reader()
+                .bot_replied_since(crate::store::read::BotReplyQuery {
+                    chat,
+                    thread: None,
+                    after: Seq::from_i64(5).unwrap(),
+                    upto: Seq::from_i64(6).unwrap(),
+                })
+                .await
+                .unwrap(),
+            "post-contract must read proj_messages.bot_id even without proj_message_cursors"
+        );
+
+        drop(projected);
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 }

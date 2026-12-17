@@ -480,6 +480,7 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
             pages: Vec::new(),
             approvals: Vec::new(),
             active_runs: Vec::new(),
+            active_run_actions: Vec::new(),
         },
     )
     .unwrap();

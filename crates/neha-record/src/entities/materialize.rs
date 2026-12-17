@@ -622,22 +622,6 @@ fn collect_vec_entities(
         },
         |_| true,
         output,
-    )?;
-    collect_vec(
-        &state.standing_admissions,
-        &delta.standing_admissions,
-        EntityKindName::StandingAdmission,
-        |(run, _)| *run,
-        |_| Seq::ZERO,
-        |(run, admitted_at), ordinal| {
-            EntityPayload::StandingAdmission(StandingAdmissionDto {
-                run: *run,
-                admitted_at: *admitted_at,
-                ordinal,
-            })
-        },
-        |_| true,
-        output,
     )
 }
 
@@ -861,28 +845,6 @@ fn collect_set_entities(
             )?;
         } else {
             output.delete(EntityKindName::ScriptRun, id, *seq);
-        }
-    }
-    for ((bot, user, server, tool), inserted, seq) in &delta.mcp_calls.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(bot).expect("id serializes"),
-            serde_json::to_value(user).expect("id serializes"),
-            serde_json::to_value(server).expect("id serializes"),
-            Value::String(tool.clone()),
-        ]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::McpCall(McpCallDto {
-                    bot: *bot,
-                    user: *user,
-                    server: *server,
-                    tool: tool.clone(),
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::McpCall, id, *seq);
         }
     }
     for ((owner, computer), inserted, seq) in &delta.owner_computer_allowed.changes {

@@ -209,6 +209,15 @@ pub async fn write_projections(
             ProjectionMutation::RefreshThreadRunStatus { chat_id, thread_id } => {
                 thread_refreshes.insert((*chat_id, *thread_id));
             }
+            ProjectionMutation::RunClearScreenshotGenerations { run_id } => {
+                let mut q = exec.sql();
+                q.push("UPDATE proj_run_actions SET screenshot_generation = NULL WHERE ")
+                    .where_space()
+                    .push("run_id = ")
+                    .bind(*run_id)
+                    .push(" AND screenshot_generation IS NOT NULL");
+                exec.execute(q).await?;
+            }
             _ => {}
         }
     }
@@ -658,6 +667,10 @@ async fn upsert_rows(
         if table == ProjectionTable::StandingFirings && *column == "seq" {
             // Status-only updates do not repeat StandingWorkFired.
             q.push("seq = COALESCE(excluded.seq, proj_standing_firings.seq)");
+        } else if table == ProjectionTable::Actions && *column == "seq" {
+            // Preserve `ActionStarted.seq` on `ActionFinished` updates so
+            // `ORDER BY step, seq, action_id` matches action insertion order.
+            q.push("seq = proj_run_actions.seq");
         } else if table == ProjectionTable::Runs && *column == "thread_id" {
             // An older snapshot has no captured Thread. Keep the row's
             // existing Thread instead of clearing it to NULL.
@@ -694,6 +707,9 @@ async fn upsert_sqlite_message(
     data: &ProjectionRowData<'_>,
 ) -> Result<(), StoreError> {
     let message = data.row;
+    debug_assert_eq!(message.columns()[0], "message_id");
+    debug_assert_eq!(message.columns()[1], "chat_id");
+    debug_assert_eq!(message.columns()[7], "text_folded");
     let ProjectionValue::Text(message_id) = &data.values[0] else {
         unreachable!("message_id is text")
     };

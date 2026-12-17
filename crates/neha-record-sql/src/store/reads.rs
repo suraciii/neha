@@ -39,19 +39,17 @@ use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
     CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
     FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
-    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MESSAGE_CURSOR_COLUMNS,
-    MessageCursorReadRow, MessagePageRows, MessageSearch, PAGE_COLUMNS, PAGE_VERSION_COLUMNS,
-    PageLibraryRows, PageVersionReadRow, PendingDeliveryQuery, ProjectionMetrics,
-    ProjectionRecentRun, PushMessage, PushNotificationRequest, PushNotifications, PushRun,
-    QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
-    RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
-    RunSnapshotBatch, RunStatusCounts, StandingBaselineCandidateRow, StandingBaselineRequest,
-    StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery,
-    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity,
-    ThreadActivityRequest, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun, optional_id,
-    ordered_events, push_bot_name_from_row, read_limit, run_status_count_from_row, scalar,
-    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows, total,
-    truncate_preview_text,
+    HistoryWindowRequest, LaneRunQuery, LaneRuns, MESSAGE_COLUMNS, MessagePageRows, MessageSearch,
+    PAGE_COLUMNS, PAGE_VERSION_COLUMNS, PageLibraryRows, PageVersionReadRow, PendingDeliveryQuery,
+    ProjectionMetrics, ProjectionRecentRun, PushMessage, PushNotificationRequest,
+    PushNotifications, PushRun, QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery, ReadRequest,
+    ReadResponse, RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow,
+    RunSnapshot, RunSnapshotBatch, RunStatusCounts, StandingBaselineRequest, StandingHistoryRow,
+    StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery, SubagentReadRow, TASK_COLUMNS,
+    TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity, ThreadActivityRequest, WakeupHydration,
+    WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, push_bot_name_from_row,
+    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
+    sqlite_fts_query, total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -155,6 +153,18 @@ fn id_strings(ids: &[Id]) -> Vec<String> {
 pub async fn read_projection_snapshot(
     exec: &mut DbExec<'_>,
     request: ReadRequest,
+) -> Result<ReadResponse, StoreError> {
+    read_projection_snapshot_with_options(exec, request, true).await
+}
+
+/// Executes one typed projection read with explicit `use_message_bot_id`
+/// selection (gated on `min_reader_version >= RUN_ACTIONS_SOT_SCHEMA_VERSION`
+/// during PostgreSQL rolling upgrades so N-1 pods writing `bot_id = NULL`
+/// continue reading `proj_message_cursors` until `--contract` completes).
+pub async fn read_projection_snapshot_with_options(
+    exec: &mut DbExec<'_>,
+    request: ReadRequest,
+    use_message_bot_id: bool,
 ) -> Result<ReadResponse, StoreError> {
     match request {
         ReadRequest::Messages {
@@ -491,7 +501,7 @@ pub async fn read_projection_snapshot(
         ReadRequest::Run { run } => {
             let mut q = exec.sql();
             q.push("SELECT ")
-                .push(RUN_COLUMNS)
+                .push(RUN_DETAIL_COLUMNS)
                 .push(" FROM proj_runs WHERE ")
                 .where_space()
                 .push("run_id = ")
@@ -500,10 +510,27 @@ pub async fn read_projection_snapshot(
                 .push(TERMINAL_RUN_STATUSES)
                 .push(")");
             let row = exec.fetch_optional(q).await?;
-            let view = row
+            let mut view = row
                 .as_ref()
                 .map(|row| RunRow::from_db_row(row)?.into_view())
                 .transpose()?;
+            if let Some(run_view) = view.as_mut() {
+                let mut actions_q = exec.sql();
+                actions_q
+                    .push("SELECT ")
+                    .push(ACTION_COLUMNS)
+                    .push(" FROM proj_run_actions WHERE ")
+                    .where_space()
+                    .push("run_id = ")
+                    .bind(run)
+                    .push(" ORDER BY step ASC, seq ASC, action_id ASC");
+                run_view.actions = exec
+                    .fetch_all(actions_q)
+                    .await?
+                    .iter()
+                    .map(|row| ActionRow::from_db_row(row)?.into_view())
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
             Ok(ReadResponse::Run(Box::new(view)))
         }
         ReadRequest::RunIdentity { run } => {
@@ -696,10 +723,10 @@ pub async fn read_projection_snapshot(
             read_history_snapshot(exec, request, &mut || Box::pin(async {})).await?,
         )),
         ReadRequest::BotReplied(query) => Ok(ReadResponse::BotReplied(
-            read_bot_replied_since(exec, query).await?,
+            read_bot_replied_since(exec, query, use_message_bot_id).await?,
         )),
         ReadRequest::HandoffCount(request) => Ok(ReadResponse::HandoffCount(
-            read_handoff_count(exec, request).await?,
+            read_handoff_count(exec, request, use_message_bot_id).await?,
         )),
         ReadRequest::StandingHistory { work, limit } => Ok(ReadResponse::StandingHistory(
             read_standing_history(exec, work, limit).await?,
@@ -720,7 +747,7 @@ pub async fn read_projection_snapshot(
             read_active_subagent_runs(exec, bot).await?,
         )),
         ReadRequest::DeliveryContext(query) => Ok(ReadResponse::DeliveryContext(
-            read_delivery_context(exec, query).await?,
+            read_delivery_context(exec, query, use_message_bot_id).await?,
         )),
         ReadRequest::QueuePlace(query) => Ok(ReadResponse::QueuePlace(
             read_queue_place(exec, query).await?,
@@ -746,6 +773,13 @@ pub async fn read_projection_snapshot(
         }
         ReadRequest::StandingUnfiredChecks => Ok(ReadResponse::StandingUnfiredChecks(
             read_standing_unfired_checks(exec).await?,
+        )),
+        ReadRequest::StandingAdmissionsInWindow {
+            since,
+            until,
+            excluded,
+        } => Ok(ReadResponse::StandingAdmissions(
+            read_standing_admissions_in_window(exec, since, until, excluded).await?,
         )),
         ReadRequest::WakeupHydration(request) => Ok(ReadResponse::WakeupHydration(Box::new(
             read_wakeup_hydration(exec, request).await?,
@@ -1170,7 +1204,7 @@ async fn read_preload_rows(
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
-            .push(RUN_COLUMNS)
+            .push(RUN_DETAIL_COLUMNS)
             .push(" FROM proj_runs WHERE ")
             .where_space()
             .push("run_id ")
@@ -1191,7 +1225,7 @@ async fn read_preload_rows(
                 .where_space()
                 .push("run_id ")
                 .in_strings(&ids)
-                .push(" ORDER BY seq ASC, action_id ASC");
+                .push(" ORDER BY step ASC, seq ASC, action_id ASC");
             for row in exec.fetch_all(q).await? {
                 let action_row = ActionRow::from_db_row(&row)?;
                 let run_id = required_id(action_row.run_id.clone())?;
@@ -1206,7 +1240,7 @@ async fn read_preload_rows(
     }
 
     let mut message_pairs = request.sql_messages.clone();
-    let mut standing_works = request.sql_standing_firings.clone();
+    let mut standing_firing_runs = request.sql_standing_firing_runs.clone();
     let mut group_threads_to_load = request.sql_group_threads.clone();
     let mut chase_group_thread_messages = request.chase_group_thread_messages.clone();
     for run_id in &request.chase_run_messages {
@@ -1224,7 +1258,7 @@ async fn read_preload_rows(
         if let Some(run) = runs.get(run_id)
             && let Some(work) = run.standing_work
         {
-            standing_works.insert(work);
+            standing_firing_runs.insert((work, run.id));
             request.read_set.insert_standing_firings(work);
         }
     }
@@ -1235,9 +1269,9 @@ async fn read_preload_rows(
         }
     }
 
-    // Load requested Messages by (chat, message_id) and (chat, up_to_seq).
+    // Load requested Messages by (chat, message_id) and (chat, up_to_seq)
+    // directly from `proj_messages`.
     let mut messages_by_key: HashMap<(Id, Seq), MessageView> = HashMap::new();
-    let mut found_message_pairs: HashSet<(Id, Id)> = HashSet::new();
     let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
     for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
         let mut q = exec.sql();
@@ -1256,31 +1290,10 @@ async fn read_preload_rows(
         q.push(")");
         for row in exec.fetch_all(q).await? {
             let view = MessageRow::from_db_row(&row)?.into_view()?;
-            found_message_pairs.insert((view.id, view.chat));
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    for (msg, chat) in &message_pairs {
-        if found_message_pairs.contains(&(*msg, *chat)) {
-            continue;
-        }
-        let mut q = exec.sql();
-        q.push("SELECT ")
-            .push(MESSAGE_CURSOR_COLUMNS)
-            .push(" FROM proj_message_cursors WHERE ")
-            .where_space()
-            .push("chat_id = ")
-            .bind(*chat)
-            .push(" AND message_id = ")
-            .bind(*msg)
-            .push(" ORDER BY seq ASC LIMIT 1");
-        if let Some(row) = exec.fetch_optional(q).await? {
-            let view = MessageCursorReadRow::from_db_row(&row)?.into_view()?;
             messages_by_key.insert((view.id, view.seq), view);
         }
     }
     let cursor_list: Vec<(Id, Seq)> = request.message_cursors.iter().copied().collect();
-    let mut found_cursors: HashSet<(Id, Seq)> = HashSet::new();
     for chunk in cursor_list.chunks(PRELOAD_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
@@ -1302,26 +1315,6 @@ async fn read_preload_rows(
         q.push(")");
         for row in exec.fetch_all(q).await? {
             let view = MessageRow::from_db_row(&row)?.into_view()?;
-            found_cursors.insert((view.chat, view.seq));
-            messages_by_key.insert((view.id, view.seq), view);
-        }
-    }
-    for (chat, seq) in &cursor_list {
-        if found_cursors.contains(&(*chat, *seq)) {
-            continue;
-        }
-        let mut q = exec.sql();
-        q.push("SELECT ")
-            .push(MESSAGE_CURSOR_COLUMNS)
-            .push(" FROM proj_message_cursors WHERE ")
-            .where_space()
-            .push("chat_id = ")
-            .bind(*chat)
-            .push(" AND seq = ")
-            .bind(seq.as_i64())
-            .push(" LIMIT 1");
-        if let Some(row) = exec.fetch_optional(q).await? {
-            let view = MessageCursorReadRow::from_db_row(&row)?.into_view()?;
             messages_by_key.insert((view.id, view.seq), view);
         }
     }
@@ -1403,9 +1396,30 @@ async fn read_preload_rows(
         }
     }
 
-    // Load requested Standing Work firing histories.
+    // Load targeted Standing Work firing rows (1-row PK lookup per occurrence
+    // and 1-row index lookup per finished Run, instead of loading the entire
+    // firing history of a Standing Work).
     let mut standing_firings: HashMap<Id, Vec<StandingWorkFireView>> = HashMap::new();
-    for work in standing_works {
+    let mut seen_firings: HashSet<(Id, i64)> = HashSet::new();
+    for (work, scheduled_at) in &request.sql_standing_firing_occurrences {
+        let mut q = exec.sql();
+        q.push(
+            "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
+             FROM proj_standing_firings WHERE ",
+        )
+        .where_space()
+        .push("work_id = ")
+        .bind(*work)
+        .push(" AND scheduled_at = ")
+        .bind(scheduled_at.as_microseconds());
+        if let Some(row) = exec.fetch_optional(q).await? {
+            let view = StandingHistoryRow::from_db_row(&row)?.into_view()?;
+            if seen_firings.insert((*work, view.scheduled_at.as_microseconds())) {
+                standing_firings.entry(*work).or_default().push(view);
+            }
+        }
+    }
+    for (work, run_id) in standing_firing_runs {
         let mut q = exec.sql();
         q.push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
@@ -1414,14 +1428,13 @@ async fn read_preload_rows(
         .where_space()
         .push("work_id = ")
         .bind(work)
-        .push(" ORDER BY COALESCE(seq, 0) ASC, fired_at ASC, scheduled_at ASC");
-        let rows = exec.fetch_all(q).await?;
-        if !rows.is_empty() {
-            let history = rows
-                .iter()
-                .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
-                .collect::<Result<Vec<_>, _>>()?;
-            standing_firings.insert(work, history);
+        .push(" AND run_id = ")
+        .bind(run_id);
+        for row in exec.fetch_all(q).await? {
+            let view = StandingHistoryRow::from_db_row(&row)?.into_view()?;
+            if seen_firings.insert((work, view.scheduled_at.as_microseconds())) {
+                standing_firings.entry(work).or_default().push(view);
+            }
         }
     }
 
@@ -1457,23 +1470,6 @@ async fn read_preload_rows(
         }
     }
 
-    let mut standing_quiet_checks = BTreeSet::new();
-    for (work, scheduled_at) in &request.standing_quiet_checks {
-        let mut q = exec.sql();
-        q.push("SELECT 1 FROM proj_runs")
-            .indexed_by("proj_runs_standing_quiet")
-            .push(" WHERE ")
-            .where_space()
-            .push("quiet = 1 AND standing_work_id = ")
-            .bind(*work)
-            .push(" AND standing_scheduled_at = ")
-            .bind(*scheduled_at)
-            .push(" LIMIT 1");
-        if exec.fetch_optional(q).await?.is_some() {
-            standing_quiet_checks.insert((*work, *scheduled_at));
-        }
-    }
-
     Ok(PreloadBatch::from_projection(
         watermark,
         request,
@@ -1487,8 +1483,7 @@ async fn read_preload_rows(
     .with_questions(questions)
     .with_standing_firings(standing_firings)
     .with_compactions(compactions)
-    .with_group_threads(group_threads)
-    .with_standing_quiet_checks(standing_quiet_checks))
+    .with_group_threads(group_threads))
 }
 
 /// Reads every projected row one prompt or recovery history needs inside one
@@ -1517,7 +1512,7 @@ pub async fn read_history_snapshot(
     let mut current_q = exec.sql();
     current_q
         .push("SELECT ")
-        .push(RUN_COLUMNS)
+        .push(RUN_DETAIL_COLUMNS)
         .push(" FROM proj_runs WHERE ")
         .where_space()
         .push("run_id = ")
@@ -1664,7 +1659,7 @@ pub async fn read_history_snapshot(
         let ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push("SELECT ")
-            .push(RUN_COLUMNS)
+            .push(RUN_DETAIL_COLUMNS)
             .push(" FROM proj_runs WHERE ")
             .where_space()
             .push("run_id ")
@@ -1677,7 +1672,7 @@ pub async fn read_history_snapshot(
     if let Some(subagent) = subagent {
         let mut q = exec.sql();
         q.push("SELECT ")
-            .push(RUN_COLUMNS)
+            .push(RUN_DETAIL_COLUMNS)
             .push(" FROM proj_runs WHERE ")
             .where_space()
             .push("subagent = ")
@@ -1699,7 +1694,7 @@ pub async fn read_history_snapshot(
     if include_subagent_catalog {
         let mut q = exec.sql();
         q.push("SELECT ")
-            .push(RUN_COLUMNS)
+            .push(RUN_DETAIL_COLUMNS)
             .push(" FROM proj_runs WHERE ")
             .where_space()
             .push("run_id IN (SELECT r.run_id FROM proj_runs r JOIN proj_messages m ON ")
@@ -2368,7 +2363,7 @@ async fn read_pending_deliveries(
     } = deliveries;
     let mut q = exec.sql();
     q.push("SELECT ")
-        .push(RUN_COLUMNS)
+        .push(RUN_DETAIL_COLUMNS)
         .push(" FROM proj_runs")
         .indexed_by("proj_runs_pending_delivery")
         .push(" WHERE ")
@@ -2526,11 +2521,17 @@ async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreE
 async fn read_bot_replied_since(
     exec: &mut DbExec<'_>,
     query: BotReplyQuery,
+    use_message_bot_id: bool,
 ) -> Result<bool, StoreError> {
-    // A repeated Message ID keeps every Bot write as its own cursor row, so a
-    // later human rewrite of the same ID cannot hide an earlier Bot reply.
+    let table = if use_message_bot_id {
+        "proj_messages"
+    } else {
+        "proj_message_cursors"
+    };
     let mut q = exec.sql();
-    q.push("SELECT EXISTS(SELECT 1 FROM proj_message_cursors WHERE ")
+    q.push("SELECT EXISTS(SELECT 1 FROM ")
+        .push(table)
+        .push(" WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(query.chat);
@@ -2553,9 +2554,17 @@ async fn read_bot_replied_since(
 async fn read_handoff_count(
     exec: &mut DbExec<'_>,
     request: HandoffBudgetRequest,
+    use_message_bot_id: bool,
 ) -> Result<u64, StoreError> {
+    let table = if use_message_bot_id {
+        "proj_messages"
+    } else {
+        "proj_message_cursors"
+    };
     let mut q = exec.sql();
-    q.push("SELECT COUNT(*) FROM proj_message_cursors WHERE ")
+    q.push("SELECT COUNT(*) FROM ")
+        .push(table)
+        .push(" WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(request.chat);
@@ -2569,8 +2578,10 @@ async fn read_handoff_count(
     }
     q.push(
         " AND handoff_json IS NOT NULL \
-         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ",
+         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM ",
     )
+    .push(table)
+    .push(" WHERE ")
     .where_space()
     .push("chat_id = ")
     .bind(request.chat);
@@ -2681,6 +2692,7 @@ async fn read_active_subagent_runs(
 async fn read_delivery_context(
     exec: &mut DbExec<'_>,
     query: DeliveryContextQuery,
+    use_message_bot_id: bool,
 ) -> Result<DeliveryContext, StoreError> {
     let mut active_q = exec.sql();
     active_q
@@ -2702,13 +2714,20 @@ async fn read_delivery_context(
         .collect::<Result<Vec<_>, _>>()?;
 
     let deliveries_since_user = if query.include_budget {
+        let message_table = if use_message_bot_id {
+            "proj_messages"
+        } else {
+            "proj_message_cursors"
+        };
         // A User Message always resets the count. A Board Task's budget also
         // starts at its own claim: the later of the two cursors is where its
         // deliveries count, so a reopened Task inherits none of the claim
         // before it and a Task Thread still resets on what the User wrote.
         let mut user_q = exec.sql();
         user_q
-            .push("SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ")
+            .push("SELECT COALESCE(MAX(seq), 0) FROM ")
+            .push(message_table)
+            .push(" WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(query.chat);
@@ -2751,13 +2770,20 @@ async fn read_delivery_context(
         } else {
             " AND r.subagent_parent IS NULL"
         });
-        count_q
-            .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
-            .join_space("c", "r")
-            .push(
-                "c.chat_id = r.chat_id AND c.message_id = r.message_id \
-                 ORDER BY c.seq ASC LIMIT 1)",
-            );
+        if use_message_bot_id {
+            count_q
+                .push(" AND (SELECT m.thread_id FROM proj_messages AS m WHERE ")
+                .join_space("m", "r")
+                .push("m.message_id = r.message_id AND m.chat_id = r.chat_id)");
+        } else {
+            count_q
+                .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
+                .join_space("c", "r")
+                .push(
+                    "c.chat_id = r.chat_id AND c.message_id = r.message_id \
+                     ORDER BY c.seq ASC LIMIT 1)",
+                );
+        }
         match query.thread {
             Some(thread) => {
                 count_q.push(" = ").bind(thread);
@@ -3269,20 +3295,97 @@ async fn read_standing_history(
         .map(Some)
 }
 
+async fn read_standing_admissions_in_window(
+    exec: &mut DbExec<'_>,
+    since: Timestamp,
+    until: Timestamp,
+    excluded: Option<Id>,
+) -> Result<u64, StoreError> {
+    let since_us = since.as_microseconds();
+    let until_us = until.as_microseconds();
+
+    // 1. Admitted firings already recorded in `proj_standing_firings`
+    //    (backed by partial index `proj_standing_firings_admitted`).
+    let mut fired_q = exec.sql();
+    fired_q
+        .push("SELECT COUNT(*) FROM proj_standing_firings WHERE ")
+        .where_space()
+        .push("run_id IS NOT NULL AND fired_at > ")
+        .bind(since_us)
+        .push(" AND fired_at <= ")
+        .bind(until_us);
+    if let Some(excluded) = excluded {
+        fired_q.push(" AND run_id <> ").bind(excluded);
+    }
+    let fired = exec.fetch_i64(fired_q).await?;
+
+    // 2. Plus in-flight / unfired quiet Watcher checks in the same window that
+    //    have not yet written `StandingWorkFired` (reserves the slot until the
+    //    check either stays quiet or transfers its slot on escalation).
+    //    First bound the `(since, until]` window to `[min_seq, max_seq]` via
+    //    `events_at` so `proj_runs` scans only Runs from the last hour via
+    //    `proj_runs_seq_desc` rather than every historical quiet Run.
+    let mut bounds_q = exec.sql();
+    bounds_q
+        .push("SELECT MIN(seq), MAX(seq) FROM events WHERE ")
+        .where_space()
+        .push("at > ")
+        .bind(since_us)
+        .push(" AND at <= ")
+        .bind(until_us);
+    let bounds_row = exec.fetch_one(bounds_q).await?;
+    let (Some(min_seq), Some(max_seq)) = (bounds_row.col_opt_i64(0)?, bounds_row.col_opt_i64(1)?)
+    else {
+        return Ok(u64::try_from(fired).unwrap_or(0));
+    };
+
+    let mut quiet_q = exec.sql();
+    quiet_q
+        .push("SELECT COUNT(*) FROM proj_runs AS r")
+        .indexed_by("proj_runs_seq_desc")
+        .push(" JOIN events AS e ON ")
+        .join_space("e", "r")
+        .push("e.seq = r.seq WHERE ")
+        .where_space_of("r")
+        .push("r.seq >= ")
+        .bind(min_seq)
+        .push(" AND r.seq <= ")
+        .bind(max_seq)
+        .push(
+            " AND r.quiet = 1 AND r.origin = 'standing_work' \
+              AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL",
+        );
+    if let Some(excluded) = excluded {
+        quiet_q.push(" AND r.run_id <> ").bind(excluded);
+    }
+    quiet_q
+        .push(" AND e.at > ")
+        .bind(since_us)
+        .push(" AND e.at <= ")
+        .bind(until_us)
+        .push(" AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f WHERE ")
+        .join_space("f", "r")
+        .push("f.work_id = r.standing_work_id AND f.scheduled_at = r.standing_scheduled_at)");
+    let unfired_quiet = exec.fetch_i64(quiet_q).await?;
+    Ok(u64::try_from(fired.saturating_add(unfired_quiet)).unwrap_or(0))
+}
+
 async fn read_standing_baseline(
     exec: &mut DbExec<'_>,
     request: StandingBaselineRequest,
 ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
-    if request.comparable_identity().is_none() {
+    let Some((command, interval, generation)) = request.comparable_identity() else {
         return Ok(None);
-    }
-    let scheduled_at = request.scheduled_at.as_microseconds();
-    let mut runs_q = exec.sql();
-    runs_q
-        .push(
-            "SELECT run_id, actions_json, standing_command, standing_interval, \
-             standing_generation, standing_manual FROM proj_runs WHERE ",
-        )
+    };
+    let manual = i64::from(request.manual);
+    let initial_scheduled_at = request.scheduled_at.as_microseconds();
+    let initial_seq = request.seq.as_i64();
+
+    // 1. Preserve legacy pre-v38 fallback: if any prior quiet Run of this Work
+    //    lacks its Watcher identity columns, fall back to Hot state.
+    let mut legacy_q = exec.sql();
+    legacy_q
+        .push("SELECT EXISTS(SELECT 1 FROM proj_runs WHERE ")
         .where_space()
         .push("standing_work_id = ")
         .bind(request.work)
@@ -3292,35 +3395,112 @@ async fn read_standing_baseline(
             " AND quiet = 1 AND status IN ('succeeded', 'failed') \
              AND (standing_scheduled_at < ",
         )
-        .bind(scheduled_at)
+        .bind(initial_scheduled_at)
         .push(" OR (standing_scheduled_at = ")
-        .bind(scheduled_at)
+        .bind(initial_scheduled_at)
         .push(" AND seq < ")
-        .bind(request.seq.as_i64())
-        .push(")) ORDER BY standing_scheduled_at DESC, seq DESC");
-    let rows = exec.fetch_all(runs_q).await?;
-
-    let mut outcomes_q = exec.sql();
-    outcomes_q
-        .push("SELECT outcome_json FROM proj_standing_firings WHERE ")
-        .where_space()
-        .push("work_id = ")
-        .bind(request.work);
-    let outcomes = exec
-        .fetch_all(outcomes_q)
-        .await?
-        .into_iter()
-        .map(|row| row.col_str(0))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut candidates = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let Ok(candidate) = StandingBaselineCandidateRow::from_db_row(row) else {
-            return Ok(None);
-        };
-        candidates.push(candidate);
+        .bind(initial_seq)
+        .push(
+            ")) AND (standing_command IS NULL OR standing_interval IS NULL \
+             OR standing_generation IS NULL OR standing_manual IS NULL))",
+        );
+    if exec.fetch_bool(legacy_q).await? {
+        return Ok(None);
     }
-    Ok(standing_baseline_from_rows(candidates, outcomes, &request))
+
+    // 2. Walk prior matching quiet Runs in bounded keyset pages (index-backed by
+    //    `proj_runs_standing_baseline`), verify firing proof via point lookups on
+    //    `proj_standing_firings`, and point-read the last action's `shell_json`
+    //    directly from `proj_run_actions` (zero `proj_runs.actions_json` reads).
+    const PAGE_LIMIT: i64 = 32;
+    let mut cursor_scheduled_at = initial_scheduled_at;
+    let mut cursor_seq = initial_seq;
+    loop {
+        let mut runs_q = exec.sql();
+        runs_q
+            .push("SELECT run_id, standing_scheduled_at, seq FROM proj_runs WHERE ")
+            .where_space()
+            .push("standing_work_id = ")
+            .bind(request.work)
+            .push(" AND run_id <> ")
+            .bind(request.current_run)
+            .push(" AND quiet = 1 AND status IN ('succeeded', 'failed') AND standing_command = ")
+            .bind(command)
+            .push(" AND standing_interval = ")
+            .bind(interval)
+            .push(" AND standing_generation = ")
+            .bind(generation)
+            .push(" AND standing_manual = ")
+            .bind(manual)
+            .push(" AND (standing_scheduled_at < ")
+            .bind(cursor_scheduled_at)
+            .push(" OR (standing_scheduled_at = ")
+            .bind(cursor_scheduled_at)
+            .push(" AND seq < ")
+            .bind(cursor_seq)
+            .push(")) ORDER BY standing_scheduled_at DESC, seq DESC LIMIT ")
+            .bind(PAGE_LIMIT);
+        let rows = exec.fetch_all(runs_q).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let page_len = rows.len() as i64;
+        for row in &rows {
+            let run_id_str = row.get_str("run_id")?;
+            let Some(row_scheduled_at) = row.get_opt_i64("standing_scheduled_at")? else {
+                return Ok(None);
+            };
+            let row_seq = row.get_i64("seq")?;
+            cursor_scheduled_at = row_scheduled_at;
+            cursor_seq = row_seq;
+
+            let Ok(run_id) = run_id_str.parse::<Id>() else {
+                return Ok(None);
+            };
+            let mut firing_q = exec.sql();
+            firing_q
+                .push("SELECT outcome_json FROM proj_standing_firings WHERE ")
+                .where_space()
+                .push("work_id = ")
+                .bind(request.work)
+                .push(" AND (scheduled_at = ")
+                .bind(row_scheduled_at)
+                .push(" OR run_id = ")
+                .bind(run_id)
+                .push(")");
+            let outcomes = exec
+                .fetch_all(firing_q)
+                .await?
+                .into_iter()
+                .map(|r| r.col_str(0))
+                .collect::<Result<Vec<_>, _>>()?;
+            let Some(baselines) = neha_record::store::read::standing_baseline_runs(outcomes) else {
+                return Ok(None);
+            };
+            if !baselines.contains(&run_id) {
+                continue;
+            }
+            let mut action_q = exec.sql();
+            action_q
+                .push("SELECT shell_json FROM proj_run_actions WHERE ")
+                .where_space()
+                .push("run_id = ")
+                .bind(run_id)
+                .push(" ORDER BY step DESC, seq DESC, action_id DESC LIMIT 1");
+            if let Some(action_row) = exec.fetch_optional(action_q).await?
+                && let Some(shell_json) = action_row.get_opt_str("shell_json")?
+            {
+                let Ok(shell) = serde_json::from_str::<neha::computer::ShellOutput>(&shell_json)
+                else {
+                    return Ok(None);
+                };
+                return Ok(Some(shell));
+            }
+        }
+        if page_len < PAGE_LIMIT {
+            return Ok(None);
+        }
+    }
 }
 
 async fn search_messages(

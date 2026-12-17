@@ -415,19 +415,18 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(run.get::<i64, _>("usage_cache_write"), 5);
     assert_eq!(run.get::<i64, _>("usage_output"), 6);
     assert_eq!(run.get::<i64, _>("usage_reasoning"), 7);
-    assert!(
-        run.get::<String, _>("actions_json")
-            .contains("\"finished\":true")
-    );
-    assert!(run.get::<String, _>("actions_json").contains("\"shell\""));
+    assert_eq!(run.get::<String, _>("actions_json"), "[]");
 
-    let action =
-        sqlx::query("SELECT seq, output, shell_json FROM proj_run_actions WHERE action_id = ?")
-            .bind(ids.action.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(action.get::<i64, _>("seq"), 13);
+    let action = sqlx::query(
+        "SELECT seq, tool, finished, output, shell_json FROM proj_run_actions WHERE action_id = ?",
+    )
+    .bind(ids.action.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(action.get::<i64, _>("seq"), 12);
+    assert_eq!(action.get::<String, _>("tool"), "shell");
+    assert_eq!(action.get::<i64, _>("finished"), 1);
     assert_eq!(action.get::<String, _>("output"), "ok");
     assert!(action.get::<Option<String>, _>("shell_json").is_some());
     let approval: String =
@@ -675,8 +674,7 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(actions_json.contains(&ids.new_action.to_string()));
-    assert!(!actions_json.contains(&ids.old_action.to_string()));
+    assert_eq!(actions_json, "[]");
     // The scoped delete runs before the upserts, so the recreated Run's own
     // `active_run` entity survives while its actions live authoritatively in
     // `proj_runs` / `proj_run_actions` (not `space_entities`).
@@ -2468,43 +2466,50 @@ async fn sqlite_handoff_budget_counts_the_thread_s_automatic_handoffs() {
 }
 
 #[tokio::test]
-async fn sqlite_bot_reply_gate_sees_a_repeated_id_s_bot_cursor() {
+async fn sqlite_bot_reply_gate_reads_proj_messages_bot_id() {
     let (directory, record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
     let owner = Id::new();
     let bot = Id::new();
     let computer = Id::new();
     let chat = Id::new();
-    let repeated = Id::new();
-    let user_only = Id::new();
+    let bot_msg = Id::new();
+    let user_msg = Id::new();
     appending_ready_bot(&projected, owner, bot, computer, chat).await;
-    // A21 is a Bot write; A22 is the same Message ID rewritten by a User, so
-    // proj_messages keeps only the User row while the cursor log keeps both.
     projected
         .append(AppendRequest::new(
             Id::new(),
-            "projection:bot-reply-repeat".to_owned(),
+            "projection:bot-reply-messages".to_owned(),
             vec![
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::Bot(bot),
-                    json!({"message":repeated,"chat":chat,"text":"bot"}),
+                    json!({"message":bot_msg,"chat":chat,"text":"bot"}),
                 )
                 .acting(owner),
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::User(owner),
-                    json!({"message":repeated,"chat":chat,"text":"user"}),
-                ),
-                EventDraft::new(
-                    EventKind::MessageAdded,
-                    Author::User(owner),
-                    json!({"message":user_only,"chat":chat,"text":"plain user"}),
+                    json!({"message":user_msg,"chat":chat,"text":"plain user"}),
                 ),
             ],
         ))
         .await
         .unwrap();
+    let bot_id_col: Option<String> =
+        sqlx::query_scalar("SELECT bot_id FROM proj_messages WHERE message_id = ?")
+            .bind(bot_msg.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bot_id_col.as_deref(), Some(bot.to_string().as_str()));
+    let user_bot_id_col: Option<String> =
+        sqlx::query_scalar("SELECT bot_id FROM proj_messages WHERE message_id = ?")
+            .bind(user_msg.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(user_bot_id_col, None);
     let gate = |after: i64, upto: i64| BotReplyQuery {
         chat,
         thread: None,
@@ -2512,11 +2517,11 @@ async fn sqlite_bot_reply_gate_sees_a_repeated_id_s_bot_cursor() {
         upto: Seq::from_i64(upto).unwrap(),
     };
     assert!(
-        record.reader().bot_replied_since(gate(4, 7)).await.unwrap(),
-        "the Bot cursor at 21 counts although the last-wins row is the User write"
+        record.reader().bot_replied_since(gate(4, 6)).await.unwrap(),
+        "the Bot Message at seq 5 counts via proj_messages.bot_id"
     );
     assert!(
-        !record.reader().bot_replied_since(gate(5, 7)).await.unwrap(),
+        !record.reader().bot_replied_since(gate(5, 6)).await.unwrap(),
         "a window after the Bot write holds only User writes"
     );
     pool.close().await;
@@ -2535,9 +2540,9 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
         ))
         .await
         .unwrap();
-    let budget_sql = "SELECT COUNT(*) FROM proj_message_cursors \
+    let budget_sql = "SELECT COUNT(*) FROM proj_messages \
          WHERE chat_id = ? AND thread_id = ? AND handoff_json IS NOT NULL \
-           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors \
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
                       WHERE chat_id = ? AND thread_id = ? AND bot_id IS NULL)";
     let plan = || {
         let pool = pool.clone();
@@ -2561,7 +2566,7 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     assert!(
         before
             .iter()
-            .any(|detail| detail.contains("proj_message_cursors_chat_thread_seq")),
+            .any(|detail| detail.contains("proj_messages_chat_thread_seq")),
         "the handoff budget reads the Thread index: {before:?}"
     );
 
@@ -2570,22 +2575,23 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     let mut transaction = pool.begin().await.unwrap();
     for chunk in 0..200 {
         let mut sql = String::from(
-            "INSERT INTO proj_message_cursors \
-             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
-              handoff_json, text, file_id, card_json) VALUES ",
+            "INSERT INTO proj_messages \
+             (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted, bot_id) VALUES ",
         );
         for row in 0..50 {
             if row > 0 {
                 sql.push(',');
             }
             sql.push_str(
-                "(?,'x',?,1,'sibling-thread',NULL,'{\"kind\":\"user\",\"id\":\"x\"}',NULL,NULL,'x',NULL,NULL)",
+                "(?,?,'sibling-thread','{\"kind\":\"user\",\"id\":\"x\"}','x','x',1,?,'[]','[]',0,0,NULL)",
             );
         }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         for row in 0..50 {
             let value = chunk * 50 + row + 1;
             query = query
+                .bind(format!("sib-{value}"))
                 .bind(ids.group.to_string())
                 .bind(i64::from(value) + 1_000);
         }
@@ -2599,17 +2605,21 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     // before it does not count.
     for (seq, handoff) in [(100_i64, Some("{}")), (101, None), (102, Some("{}"))] {
         sqlx::query(
-            "INSERT INTO proj_message_cursors \
-             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
-              handoff_json, text, file_id, card_json) \
-             VALUES (?, ?, ?, 1, ?, ?, '{\"kind\":\"user\",\"id\":\"x\"}', NULL, ?, 'x', NULL, NULL)",
+            "INSERT INTO proj_messages \
+             (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+              handoff_json, runs_json, mentions_json, all_bots, compacted, bot_id) \
+             VALUES (?, ?, ?, '{\"kind\":\"user\",\"id\":\"x\"}', 'x', 'x', 1, ?, ?, '[]', '[]', 0, 0, ?)",
         )
-        .bind(ids.group.to_string())
         .bind(format!("budget-{seq}"))
-        .bind(seq)
+        .bind(ids.group.to_string())
         .bind(ids.root.to_string())
-        .bind(if handoff.is_some() { Some(ids.bot.to_string()) } else { None })
+        .bind(seq)
         .bind(handoff.map(str::to_owned))
+        .bind(if handoff.is_some() {
+            Some(ids.bot.to_string())
+        } else {
+            None
+        })
         .execute(&pool)
         .await
         .unwrap();
@@ -2657,11 +2667,12 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     let pool = pool(&directory).await;
     sqlx::query(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-         INSERT INTO proj_message_cursors \
-         (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
-          handoff_json, text, file_id, card_json) \
-         SELECT 'unrelated', 'm' || printf('%08d', x), x, 1, NULL, NULL, \
-                '{\"kind\":\"user\",\"id\":\"x\"}', NULL, NULL, 'text', NULL, NULL FROM n",
+         INSERT INTO proj_messages \
+         (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
+          runs_json, mentions_json, all_bots, compacted, bot_id) \
+         SELECT 'm' || printf('%08d', x), 'unrelated', NULL, \
+                '{\"kind\":\"user\",\"id\":\"x\"}', 'text', 'text', 1, x, \
+                '[]', '[]', 0, 0, NULL FROM n",
     )
     .execute(&pool)
     .await
@@ -2670,7 +2681,7 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     // plan directly. This text mirrors `read_bot_replied_since`; the test still
     // asks the real reader below.
     let plan = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+        "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM proj_messages \
          WHERE chat_id = ? AND thread_id IS NULL AND seq > ? AND seq <= ? \
            AND bot_id IS NOT NULL)",
     )
@@ -2685,13 +2696,13 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     .collect::<Vec<_>>();
     assert!(
         plan.iter()
-            .any(|detail| detail.contains("proj_message_cursors_chat_thread_seq")),
+            .any(|detail| detail.contains("proj_messages_chat_thread_seq")),
         "the Bot reply range reads the Chat index: {plan:?}"
     );
     assert!(
         !plan
             .iter()
-            .any(|detail| detail.contains("SCAN proj_message_cursors")),
+            .any(|detail| detail.contains("SCAN proj_messages")),
         "the Bot reply range must not scan every Chat: {plan:?}"
     );
     let last = record.last_seq().await.unwrap();
@@ -4329,6 +4340,7 @@ fn message_row(id: Id, chat: Id, text: &str) -> MessageRow {
         compacted: 0,
         compacted_summary: None,
         automation_json: None,
+        bot_id: None,
     }
 }
 

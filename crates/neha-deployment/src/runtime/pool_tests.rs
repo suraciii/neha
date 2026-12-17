@@ -3726,10 +3726,20 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn non_default_pool_allocation_allows_same_schema_patch_coexistence() {
-    let Some(fixture) = PgFixture::open_isolated().await else {
+    let Some(mut fixture) = PgFixture::open_isolated().await else {
         return;
     };
     let owner = fixture.account().await;
+    // The Host gate is under test, not the Space backend: a fake cold backend
+    // keeps this build from opening a store whose historical schema contract is
+    // outside the current N-2 Space reader window.
+    let backend = Arc::new(ColdOwnerBackend {
+        key: fixture.hosting.cp.key,
+        owner: owner.id,
+    });
+    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.space_backend = backend;
+    });
     // Same-schema patch Pods coexist: the gate compares against schema 46/15.
     fixture.set_schema_contract((46, 46), (15, 15)).await;
     fixture

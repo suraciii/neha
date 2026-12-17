@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageAccess, PageCardReference, RunOrigin,
+    EventData, EventDraft, EventKind, PAGE_CARD_KIND, PageAccess, PageCardReference,
     StandingOutcome,
 };
 use neha::seq::Seq;
@@ -102,8 +102,10 @@ pub struct PreloadRequest {
     pub sql_runs: BTreeSet<Id>,
     /// Question IDs not present in Hot `base.questions` to fetch from `proj_questions`.
     pub sql_questions: BTreeSet<Id>,
-    /// Standing Work IDs whose firing history to fetch from `proj_standing_firings`.
-    pub sql_standing_firings: BTreeSet<Id>,
+    /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `proj_standing_firings`.
+    pub sql_standing_firing_occurrences: BTreeSet<(Id, Timestamp)>,
+    /// Targeted `(work_id, run_id)` firing keys to fetch from `proj_standing_firings`.
+    pub sql_standing_firing_runs: BTreeSet<(Id, Id)>,
     /// Compaction keys `(chat, thread, bot)` to fetch from `proj_compactions`.
     pub sql_compactions: BTreeSet<(Id, Option<Id>, Id)>,
     /// Group Thread keys `(group, thread)` to fetch from `proj_threads`.
@@ -111,7 +113,7 @@ pub struct PreloadRequest {
     /// Run IDs (not in Hot `base.runs`) whose anchor `run.message` (and Group
     /// Thread, if any) must be chased inside the same repeatable-read snapshot.
     pub chase_run_messages: BTreeSet<Id>,
-    /// Run IDs (not in Hot `base.runs`) whose `standing_work_id` firing history
+    /// Run IDs (not in Hot `base.runs`) whose `standing_work_id` firing row
     /// must be chased on `RunFinished`.
     pub chase_run_standing: BTreeSet<Id>,
     /// `(run, message)` pairs for `RunSteered` whose Run was not in Hot `base.runs`.
@@ -119,9 +121,6 @@ pub struct PreloadRequest {
     /// `(group, message)` pairs for `MessageAdded` in a Group whose parent or
     /// source Message's `thread_id` must be chased into `proj_threads`.
     pub chase_group_thread_messages: BTreeSet<(Id, Id)>,
-    /// `(standing_work, scheduled_at)` pairs whose evicted quiet check Runs
-    /// must be checked so Watcher escalations transfer their quota slot.
-    pub standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
     /// The historical point reads the batch's reducer may make.
     pub read_set: ReadSet,
     /// The Run-deletion scopes the batch's cascades remove.
@@ -144,14 +143,14 @@ impl Default for PreloadRequest {
             sql_pages: BTreeSet::new(),
             sql_runs: BTreeSet::new(),
             sql_questions: BTreeSet::new(),
-            sql_standing_firings: BTreeSet::new(),
+            sql_standing_firing_occurrences: BTreeSet::new(),
+            sql_standing_firing_runs: BTreeSet::new(),
             sql_compactions: BTreeSet::new(),
             sql_group_threads: BTreeSet::new(),
             chase_run_messages: BTreeSet::new(),
             chase_run_standing: BTreeSet::new(),
             chase_steer_messages: BTreeSet::new(),
             chase_group_thread_messages: BTreeSet::new(),
-            standing_quiet_checks: BTreeSet::new(),
             read_set: ReadSet::default(),
             run_scopes: Vec::new(),
         }
@@ -172,14 +171,14 @@ impl PreloadRequest {
             || !self.sql_pages.is_empty()
             || !self.sql_runs.is_empty()
             || !self.sql_questions.is_empty()
-            || !self.sql_standing_firings.is_empty()
+            || !self.sql_standing_firing_occurrences.is_empty()
+            || !self.sql_standing_firing_runs.is_empty()
             || !self.sql_compactions.is_empty()
             || !self.sql_group_threads.is_empty()
             || !self.chase_run_messages.is_empty()
             || !self.chase_run_standing.is_empty()
             || !self.chase_steer_messages.is_empty()
             || !self.chase_group_thread_messages.is_empty()
-            || !self.standing_quiet_checks.is_empty()
             || !self.run_scopes.is_empty()
     }
 
@@ -329,18 +328,6 @@ impl PreloadRequest {
                     if let Some(parent) = queued.subagent_parent {
                         request.run(base, &batch_runs, parent);
                     }
-                    if queued.origin == RunOrigin::StandingWork
-                        && !queued.quiet
-                        && let (Some(work), Some(scheduled_at)) =
-                            (queued.standing_work, queued.standing_scheduled_at)
-                        && !base.runs.values().any(|run| {
-                            run.quiet
-                                && run.standing_work == Some(work)
-                                && run.standing_scheduled_at == Some(scheduled_at)
-                        })
-                    {
-                        request.standing_quiet_checks.insert((work, scheduled_at));
-                    }
                     batch_runs.insert(
                         queued.run,
                         (queued.chat, queued.message, queued.standing_work),
@@ -363,7 +350,7 @@ impl PreloadRequest {
                         .and_then(|run| run.standing_work)
                         .or_else(|| batch_runs.get(&finished.run).and_then(|(_, _, work)| *work))
                     {
-                        request.standing_firings(work);
+                        request.standing_firing_run(work, finished.run);
                     } else if !base.runs.contains_key(&finished.run)
                         && !batch_runs.contains_key(&finished.run)
                     {
@@ -475,7 +462,7 @@ impl PreloadRequest {
                     request.read_set.insert_vault_request(data.request);
                 }
                 EventData::StandingWorkFired(fired) => {
-                    request.standing_firings(fired.work);
+                    request.standing_firing_occurrence(fired.work, fired.scheduled_at);
                     match fired.outcome {
                         StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
                             request.run(base, &batch_runs, run);
@@ -561,9 +548,15 @@ impl PreloadRequest {
         }
     }
 
-    fn standing_firings(&mut self, work: Id) {
+    fn standing_firing_occurrence(&mut self, work: Id, scheduled_at: Timestamp) {
         self.read_set.insert_standing_firings(work);
-        self.sql_standing_firings.insert(work);
+        self.sql_standing_firing_occurrences
+            .insert((work, scheduled_at));
+    }
+
+    fn standing_firing_run(&mut self, work: Id, run: Id) {
+        self.read_set.insert_standing_firings(work);
+        self.sql_standing_firing_runs.insert((work, run));
     }
 
     fn compaction(&mut self, chat: Id, thread: Option<Id>, bot: Id) {
@@ -631,9 +624,6 @@ pub struct PreloadBatch {
     pub run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
     /// The still-active Runs of each Bot scope's own Bot.
     pub active_run_ids: BTreeMap<RunScope, BTreeSet<Id>>,
-    /// `(standing_work, scheduled_at)` pairs for which SQL holds a quiet check
-    /// Run, so Watcher escalation transfers its admission slot after eviction.
-    pub standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
 }
 
 impl PreloadBatch {
@@ -667,7 +657,6 @@ impl PreloadBatch {
             read_set,
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
-            standing_quiet_checks: BTreeSet::new(),
         }
     }
 
@@ -705,7 +694,6 @@ impl PreloadBatch {
             read_set: request.read_set,
             run_ids,
             active_run_ids,
-            standing_quiet_checks: BTreeSet::new(),
         }
     }
 
@@ -788,16 +776,6 @@ impl PreloadBatch {
         self
     }
 
-    /// Attaches preloaded quiet Standing Work check occurrences.
-    #[must_use]
-    pub fn with_standing_quiet_checks(
-        mut self,
-        standing_quiet_checks: BTreeSet<(Id, Timestamp)>,
-    ) -> Self {
-        self.standing_quiet_checks = standing_quiet_checks;
-        self
-    }
-
     /// Assembles a batch from one projection snapshot's row set.
     pub fn from_projection(
         watermark: Seq,
@@ -833,7 +811,6 @@ impl PreloadBatch {
             read_set,
             run_ids: BTreeMap::new(),
             active_run_ids: BTreeMap::new(),
-            standing_quiet_checks: BTreeSet::new(),
         }
     }
 }

@@ -990,6 +990,7 @@ impl ProjectedStoreInner {
                 preload_request,
             ))
         };
+        let omit_run_actions_json = self.record.run_actions_sot_ready().await?;
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1022,13 +1023,14 @@ impl ProjectedStoreInner {
                         })?;
                         cache.wakeup_dirty = false;
                     }
-                    CommitPlan::build_with_preload(
+                    CommitPlan::build_with_options(
                         &state,
                         expected_seq,
                         events.to_vec(),
                         &cache.wakeup,
                         now,
                         preload_batch.clone(),
+                        omit_run_actions_json,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
