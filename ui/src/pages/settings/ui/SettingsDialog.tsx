@@ -296,8 +296,8 @@ export interface SettingsDialogActions {
   onRunningProcesses: (computer: string) => Promise<number | null>;
   /** Follows the live process wakes while a stop or reset confirmation waits. */
   onWatchProcessChanges: (listener: (computer: string) => void) => () => void;
-  /** From createSettings().addComputer. */
-  onAdd: (code: string) => Promise<boolean>;
+  /** From createSettings().addComputer; answers the new Computer's id. */
+  onAdd: (code: string) => Promise<string | null>;
   /** From createSettings().revokeComputer. */
   onRevoke: (computer: string) => Promise<boolean>;
   /** From createSettings().grantBot. */
@@ -980,6 +980,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               shown={shown() === "computers"}
               mobile={props.mobile}
               onHead={setComputersHead}
+              spaceName={props.state.deployment?.space_name ?? null}
               computers={props.state.computers}
               bots={props.state.bots}
               computersCapability={props.state.computersCapability}

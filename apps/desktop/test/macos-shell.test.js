@@ -12,6 +12,24 @@ const { buildMenuTemplate } = require("../src/menu");
 const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("../src/lifecycle");
 
 const noop = () => {};
+const FORBIDDEN_EN = /stop|start|reconnect|connect this computer/i;
+const FORBIDDEN_ZH = /停止|启动|重新连接|连接这台电脑/;
+
+/** Every label in a menu template, including nested submenus. */
+function labels(menu) {
+  const found = [];
+  for (const item of menu ?? []) {
+    if (typeof item.label === "string") found.push(item.label);
+    if (item.submenu) found.push(...labels(item.submenu));
+  }
+  return found;
+}
+
+function assertNoRemovedActions(menu, forbidden = FORBIDDEN_EN) {
+  for (const label of labels(menu)) {
+    assert.equal(forbidden.test(label), false, `unexpected menu action: ${label}`);
+  }
+}
 
 function menuState(overrides = {}) {
   return {
@@ -27,11 +45,9 @@ function menuState(overrides = {}) {
       { label: "Acme (2)", type: "radio", checked: false, click: noop },
     ],
     computerStatus: "Online",
-    canStopComputer: true,
     onOpenSpaces: noop,
     onAddSpace: noop,
     onOpenLogsFolder: noop,
-    onStopLocalComputer: noop,
     onRetryDriver: noop,
     onQuitOnClose: noop,
     ...overrides,
@@ -81,7 +97,7 @@ test("macOS has one application menu and the native top-level menus", () => {
   assert.equal(window.submenu[1].accelerator, "CommandOrControl+W");
 });
 
-test("macOS puts Spaces and the complete Local Computer menu in their own menus", () => {
+test("macOS puts Spaces and the read-only Local Computer menu in their own menus", () => {
   let checked;
   const menu = buildMenuTemplate(menuState({
     quitOnClose: true,
@@ -108,8 +124,10 @@ test("macOS puts Spaces and the complete Local Computer menu in their own menus"
   assert.equal(local.label, "Local Computer");
   assert.deepEqual(
     local.submenu.map((item) => [item.label, item.enabled]),
-    [["Online", false], ["Stop Local Computer", true]],
+    [["Online", false]],
   );
+  assert.equal(local.submenu[0].click, undefined);
+  assertNoRemovedActions(menu);
 
   const remote = menu[3];
   assert.equal(remote.label, "Remote Access");
@@ -138,9 +156,7 @@ test("macOS shows driver Settings only while a driver state exists", () => {
   assert.equal(retried, true);
 });
 
-test("the Local Computer menu names the active Space and every other running one", () => {
-  const stopped = [];
-  let all = 0;
+test("the Local Computer menu shows read-only status for the active Space and the aggregate", () => {
   const menu = buildMenuTemplate(menuState({
     computerStatus: "Controlled remotely",
     showComputerSummary: true,
@@ -151,56 +167,66 @@ test("the Local Computer menu names the active Space and every other running one
       canConnect: false,
       canStart: false,
       canStop: true,
+      inUse: true,
     },
+    // Legacy stop/connect inputs are ignored: the menu only renders state.
     computerStops: [
-      { key: "https://acme.example.com", label: "Acme", click: () => stopped.push("acme") },
-      { key: "https://studio.example.com", label: "Studio", click: () => stopped.push("studio") },
+      { key: "https://acme.example.com", label: "Acme", click: noop },
+      { key: "https://studio.example.com", label: "Studio", click: noop },
     ],
+    canStopComputer: true,
     canStopAllComputers: true,
-    onStopLocalComputer: () => stopped.push("active"),
-    onStopAllLocalComputers: () => all++,
+    onConnectLocalComputer: noop,
+    onStartLocalComputer: noop,
+    onStopLocalComputer: noop,
+    onStopAllLocalComputers: noop,
   }));
   const local = menu.find((item) => item.label === "Local Computer");
   assert.deepEqual(
-    local.submenu.map((item) => item.label ?? item.type),
+    local.submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
-      "Being watched remotely",
-      "All Spaces: Controlled remotely",
-      "Stop for Acme",
-      "separator",
-      "Stop for Studio",
-      "Stop All Local Computers",
+      ["Being watched remotely", false],
+      ["All Spaces: Controlled remotely", false],
     ],
   );
-  local.submenu[2].click();
-  local.submenu[4].click();
-  local.submenu[5].click();
-  assert.deepEqual(stopped, ["active", "studio"]);
-  assert.equal(all, 1);
+  for (const item of local.submenu) {
+    assert.equal(item.click, undefined, "read-only status lines have no action");
+  }
+  assertNoRemovedActions(menu);
 });
 
-test("the Local Computer menu offers Connect for the active Hosted Space", () => {
-  let connected = 0;
-  const menu = buildMenuTemplate(menuState({
-    computerStatus: "Offline",
-    canStopComputer: false,
-    activeComputer: {
-      key: "https://acme.example.com",
-      label: "Acme",
-      status: "Offline",
-      canConnect: true,
-      canStart: false,
-      canStop: false,
-    },
-    onConnectLocalComputer: () => connected++,
-  }));
-  const local = menu.find((item) => item.label === "Local Computer");
-  assert.deepEqual(
-    local.submenu.map((item) => item.label),
-    ["Offline", "Connect this computer…"],
-  );
-  local.submenu[1].click();
-  assert.equal(connected, 1);
+test("the Local Computer menu has no Start, Stop, Reconnect, or Connect action for any controller state", () => {
+  const states = [
+    { status: "Offline", canConnect: true, canStart: false, canStop: false },
+    { status: "Offline", canConnect: false, canStart: true, canStop: false },
+    { status: "Online", canConnect: false, canStart: false, canStop: true },
+    { status: "In use by Acme", canConnect: true, canStart: true, canStop: true },
+  ];
+  for (const state of states) {
+    let actionCalls = 0;
+    const menu = buildMenuTemplate(menuState({
+      computerStatus: state.status,
+      activeComputer: {
+        key: "https://acme.example.com",
+        label: "Acme",
+        ...state,
+      },
+      canStopComputer: true,
+      computerStops: [{ key: "https://acme.example.com", label: "Acme", click: () => actionCalls++ }],
+      onConnectLocalComputer: () => actionCalls++,
+      onStartLocalComputer: () => actionCalls++,
+      onStopLocalComputer: () => actionCalls++,
+      onStopAllLocalComputers: () => actionCalls++,
+    }));
+    const local = menu.find((item) => item.label === "Local Computer");
+    assert.deepEqual(
+      local.submenu.map((item) => [item.label, item.enabled]),
+      [[state.status, false]],
+      JSON.stringify(state),
+    );
+    assert.equal(actionCalls, 0);
+    assertNoRemovedActions(menu);
+  }
 });
 
 test("macOS shows the updater controls in the app menu and a ready update menu", () => {
@@ -252,8 +278,9 @@ test("non-macOS keeps the Neha, Local Computer, Edit structure and Windows offer
     assert.equal(menu[0].submenu.at(-1).role, "quit");
     assert.deepEqual(
       menu[1].submenu.map((item) => [item.label, item.enabled]),
-      [["Online", false], ["Stop Local Computer", true]],
+      [["Online", false]],
     );
+    assertNoRemovedActions(menu);
   }
 });
 
@@ -359,15 +386,19 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   }));
   assert.deepEqual(
     menu.map((item) => item.label ?? item.role),
-    ["Neha", "Space", "本地计算机", "远程访问", "editMenu", "窗口"],
+    ["Neha", "Space", "本地电脑", "远程访问", "editMenu", "窗口"],
   );
   assert.equal(menu[0].submenu[0].label, "关于 Neha");
   assert.equal(menu[0].submenu[1].label, "关闭窗口时退出");
-  assert.equal(menu[2].submenu[0].label, "在线（2 个 Space）");
+  assert.deepEqual(
+    menu[2].submenu.map((item) => [item.label, item.enabled]),
+    [["在线（2 个 Space）", false]],
+  );
   assert.deepEqual(
     menu[3].submenu.map((item) => item.label ?? item.type),
     ["远程访问：已开启 (127.0.0.1:7337)", "连接手机…", "远程访问设置…", "separator", "关闭远程访问"],
   );
+  assertNoRemovedActions(menu, FORBIDDEN_ZH);
 
   const winMenu = buildMenuTemplate(menuState({ platform: "win32", locale: "zh-CN", driverLabels: null }));
   assert.equal(winMenu[0].submenu.at(-1).label, "退出 Neha");
@@ -381,6 +412,8 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
     linuxMenu[0].submenu.some((item) => item.label === "关闭窗口时退出"),
     false,
   );
+  assertNoRemovedActions(winMenu, FORBIDDEN_ZH);
+  assertNoRemovedActions(linuxMenu, FORBIDDEN_ZH);
 });
 
 test("window close and all-windows-closed rules cover their truth tables", () => {

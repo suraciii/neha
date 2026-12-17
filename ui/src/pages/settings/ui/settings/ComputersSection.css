@@ -564,6 +564,15 @@
     flex: none;
   }
 
+  .computer-setup__space {
+    display: none;
+    margin: 0;
+  }
+
+  .computer-setup__action-short {
+    display: none;
+  }
+
   /* The chooser and each step replace the pane's normal heading. */
 
   .computers-add {
@@ -616,6 +625,10 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
+  .computers-add__option--recommended {
+    align-items: start;
+  }
+
   button.computers-add__option:hover {
     background: var(--ink-hover-soft);
   }
@@ -640,6 +653,17 @@
     font-size: var(--text-md);
     font-weight: 500;
     line-height: 1.35;
+  }
+
+  .computers-add__option-note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computers-add__download {
+    justify-self: start;
+    margin-top: var(--sp-1);
   }
 
   .computers-add__chevron {
@@ -685,6 +709,18 @@
 
     .computer-setup {
       align-items: flex-start;
+    }
+
+    .computer-setup__space {
+      display: block;
+    }
+
+    .computer-setup__action-full {
+      display: none;
+    }
+
+    .computer-setup__action-short {
+      display: inline;
     }
   }
 

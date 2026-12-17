@@ -523,8 +523,8 @@ pub(crate) fn scope_text(scope: &ApprovalScope) -> String {
             format!("MCP 服务器 {server} 的这个工具（适用于你所有启用它的 Bot）")
         }
         ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
-        ApprovalScope::LocalComputer { .. } => "你在这台本地计算机上的所有 Bot".to_owned(),
-        ApprovalScope::AppControl { .. } => "这台本地计算机的应用控制".to_owned(),
+        ApprovalScope::LocalComputer { .. } => "你在这台本地电脑上的所有 Bot".to_owned(),
+        ApprovalScope::AppControl { .. } => "这台本地电脑的应用控制".to_owned(),
         ApprovalScope::Grant { folder } => format!("写入 {folder}"),
         ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
         ApprovalScope::Legacy(said) => said.clone(),

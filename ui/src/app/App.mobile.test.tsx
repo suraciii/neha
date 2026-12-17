@@ -467,7 +467,7 @@ describe("the mobile client", () => {
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     const settings = within(element<HTMLElement>(view, ".settings"));
     flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
-    flush(() => fireEvent.click(settings.getByRole("button", { name: /pair/i })));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: /command line/i })));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
     expect(history.length).toBe(before);

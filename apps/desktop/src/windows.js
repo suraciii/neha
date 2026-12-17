@@ -19,7 +19,7 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createWindows({ ctx, electron, lib }) {
-  const { BrowserWindow, WebContentsView, app, nativeTheme, protocol, session, shell } = electron;
+  const { BrowserWindow, Notification, WebContentsView, app, nativeTheme, protocol, session, shell } = electron;
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection, send, spaceKey } = lib;
 
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
@@ -129,6 +129,7 @@ function createWindow() {
     })) {
       event.preventDefault();
       ctx.mainWindow.hide();
+      showKeepRunningNotice();
     }
   });
   ctx.mainWindow.on("closed", () => {
@@ -137,6 +138,36 @@ function createWindow() {
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => {
     callback(false);
   });
+}
+
+/**
+ * Explains once, the first time closing the window keeps Neha running.
+ *
+ * The marker lives in the saved model, so a relaunch does not repeat the
+ * notice; it is written before the notice is shown, so a failed save never
+ * turns into a notice on every close. A platform without notification support
+ * shows nothing and leaves the marker untouched.
+ */
+function showKeepRunningNotice() {
+  if (typeof Notification !== "function") return;
+  if (typeof Notification.isSupported === "function" && !Notification.isSupported()) return;
+  if (ctx.model?.keepRunningNoticeSeen === true) return;
+  if (typeof ctx.markKeepRunningNoticeSeen !== "function") return;
+  const copy = desktopMessages(ctx.effectiveLocale());
+  let notice;
+  try {
+    notice = new Notification({
+      title: copy.keepRunningNoticeTitle,
+      body: copy.keepRunningNoticeBody,
+    });
+  } catch (error) {
+    ctx.log?.("could not show the keep-running notice:", error?.message || String(error));
+    return;
+  }
+  // Only spend the one-time marker once the notice is ready to show.
+  if (!ctx.markKeepRunningNoticeSeen()) return;
+  notice.on?.("click", () => ctx.showMainWindow?.());
+  notice.show();
 }
 
 /** Bring the shell back from the Dock, tray, or a second launch. */
@@ -1057,11 +1088,21 @@ function spaceEntries() {
     waiting[entry.key] = entry.waiting;
     online[entry.key] = entry.online;
   }
+  const visibility =
+    typeof ctx.computerSpaceVisibility === "function" ? ctx.computerSpaceVisibility() : {};
+  const thisComputer = {};
+  const computerOnline = {};
+  for (const [key, state] of Object.entries(visibility)) {
+    thisComputer[key] = state?.thisComputer === true;
+    computerOnline[key] = state?.computerOnline === true;
+  }
   return {
     spaces: selection.spaceEntries(ctx.model, {
       activeKey: ctx.activeKey,
       waiting,
       online,
+      thisComputer,
+      computerOnline,
       localLabel: desktopMessages(ctx.effectiveLocale()).menuThisComputer,
       localHost: ctx.localOrigin ? new URL(ctx.localOrigin).host : "",
     }),

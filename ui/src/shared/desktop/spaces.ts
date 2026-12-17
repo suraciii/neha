@@ -31,6 +31,13 @@ export interface SpaceEntry {
   // How many approvals and credential requests wait in that Space.
   waiting: number;
   online: boolean;
+  // Whether this machine is the Space's Local Computer: true for the bundled
+  // Local Space, and for a remote Space this machine was added to. A shell from
+  // before the badge omits the field.
+  thisComputer?: boolean;
+  // Whether the Local Computer on this machine is online for the Space. It
+  // only means something beside `thisComputer`; an older shell omits it.
+  computerOnline?: boolean;
 }
 
 export interface SpaceListAnswer {

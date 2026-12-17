@@ -12,16 +12,12 @@ function createTray({
   iconPath,
   locale = "en-US",
   status = "Offline",
-  canStopComputer = false,
   quitOnClose = false,
-  spaces = [],
   remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
     port: 7337,
   }),
   show,
-  stop,
-  stopAll,
   openRemoteAccessSettings,
   connectPhone,
   turnOffRemoteAccess,
@@ -38,9 +34,7 @@ function createTray({
   let destroyed = false;
   let currentLocale = normalizeLocale(locale);
   let currentStatus = status;
-  let currentCanStop = canStopComputer === true;
   let currentQuitOnClose = quitOnClose === true;
-  let currentSpaces = spaces;
   let currentRemoteAccess = remoteAccess;
   // A Windows status item opens the window on a left click; macOS keeps the
   // menu on click and leaves activation to the Dock.
@@ -52,38 +46,12 @@ function createTray({
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
-    if (next.canStopComputer !== undefined) currentCanStop = next.canStopComputer === true;
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
-    if (next.spaces !== undefined) currentSpaces = next.spaces;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
 
     const copy = messages(currentLocale);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
-
-    // Stop actions stay at top level as an immediate kill-switch while a Local
-    // Computer is active, and disappear when offline so the menu never shows
-    // disabled dead buttons.
-    const stops = currentSpaces.length > 1
-      ? [
-        ...currentSpaces.map((entry) => ({
-          label: copy.stopForSpace(entry.label),
-          enabled: entry.enabled !== false,
-          click: entry.click,
-        })),
-        { label: copy.stopAllLocalComputers, enabled: currentCanStop, click: stopAll },
-      ]
-      : currentSpaces.length === 1
-        ? [{
-          label: currentSpaces[0].inUse === true
-            ? copy.stopForSpace(currentSpaces[0].label)
-            : copy.stopLocalComputer,
-          enabled: currentSpaces[0].enabled !== false,
-          click: currentSpaces[0].click,
-        }]
-        : currentCanStop
-          ? [{ label: copy.stopLocalComputer, enabled: true, click: stop }]
-          : [];
 
     // Remote Access is a Local Space feature; fold it into a status-titled
     // submenu with only actionable items, and omit it when a remote-only shell
@@ -101,7 +69,6 @@ function createTray({
       : [{ label: copy.remoteAccessSettings, click: openRemoteAccessSettings }];
     const remoteAccessItems = showRemoteAccess
       ? [
-        ...(stops.length > 0 ? [{ type: "separator" }] : []),
         {
           label: remoteAccessOn
             ? currentRemoteAccess.mode === "relay"
@@ -116,8 +83,9 @@ function createTray({
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: copy.openNeha, click: show },
       { type: "separator" },
+      // Running state is read-only: Neha keeps added Spaces online until the
+      // user quits, so the tray never offers Start/Stop controls.
       { label: copy.localComputerStatus(displayStatus), enabled: false },
-      ...stops,
       ...remoteAccessItems,
       // Windows closes to its status item by default, so the quit preference
       // that controls that behavior sits on the status item's own menu too.

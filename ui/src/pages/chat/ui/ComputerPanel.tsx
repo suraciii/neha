@@ -10,7 +10,11 @@ import {
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
-import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
+import {
+  computerDisplayName,
+  isCurrentComputer,
+  isWindowsPlatform,
+} from "@/shared/lib/computerIdentity";
 import {
   type HostedWorkerState,
   hostedWorkerState,
@@ -1125,9 +1129,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       </For>
                     </dl>
                     <Show
-                      when={(target().computer.permissions ?? []).some((permission) =>
-                        canGuidePermission(permission),
-                      )}
+                      when={
+                        isWindowsPlatform() &&
+                        (target().computer.permissions ?? []).some((permission) =>
+                          canGuidePermission(permission),
+                        )
+                      }
                     >
                       <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
                     </Show>

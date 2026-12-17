@@ -34,7 +34,7 @@ async function forgetComputerController(key) {
   ctx.removingSpaces.add(key);
   const controller = ctx.computerController(key);
   try {
-    await ctx.stopController(controller, { force: true, clearAutoStart: true });
+    await ctx.stopController(controller, { force: true });
     await ctx.forgetOwnedPairing(controller, key);
     ctx.computerControllers.delete(key);
   } finally {
@@ -99,8 +99,9 @@ function computerController(key) {
       // stays authoritative; this only names remote work while the Space is
       // otherwise idle.
       activity: undefined,
-      stoppedFromMenu: false,
-      autoStart: false,
+      // A daemon that exited unexpectedly comes back on a bounded backoff.
+      restartTimer: undefined,
+      restartAttempt: 0,
       // Every explicit stop invalidates work captured by an older dialog,
       // pairing wait, or driver restart.
       generation: 0,
@@ -165,6 +166,67 @@ function controllerOnline(controller) {
     controller.status === "Being watched remotely" ||
     controller.status === "Controlled remotely"
   );
+}
+
+/** How long a crashed controller waits before its next automatic restart. */
+function computerRestartDelay(attempt) {
+  const base =
+    Number.isFinite(ctx.COMPUTER_RESTART_BASE_MS) && ctx.COMPUTER_RESTART_BASE_MS > 0
+      ? ctx.COMPUTER_RESTART_BASE_MS
+      : 1_000;
+  const maximum =
+    Number.isFinite(ctx.COMPUTER_RESTART_MAX_MS) && ctx.COMPUTER_RESTART_MAX_MS > 0
+      ? ctx.COMPUTER_RESTART_MAX_MS
+      : 60_000;
+  const step = Number.isFinite(attempt) ? Math.max(0, Math.floor(attempt)) : 0;
+  return Math.min(base * 2 ** Math.min(step, 30), maximum);
+}
+
+/** Drops a restart waiting for its backoff to lapse. */
+function cancelControllerRestart(controller) {
+  if (controller.restartTimer === undefined) return;
+  clearTimeout(controller.restartTimer);
+  controller.restartTimer = undefined;
+}
+
+/** Whether this controller still has a saved pairing that may run daemons. */
+function controllerPaired(controller) {
+  if (controller.key === selection.LOCAL_KEY) return true;
+  const state = ctx.pairingState(controller);
+  return state.paired && state.error === null;
+}
+
+/**
+ * Schedules one crashed controller to start again on a bounded backoff.
+ *
+ * Only a rejected credential or an explicit stop (Quit, update, removal, or
+ * the page's own retry) ends the loop: a daemon that died because the network
+ * or the Space was briefly unreachable comes back on its own. The delay grows
+ * without bound up to `COMPUTER_RESTART_MAX_MS`, and a connected daemon resets
+ * the attempt counter.
+ */
+function scheduleControllerRestart(controller) {
+  if (controller.restartTimer !== undefined) return;
+  if (ctx.quitting || controller.credentialRejected) return;
+  if (ctx.computerControllers.get(controller.key) !== controller) return;
+  if (!controllerPaired(controller)) return;
+  const delay = computerRestartDelay(controller.restartAttempt);
+  controller.restartAttempt += 1;
+  controller.restartTimer = setTimeout(() => {
+    controller.restartTimer = undefined;
+    if (ctx.quitting || controller.credentialRejected) return;
+    if (ctx.computerControllers.get(controller.key) !== controller) return;
+    if (!controllerPaired(controller)) return;
+    if (controller.key === selection.LOCAL_KEY) {
+      ctx.resumeLocalComputer();
+      return;
+    }
+    if (ctx.controllerBusy(controller)) return;
+    const origin = ctx.spaceOriginFor(controller.key);
+    if (origin === null) return;
+    ctx.runLocalComputer(controller, origin);
+  }, delay);
+  controller.restartTimer?.unref?.();
 }
 
 /** The window that counts a finished Action as current work, outside the shell. */
@@ -254,20 +316,11 @@ function activeComputerState() {
   if (ctx.removingSpaces.has(key)) return null;
   if (key !== selection.LOCAL_KEY && selection.addressOf(ctx.model, key) === null) return null;
   const controller = ctx.computerController(key);
-  const pairable = key !== selection.LOCAL_KEY;
-  const state = ctx.pairingState(controller);
-  const paired = state.paired;
-  const busy = ctx.controllerBusy(controller) || controller.phase === "pairing";
   return {
     key,
     label: ctx.labelFor(key),
     status: controller.phase === "pairing" ? "Pairing" : computerStatusLabel(controller),
     inUse: controllerInUse(controller),
-    canConnect: pairable && !paired && !busy && state.error === null,
-    // The Local Space's computer has nothing to start or stop: it is part of
-    // the Space. Other paired machines keep their controls.
-    canStart: !busy && pairable && paired,
-    canStop: key !== selection.LOCAL_KEY && (busy || controllerInUse(controller)),
   };
 }
 
@@ -309,17 +362,18 @@ function setControllerStatus(controller, status) {
     controller.phase = status === "Offline" ? "offline" : "online";
   }
   ctx.installMenu();
+  ctx.refreshSpaceLists?.();
 }
 
 /** Stops one controller's daemon, watcher, pairing child, and pairing request. */
-function stopController(controller, { force = false, clearAutoStart = false } = {}) {
+function stopController(controller, { force = false } = {}) {
   controller.generation += 1;
   controller.restartRequested = false;
+  cancelControllerRestart(controller);
   if (controller.pairingRequest) {
     controller.pairingRequest.cancelled = true;
     controller.pairingRequest = null;
   }
-  if (clearAutoStart) controller.autoStart = false;
   if (controller.connect) {
     controller.connect.cancelled = true;
     controller.connect.abort?.abort();
@@ -336,8 +390,8 @@ function stopController(controller, { force = false, clearAutoStart = false } = 
     pairingClosed = ctx.waitForChildClose(child);
     ctx.killTree(child);
   }
-  // Keep the live status until that child closes. A failed termination leaves
-  // the daemon visible and the Stop action available for a retry.
+  // Keep the live status until that child closes, so Quit and update cleanup
+  // wait for the real exit instead of reporting a daemon gone too early.
   const child = controller.daemon;
   const stopped = stopComputerDaemon(child, { force, log: ctx.log });
   if (ctx.mainWindow) ctx.installMenu();
@@ -351,48 +405,12 @@ function stopController(controller, { force = false, clearAutoStart = false } = 
   });
 }
 
-function stopAllLocalComputers({ force = false, clearAutoStart = false } = {}) {
+function stopAllLocalComputers({ force = false } = {}) {
   return Promise.all(
     [...ctx.computerControllers.values()].map((controller) =>
-      ctx.stopController(controller, { force, clearAutoStart }),
+      ctx.stopController(controller, { force }),
     ),
   );
-}
-
-function stopLocalComputerFromMenu(key) {
-  // The Local Space's computer is part of the Space; it has no Stop. Other
-  // paired machines keep theirs.
-  if (key === selection.LOCAL_KEY) return;
-  const controller = key === undefined ? null : ctx.computerControllers.get(key);
-  if (!controller) return;
-  const force = controller.stoppedFromMenu;
-  controller.stoppedFromMenu = true;
-  controller.autoStart = false;
-  void ctx
-    .stopController(controller, { force, clearAutoStart: true })
-    .then(() => ctx.emitComputerState(controller, "cancelled"));
-}
-
-
-function stopAllLocalComputersFromMenu() {
-  const force = ctx.stoppingAllFromMenu;
-  ctx.stoppingAllFromMenu = true;
-  const others = [...ctx.computerControllers.values()].filter(
-    (controller) => controller.key !== selection.LOCAL_KEY,
-  );
-  for (const controller of others) {
-    controller.stoppedFromMenu = true;
-    controller.autoStart = false;
-  }
-  void Promise.all(
-    others.map((controller) =>
-      ctx.stopController(controller, { force, clearAutoStart: true }),
-    ),
-  ).then(() => {
-    for (const controller of others) {
-      ctx.emitComputerState(controller, "cancelled");
-    }
-  });
 }
 
 /**
@@ -449,14 +467,18 @@ function installDriver(controller) {
 
 /** Restarts one daemon after its driver changed, without touching its consent. */
 function restartControllerDaemon(controller) {
-  if (controller.stoppedFromMenu || !controller.autoStart || controller.credentialRejected) return;
+  if (controller.credentialRejected || ctx.quitting) return;
+  if (ctx.computerControllers.get(controller.key) !== controller) return;
   const origin = ctx.spaceOriginFor(controller.key);
   if (origin === null) return;
+  cancelControllerRestart(controller);
   controller.restartRequested = true;
   if (!ctx.controllerDaemonLive(controller)) {
     controller.restartRequested = false;
+    const generation = controller.generation;
     void ctx.startControllerDaemon(controller, origin).catch((error) => {
       ctx.log("the Local Computer could not restart:", error.message);
+      if (generation === controller.generation) scheduleControllerRestart(controller);
     });
     return;
   }
@@ -971,8 +993,9 @@ function startControllerDaemon(controller, spaceUrl) {
   controller.daemon = child;
   controller.phase = "starting";
   controller.status = "Offline";
-  controller.autoStart = true;
-  ctx.stoppingAllFromMenu = false;
+  // A deliberate stop (Quit, update, removal, or the page's retry) bumps the
+  // generation, so this child's close is not treated as a crash to restart.
+  const startedGeneration = controller.generation;
   ctx.markLocalServiceStarted();
   let settled = false;
   let started = false;
@@ -989,19 +1012,23 @@ function startControllerDaemon(controller, spaceUrl) {
     resolve = resolvePromise;
     reject = rejectPromise;
   });
+  const connectTimeout =
+    Number.isFinite(ctx.COMPUTER_CONNECT_TIMEOUT_MS) && ctx.COMPUTER_CONNECT_TIMEOUT_MS > 0
+      ? ctx.COMPUTER_CONNECT_TIMEOUT_MS
+      : 20_000;
   // Spawning is not connecting: a daemon that stalls before its first
-  // `computer.connected` must still end the page's Connecting state.
+  // `computer.connected` is restarted on the bounded backoff instead of
+  // sitting offline forever. A refused credential is terminal and stays put.
   connectTimer = setTimeout(() => {
     if (controller.daemon !== child || ctx.controllerOnline(controller) || controller.credentialRejected) {
       return;
     }
     connectTimer = null;
-    ctx.emitComputerState(
-      controller,
-      "failed",
-      "The Local Computer did not connect. Reconnect this computer.",
-    );
-  }, 20_000);
+    ctx.log(`the Local Computer for ${ctx.labelFor(controller.key)} did not connect; restarting it`);
+    // The close handler below schedules the bounded retry once the old child
+    // is gone.
+    void stopComputerDaemon(child, { force: true, log: ctx.log });
+  }, connectTimeout);
   child.stdin.on("error", (error) => ctx.log("the Local Computer stop pipe failed:", error.message));
   child.stdout.on("data", (chunk) => process.stdout.write(`[computer] ${chunk}`));
   readline.createInterface({ input: child.stderr }).on("line", (line) => {
@@ -1038,13 +1065,8 @@ function startControllerDaemon(controller, spaceUrl) {
           connectTimer = null;
         }
         controller.credentialRejected = false;
+        controller.restartAttempt = 0;
         ctx.emitComputerState(controller, "connected");
-      } else if (wasOnline && status === "Offline") {
-        ctx.emitComputerState(
-          controller,
-          "failed",
-          "The Local Computer disconnected. Reconnect this computer.",
-        );
       }
     }
   });
@@ -1059,6 +1081,7 @@ function startControllerDaemon(controller, spaceUrl) {
     controller.phase = "offline";
     controller.status = "Offline";
     ctx.installMenu();
+    ctx.refreshSpaceLists?.();
     return true;
   };
   child.once("spawn", () => {
@@ -1073,60 +1096,54 @@ function startControllerDaemon(controller, spaceUrl) {
     reject(error);
   });
   child.once("close", (code, signal) => {
-    released();
-    if (!started) reject(new Error(`the Local Computer exited before it started (${code ?? signal})`));
-    ctx.log(`the Local Computer for ${ctx.labelFor(controller.key)} exited (${code ?? signal})`);
-    // An exit the User did not ask for is a terminal state for the page. A
-    // credential refusal already explained itself and must keep its reason.
-    if (
-      started &&
-      !ctx.quitting &&
-      !controller.stoppedFromMenu &&
-      !ctx.stoppingAllFromMenu &&
-      !controller.restartRequested &&
-      !controller.credentialRejected &&
-      !controller.retrying &&
-      ctx.computerControllers.get(controller.key) === controller
-    ) {
-      ctx.emitComputerState(
-        controller,
-        "failed",
-        `The Local Computer stopped (${code ?? signal}). Reconnect this computer.`,
-      );
+    const owned = released();
+    if (!started) {
+      reject(new Error(`the Local Computer exited before it started (${code ?? signal})`));
+      return;
     }
-    if (
-      controller.restartRequested &&
-      controller.autoStart &&
-      !controller.stoppedFromMenu &&
-      !controller.credentialRejected &&
-      ctx.computerControllers.get(controller.key) === controller
-    ) {
+    if (!owned) return;
+    ctx.log(`the Local Computer for ${ctx.labelFor(controller.key)} exited (${code ?? signal})`);
+    if (ctx.quitting) return;
+    if (startedGeneration !== controller.generation) return;
+    // A refused credential already explained itself and waits for an explicit
+    // new pairing; nothing may restart the daemon on its own.
+    if (controller.credentialRejected) return;
+    if (controller.restartRequested) {
       controller.restartRequested = false;
       const origin = ctx.spaceOriginFor(controller.key);
       if (origin !== null) {
         void ctx.startControllerDaemon(controller, origin).catch((restartError) => {
           ctx.log("the Local Computer could not restart:", restartError.message);
+          // A deliberate stop while the replacement was starting wins over
+          // the keep-alive: its generation change ends this loop.
+          if (startedGeneration === controller.generation) scheduleControllerRestart(controller);
         });
       }
+      return;
     }
+    // Every other unexpected exit is a crash that comes back on its own.
+    if (ctx.computerControllers.get(controller.key) !== controller) return;
+    scheduleControllerRestart(controller);
   });
   ctx.installMenu();
   ctx.log(`started the Local Computer for ${ctx.labelFor(controller.key)} at ${workspace}`);
   return promise;
 }
 
-/** Fire-and-forget start for menu actions that do not own a transaction. */
+/** Fire-and-forget start for the shell's automatic keep-alive. */
 function runLocalComputer(controller, spaceUrl) {
+  const generation = controller.generation;
   void ctx.startControllerDaemon(controller, spaceUrl).catch((error) => {
     ctx.log("the Local Computer could not start:", error.message);
+    if (generation === controller.generation) scheduleControllerRestart(controller);
   });
 }
 
 /**
  * Pairs this machine with one Hosted Space through a pairing code.
  *
- * The renderer or the native menu asks for this; neither may name a Space. The
- * main process derives the Space from the sender (or the active Space), shows
+ * The renderer asks for this; it may not name a Space. The main process
+ * derives the Space from the sender (or the active Space), shows
  * the native consent dialog before any request leaves the machine, and keeps
  * the generated token and polling secret to itself. Only the one-use code goes
  * back to the Space page, which approves it through its signed-in session.
@@ -1193,8 +1210,10 @@ const CREDENTIAL_REJECTED_MESSAGE =
 function noteCredentialRejected(controller) {
   if (controller.credentialRejected) return;
   controller.credentialRejected = true;
+  cancelControllerRestart(controller);
   ctx.log("the Space rejected this computer's saved pairing; waiting for an explicit reconnect");
   ctx.emitComputerState(controller, "failed", CREDENTIAL_REJECTED_MESSAGE);
+  ctx.refreshSpaceLists?.();
 }
 
 function stalePairing() {
@@ -1287,7 +1306,6 @@ async function beginLocalComputerPairing(controller, origin, request) {
   if (ctx.workspaceConflict(controller, workspace)) {
     throw new Error("this Space's Workspace would overlap another Space's");
   }
-  controller.stoppedFromMenu = false;
   controller.phase = "pairing";
   controller.status = "Offline";
   const session = {
@@ -1444,6 +1462,7 @@ async function finishLocalComputerPairing(session, computer) {
     // is no flag to restore and the record is still rolled back below.
     ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, true));
     marked = true;
+    ctx.refreshSpaceLists?.();
     if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
     controller.phase = "starting";
     controller.status = "Offline";
@@ -1461,6 +1480,7 @@ async function finishLocalComputerPairing(session, computer) {
     if (marked) {
       try {
         ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, false));
+        ctx.refreshSpaceLists?.();
       } catch (writeError) {
         ctx.log("could not restore the saved Space after a failed pairing:", writeError.message);
       }
@@ -1476,68 +1496,85 @@ async function finishLocalComputerPairing(session, computer) {
     }
     controller.phase = "offline";
     controller.status = "Offline";
-    controller.autoStart = false;
     ctx.installMenu();
     throw error;
   }
 }
 
-/** Starts one paired controller again, without passing a Consent dialog. */
-function startLocalComputerFromMenu(key) {
-  // The Local Space's computer starts with the Space and has no menu Start.
-  if (key === selection.LOCAL_KEY) return;
-  const controller = key === undefined ? null : ctx.computerController(key);
-  if (!controller) return;
+/** Starts one paired remote controller, unless it is already running. */
+function startPairedController(controller) {
+  if (controller.key === selection.LOCAL_KEY) return false;
+  if (controller.credentialRejected || ctx.quitting) return false;
+  if (ctx.controllerBusy(controller)) return false;
   const origin = ctx.spaceOriginFor(controller.key);
+  if (origin === null) return false;
   const state = ctx.pairingState(controller);
-  if (origin === null || !state.paired || state.error !== null) return;
-  controller.stoppedFromMenu = false;
-  controller.autoStart = true;
+  if (!state.paired || state.error !== null) return false;
+  cancelControllerRestart(controller);
   ctx.runLocalComputer(controller, origin);
+  return true;
 }
 
-/** Sends the code from a menu-triggered pairing to the Space page it belongs to. */
-function connectLocalComputerFromMenu() {
-  const active = ctx.activeComputerState();
-  if (!active || !active.canConnect) return;
-  const copy = desktopMessages(ctx.effectiveLocale());
-  void ctx.connectLocalComputer(active.key).then((result) => {
-    if (!result.ok) {
-      if (!result.cancelled) {
-        ctx.log(
-          "the Local Computer could not connect from the menu:",
-          logs.redactText(result.message || copy.pairingDidNotStart),
-        );
-        dialog.showErrorBox(copy.connectFailedTitle, copy.connectFailedMessage);
-      }
-      return;
-    }
-    const view = ctx.spaces.get(active.key)?.view;
-    if (view && !view.webContents.isDestroyed()) {
-      view.webContents.send(CHANNELS.localComputerCode, { code: result.code });
-    }
-  }).catch((error) => {
-    ctx.log(
-      "the Local Computer could not connect from the menu:",
-      logs.redactText(error?.message || String(error)),
-    );
-    dialog.showErrorBox(copy.connectFailedTitle, copy.connectFailedMessage);
-  });
+/**
+ * Brings every saved remote Space this computer was explicitly paired with
+ * online in the background.
+ *
+ * The saved list says which Spaces exist; the CLI-owned pairing table says
+ * which of them this machine has actually joined. A Space without a pairing
+ * record is never paired or started here: adding a computer is always the
+ * User's explicit action through the consent dialog or the Space page.
+ */
+function startSavedComputerControllers() {
+  for (const entry of ctx.model?.remotes ?? []) {
+    const key = selection.originKey(entry.url);
+    if (key === null) continue;
+    startPairedController(ctx.computerController(key));
+  }
 }
 
-/** Restarts every daemon an aborted update stopped. */
+/** Restarts every daemon an aborted update or failed Quit stopped. */
 function resumeComputerControllers() {
   for (const controller of ctx.computerControllers.values()) {
-    if (controller.key === selection.LOCAL_KEY) continue;
-    if (!controller.autoStart || controller.stoppedFromMenu || ctx.controllerBusy(controller)) continue;
-    const origin = ctx.spaceOriginFor(controller.key);
-    const state = ctx.pairingState(controller);
-    if (origin === null || !state.paired || state.error !== null) continue;
-    ctx.runLocalComputer(controller, origin);
+    startPairedController(controller);
   }
   // The Local Space's own computer resumes with it; update cleanup stops it
   // without clearing this Space's origin, so a running Space can restart it.
   ctx.resumeLocalComputer();
+}
+
+/**
+ * Per saved Space, whether this computer is joined to it and whether its
+ * daemon is online. The Spaces list reads this to mark "This computer".
+ */
+function computerSpaceVisibility() {
+  const visibility = {};
+  if (ctx.model?.local) {
+    const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
+    visibility[selection.LOCAL_KEY] = {
+      thisComputer: true,
+      computerOnline: Boolean(
+        controller &&
+        ctx.controllerDaemonLive(controller) &&
+        ctx.controllerOnline(controller),
+      ),
+    };
+  }
+  for (const entry of ctx.model?.remotes ?? []) {
+    const key = selection.originKey(entry.url);
+    if (key === null) continue;
+    const controller = ctx.computerController(key);
+    const state = ctx.pairingState(controller);
+    const paired = state.paired && state.error === null;
+    visibility[key] = {
+      thisComputer: paired,
+      computerOnline: Boolean(
+        paired &&
+        ctx.controllerDaemonLive(controller) &&
+        ctx.controllerOnline(controller),
+      ),
+    };
+  }
+  return visibility;
 }
 
 /// Shows the same local-start failure in the window and the log tail, whether
@@ -1559,5 +1596,5 @@ function showLocalStartFailure(error) {
 // -------------------------------------------------------------------- choices ---
 
 
-  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerWorkspaceFor, connectLocalComputer, connectLocalComputerFromMenu, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, localComputerStatusForPage, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, retryLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startLocalComputerFromMenu, stopAllLocalComputers, stopAllLocalComputersFromMenu, stopController, stopLocalComputerFromMenu, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
+  return { activeComputerState, aggregateComputerStatus, aggregateDriverState, beginLocalComputerPairing, computerController, computerRestartDelay, computerSpaceVisibility, computerWorkspaceFor, connectLocalComputer, controllerBusy, controllerDaemonLive, controllerInUse, controllerOnline, emitComputerState, finishLocalComputerPairing, forgetComputerController, forgetOwnedPairing, installDriver, localComputerStatusForPage, pairingCancelled, pairingFor, pairingKeyFor, pairingState, requestIsLive, requestTicket, restartControllerDaemon, resumeComputerControllers, resumeLocalComputer, retryLocalComputer, runLocalComputer, runPairing, sessionCookieName, sessionIsLive, setControllerStatus, showLocalStartFailure, spaceOriginFor, stalePairing, startControllerDaemon, startLocalComputer, startSavedComputerControllers, stopAllLocalComputers, stopController, wait, waitForLocalComputerApproval, watchForLocalLogin, workspaceConflict, writeTicketFile };
 };

@@ -589,6 +589,58 @@ describe("Computer Grants", () => {
   });
 });
 
+describe("Adding and renaming a Computer", () => {
+  it("pairs through computer_add, rereads the list, and answers the new id", async () => {
+    const added = { id: "paired" } as Computer;
+    const { settings, state, command, setComputers } = harness(account, config, (name) => {
+      if (name === "computer_list") return [added];
+      if (name === "computer_add") return added;
+      return undefined;
+    });
+
+    expect(await settings.addComputer("ABCD-2345")).toBe("paired");
+    expect(command.mock.calls.find(([name]) => name === "computer_add")).toEqual([
+      "computer_add",
+      { code: "ABCD-2345" },
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledWith([added]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("answers null when a pair is refused and leaves the write retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_add") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(await settings.addComputer("ABCD-2345")).toBeNull();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+
+  it("renames a Local Computer through computer_rename and rereads the list", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const renamed = { id: "p1", name: "Studio" } as Computer;
+    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
+      if (name === "computer_list") return [renamed];
+      if (name === "computer_rename") {
+        seen.push({ name, args });
+        return renamed;
+      }
+      return undefined;
+    });
+
+    expect(await settings.renameComputer("p1", "Studio")).toBe(true);
+    expect(seen).toEqual([{ name: "computer_rename", args: { computer: "p1", name: "Studio" } }]);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledWith([renamed]);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+});
+
 describe("Local Computer execution policy", () => {
   it("writes the policy and rereads the Computers the rows show", async () => {
     const seen: Array<{ name: string; args: unknown }> = [];

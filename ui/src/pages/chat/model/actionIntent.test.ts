@@ -322,8 +322,8 @@ describe("localizeResultHint", () => {
     expect(localizeResultHint("exit -2")).toBe("退出码 -2");
     expect(localizeResultHint("1 entry")).toBe("1 项");
     expect(localizeResultHint("12 entries")).toBe("12 项");
-    expect(localizeResultHint("3 computers")).toBe("3 台计算机");
-    expect(localizeResultHint("1 computer")).toBe("1 台计算机");
+    expect(localizeResultHint("3 computers")).toBe("3 台电脑");
+    expect(localizeResultHint("1 computer")).toBe("1 台电脑");
     expect(localizeResultHint("2 bots")).toBe("2 个 Bot");
     expect(localizeResultHint("1 bot")).toBe("1 个 Bot");
     expect(localizeResultHint("custom cue")).toBe("custom cue");

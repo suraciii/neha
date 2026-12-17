@@ -1038,3 +1038,51 @@ test("window-all-closed keeps macOS and Windows running until Quit on close wins
   for (let attempt = 0; attempt < 50 && linux.quitCalls() === 0; attempt += 1) await flush();
   assert.equal(linux.quitCalls(), 1, "Linux quits with its last window");
 });
+
+test("the keep-running notice marker is saved once in the desktop model", (t) => {
+  const main = loadMain(t);
+  assert.equal(vm.runInContext("markKeepRunningNoticeSeen()", main.context), true);
+  assert.equal(vm.runInContext("model.keepRunningNoticeSeen", main.context), true);
+  assert.equal(
+    vm.runInContext("markKeepRunningNoticeSeen()", main.context),
+    false,
+    "a second close never spends the marker again",
+  );
+  const saved = JSON.parse(
+    fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
+  );
+  assert.equal(saved.keepRunningNoticeSeen, true);
+  assert.equal(vm.runInContext("model.keepRunningNoticeSeen", main.context), true);
+});
+
+test("startup resumes saved paired remote Spaces after the saved Space opens", async (t) => {
+  let ready;
+  const main = loadMain(t, {
+    onReady: (callback) => {
+      ready = callback;
+    },
+    modules: {
+      "./updater": {
+        createDesktopUpdater: () => ({ subscribe() {}, start() {}, stop() {} }),
+      },
+    },
+  });
+  vm.runInContext(
+    `
+      installUiProtocol = () => {};
+      installTray = () => {};
+      createWindow = () => {};
+      registerIpc = () => {};
+      installMenu = () => {};
+      openSavedSpace = async () => { __opened = true; };
+      startSavedComputerControllers = () => { __startedAfterOpen = __opened === true; };
+    `,
+    main.context,
+  );
+  await ready();
+  assert.equal(
+    vm.runInContext("__startedAfterOpen", main.context),
+    true,
+    "every saved paired remote Space starts after the saved Space is resolved",
+  );
+});

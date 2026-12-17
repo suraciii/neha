@@ -619,13 +619,13 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
       fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
     );
     assert.equal(saved.locale, "zh-CN");
-    assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
+    assert.equal(trays[0].tooltip, "Neha — 本地电脑：离线");
     assert.deepEqual(
       trays[0].menu.map((item) => item.label ?? item.type),
       [
         "打开 Neha",
         "separator",
-        "本地计算机：离线",
+        "本地电脑：离线",
         "远程访问：未开启",
         "separator",
         "关闭窗口时退出",
@@ -681,7 +681,7 @@ test("cold start without a saved locale falls back to app.getLocale()", (t) => {
       `,
       main.context,
     );
-    assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
+    assert.equal(trays[0].tooltip, "Neha — 本地电脑：离线");
     assert.equal(trays[0].menu[0].label, "打开 Neha");
   } finally {
     main.context.process.platform = platform;

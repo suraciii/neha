@@ -50,9 +50,6 @@ function buildMenuTemplate({
   updateAvailableItems = [],
   computerStatus = "Offline",
   activeComputer = null,
-  computerStops = [],
-  canStopAllComputers = false,
-  canStopComputer = false,
   showComputerSummary = false,
   remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
@@ -64,10 +61,6 @@ function buildMenuTemplate({
   onRemoteAccessSettings,
   onConnectPhone,
   onTurnOffRemoteAccess,
-  onConnectLocalComputer,
-  onStartLocalComputer,
-  onStopLocalComputer,
-  onStopAllLocalComputers,
   onRetryDriver,
   onQuitOnClose,
 }) {
@@ -88,55 +81,16 @@ function buildMenuTemplate({
   const rootItems = rootItem ? [rootItem] : [];
   const savedSpaces = spaceItems.length ? [{ type: "separator" }, ...spaceItems] : [];
   const active = activeComputer;
-  const otherStops = computerStops.filter(
-    (stop) => !active || stop.key !== active.key,
-  );
   const formattedStatus = formatComputerStatus(computerStatus, activeLocale);
   const formattedActiveStatus = active ? formatComputerStatus(active.status, activeLocale) : null;
+  // Running state is read-only: Spaces stay online until the user quits, so
+  // the Local Computer menu never offers Start, Stop, or Connect controls.
   /** @type {Array<Record<string, any>>} */
   const computerItems = [
     { label: formattedActiveStatus ?? formattedStatus, enabled: false },
   ];
   if (showComputerSummary && active && computerStatus !== active.status) {
     computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
-  }
-  if (active?.canConnect) {
-    computerItems.push({ label: copy.menuConnectThisComputer, enabled: true, click: onConnectLocalComputer });
-  } else if (active?.canStart) {
-    computerItems.push({ label: copy.menuStartForSpace(active.label), enabled: true, click: onStartLocalComputer });
-  } else if (active?.canStop || active?.inUse) {
-    computerItems.push({ label: copy.stopForSpace(active.label), enabled: true, click: onStopLocalComputer });
-  }
-  if (otherStops.length > 0) {
-    computerItems.push(
-      { type: "separator" },
-      ...otherStops.map((stop) => ({
-        label: copy.stopForSpace(stop.label),
-        enabled: stop.enabled !== false,
-        click: stop.click,
-      })),
-    );
-  }
-  if (canStopAllComputers) {
-    computerItems.push({
-      label: copy.stopAllLocalComputers,
-      enabled: true,
-      click: onStopAllLocalComputers,
-    });
-  }
-  if (computerStops.length === 1 && !active?.canStop) {
-    const stop = computerStops[0];
-    computerItems.push({
-      label: stop.inUse === true ? copy.stopForSpace(stop.label) : copy.stopLocalComputer,
-      enabled: true,
-      click: stop.click,
-    });
-  } else if (computerStops.length === 0 && canStopComputer === true) {
-    computerItems.push({
-      label: copy.stopLocalComputer,
-      enabled: true,
-      click: onStopLocalComputer,
-    });
   }
   const localComputer = {
     label: copy.menuLocalComputer,

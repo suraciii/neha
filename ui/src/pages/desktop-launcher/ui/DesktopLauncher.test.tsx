@@ -200,6 +200,40 @@ describe("DesktopLauncher", () => {
     expect(shell.open).toHaveBeenCalledWith("https://acme.example");
   });
 
+  it("marks the Spaces this computer serves in the list", async () => {
+    const studio: SpaceEntry = {
+      ...acme,
+      key: "https://studio.example",
+      label: "Studio",
+      host: "studio.example",
+      thisComputer: true,
+      computerOnline: false,
+    };
+    bridges([
+      { ...local, thisComputer: true, computerOnline: true },
+      { ...acme, thisComputer: true, computerOnline: true },
+      studio,
+    ]);
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".spacelist__open")).toHaveLength(3),
+    );
+
+    const rows = Array.from(view.container.querySelectorAll<HTMLButtonElement>(".spacelist__open"));
+    // The Local Space is already named "This computer", so its marker is the
+    // quiet dot; the remote Spaces say the relationship in words.
+    expect(rows[0]?.querySelector(".spacelist__computer-label")).toBeNull();
+    expect(rows[0]?.querySelector(".spacelist__computer .sr-only")?.textContent).toBe(
+      t("settings.computers.thisComputer"),
+    );
+    expect(rows[1]?.querySelector(".spacelist__computer-label")?.textContent).toBe(
+      t("settings.computers.thisComputer"),
+    );
+    expect(rows[2]?.querySelector(".spacelist__computer-label")?.textContent).toBe(
+      `${t("settings.computers.thisComputer")} · ${t("spaces.offline")}`,
+    );
+  });
+
   it("starts a Local Space from the welcome screen with Local Computer enabled", async () => {
     const shell = remoteBridges({}, []);
     const view = render(() => <DesktopLauncher />);

@@ -16,6 +16,7 @@ const {
   isLocalComputerAction,
   localComputerConnectFailure,
   localComputerId,
+  machineName,
   migratePairing,
   migrationCandidate,
   pathsOverlap,
@@ -635,4 +636,97 @@ test("pairing CLI children never inherit relay settings", async (t) => {
     assert.equal(run.token, null, "the pairing CLI child does not inherit NEHA_RELAY_TOKEN");
     assert.equal(run.home, path.join(home, "computer"));
   }
+});
+
+test("machineName prefers scutil's ComputerName on macOS and falls back quietly", () => {
+  const calls = [];
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner(command, args, options) {
+        calls.push({ command, args, options });
+        return { status: 0, stdout: "Alice's MacBook Pro\n" };
+      },
+      hostname: () => "alice-mac.local",
+    }),
+    "Alice's MacBook Pro",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "/usr/sbin/scutil");
+  assert.deepEqual(calls[0].args, ["--get", "ComputerName"]);
+  assert.equal(calls[0].options.encoding, "utf8");
+  assert.equal(calls[0].options.timeout, 2_000);
+  assert.equal(calls[0].options.windowsHide, true);
+
+  for (const result of [
+    { status: 1, stdout: "" },
+    { status: 0, stdout: "  \n" },
+    { error: new Error("ETIMEDOUT"), status: null, stdout: "" },
+  ]) {
+    assert.equal(
+      machineName({
+        platform: "darwin",
+        runner: () => result,
+        hostname: () => "alice-mac.local",
+      }),
+      "alice-mac",
+      JSON.stringify(result),
+    );
+  }
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner: () => {
+        throw new Error("spawn failed");
+      },
+      hostname: () => "alice-mac.local",
+    }),
+    "alice-mac",
+    "a throwing scutil never blocks pairing",
+  );
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner: () => ({ status: 0, stdout: "\u0000\t \n" }),
+      hostname: () => "fallback.local",
+    }),
+    "fallback",
+    "a control-only ComputerName falls back to the host name",
+  );
+});
+
+test("machineName cleans control characters, strips .local, and bounds 64 characters", () => {
+  const linux = { platform: "linux", runner: () => assert.fail("scutil is macOS only") };
+  assert.equal(machineName({ ...linux, hostname: () => "pluto.local" }), "pluto");
+  assert.equal(machineName({ ...linux, hostname: () => "pluto" }), "pluto");
+  assert.equal(machineName({ ...linux, hostname: () => "work.pluto.local" }), "work.pluto");
+  assert.equal(machineName({ ...linux, hostname: () => "\u0000 pluto\u001f \n" }), "pluto");
+  assert.equal(machineName({ ...linux, hostname: () => "  " }), "Computer");
+  assert.equal(machineName({ ...linux, hostname: () => "" }), "Computer");
+  assert.equal(machineName({ ...linux, hostname: () => "a".repeat(65) }), "a".repeat(64));
+  assert.equal(
+    machineName({ ...linux, hostname: () => "😀".repeat(65) }),
+    "😀".repeat(64),
+    "bounded by character, never by a split surrogate pair",
+  );
+  assert.equal(
+    machineName({ ...linux, hostname: () => ` ${"b".repeat(64)} ` }),
+    "b".repeat(64),
+  );
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner: () => ({ status: 0, stdout: "  Studio\u0007 Mac \n" }),
+      hostname: () => "studio.local",
+    }),
+    "Studio Mac",
+  );
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner: () => ({ status: 0, stdout: "N".repeat(70) }),
+      hostname: () => "studio.local",
+    }),
+    "N".repeat(64),
+  );
 });

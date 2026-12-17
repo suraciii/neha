@@ -391,7 +391,7 @@ describe("ApprovalsSection Local Computers", () => {
     flush(() => fireEvent.change(select, { target: { value: "allow" } }));
     expect(select.value).toBe("allow");
     expect(select.disabled).toBe(true);
-    expect(hint()).toContain("Runs routine mutations directly");
+    expect(hint()).toContain("Runs your routine actions directly");
     await waitFor(() =>
       expect(onSetExecutionPolicy).toHaveBeenCalledWith(
         expect.objectContaining({ id: "p1" }),
