@@ -909,6 +909,29 @@ impl SpaceServer {
             }
         }
         replay_record(&home, &store, &runtime, &identity, hosted, Some(&space_id)).await?;
+        // Connections created before following the Primary Bot was the default
+        // stored the then-current Primary Bot. Clear those targets now that the
+        // Record state knows who the Primary Bot is.
+        {
+            let record = store.record();
+            let shared_state = store.shared_state();
+            match crate::channel::service::clear_legacy_pinned_targets(&record, &shared_state).await
+            {
+                Ok(0) => {}
+                Ok(cleared) => tracing::info!(
+                    target: "neha::channel",
+                    event = "channel.legacy_targets_cleared",
+                    cleared,
+                    "legacy auto-pinned channel targets now follow the Primary Bot"
+                ),
+                Err(error) => tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.legacy_targets_clear_failed",
+                    error = %error,
+                    "legacy auto-pinned channel targets could not be cleared"
+                ),
+            }
+        }
         // A push service's contact must name the origin a phone can reach:
         // the external HTTPS origin when the Space serves one, not the
         // loopback origin only this machine can open.

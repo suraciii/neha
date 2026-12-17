@@ -2522,6 +2522,7 @@ const app = {
   "settings.usage.origin.chat": "Chat",
   "settings.usage.origin.compaction": "Compaction",
   "settings.usage.origin.group": "Group",
+  "settings.usage.origin.review": "Auto review",
   "settings.usage.origin.subagent": "Subagent",
   "settings.usage.period.all": "All time",
   "settings.usage.period.days30": "Last 30 days",

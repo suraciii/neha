@@ -15,12 +15,16 @@
 //!   `thinking: Off`, caps output at [`ASSIST_MAX_OUTPUT`] tokens (256), and is
 //!   cut off after [`ASSIST_TIMEOUT`] (4 seconds).
 //! - **Silent degradation.** An absent Model, resolution failure, Provider
-//!   error, timeout, or empty reply returns `None`; failures are never cached
-//!   and never surface as errors, so callers fall back to their deterministic
-//!   output.
-//! - **No ledger entry.** Calls pass no usage meter and no Run budget guard:
-//!   this base exists for auxiliary helpers, not billed Bot Runs, so it writes
-//!   neither usage nor credit records.
+//!   error, timeout, quota or credit refusal, or empty reply returns `None`;
+//!   failures are never cached and never surface as errors, so callers fall
+//!   back to their deterministic output.
+//! - **Metered and quota-admitted.** Before any upstream call, the call is
+//!   admitted through the same Space quota and Deployment credit rules as a
+//!   Run, and a successful reply writes one usage ledger row attributed to the
+//!   acting User under the existing `review` call kind (so older Space readers
+//!   can decode the shared ledger), with optional Primary Bot attribution and
+//!   no Run id. Cache hits and failures write nothing, and no Run budget guard
+//!   applies.
 //! - **Privacy.** This module never reads the Vault, Chat bodies, or Files. It
 //!   only receives the caller's static `system` prefix and already-redacted
 //!   `input`, trims the reply, and logs no content.
@@ -39,7 +43,8 @@ use neha::id::Id;
 use neha::surface::ThinkingLevel;
 use sha2::{Digest as _, Sha256};
 
-use crate::commands::bot_ports::ReviewSource;
+use crate::billing::{RunUsageMeter, provider_label};
+use crate::commands::plane::CommandPlane;
 use crate::model::{ChatMessage, ChatRequest, ChatRole, ModelClient};
 
 /// The wall-clock ceiling of one assist call, including Provider retries.
@@ -221,14 +226,17 @@ impl Assist {
 
     /// Completes one prompt for `acting`, returning `None` on any failure.
     ///
-    /// The Model is resolved exactly as Auto review resolves its reviewer, and
-    /// a fresh cache hit answers without resolving anything. A reply is cached
-    /// only after it trims to non-empty text; timeouts, Provider errors, an
-    /// absent Model, and empty replies return `None` and leave the cache
-    /// untouched.
+    /// A fresh cache hit answers before Model resolution and costs nothing.
+    /// Otherwise one timeout budget covers the whole call: resolving the acting
+    /// Account's Model through the same resolution order Auto review uses (the
+    /// Deployment catalog, quota policy, and Provider key reads), constructing
+    /// the quota-admitted usage meter, and calling the Provider. A reply is
+    /// cached only after it trims to non-empty text; timeouts, quota or credit
+    /// refusals, Provider errors, an absent Model, and empty replies return
+    /// `None` and leave the cache untouched.
     pub(crate) async fn complete(
         &self,
-        source: &ReviewSource<'_>,
+        plane: &CommandPlane,
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
@@ -241,35 +249,71 @@ impl Assist {
         if let Some(cached) = self.cached(acting, kind, system, &input) {
             return Some(cached);
         }
-        let target = source.resolve(acting).await.target?;
-        let provider = target.provider.id.to_string();
-        let request = ChatRequest {
-            base_url: &target.provider.base_url,
-            api_key: &target.api_key,
-            model: &target.model.name,
-            provider: &provider,
-            provider_scope: target.provider.scope,
-            messages: vec![
-                ChatMessage::new(ChatRole::System, system),
-                ChatMessage::new(ChatRole::User, input.as_str()),
-            ],
-            tools: Vec::new(),
-            max_output: max_output.clamp(1, ASSIST_MAX_OUTPUT),
-            protocol: target.protocol,
-            thinking: Some(ThinkingLevel::Off),
-            thinking_map: None,
-            continuation: None,
-            allow_empty: false,
-            cache_key: None,
-            disable_tools: false,
-        };
-        let reply = tokio::time::timeout(
-            self.timeout,
-            self.client.chat_with_controls(request, None, None),
-        )
+        // One budget covers the whole call, including Model resolution (the
+        // Deployment catalog, quota policy, and Provider key reads), meter
+        // construction, and the upstream Provider request. Only the local cache
+        // lookup above stays outside it.
+        let reply = tokio::time::timeout(self.timeout, async {
+            let source = plane.review_source();
+            let target = source.resolve(acting).await.target?;
+            let (space_id, delegated_models) = match plane.delegated_models() {
+                Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
+                // A single-Space deployment has no delegated seam but still
+                // carries its stable Space identity.
+                None => (plane.space_id.parse::<Id>().ok(), None),
+            };
+            let bot = plane.state.read().ok().and_then(|state| {
+                let bot = state.primary_bot(acting)?;
+                let name = state.bots.get(&bot)?.name.clone();
+                Some((bot, name))
+            });
+            let mut meter = RunUsageMeter::assist(
+                plane.store.record().clone(),
+                plane.expiry.clock(),
+                delegated_models,
+                space_id,
+                acting,
+                bot,
+                target.provider.scope,
+                target.provider.id,
+                provider_label(&target.provider),
+                target.model.id,
+                target.model.name.clone(),
+                target.model.pricing.clone(),
+            )
+            .with_reservations(Arc::clone(&plane.quota_reservations));
+            if let Some(worker) = plane.worker_runtime.as_ref() {
+                meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
+            }
+            let meter = Arc::new(meter);
+            let provider = target.provider.id.to_string();
+            let request = ChatRequest {
+                base_url: &target.provider.base_url,
+                api_key: &target.api_key,
+                model: &target.model.name,
+                provider: &provider,
+                provider_scope: target.provider.scope,
+                messages: vec![
+                    ChatMessage::new(ChatRole::System, system),
+                    ChatMessage::new(ChatRole::User, input.as_str()),
+                ],
+                tools: Vec::new(),
+                max_output: max_output.clamp(1, ASSIST_MAX_OUTPUT),
+                protocol: target.protocol,
+                thinking: Some(ThinkingLevel::Off),
+                thinking_map: None,
+                continuation: None,
+                allow_empty: false,
+                cache_key: None,
+                disable_tools: false,
+            };
+            self.client
+                .chat_with_controls(request, None, Some(meter.as_ref()))
+                .await
+                .ok()
+        })
         .await
-        .ok()?
-        .ok()?;
+        .ok()??;
         let output = reply.text.trim();
         if output.is_empty() {
             return None;
@@ -295,6 +339,7 @@ impl Assist {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -304,7 +349,8 @@ mod tests {
     use axum::response::Response;
     use axum::routing::post;
     use neha::id::Id;
-    use neha::usage::ProviderScope;
+    use neha::surface::SpaceCreditSummary;
+    use neha::usage::{PricingStatus, ProviderScope, UsageCallKind};
     use neha_record::state::{ModelView, ProviderView};
     use serde_json::{Value, json};
 
@@ -312,9 +358,16 @@ mod tests {
     use crate::commands::fixtures::TestSpace;
     use crate::config::SecurityPolicy;
     use crate::model::ModelClient;
+    use crate::seam::{
+        BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
+        DeploymentUsageDebit,
+    };
 
     /// How long the fake Provider waits before answering a slow request.
     const SLOW_DELAY: Duration = Duration::from_millis(200);
+
+    /// How long the slow Deployment catalog read takes.
+    const SLOW_CATALOG_DELAY: Duration = Duration::from_millis(200);
 
     #[test]
     fn defaults_match_the_shared_budget() {
@@ -502,6 +555,7 @@ mod tests {
             "thinks": false,
             "tools": true,
             "scope": ProviderScope::Space,
+            "pricing": {"input": 1_000_000, "output": 1_000_000},
             "is_default": true,
         }))
         .unwrap();
@@ -523,7 +577,8 @@ mod tests {
     ///
     /// It answers immediately with `"  trimmed reply \n"` unless the User
     /// Message asks for `"slow"` (answer after [`SLOW_DELAY`]) or `"blank"`
-    /// (answer with whitespace only).
+    /// (answer with whitespace only). Only the normal reply reports usage, so
+    /// the failure cases leave no billable tokens.
     async fn fake_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&bodies);
@@ -542,17 +597,27 @@ mod tests {
                     if user.contains("slow") {
                         tokio::time::sleep(SLOW_DELAY).await;
                     }
-                    let content = if user.contains("blank") {
-                        "  \n\t "
+                    let (content, usage) = if user.contains("blank") {
+                        ("  \n\t ", None)
                     } else if user.contains("slow") {
-                        "late reply"
+                        ("late reply", None)
                     } else {
-                        "  trimmed reply \n"
+                        (
+                            "  trimmed reply \n",
+                            Some(json!({"prompt_tokens": 1000, "completion_tokens": 10})),
+                        )
                     };
-                    let stream = format!(
-                        "data: {}\n\ndata: [DONE]\n\n",
+                    let mut stream = format!(
+                        "data: {}\n\n",
                         json!({"choices": [{"delta": {"content": content}}]})
                     );
+                    if let Some(usage) = usage {
+                        stream.push_str(&format!(
+                            "data: {}\n\n",
+                            json!({"choices": [], "usage": usage})
+                        ));
+                    }
+                    stream.push_str("data: [DONE]\n\n");
                     Response::builder()
                         .header(CONTENT_TYPE, "text/event-stream")
                         .body(Body::from(stream))
@@ -571,12 +636,11 @@ mod tests {
     #[tokio::test]
     async fn complete_returns_none_without_a_usable_model() {
         let space = TestSpace::open().await;
+        let acting = Id::new();
         let output = space
             .plane
-            .assist
-            .complete(
-                &space.plane.review_source(),
-                Id::new(),
+            .assist_complete(
+                acting,
                 AssistPrompt::new(
                     AssistKind::WechatBatch,
                     "Summarize in one line.",
@@ -590,6 +654,16 @@ mod tests {
             0,
             "an absent Model must not write a cache entry"
         );
+        assert!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "an absent Model must not write a usage row"
+        );
     }
 
     #[tokio::test]
@@ -597,20 +671,49 @@ mod tests {
         let space = TestSpace::open().await;
         let (base_url, bodies, task) = fake_provider().await;
         seed_local_model(&space, base_url).await;
-        let assist = Assist::new(Arc::new(
-            ModelClient::new(SecurityPolicy::default()).unwrap(),
-        ));
-        let source = space.plane.review_source();
         let acting = Id::new();
+        let primary = {
+            let mut bot = crate::commands::fixtures::bot_view();
+            bot.owner = acting;
+            bot.name = "Primary".to_owned();
+            let id = bot.id;
+            space.plane.state.write().unwrap().bots.insert(id, bot);
+            id
+        };
         let input = "{\"text\":\"hello\"}".to_owned();
         let prompt = || AssistPrompt::new(AssistKind::WechatBatch, "Summarize.", input.clone());
 
         assert_eq!(
-            assist.complete(&source, acting, prompt()).await,
+            space.plane.assist_complete(acting, prompt()).await,
             Some("trimmed reply".to_owned())
         );
+        let rows = space
+            .plane
+            .store
+            .usage_records(Some(acting), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "one assist call writes one usage row");
+        let row = &rows[0];
+        assert_eq!(row.call_kind, UsageCallKind::Review);
+        assert_eq!(row.acting_user_id, acting);
+        assert_eq!(row.run_id, None);
+        assert_eq!(row.bot_id, Some(primary));
+        assert_eq!(row.bot_name.as_deref(), Some("Primary"));
+        assert_eq!(row.usage.uncached_input, 1_000);
+        assert_eq!(row.usage.output, 10);
+        assert_eq!(row.cost_micro_usd, 1_010);
+        assert_eq!(row.pricing_status, PricingStatus::Priced);
+        assert!(
+            row.idempotency_key.starts_with("assist:"),
+            "an assist row carries the stable no-Run key prefix: {}",
+            row.idempotency_key
+        );
+
+        // The second identical prompt answers from the cache: no upstream call
+        // and no additional usage row.
         assert_eq!(
-            assist.complete(&source, acting, prompt()).await,
+            space.plane.assist_complete(acting, prompt()).await,
             Some("trimmed reply".to_owned())
         );
         assert_eq!(
@@ -618,13 +721,36 @@ mod tests {
             1,
             "the second identical call is served from the cache"
         );
-
-        // A different account misses the cache.
         assert_eq!(
-            assist.complete(&source, Id::new(), prompt()).await,
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "a cache hit writes no usage row"
+        );
+
+        // A different account misses the cache and attributes its own row,
+        // with no Primary Bot attribution.
+        let other = Id::new();
+        assert_eq!(
+            space.plane.assist_complete(other, prompt()).await,
             Some("trimmed reply".to_owned())
         );
         assert_eq!(bodies.lock().unwrap().len(), 2);
+        let other_rows = space
+            .plane
+            .store
+            .usage_records(Some(other), None, false)
+            .await
+            .unwrap();
+        assert_eq!(other_rows.len(), 1);
+        assert_eq!(other_rows[0].call_kind, UsageCallKind::Review);
+        assert_eq!(other_rows[0].run_id, None);
+        assert_eq!(other_rows[0].bot_id, None);
 
         // The requested output ceiling is clamped to 1..=256.
         let mut high = AssistPrompt::new(
@@ -634,7 +760,7 @@ mod tests {
         );
         high.max_output = 999;
         assert_eq!(
-            assist.complete(&source, acting, high).await,
+            space.plane.assist_complete(acting, high).await,
             Some("trimmed reply".to_owned())
         );
         let mut low = AssistPrompt::new(
@@ -644,8 +770,18 @@ mod tests {
         );
         low.max_output = 0;
         assert_eq!(
-            assist.complete(&source, acting, low).await,
+            space.plane.assist_complete(acting, low).await,
             Some("trimmed reply".to_owned())
+        );
+        assert_eq!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .len(),
+            3
         );
 
         let bodies = bodies.lock().unwrap();
@@ -675,18 +811,20 @@ mod tests {
     #[tokio::test]
     async fn complete_times_out_and_never_caches_failures() {
         let space = TestSpace::open().await;
-        let (base_url, bodies, task) = fake_provider().await;
+        let (base_url, _bodies, task) = fake_provider().await;
         seed_local_model(&space, base_url).await;
         let assist = Assist::with_timeout(
             Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
             Duration::from_millis(100),
         );
-        let source = space.plane.review_source();
         let acting = Id::new();
 
+        // Under load the 100 ms timeout can fire before the local HTTP request
+        // reaches the fake Provider. The contract this test owns is the
+        // outcome and its side effects, not the timing of the request.
         let slow = assist
             .complete(
-                &source,
+                space.plane.as_ref(),
                 acting,
                 AssistPrompt::new(
                     AssistKind::WechatBatch,
@@ -699,16 +837,21 @@ mod tests {
             slow, None,
             "a reply slower than the timeout degrades to None"
         );
-        assert_eq!(
-            bodies.lock().unwrap().len(),
-            1,
-            "the request reached the Provider before the timeout cut it off"
+        assert!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a timed-out call writes no usage row"
         );
 
         for _ in 0..2 {
             let blank = assist
                 .complete(
-                    &source,
+                    space.plane.as_ref(),
                     acting,
                     AssistPrompt::new(
                         AssistKind::WechatBatch,
@@ -720,15 +863,287 @@ mod tests {
             assert_eq!(blank, None, "a reply that trims to empty degrades to None");
         }
         assert_eq!(
-            bodies.lock().unwrap().len(),
-            3,
-            "neither the timeout nor the empty reply is cached"
-        );
-        assert_eq!(
             assist.cache.lock().unwrap().entries.len(),
             0,
-            "failures leave the cache untouched"
+            "neither a timeout nor an empty reply leaves a cache entry"
         );
+        assert!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "empty replies write no usage row"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn complete_refuses_before_upstream_when_quota_is_exhausted() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        space
+            .plane
+            .store
+            .set_quota_policy(&crate::billing::StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: Some(0),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let acting = Id::new();
+        let output = space
+            .plane
+            .assist_complete(
+                acting,
+                AssistPrompt::new(
+                    AssistKind::WechatBatch,
+                    "Summarize.",
+                    "{\"text\":\"hello\"}".to_owned(),
+                ),
+            )
+            .await;
+        assert_eq!(output, None, "a quota refusal degrades to None");
+        assert!(
+            bodies.lock().unwrap().is_empty(),
+            "a quota refusal must not call the Provider"
+        );
+        assert!(
+            space
+                .plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a refused call writes no usage row"
+        );
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "a refused call must not be cached"
+        );
+        task.abort();
+    }
+
+    /// A Deployment Models seam whose catalog read is slow.
+    struct SlowDelegatedModels {
+        provider: ProviderView,
+        model: ModelView,
+    }
+
+    impl DelegatedModels for SlowDelegatedModels {
+        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+            let provider = self.provider.clone();
+            let model = self.model.clone();
+            let default_model_id = Some(model.id);
+            Box::pin(async move {
+                tokio::time::sleep(SLOW_CATALOG_DELAY).await;
+                Ok(DeploymentModelCatalog {
+                    providers: vec![provider],
+                    models: vec![model],
+                    default_model_id,
+                    funded: true,
+                    ever_funded: true,
+                })
+            })
+        }
+
+        fn resolve_runtime(
+            &self,
+            _space_id: Id,
+            model_id: Id,
+        ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
+            let runtime = (model_id == self.model.id).then(|| DeploymentModelRuntime {
+                provider: self.provider.clone(),
+                model: self.model.clone(),
+                api_key: "sk-test".to_owned(),
+            });
+            Box::pin(async move { Ok(runtime) })
+        }
+
+        fn space_credit(
+            &self,
+            _space_id: Id,
+        ) -> BoxFuture<'_, Result<Option<SpaceCreditSummary>, String>> {
+            Box::pin(async {
+                Ok(Some(crate::billing::build_credit_summary(
+                    1_000_000, 0, false, false,
+                )))
+            })
+        }
+
+        fn record_debit(&self, _debit: DeploymentUsageDebit) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Builds a minimal plane whose Deployment Models seam is `delegated`.
+    async fn plane_with_delegated(
+        delegated: Arc<dyn DelegatedModels>,
+    ) -> (Arc<CommandPlane>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = crate::store::ProjectedStore::open(Arc::new(
+            crate::store::Store::open(&home).await.unwrap(),
+        ))
+        .await
+        .unwrap();
+        let state = store.shared_state();
+        let secrets = Arc::new(
+            crate::secrets::Secrets::load(&home, store.record(), store.space_scope().to_owned())
+                .await
+                .unwrap(),
+        );
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let (revocations, _) = tokio::sync::broadcast::channel(8);
+        let plane = Arc::new(CommandPlane {
+            store,
+            state,
+            runtime: crate::state::SharedRuntime::default(),
+            bot_runtime: neha_bot::runtime::SharedRuntime::default(),
+            local_process_managers: Arc::new(
+                crate::commands::bot_ports::SpaceProcessManagers::default(),
+            ),
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            config: Arc::new(crate::config::SpaceConfig::default()),
+            local_hosted: None,
+            local_plugins: None,
+            blobs: Arc::new(
+                crate::blobs::Blobs::open(&home.blobs_dir(), &crate::config::Storage::Local)
+                    .unwrap(),
+            ),
+            secrets: Arc::clone(&secrets),
+            assist: Assist::new(Arc::new(
+                ModelClient::new(SecurityPolicy::default()).unwrap(),
+            )),
+            identity: crate::identity::Identity::open(&home).await.unwrap(),
+            links: Arc::new(crate::computer_link::ComputerLinks::new()),
+            ssh: crate::ssh::SshPool::new(
+                secrets.clone(),
+                crate::ssh::SshEgress::of(&SecurityPolicy::default()),
+            ),
+            screens: Arc::new(crate::screens::Screens::default()),
+            presence: crate::presence::Presence::default(),
+            pairings: tokio::sync::Mutex::new(crate::server::PairingAttempts::default()),
+            locks: Arc::new(crate::commands::Locks::default()),
+            deployment: crate::config::DeploymentMode::Local,
+            worker_runtime: None,
+            compute_meter: None,
+            hosted_compute: None,
+            mcp_tools: crate::commands::McpToolsCache::default(),
+            runs: Arc::new(neha_bot::run::RunQueue::new()),
+            expiry: neha_bot::expiry::Expiry::with_clock(
+                Arc::new(crate::clock::SystemClock),
+                Duration::from_secs(30 * 60),
+            ),
+            standing: Arc::new(neha_bot::automation::StandingControl::new(
+                crate::config::LimitsConfig::default(),
+            )),
+            events,
+            fanout: Arc::new(crate::server::FanoutRouter::default()),
+            revocations,
+            catalog: Arc::new(crate::catalog::CatalogStore::open(
+                home.root(),
+                &crate::config::CatalogConfig::default(),
+                SecurityPolicy::default(),
+            )),
+            package_indexes: crate::package_index::PackageIndexCache::default(),
+            signins: tokio::sync::Mutex::new(HashMap::new()),
+            oauth: crate::oauth::OAuthClient::new(),
+            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Id::new().to_string(),
+            models: Some(delegated),
+            deployment_plugins: None,
+            quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
+            browser_host: "neha-test.localhost".to_owned(),
+            public_url: Some("http://neha-test.localhost:8080".to_owned()),
+            external_origin: None,
+        });
+        (plane, directory)
+    }
+
+    #[tokio::test]
+    async fn slow_model_resolution_shares_the_total_budget() {
+        let (base_url, bodies, task) = fake_provider().await;
+        let provider_id = Id::new();
+        let model_id = Id::new();
+        let provider: ProviderView = serde_json::from_value(json!({
+            "id": provider_id,
+            "protocol": "chat_completions",
+            "base_url": base_url,
+            "enabled": true,
+            "scope": ProviderScope::Deployment,
+        }))
+        .unwrap();
+        let model: ModelView = serde_json::from_value(json!({
+            "id": model_id,
+            "provider": provider_id,
+            "name": "assist-model",
+            "context_limit": 8_000,
+            "max_output": 512,
+            "reads_images": false,
+            "thinks": false,
+            "tools": true,
+            "scope": ProviderScope::Deployment,
+            "pricing": {"input": 1_000_000, "output": 1_000_000},
+            "is_default": true,
+        }))
+        .unwrap();
+        let delegated: Arc<dyn DelegatedModels> = Arc::new(SlowDelegatedModels { provider, model });
+        let (plane, _directory) = plane_with_delegated(delegated).await;
+        let acting = Id::new();
+        let prompt = || {
+            AssistPrompt::new(
+                AssistKind::WechatBatch,
+                "Summarize.",
+                "{\"text\":\"hello\"}".to_owned(),
+            )
+        };
+
+        // 50ms budget: the 200ms catalog read never finishes, so the call
+        // degrades to None without a Provider request or a usage row.
+        let short = Assist::with_timeout(
+            Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
+            Duration::from_millis(50),
+        );
+        assert_eq!(short.complete(plane.as_ref(), acting, prompt()).await, None);
+        assert!(
+            bodies.lock().unwrap().is_empty(),
+            "the timeout covers Model resolution, not only the Provider call"
+        );
+        assert!(
+            plane
+                .store
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // The same slow resolution fits a larger budget and completes the call,
+        // proving the short call failed because the shared budget elapsed.
+        let long = Assist::with_timeout(
+            Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
+            Duration::from_secs(2),
+        );
+        assert_eq!(
+            long.complete(plane.as_ref(), acting, prompt()).await,
+            Some("trimmed reply".to_owned())
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        let rows = plane
+            .store
+            .usage_records(Some(acting), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].call_kind, UsageCallKind::Review);
+        assert_eq!(rows[0].provider_scope, ProviderScope::Deployment);
         task.abort();
     }
 }

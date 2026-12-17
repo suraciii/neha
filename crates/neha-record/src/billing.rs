@@ -1477,7 +1477,8 @@ pub fn build_member_usage_rows(
     rows
 }
 
-/// Concrete `UsageMeter` bound to one Run (or one Compaction context).
+/// Concrete `UsageMeter` bound to one Run, review call, compaction context, or
+/// lightweight assist call.
 pub struct RunUsageMeter {
     store: Arc<dyn RecordBackend>,
     clock: Arc<dyn crate::clock::Clock>,
@@ -1486,9 +1487,9 @@ pub struct RunUsageMeter {
     reservations: Option<Arc<QuotaReservations>>,
     worker_runtime: Option<Weak<dyn BillingNotifier>>,
     acting_user_id: Id,
-    bot_id: Id,
-    bot_name: String,
-    run_id: Id,
+    bot_id: Option<Id>,
+    bot_name: Option<String>,
+    run_id: Option<Id>,
     call_kind: UsageCallKind,
     scope: ProviderScope,
     provider_id: Id,
@@ -1528,10 +1529,58 @@ impl RunUsageMeter {
             reservations: None,
             worker_runtime: None,
             acting_user_id,
+            bot_id: Some(bot_id),
+            bot_name: Some(bot_name),
+            run_id: Some(run_id),
+            call_kind,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Builds a meter for one lightweight assist call outside a Run.
+    ///
+    /// `bot` carries the acting User's Primary Bot attribution when one exists,
+    /// and the ledger row has no `run_id`. The call uses the existing
+    /// `UsageCallKind::Review` kind and the same quota admission, cost
+    /// calculation, and ledger row as a Run Model call.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn assist(
+        store: Arc<dyn RecordBackend>,
+        clock: Arc<dyn crate::clock::Clock>,
+        delegated_models: Option<Arc<dyn DelegatedModels>>,
+        space_id: Option<Id>,
+        acting_user_id: Id,
+        bot: Option<(Id, String)>,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Self {
+        let (bot_id, bot_name) = match bot {
+            Some((id, name)) => (Some(id), Some(name)),
+            None => (None, None),
+        };
+        Self {
+            store,
+            clock,
+            delegated_models,
+            space_id,
+            reservations: None,
+            worker_runtime: None,
+            acting_user_id,
             bot_id,
             bot_name,
-            run_id,
-            call_kind,
+            run_id: None,
+            call_kind: UsageCallKind::Review,
             scope,
             provider_id,
             provider_name,
@@ -1680,19 +1729,29 @@ impl UsageMeter for RunUsageMeter {
                 reported_cost_micro_usd,
             );
             // Include the retry attempt index and a fresh per-attempt UUID
-            // alongside run_id, call_kind, and sequence so every upstream
-            // attempt (including retries, resumed Runs, and mid-run
-            // compactions) persists its own immutable row without colliding,
-            // while Control Plane reconciliation reuses this exact key.
+            // alongside the Run id (or the stable `assist` prefix for a call
+            // outside a Run), call_kind, and sequence so every upstream attempt
+            // (including retries, resumed Runs, mid-run compactions, and assist
+            // calls) persists its own immutable row without colliding, while
+            // Control Plane reconciliation reuses this exact key.
             let attempt_id = Id::new();
-            let idempotency_key = format!(
-                "{}:{}:{}:a{}:{}",
-                self.run_id,
-                self.call_kind.as_str(),
-                seq,
-                attempt,
-                attempt_id
-            );
+            let idempotency_key = match self.run_id {
+                Some(run_id) => format!(
+                    "{}:{}:{}:a{}:{}",
+                    run_id,
+                    self.call_kind.as_str(),
+                    seq,
+                    attempt,
+                    attempt_id
+                ),
+                None => format!(
+                    "assist:{}:{}:a{}:{}",
+                    self.call_kind.as_str(),
+                    seq,
+                    attempt,
+                    attempt_id
+                ),
+            };
             let row_id = Id::new();
             let is_deployment = self.scope == ProviderScope::Deployment;
             let row = UsageRecordRow {
@@ -1702,9 +1761,9 @@ impl UsageMeter for RunUsageMeter {
                 month_key: now.utc_month_key(),
                 day_key: now.date(),
                 acting_user_id: self.acting_user_id,
-                bot_id: Some(self.bot_id),
-                bot_name: Some(self.bot_name.clone()),
-                run_id: Some(self.run_id),
+                bot_id: self.bot_id,
+                bot_name: self.bot_name.clone(),
+                run_id: self.run_id,
                 call_kind: self.call_kind,
                 provider_scope: self.scope,
                 provider_id: self.provider_id,
@@ -1728,7 +1787,7 @@ impl UsageMeter for RunUsageMeter {
                     tracing::warn!(
                         target: "neha::billing",
                         event = "billing.usage_record_failed",
-                        run_id = %self.run_id,
+                        run_id = ?self.run_id,
                         attempt,
                         error = %error,
                         "failed to persist local Space usage ledger row"
@@ -1775,7 +1834,7 @@ impl UsageMeter for RunUsageMeter {
                                 target: "neha::billing",
                                 event = "billing.deployment_mark_synced_failed",
                                 %space_id,
-                                run_id = %self.run_id,
+                                run_id = ?self.run_id,
                                 error = %error,
                                 "Control Plane debit committed, but marking local row synced failed"
                             );
@@ -1811,7 +1870,7 @@ impl UsageMeter for RunUsageMeter {
                             target: "neha::billing",
                             event = "billing.deployment_debit_deferred",
                             %space_id,
-                            run_id = %self.run_id,
+                            run_id = ?self.run_id,
                             attempt,
                             error = %error,
                             "deferred Deployment credit debit; will reconcile idempotently"

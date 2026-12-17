@@ -308,6 +308,15 @@ impl CommandPlane {
         }
     }
 
+    /// Runs the shared lightweight assist helper for `acting`.
+    pub(crate) async fn assist_complete(
+        &self,
+        acting: Id,
+        prompt: crate::assist_llm::AssistPrompt,
+    ) -> Option<String> {
+        self.assist.complete(self, acting, prompt).await
+    }
+
     /// Reads the Deployment's current plugin settings and OAuth clients.
     ///
     /// Falls back to this Space's startup configuration when no Control Plane

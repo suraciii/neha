@@ -28,6 +28,8 @@ use crate::server::{Authed, SpaceServer};
 
 /// The largest PNG preview the Desktop shell may return.
 pub(crate) const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+/// The signature every uploaded preview must start with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The most previews kept in memory.
 const MAX_CACHED_PREVIEWS: usize = 32;
 /// The total bytes all cached previews may occupy.
@@ -59,12 +61,15 @@ impl PagePreviews {
     ///
     /// A cached preview returns immediately. Otherwise the request is made
     /// pending for the Desktop shell and this call waits up to six seconds for
-    /// the POST that completes it. Several callers waiting for one version
-    /// share the single pending request and all wake on the same result.
+    /// the POST that completes it. The pending request belongs to `requester`,
+    /// and only that signed-in account can list or complete it, so a reader
+    /// who cannot deliver the Page cannot poison its preview. Several callers
+    /// waiting for one version share the cached result.
     pub(crate) async fn preview(
         &self,
         server: &crate::server::SpaceServer,
         page: neha::id::Id,
+        requester: neha::id::Id,
     ) -> Option<bytes::Bytes> {
         let view = match server.store.reader().page_by_id(page).await {
             Ok(Some(view)) => view,
@@ -76,9 +81,15 @@ impl PagePreviews {
             if let Some(bytes) = inner.cache.get(&key) {
                 return Some(bytes.clone());
             }
-            inner.request_pending(page, view.current_version, view.title)
+            inner.request_pending(page, view.current_version, view.title, requester)
         };
-        self.wait_for(key, receiver, PREVIEW_TIMEOUT).await
+        self.wait_for(
+            (page, view.current_version, requester),
+            key,
+            receiver,
+            PREVIEW_TIMEOUT,
+        )
+        .await
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -90,7 +101,8 @@ impl PagePreviews {
     /// Waits for one pending request, abandoning it when the timeout passes.
     async fn wait_for(
         &self,
-        key: (Id, u32),
+        pending_key: (Id, u32, Id),
+        cache_key: (Id, u32),
         mut receiver: watch::Receiver<PreviewState>,
         timeout: Duration,
     ) -> Option<Bytes> {
@@ -113,10 +125,10 @@ impl PagePreviews {
                 let mut inner = self.inner();
                 // A POST may have completed the request just as the wait
                 // timed out; a cached result still answers this caller.
-                if let Some(bytes) = inner.cache.get(&key).cloned() {
+                if let Some(bytes) = inner.cache.get(&cache_key).cloned() {
                     return Some(bytes);
                 }
-                if let Some(pending) = inner.pending.remove(&key) {
+                if let Some(pending) = inner.pending.remove(&pending_key) {
                     pending.state.send_replace(PreviewState::Abandoned);
                 }
                 None
@@ -125,12 +137,13 @@ impl PagePreviews {
     }
 
     /// Returns the pending requests, oldest Page first, pruning expired ones.
-    fn pending(&self) -> Vec<PendingPage> {
+    fn pending_for(&self, requester: Id) -> Vec<PendingPage> {
         let mut inner = self.inner();
         inner.prune_expired();
         let mut pages: Vec<PendingPage> = inner
             .pending
             .values()
+            .filter(|pending| pending.requester == requester)
             .map(|pending| PendingPage {
                 page: pending.page,
                 version: pending.version,
@@ -142,19 +155,21 @@ impl PagePreviews {
         pages
     }
 
-    /// Caches one rendered preview and wakes every waiter for that version.
+    /// Completes one requester's pending preview and wakes its waiters.
     ///
-    /// Returns `false` when the bytes exceed the preview limit.
-    fn complete(&self, page: Id, version: u32, bytes: Bytes) -> bool {
+    /// Returns `false` when the bytes exceed the preview limit or no pending
+    /// request belongs to this requester for that Page version.
+    fn complete_pending(&self, page: Id, version: u32, requester: Id, bytes: Bytes) -> bool {
         if bytes.len() > MAX_PREVIEW_BYTES {
             return false;
         }
         let mut inner = self.inner();
-        let key = (page, version);
-        inner.cache_insert(key, bytes.clone());
-        if let Some(pending) = inner.pending.remove(&key) {
-            pending.state.send_replace(PreviewState::Ready(bytes));
-        }
+        let pending_key = (page, version, requester);
+        let Some(pending) = inner.pending.remove(&pending_key) else {
+            return false;
+        };
+        inner.cache_insert((page, version), bytes.clone());
+        pending.state.send_replace(PreviewState::Ready(bytes));
         true
     }
 
@@ -196,6 +211,7 @@ enum PreviewState {
 struct Pending {
     page: Id,
     version: u32,
+    requester: Id,
     title: String,
     content_url: String,
     deadline: Instant,
@@ -203,11 +219,12 @@ struct Pending {
 }
 
 impl Pending {
-    fn new(page: Id, version: u32, title: String) -> Self {
+    fn new(page: Id, version: u32, title: String, requester: Id) -> Self {
         let (state, _) = watch::channel(PreviewState::Waiting);
         Self {
             page,
             version,
+            requester,
             title,
             content_url: format!("/api/pages/{page}/content?v={version}"),
             deadline: Instant::now() + PREVIEW_TIMEOUT,
@@ -218,7 +235,7 @@ impl Pending {
 
 #[derive(Default)]
 struct Inner {
-    pending: HashMap<(Id, u32), Pending>,
+    pending: HashMap<(Id, u32, Id), Pending>,
     cache: HashMap<(Id, u32), Bytes>,
     /// Cache insertion order, oldest first.
     order: VecDeque<(Id, u32)>,
@@ -232,13 +249,14 @@ impl Inner {
         page: Id,
         version: u32,
         title: String,
+        requester: Id,
     ) -> watch::Receiver<PreviewState> {
         self.prune_expired();
-        let stale: Vec<(Id, u32)> = self
+        let stale: Vec<(Id, u32, Id)> = self
             .pending
             .keys()
             .copied()
-            .filter(|(pending_page, pending_version)| {
+            .filter(|(pending_page, pending_version, _)| {
                 *pending_page == page && *pending_version != version
             })
             .collect();
@@ -247,16 +265,17 @@ impl Inner {
                 old.state.send_replace(PreviewState::Abandoned);
             }
         }
+        let key = (page, version, requester);
         let pending = self
             .pending
-            .entry((page, version))
-            .or_insert_with(|| Pending::new(page, version, title));
+            .entry(key)
+            .or_insert_with(|| Pending::new(page, version, title, requester));
         pending.state.subscribe()
     }
 
     fn prune_expired(&mut self) {
         let now = Instant::now();
-        let expired: Vec<(Id, u32)> = self
+        let expired: Vec<(Id, u32, Id)> = self
             .pending
             .iter()
             .filter(|(_, pending)| pending.deadline <= now)
@@ -295,7 +314,7 @@ pub(crate) async fn pending(
     State(server): State<std::sync::Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<PendingPages>, ApiError> {
-    let pages = server.page_previews.pending();
+    let pages = server.page_previews.pending_for(account.id);
     let state = server
         .state
         .read()
@@ -342,8 +361,13 @@ pub(crate) async fn upload(
     if current.current_version != query.version {
         return Err(ApiError::conflict("the Page has a newer version"));
     }
-    if !server.page_previews.complete(page, query.version, bytes) {
-        return Err(preview_too_large());
+    if !server
+        .page_previews
+        .complete_pending(page, query.version, account.id, bytes)
+    {
+        return Err(ApiError::conflict(
+            "no Page preview was requested for this Page",
+        ));
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -359,6 +383,9 @@ fn preview_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> 
             }
             if bytes.len() > MAX_PREVIEW_BYTES {
                 return Err(preview_too_large());
+            }
+            if !bytes.starts_with(PNG_SIGNATURE) {
+                return Err(ApiError::invalid_argument("a Page preview must be a PNG"));
             }
             Ok(bytes)
         }
@@ -389,10 +416,11 @@ mod tests {
     fn a_completed_preview_is_cached_and_no_longer_pending() {
         let previews = PagePreviews::new();
         let page = Id::new();
+        let requester = Id::new();
         let receiver = previews
             .inner()
-            .request_pending(page, 3, "Report".to_owned());
-        let pending = previews.pending();
+            .request_pending(page, 3, "Report".to_owned(), requester);
+        let pending = previews.pending_for(requester);
         assert_eq!(
             pending,
             vec![PendingPage {
@@ -402,27 +430,55 @@ mod tests {
                 content_url: format!("/api/pages/{page}/content?v=3"),
             }]
         );
-        assert!(previews.complete(page, 3, Bytes::from_static(PNG)));
-        assert!(previews.pending().is_empty());
+        assert!(previews.complete_pending(page, 3, requester, Bytes::from_static(PNG)));
+        assert!(previews.pending_for(requester).is_empty());
         assert_eq!(previews.cached(page, 3), Some(Bytes::from_static(PNG)));
         assert_eq!(ready(&receiver), Some(Bytes::from_static(PNG)));
+    }
+
+    #[test]
+    fn only_the_requester_can_list_or_complete_a_pending_preview() {
+        let previews = PagePreviews::new();
+        let page = Id::new();
+        let requester = Id::new();
+        let other = Id::new();
+        let _receiver = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
+        assert!(previews.pending_for(other).is_empty());
+        assert!(
+            !previews.complete_pending(page, 1, other, Bytes::from_static(PNG)),
+            "another account cannot fulfill someone else's pending preview"
+        );
+        assert_eq!(previews.pending_for(requester).len(), 1);
+        assert!(previews.cached(page, 1).is_none());
     }
 
     #[tokio::test(start_paused = true)]
     async fn every_waiter_for_one_version_receives_the_completed_preview() {
         let previews = PagePreviews::new();
         let page = Id::new();
-        let first = previews.inner().request_pending(page, 1, "One".to_owned());
-        let second = previews.inner().request_pending(page, 1, "One".to_owned());
-        assert_eq!(previews.pending().len(), 1);
-        assert!(previews.complete(page, 1, Bytes::from_static(PNG)));
-        let key = (page, 1);
+        let requester = Id::new();
+        let first = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
+        let second = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
+        assert_eq!(previews.pending_for(requester).len(), 1);
+        assert!(previews.complete_pending(page, 1, requester, Bytes::from_static(PNG)));
+        let pending_key = (page, 1, requester);
+        let cache_key = (page, 1);
         assert_eq!(
-            previews.wait_for(key, first, PREVIEW_TIMEOUT).await,
+            previews
+                .wait_for(pending_key, cache_key, first, PREVIEW_TIMEOUT)
+                .await,
             Some(Bytes::from_static(PNG))
         );
         assert_eq!(
-            previews.wait_for(key, second, PREVIEW_TIMEOUT).await,
+            previews
+                .wait_for(pending_key, cache_key, second, PREVIEW_TIMEOUT)
+                .await,
             Some(Bytes::from_static(PNG))
         );
     }
@@ -431,24 +487,39 @@ mod tests {
     async fn a_timed_out_wait_abandons_only_its_pending_request() {
         let previews = PagePreviews::new();
         let page = Id::new();
-        let receiver = previews.inner().request_pending(page, 1, "One".to_owned());
+        let requester = Id::new();
+        let receiver = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
         let result = previews
-            .wait_for((page, 1), receiver, Duration::from_millis(10))
+            .wait_for(
+                (page, 1, requester),
+                (page, 1),
+                receiver,
+                Duration::from_millis(10),
+            )
             .await;
         assert_eq!(result, None);
-        assert!(previews.pending().is_empty());
+        assert!(previews.pending_for(requester).is_empty());
         // A later call can request the same version again.
-        let _receiver = previews.inner().request_pending(page, 1, "One".to_owned());
-        assert_eq!(previews.pending().len(), 1);
+        let _receiver = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
+        assert_eq!(previews.pending_for(requester).len(), 1);
     }
 
     #[test]
     fn a_newer_version_abandons_the_pending_older_version() {
         let previews = PagePreviews::new();
         let page = Id::new();
-        let older = previews.inner().request_pending(page, 1, "One".to_owned());
-        let _newer = previews.inner().request_pending(page, 2, "One".to_owned());
-        let pending = previews.pending();
+        let requester = Id::new();
+        let older = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
+        let _newer = previews
+            .inner()
+            .request_pending(page, 2, "One".to_owned(), requester);
+        let pending = previews.pending_for(requester);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].version, 2);
         assert_eq!(ready(&older), None);
@@ -458,9 +529,14 @@ mod tests {
     fn the_cache_is_bounded_by_entries_and_bytes() {
         let previews = PagePreviews::new();
         let page = Id::new();
+        let requester = Id::new();
         let versions = MAX_CACHED_PREVIEWS as u32 + 8;
         for version in 0..versions {
-            assert!(previews.complete(page, version, Bytes::from_static(PNG)));
+            let _receiver =
+                previews
+                    .inner()
+                    .request_pending(page, version, "Report".to_owned(), requester);
+            assert!(previews.complete_pending(page, version, requester, Bytes::from_static(PNG)));
         }
         assert_eq!(previews.cached(page, 0), None);
         assert_eq!(
@@ -472,7 +548,11 @@ mod tests {
         let large_versions = (MAX_CACHED_BYTES / big.len()) as u32 + 4;
         let large = Id::new();
         for version in 0..large_versions {
-            assert!(previews.complete(large, version, big.clone()));
+            let _receiver =
+                previews
+                    .inner()
+                    .request_pending(large, version, "Large".to_owned(), requester);
+            assert!(previews.complete_pending(large, version, requester, big.clone()));
         }
         assert_eq!(previews.cached(large, 0), None);
         assert_eq!(previews.cached(large, large_versions - 1), Some(big));
@@ -482,11 +562,14 @@ mod tests {
     fn an_oversized_preview_is_refused() {
         let previews = PagePreviews::new();
         let page = Id::new();
-        let _receiver = previews.inner().request_pending(page, 1, "One".to_owned());
+        let requester = Id::new();
+        let _receiver = previews
+            .inner()
+            .request_pending(page, 1, "One".to_owned(), requester);
         let bytes = Bytes::from(vec![0u8; MAX_PREVIEW_BYTES + 1]);
-        assert!(!previews.complete(page, 1, bytes));
+        assert!(!previews.complete_pending(page, 1, requester, bytes));
         assert_eq!(previews.cached(page, 1), None);
-        assert_eq!(previews.pending().len(), 1);
+        assert_eq!(previews.pending_for(requester).len(), 1);
     }
 
     fn ready(receiver: &watch::Receiver<PreviewState>) -> Option<Bytes> {

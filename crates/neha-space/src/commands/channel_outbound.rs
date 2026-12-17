@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalReason, ApprovalRequested, ApprovalScope, Caution, Event, EventKind, NotificationScope,
-    PAGE_CARD_KIND, PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus,
-    RunWaitReason, RunWaiting, StandingTrigger, TaskState, TaskStateChanged, VaultRequested,
+    ApprovalReason, ApprovalRequested, ApprovalScope, Author, Caution, Event, EventKind,
+    NotificationScope, PAGE_CARD_KIND, PageCardReference, QuestionRequested, RunFinished,
+    RunOrigin, RunStatus, RunWaitReason, RunWaiting, StandingTrigger, TaskState, TaskStateChanged,
+    VaultRequested,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -45,6 +46,8 @@ const SUMMARY_TEXT_LIMIT: usize = 500;
 const BATCH_SUMMARY_LIMIT: usize = 80;
 /// The longest tool name one merged batch line carries.
 const BATCH_TOOL_LIMIT: usize = 40;
+/// The most blocking cards one merged WeChat message lists.
+const MAX_MERGED_WAITING_CARDS: usize = 8;
 /// The longest Board Task title a channel message carries.
 const TASK_TITLE_LIMIT: usize = 60;
 /// The longest Board Task failure reason a channel message carries.
@@ -53,6 +56,10 @@ const TASK_REASON_LIMIT: usize = 120;
 const TERMINAL_SUMMARY_LIMIT: usize = 500;
 /// The longest deterministic terminal fallback before send_text paginates.
 const TERMINAL_FALLBACK_LIMIT: usize = 3500;
+/// The most Task results one assist summary may describe.
+const MAX_TERMINAL_ASSIST_TASKS: usize = 20;
+/// The largest Task summary input one assist call may receive.
+const MAX_TERMINAL_ASSIST_BYTES: usize = 8 * 1024;
 /// The longest Page title a channel message carries.
 const PAGE_TITLE_LIMIT: usize = 60;
 /// The longest HTML-derived Page summary a channel fallback carries.
@@ -148,7 +155,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                     flush_terminal(&server, &mut outbound.terminal, now).await;
                 }
                 _ = keepalive_interval.tick() => {
-                    keepalive_tick(&server, &mut outbound.keepalive, now_micros()).await;
+                    keepalive_tick(&server, &outbound.keepalive, now_micros()).await;
                 }
             }
         }
@@ -161,7 +168,7 @@ struct OutboundState {
     waiting: WaitingBatch<WaitingEntry>,
     terminal: TerminalBatch<TerminalEntry>,
     /// The `last_inbound_at` window each connection was last reminded in.
-    keepalive: HashMap<Id, i64>,
+    keepalive: Arc<std::sync::Mutex<HashMap<Id, i64>>>,
 }
 
 async fn process_batch(
@@ -624,6 +631,7 @@ pub(crate) enum BatchCard {
         tag: String,
         tool: String,
         summary: String,
+        cautions: Vec<Caution>,
         cross_bot: bool,
     },
     /// A Question waiting with its deterministic tag.
@@ -671,7 +679,15 @@ pub(crate) fn short_field(text: &str, limit: usize) -> Option<String> {
 /// Renders several blocking cards that arrived in one connection's four-second
 /// window as one WeChat message.
 pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
-    let mut out = format!("有 {} 条待处理请求：", cards.len());
+    let total = cards.len();
+    // One burst must stay one WeChat message: list the first cards and point
+    // the User at /status for the rest instead of paginating a flood.
+    let cards = &cards[..total.min(MAX_MERGED_WAITING_CARDS)];
+    let mut out = if total > cards.len() {
+        format!("有 {total} 条待处理请求（先列前 {} 条）：", cards.len())
+    } else {
+        format!("有 {total} 条待处理请求：")
+    };
     let mut approvals = Vec::new();
     let mut questions = Vec::new();
     let mut credential = false;
@@ -683,6 +699,7 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
                 tag,
                 tool,
                 summary,
+                cautions,
                 cross_bot,
             } => {
                 approvals.push(tag.clone());
@@ -694,6 +711,14 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
                 }
                 if !summary.is_empty() {
                     line.push_str(&format!(" 摘要：{summary}"));
+                }
+                if !cautions.is_empty() {
+                    let labels = cautions
+                        .iter()
+                        .map(|caution| caution_short(*caution))
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    line.push_str(&format!(" 注意：{labels}"));
                 }
                 if *cross_bot {
                     line.push_str("（来自另一个 Bot，请带编号回复）");
@@ -777,6 +802,12 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
             out.push_str(&line);
         }
     }
+    if total > cards.len() {
+        out.push_str(&format!(
+            "\n另有 {} 项待处理，请发送 /status 查看。",
+            total - cards.len()
+        ));
+    }
     out
 }
 
@@ -786,6 +817,15 @@ fn caution_text(caution: Caution) -> &'static str {
         Caution::NotUndoable => "此操作无法撤销",
         Caution::ChangesSecurity => "这会更改登录或安全设置",
         Caution::SharesData => "这会把数据发到这个聊天之外",
+    }
+}
+
+/// The compact caution marker a merged batch line carries.
+fn caution_short(caution: Caution) -> &'static str {
+    match caution {
+        Caution::NotUndoable => "不可撤销",
+        Caution::ChangesSecurity => "更改安全设置",
+        Caution::SharesData => "数据外发",
     }
 }
 
@@ -936,6 +976,132 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
     }
 }
 
+/// One finished Run's delivery facts, rechecked after any asynchronous wait.
+#[derive(Clone)]
+struct ResultDelivery {
+    origin: Option<Id>,
+    acting: Id,
+    bot: Id,
+    chat: Id,
+    long_run: bool,
+    automation: bool,
+    text: String,
+    file: Option<FileView>,
+    page: Option<FinishedRunPage>,
+}
+
+/// Returns the connection when its cached row is still the same live binding.
+///
+/// A reconnect changes the token generation and a disconnect removes the row;
+/// work cloned before an asynchronous wait must not reach a replaced or gone
+/// WeChat account.
+async fn current_connection(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+) -> Option<ChannelConnection> {
+    server.channels.refresh_connection(expected.id).await.ok()?;
+    let current = server.channels.connection(expected.id)?;
+    (current.user_id == expected.user_id
+        && current.token_generation == expected.token_generation
+        && current.external_user_id == expected.external_user_id
+        && !matches!(
+            current.status,
+            ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+        ))
+    .then_some(current)
+}
+
+/// Revalidates one result's connection and delivery matrix before sending.
+///
+/// A channel-started Chat Run answers through its origin connection even after
+/// a target switch; a proactive result needs the current connection, its
+/// target Bot, an open window, and no mute or desktop lease.
+async fn result_connection(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    delivery: &ResultDelivery,
+) -> Option<ChannelConnection> {
+    let current = current_connection(server, expected).await?;
+    if current.user_id != delivery.acting {
+        return None;
+    }
+    let Ok(state) = server.state.read() else {
+        return None;
+    };
+    if delivery.origin == Some(current.id) {
+        if current.last_context_token.trim().is_empty() {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "result",
+                reason = "no_context_token",
+                "a channel-started Run has no context token to answer with"
+            );
+            return None;
+        }
+        return Some(current);
+    }
+    if current.target_bot(&state) != Some(delivery.bot) {
+        return None;
+    }
+    let suppressed = server
+        .presence
+        .suppresses(delivery.acting, NoticeKind::Result, delivery.chat);
+    let muted = state.notification_muted(
+        delivery.acting,
+        NotificationScope::Bot { bot: delivery.bot },
+        Some(delivery.bot),
+    );
+    let decision = delivery_decision(DeliveryInput {
+        origin: false,
+        kind: DeliveryKind::Result {
+            long_run: delivery.long_run,
+            automation: delivery.automation,
+        },
+        suppressed,
+        muted,
+        mode: current.sync_mode,
+        window_open: current.proactive_window_open(now_micros()),
+        active: current.status == ChannelStatus::Active,
+    });
+    (decision != Delivery::Skip).then_some(current)
+}
+
+/// Sends one result off the outbound loop, rechecking its connection first.
+async fn deliver_result_task(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    delivery: ResultDelivery,
+) {
+    let Some(connection) = result_connection(server, expected, &delivery).await else {
+        return;
+    };
+    if let Err(error) = send_text(server, &connection, &delivery.text).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.delivery_failed",
+            notice = "result",
+            error = %error,
+            "a finished Run result could not be sent"
+        );
+        return;
+    }
+    tracing::debug!(
+        target: "neha::channel",
+        event = "channel.delivery_sent",
+        notice = "result",
+        "a finished Run result reached the phone"
+    );
+    if let Some(file) = &delivery.file {
+        // The text send can block for seconds; deliver_file rechecks again
+        // after its own asynchronous blob read.
+        deliver_file(server, &connection, file, &delivery).await;
+    }
+    if let Some(page) = &delivery.page {
+        deliver_page(server, &connection, page, &delivery).await;
+    }
+}
+
 /// Delivers one finished Run's result, when the delivery matrix admits it.
 async fn deliver_finished_result(
     server: &Arc<SpaceServer>,
@@ -1067,35 +1233,25 @@ async fn deliver_finished_result(
     } else {
         text
     };
-    if let Err(error) = send_text(server, &connection, &text).await {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_failed",
-            notice = "result",
-            error = %error,
-            "a finished Run result could not be sent"
-        );
-        return;
-    }
-    tracing::debug!(
-        target: "neha::channel",
-        event = "channel.delivery_sent",
-        notice = "result",
-        "a finished Run result reached the phone"
-    );
-    if let Some(file) = run.reply_file {
-        deliver_file(server, &connection, &file).await;
-    }
-    if let Some(page) = run.page {
-        // A preview waits up to six seconds for an offline Desktop shell, so
-        // Page delivery runs off the outbound loop and never delays a waiting
-        // card window or the next event.
-        let server = Arc::clone(server);
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            deliver_page(&server, &connection, &page).await;
-        });
-    }
+    // The WeChat send, File upload, and Page preview can each take seconds, so
+    // the whole delivery leaves the outbound loop. The task revalidates the
+    // connection and matrix before every part it sends.
+    let delivery = ResultDelivery {
+        origin,
+        acting: run.acting,
+        bot: run.bot,
+        chat: run.chat,
+        long_run,
+        automation: run.automation,
+        text,
+        file: run.reply_file,
+        page: run.page,
+    };
+    let server = Arc::clone(server);
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        deliver_result_task(&server, &connection, delivery).await;
+    });
 }
 
 /// Whether one Conversation is the private Chat a 1:1 channel carries.
@@ -1164,30 +1320,43 @@ async fn finished_run(
 ///
 /// A File larger than the channel's limit leaves the text in place and sends a
 /// short hint instead. A media failure never rolls the text back.
-async fn deliver_file(server: &Arc<SpaceServer>, connection: &ChannelConnection, file: &FileView) {
-    if !server.channels.enabled()
-        || matches!(
-            connection.status,
-            ChannelStatus::ReauthRequired | ChannelStatus::Disabled
-        )
-    {
+async fn deliver_file(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    file: &FileView,
+    delivery: &ResultDelivery,
+) {
+    let Some(connection) = result_connection(server, expected, delivery).await else {
+        return;
+    };
+    if !server.channels.enabled() {
         return;
     }
     if file.size > MAX_MEDIA_BYTES {
         let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
-        let _ = send_text(server, connection, &hint).await;
+        let _ = send_text(server, &connection, &hint).await;
         return;
     }
     let bytes = match read_file(server, &file.sha256, file.size).await {
         FileBody::Bytes(bytes) => bytes,
         FileBody::TooLarge => {
+            // Reading the body is asynchronous; the connection may have been
+            // reconnected or disconnected while the blob was fetched.
+            let Some(current) = result_connection(server, &connection, delivery).await else {
+                return;
+            };
             let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
-            let _ = send_text(server, connection, &hint).await;
+            let _ = send_text(server, &current, &hint).await;
             return;
         }
         FileBody::Failed => return,
     };
-    if connection.last_context_token.trim().is_empty() {
+    // A 32 MiB blob read can take seconds: never upload with a replaced or
+    // disconnected account's token.
+    let Some(current) = result_connection(server, &connection, delivery).await else {
+        return;
+    };
+    if current.last_context_token.trim().is_empty() {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
@@ -1203,7 +1372,7 @@ async fn deliver_file(server: &Arc<SpaceServer>, connection: &ChannelConnection,
         media_type: file.media_type.clone(),
         bytes,
     };
-    let _ = send_media_message(server, connection, &media, "file").await;
+    let _ = send_media_message(server, &current, &media, "file").await;
 }
 
 /// Sends one outbound media item through the protocol client.
@@ -1297,13 +1466,16 @@ async fn finished_run_page(
             return None;
         };
         if let Ok(messages) = state.messages.try_iter() {
+            let mut latest: Option<(Seq, PageCardReference)> = None;
             for message in messages {
                 if message.run == Some(run.id)
                     && let Some(card) = page_card_reference(message)
+                    && latest.as_ref().is_none_or(|(seq, _)| message.seq > *seq)
                 {
-                    reference = Some(card);
+                    latest = Some((message.seq, card));
                 }
             }
+            reference = latest.map(|(_, card)| card);
         }
     }
     if reference.is_none() {
@@ -1381,20 +1553,19 @@ async fn finished_run_page(
 /// plain text line with an HTML-derived summary. Every failure only warns.
 async fn deliver_page(
     server: &Arc<SpaceServer>,
-    connection: &ChannelConnection,
+    expected: &ChannelConnection,
     page: &FinishedRunPage,
+    delivery: &ResultDelivery,
 ) {
-    if !server.channels.enabled()
-        || matches!(
-            connection.status,
-            ChannelStatus::ReauthRequired | ChannelStatus::Disabled
-        )
-    {
+    let Some(connection) = result_connection(server, expected, delivery).await else {
+        return;
+    };
+    if !server.channels.enabled() || !page_readable(server, page.page, delivery.acting) {
         return;
     }
     if let Some(origin) = deep_link_origin(server) {
         let text = page_link_text(origin.trim_end_matches('/'), page);
-        if let Err(error) = send_text(server, connection, &text).await {
+        if let Err(error) = send_text(server, &connection, &text).await {
             tracing::warn!(
                 target: "neha::channel",
                 event = "channel.delivery_failed",
@@ -1405,23 +1576,51 @@ async fn deliver_page(
         }
         return;
     }
-    if let Some(bytes) = server.page_previews.preview(server, page.page).await
+    if let Some(bytes) = server
+        .page_previews
+        .preview(server, page.page, connection.user_id)
+        .await
         && !bytes.is_empty()
         && bytes.len() as u64 <= PAGE_PREVIEW_LIMIT
     {
+        // The preview wait can be several seconds: revalidate the connection
+        // and the Page access before using the rendered bytes.
+        let Some(current) = result_connection(server, &connection, delivery).await else {
+            return;
+        };
+        if !page_readable(server, page.page, delivery.acting) {
+            return;
+        }
         let media = OutboundMedia {
             kind: MediaKind::Image,
             name: format!("page-{}.png", page.page),
             media_type: "image/png".to_owned(),
             bytes: bytes.to_vec(),
         };
-        if send_media_message(server, connection, &media, "page").await {
+        if send_media_message(server, &current, &media, "page").await {
             return;
         }
     }
-    let summary = page_summary(server, page.page).await;
+    if result_connection(server, &connection, delivery)
+        .await
+        .is_none()
+    {
+        return;
+    }
+    if !page_readable(server, page.page, delivery.acting) {
+        return;
+    }
+    let summary = page_summary(server, page.page, delivery.acting).await;
+    // The summary read is another wait: recheck both the connection and the
+    // Page before the fallback text leaves.
+    let Some(current) = result_connection(server, &connection, delivery).await else {
+        return;
+    };
+    if !page_readable(server, page.page, delivery.acting) {
+        return;
+    }
     let text = page_fallback_text(&page.title, summary.as_deref());
-    if let Err(error) = send_text(server, connection, &text).await {
+    if let Err(error) = send_text(server, &current, &text).await {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
@@ -1430,6 +1629,14 @@ async fn deliver_page(
             "a Page fallback line could not be sent"
         );
     }
+}
+
+/// Whether the acting User may read the Page right now.
+fn page_readable(server: &SpaceServer, page: Id, acting: Id) -> bool {
+    server
+        .state
+        .read()
+        .is_ok_and(|state| state.page_readable(page, acting))
 }
 
 /// Returns the text that opens one Page by its public HTTPS origin.
@@ -1452,7 +1659,10 @@ pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
 }
 
 /// Reads a short plain-text summary of the Page's current HTML body.
-async fn page_summary(server: &SpaceServer, page: Id) -> Option<String> {
+async fn page_summary(server: &SpaceServer, page: Id, acting: Id) -> Option<String> {
+    if !page_readable(server, page, acting) {
+        return None;
+    }
     let sha256 = {
         let from_state = server.state.read().ok().and_then(|state| {
             state
@@ -1475,6 +1685,11 @@ async fn page_summary(server: &SpaceServer, page: Id) -> Option<String> {
         }
     };
     let bytes = server.blobs.get(&sha256).await.ok()?;
+    // Access can be revoked while the blob read is in flight; never derive or
+    // return a summary for a Page the acting User no longer reads.
+    if !page_readable(server, page, acting) {
+        return None;
+    }
     let html = std::str::from_utf8(&bytes).ok()?;
     html_summary(html, PAGE_SUMMARY_LIMIT)
 }
@@ -1753,7 +1968,13 @@ struct ReadyWaiting {
 /// Whether `user` may answer one waiting card, from the same authority the
 /// client's attention list reads.
 fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bool {
-    match &payload.card {
+    pending_card_allowed(state, payload.chat, payload.run, &payload.card, user)
+}
+
+/// Whether `user` may answer one resolved card from the same authority the
+/// client's attention list reads, rechecked after an asynchronous wait.
+fn pending_card_allowed(state: &State, chat: Id, run: Id, card: &PendingCard, user: Id) -> bool {
+    match card {
         PendingCard::Approval { approval, .. } => {
             let Some(view) = state
                 .approvals
@@ -1765,9 +1986,7 @@ fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bo
             if view.decided.is_some() || view.expired {
                 return false;
             }
-            if state.is_threaded_container(payload.chat)
-                && !state.reads_container(payload.chat, user)
-            {
+            if state.is_threaded_container(chat) && !state.reads_container(chat, user) {
                 return false;
             }
             state
@@ -1790,7 +2009,7 @@ fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bo
             state.question_refusal(view, user).is_none()
         }
         PendingCard::Credential { request, .. } => {
-            if state.container_kind(payload.chat) != Some(ContainerKind::Chat) {
+            if state.container_kind(chat) != Some(ContainerKind::Chat) {
                 return false;
             }
             let Some(view) = state.vault_requests.get(request) else {
@@ -1802,10 +2021,10 @@ fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bo
             state.credential_refusal(view, user).is_none()
         }
         PendingCard::Takeover { request, .. } => {
-            if state.container_kind(payload.chat) != Some(ContainerKind::Chat) {
+            if state.container_kind(chat) != Some(ContainerKind::Chat) {
                 return false;
             }
-            let Some(run) = state.runs.get(&payload.run) else {
+            let Some(run) = state.runs.get(&run) else {
                 return false;
             };
             if run.status != RunStatus::Waiting || run.quiet || run.subagent.is_some() {
@@ -2150,30 +2369,116 @@ async fn deliver_waiting_connection(
     if cards.is_empty() {
         return;
     }
-    let mut text = if cards.len() == 1 {
-        single_waiting_text(server, &cards[0])
-    } else {
-        merged_waiting_text(&cards)
-    };
-    if let Some(origin) = deep_link_origin(server) {
-        text.push('\n');
-        text.push_str(&origin);
-    }
-    match send_text(server, &connection, &text).await {
-        Ok(()) => tracing::debug!(
-            target: "neha::channel",
-            event = "channel.delivery_sent",
-            notice = "waiting",
-            "a waiting card reached the phone"
-        ),
-        Err(error) => tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_failed",
-            notice = "waiting",
-            error = %error,
-            "a waiting card could not be sent"
-        ),
-    }
+    let server = Arc::clone(server);
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        let Some(current) = current_connection(&server, &connection).await else {
+            return;
+        };
+        // The four-second window and the send I/O can change the proactive
+        // matrix. Origin cards still answer through their connection; every
+        // other card re-runs the live matrix, and the text is rebuilt from the
+        // cards that survive it.
+        let mut live = Vec::new();
+        for entry in cards {
+            let origin = if entry.container == ContainerKind::Chat {
+                server
+                    .store
+                    .channel_run_origin(entry.run)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let (allowed, cross_bot, suppressed, muted) = {
+                let Ok(state) = server.state.read() else {
+                    return;
+                };
+                let target_bot = current.target_bot(&state);
+                let cross_bot =
+                    entry.container == ContainerKind::Chat && target_bot != Some(entry.bot);
+                let muted = match entry.container {
+                    ContainerKind::Chat => state.notification_muted(
+                        entry.user,
+                        NotificationScope::Bot { bot: entry.bot },
+                        Some(entry.bot),
+                    ),
+                    ContainerKind::Group => state.notification_muted(
+                        entry.user,
+                        NotificationScope::Group { group: entry.chat },
+                        Some(entry.bot),
+                    ),
+                    ContainerKind::Board => state.notification_muted(
+                        entry.user,
+                        NotificationScope::Board { board: entry.chat },
+                        Some(entry.bot),
+                    ),
+                };
+                (
+                    pending_card_allowed(&state, entry.chat, entry.run, &entry.card, entry.user),
+                    cross_bot,
+                    server
+                        .presence
+                        .suppresses(entry.user, NoticeKind::Waiting, entry.chat),
+                    muted,
+                )
+            };
+            if !allowed {
+                continue;
+            }
+            if origin == Some(current.id) {
+                if current.last_context_token.trim().is_empty() {
+                    continue;
+                }
+                live.push(entry);
+                continue;
+            }
+            if cross_bot {
+                continue;
+            }
+            let decision = delivery_decision(DeliveryInput {
+                origin: false,
+                kind: DeliveryKind::Waiting,
+                suppressed,
+                muted,
+                mode: current.sync_mode,
+                window_open: current.proactive_window_open(now_micros()),
+                active: current.status == ChannelStatus::Active,
+            });
+            if decision == Delivery::Skip {
+                continue;
+            }
+            live.push(entry);
+        }
+        if live.is_empty() {
+            return;
+        }
+        let mut text = if live.len() == 1 {
+            single_waiting_text(&server, &live[0])
+        } else {
+            merged_waiting_text(&live)
+        };
+        if let Some(origin) = deep_link_origin(&server) {
+            text.push('\n');
+            text.push_str(&origin);
+        }
+        match send_text(&server, &current, &text).await {
+            Ok(()) => tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_sent",
+                notice = "waiting",
+                "a waiting card reached the phone"
+            ),
+            Err(error) => tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = "waiting",
+                error = %error,
+                "a waiting card could not be sent"
+            ),
+        }
+    });
 }
 
 /// Resolves one buffered card against current state and the connection's
@@ -2335,7 +2640,10 @@ fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
                     "有一条待处理请求，请在 Neha 客户端查看并回答。提问编号 {tag}；也可回复 回答内容 {tag} 或 /skip {tag}。"
                 )
             } else {
-                let tag = (shared || cross_bot).then(|| question_tag(*question));
+                // A Question is bare-answerable only when it is the Chat's only
+                // waiting item; with another card waiting, tag it like a list.
+                let tag = (shared || cross_bot || waiting_total(server, card.chat) > 1)
+                    .then(|| question_tag(*question));
                 waiting_text(&WaitingCard::Question {
                     source: card.source.clone(),
                     tag,
@@ -2379,7 +2687,12 @@ fn merged_waiting_text(cards: &[ReadyWaiting]) -> String {
     let batch = cards
         .iter()
         .map(|card| match &card.card {
-            PendingCard::Approval { tool, summary, .. } => BatchCard::Approval {
+            PendingCard::Approval {
+                tool,
+                summary,
+                cautions,
+                ..
+            } => BatchCard::Approval {
                 source: card.source.clone(),
                 tag: card
                     .approval_tag
@@ -2387,6 +2700,7 @@ fn merged_waiting_text(cards: &[ReadyWaiting]) -> String {
                     .unwrap_or_else(|| "#A?".to_owned()),
                 tool: tool.clone(),
                 summary: summary.clone(),
+                cautions: cautions.clone(),
                 cross_bot: card.cross_bot,
             },
             PendingCard::Question { question, text, .. } => BatchCard::Question {
@@ -2664,6 +2978,15 @@ enum TerminalOutcome {
     Failed,
 }
 
+impl TerminalOutcome {
+    fn state(self) -> TaskState {
+        match self {
+            Self::Completed => TaskState::Completed,
+            Self::Failed => TaskState::Failed,
+        }
+    }
+}
+
 /// One Board Task terminal result buffered for its owner's connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TerminalEntry {
@@ -2674,6 +2997,8 @@ struct TerminalEntry {
     outcome: TerminalOutcome,
     reason: Option<String>,
     bot: Option<Id>,
+    /// The Record position of the terminal transition this entry reports.
+    transition_seq: i64,
 }
 
 /// Buffers one Board Task terminal event for its owner's connection.
@@ -2701,13 +3026,33 @@ async fn enqueue_terminal(
         let Some(task) = state.tasks.get(&data.task) else {
             return;
         };
+        // A later transition (for example the Task reopened to Ready) may have
+        // already been applied to Hot state before this Event is delivered.
+        if task.state != outcome.state() {
+            return;
+        }
         if !state.reads_conversation(task.group, task.owner) {
             return;
         }
         let Some(board) = state.boards.get(&task.group) else {
             return;
         };
-        let bot = data.bot.or(task.claimed_by).or(task.assignee);
+        let board_name =
+            short_field(&board.name, TASK_TITLE_LIMIT).unwrap_or_else(|| "看板".to_owned());
+        let event_bot = match event.author {
+            Author::Bot(bot) => Some(bot),
+            Author::User(_) => None,
+        };
+        let run_bot = data
+            .run
+            .and_then(|run| state.runs.get(&run))
+            .map(|run| run.bot);
+        let bot = data
+            .bot
+            .or(event_bot)
+            .or(run_bot)
+            .or(task.claimed_by)
+            .or(task.assignee);
         let muted = state.notification_muted(
             task.owner,
             NotificationScope::Board { board: task.group },
@@ -2716,7 +3061,7 @@ async fn enqueue_terminal(
         (
             task.owner,
             task.group,
-            board.name.clone(),
+            board_name,
             task.root_message,
             bot,
             muted,
@@ -2764,7 +3109,7 @@ async fn enqueue_terminal(
     };
     batch.push(
         connection.id,
-        data.task,
+        event.seq.as_i64(),
         TerminalEntry {
             board,
             board_name,
@@ -2773,6 +3118,7 @@ async fn enqueue_terminal(
             outcome,
             reason,
             bot,
+            transition_seq: event.seq.as_i64(),
         },
         now,
     );
@@ -2827,18 +3173,74 @@ async fn deliver_terminal_connection(
     if live.is_empty() {
         return;
     }
-    if live.len() > 1 {
-        // The assist call can wait four seconds for a Model; send the merged
-        // summary off the outbound loop so it cannot delay a waiting-card batch.
-        let server = Arc::clone(server);
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            let text = terminal_batch_text(&server, owner, &live).await;
-            send_terminal_text(&server, &connection, &text).await;
-        });
+    // The assist call and the WeChat send leave the outbound loop; the task
+    // rechecks its connection and each Board's delivery conditions.
+    let server = Arc::clone(server);
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        deliver_terminal_task(&server, &connection, owner, live).await;
+    });
+}
+
+/// Rechecks one connection and the live entries after an asynchronous wait.
+async fn recheck_terminal(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    owner: Id,
+    entries: Vec<TerminalEntry>,
+) -> Option<(ChannelConnection, Vec<TerminalEntry>)> {
+    let current = current_connection(server, expected).await?;
+    if current.user_id != owner
+        || current.status != ChannelStatus::Active
+        || current.sync_mode != SyncMode::Smart
+        || !current.proactive_window_open(now_micros())
+    {
+        return None;
+    }
+    let state = server.state.read().ok()?;
+    let live = live_terminal_entries(&state, &server.presence, owner, entries);
+    (!live.is_empty()).then_some((current, live))
+}
+
+/// Whether two entry lists name the same transitions in the same order.
+fn same_terminal_entries(left: &[TerminalEntry], right: &[TerminalEntry]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.task == right.task && left.transition_seq == right.transition_seq
+        })
+}
+
+/// Sends one buffered Board Task report off the outbound loop.
+async fn deliver_terminal_task(
+    server: &Arc<SpaceServer>,
+    expected: &ChannelConnection,
+    owner: Id,
+    entries: Vec<TerminalEntry>,
+) {
+    let Some((current, live)) = recheck_terminal(server, expected, owner, entries).await else {
+        return;
+    };
+    if live.len() == 1 {
+        send_terminal_text(server, &current, &terminal_single_text(&live[0])).await;
         return;
     }
-    send_terminal_text(server, &connection, &terminal_single_text(&live[0])).await;
+    let text = terminal_batch_text(server, owner, &live).await;
+    let Some((current_after, live_after)) =
+        recheck_terminal(server, &current, owner, live.clone()).await
+    else {
+        return;
+    };
+    // A Board viewed, muted, or reopened during the Model wait changes the
+    // batch. The Model's summary no longer describes it, so send the current
+    // entries' deterministic report rather than dropping the remaining work.
+    let text = if same_terminal_entries(&live, &live_after) {
+        text
+    } else if live_after.len() == 1 {
+        terminal_single_text(&live_after[0])
+    } else {
+        terminal_fallback_text(&live_after)
+    };
+    send_terminal_text(server, &current_after, &text).await;
 }
 
 /// Sends one Board Task result message and logs its outcome.
@@ -2873,10 +3275,27 @@ fn live_terminal_entries(
         .map(|entry| entry.board)
         .filter(|board| presence.viewing(owner, *board))
         .collect();
+    // A Task edited after it finished (title, tags, assignee) advances
+    // `changed_seq` without reopening it. Keep the newest terminal transition
+    // for each Task and accept it while that Task is still in the matching
+    // state, so such an edit cannot drop the notice; a reopened Task fails the
+    // state check, and a later terminal transition supersedes the older one.
+    let mut latest: HashMap<Id, i64> = HashMap::new();
+    for entry in &entries {
+        latest
+            .entry(entry.task)
+            .and_modify(|transition| *transition = (*transition).max(entry.transition_seq))
+            .or_insert(entry.transition_seq);
+    }
     entries
         .into_iter()
+        .filter(|entry| latest.get(&entry.task) == Some(&entry.transition_seq))
         .filter(|entry| {
             state.reads_conversation(entry.board, owner)
+                && state
+                    .tasks
+                    .get(&entry.task)
+                    .is_some_and(|task| task.state == entry.outcome.state())
                 && !state.notification_muted(
                     owner,
                     NotificationScope::Board { board: entry.board },
@@ -2905,15 +3324,29 @@ fn terminal_single_text(entry: &TerminalEntry) -> String {
 
 /// Builds the redacted JSON input of the merged summary.
 ///
-/// Only a Board name, Task title, terminal state, and optional failure reason
-/// enter: no Message body, File content, or Vault value.
+/// Only a bounded Board name, Task title, and terminal state enter. A failure
+/// reason is free text a Bot wrote and can echo file contents or private
+/// data, so it stays in the local deterministic report and never reaches the
+/// assist Model. No Message body, File content, or Vault value enters.
 fn terminal_assist_input(entries: &[TerminalEntry]) -> String {
     let items = entries
         .iter()
         .map(|entry| {
             let mut item = serde_json::Map::new();
-            item.insert("board".to_owned(), serde_json::json!(entry.board_name));
-            item.insert("task".to_owned(), serde_json::json!(entry.title));
+            item.insert(
+                "board".to_owned(),
+                serde_json::json!(
+                    short_field(&entry.board_name, TASK_TITLE_LIMIT)
+                        .unwrap_or_else(|| "Board".to_owned())
+                ),
+            );
+            item.insert(
+                "task".to_owned(),
+                serde_json::json!(
+                    short_field(&entry.title, TASK_TITLE_LIMIT)
+                        .unwrap_or_else(|| "Task".to_owned())
+                ),
+            );
             item.insert(
                 "state".to_owned(),
                 serde_json::json!(match entry.outcome {
@@ -2921,9 +3354,6 @@ fn terminal_assist_input(entries: &[TerminalEntry]) -> String {
                     TerminalOutcome::Failed => "failed",
                 }),
             );
-            if let Some(reason) = &entry.reason {
-                item.insert("reason".to_owned(), serde_json::json!(reason));
-            }
             serde_json::Value::Object(item)
         })
         .collect::<Vec<_>>();
@@ -2966,25 +3396,50 @@ fn terminal_fallback_text(entries: &[TerminalEntry]) -> String {
         }
     }
     let text = lines.join("\n");
-    if text.chars().count() > TERMINAL_FALLBACK_LIMIT {
-        truncate_chars(&text, TERMINAL_FALLBACK_LIMIT)
-    } else {
-        text
+    if text.chars().count() <= TERMINAL_FALLBACK_LIMIT {
+        return text;
     }
+    // Drop whole trailing lines instead of cutting one line in half, and say
+    // how many Tasks the message could not list.
+    let mut out = String::new();
+    let mut used = 0_usize;
+    let mut omitted = 0_usize;
+    for (index, line) in lines.iter().enumerate() {
+        let remaining = lines.len() - index;
+        let newline = usize::from(!out.is_empty());
+        let note = format!("\n另有 {remaining} 项未列出").chars().count();
+        let width = line.chars().count();
+        if used + newline + width + note > TERMINAL_FALLBACK_LIMIT {
+            omitted = remaining;
+            break;
+        }
+        if newline == 1 {
+            out.push('\n');
+            used += 1;
+        }
+        out.push_str(line);
+        used += width;
+    }
+    if omitted > 0 {
+        out.push_str(&format!("\n另有 {omitted} 项未列出"));
+    }
+    out
 }
 
 /// Summarizes several Board Task results with one assist call, falling back to
 /// the deterministic list when the Model is unavailable or invalid.
 async fn terminal_batch_text(server: &SpaceServer, owner: Id, entries: &[TerminalEntry]) -> String {
-    let prompt = AssistPrompt::new(
-        AssistKind::WechatBatch,
-        TERMINAL_ASSIST_SYSTEM,
-        terminal_assist_input(entries),
-    );
-    let summary = server
-        .assist
-        .complete(&server.review_source(), owner, prompt)
-        .await;
+    // A very large burst keeps the bounded deterministic list: the Model
+    // input must stay small and may not silently omit Tasks from a summary.
+    if entries.len() > MAX_TERMINAL_ASSIST_TASKS {
+        return terminal_fallback_text(entries);
+    }
+    let input = terminal_assist_input(entries);
+    if input.len() > MAX_TERMINAL_ASSIST_BYTES {
+        return terminal_fallback_text(entries);
+    }
+    let prompt = AssistPrompt::new(AssistKind::WechatBatch, TERMINAL_ASSIST_SYSTEM, input);
+    let summary = server.assist_complete(owner, prompt).await;
     terminal_summary_result(summary.as_deref(), entries)
 }
 
@@ -3037,8 +3492,11 @@ pub(crate) fn keepalive_schedule_qualifies(
             .is_some_and(|due| due >= now && due <= now.saturating_add(PROACTIVE_WINDOW_US))
 }
 
-/// Returns whether the User or their Bot has work that justifies a reminder.
-fn keepalive_has_work(state: &State, user: Id, bot: Option<Id>, now: i64) -> bool {
+/// Returns whether the User has work that justifies a reminder.
+///
+/// Only the User's own Runs and Automations count: a Schedule another Member
+/// created on a shared Bot is their work, not this User's.
+fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
     let runs = state.runs.values().any(|run| {
         if run.acting != user || run.quiet || run.subagent.is_some() {
             return false;
@@ -3057,7 +3515,7 @@ fn keepalive_has_work(state: &State, user: Id, bot: Option<Id>, now: i64) -> boo
     }
     state.standing_work.values().any(|work| {
         keepalive_schedule_qualifies(
-            work.creator == user || bot.is_some_and(|bot| work.bot == bot),
+            work.creator == user,
             work.paused,
             work.done,
             matches!(work.trigger, StandingTrigger::Schedule(_)),
@@ -3077,52 +3535,123 @@ fn keepalive_already_reminded(
 }
 
 /// Sends at most one calm reminder per 24-hour window and connection.
-async fn keepalive_tick(server: &Arc<SpaceServer>, reminded: &mut HashMap<Id, i64>, now: i64) {
+async fn keepalive_tick(
+    server: &Arc<SpaceServer>,
+    reminded: &Arc<std::sync::Mutex<HashMap<Id, i64>>>,
+    now: i64,
+) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
     let connections = server.channels.connections();
     let live: HashSet<Id> = connections.iter().map(|connection| connection.id).collect();
-    reminded.retain(|connection, _| live.contains(connection));
-    for connection in connections {
-        if connection.status != ChannelStatus::Active {
-            continue;
-        }
-        let Some(last) = connection.last_inbound_at else {
-            continue;
+    let mut due = Vec::new();
+    {
+        let Ok(mut guard) = reminded.lock() else {
+            return;
         };
-        if !keepalive_window_due(now, Some(last)) {
-            continue;
-        }
-        if keepalive_already_reminded(reminded, connection.id, last) {
-            continue;
-        }
-        let has_work = {
-            let Ok(state) = server.state.read() else {
+        guard.retain(|connection, _| live.contains(connection));
+        for connection in connections {
+            if connection.status != ChannelStatus::Active || connection.sync_mode != SyncMode::Smart
+            {
+                continue;
+            }
+            let Some(last) = connection.last_inbound_at else {
                 continue;
             };
-            let bot = connection.target_bot(&state);
-            keepalive_has_work(&state, connection.user_id, bot, now)
-        };
-        if !has_work {
-            continue;
+            if !keepalive_window_due(now, Some(last)) {
+                continue;
+            }
+            if keepalive_already_reminded(&guard, connection.id, last) {
+                continue;
+            }
+            let (has_work, muted) = {
+                let Ok(state) = server.state.read() else {
+                    continue;
+                };
+                let bot = connection.target_bot(&state);
+                let muted = match bot {
+                    Some(bot) => state.notification_muted(
+                        connection.user_id,
+                        NotificationScope::Bot { bot },
+                        Some(bot),
+                    ),
+                    None => {
+                        state.notification_muted(connection.user_id, NotificationScope::Space, None)
+                    }
+                };
+                (keepalive_has_work(&state, connection.user_id, now), muted)
+            };
+            if !has_work || muted {
+                continue;
+            }
+            // Mark before spawning so the next tick cannot send a second copy
+            // while this one is in flight; a failure clears the mark again.
+            guard.insert(connection.id, last);
+            due.push((connection, last));
         }
-        match send_text(server, &connection, KEEPALIVE_TEXT).await {
-            Ok(()) => {
-                reminded.insert(connection.id, last);
-                tracing::debug!(
+    }
+    for (connection, last) in due {
+        let server = Arc::clone(server);
+        let reminded = Arc::clone(reminded);
+        tokio::spawn(async move {
+            let Some(current) = current_connection(&server, &connection).await else {
+                forget_reminder(&reminded, connection.id, last);
+                return;
+            };
+            let still_due = {
+                let Ok(state) = server.state.read() else {
+                    forget_reminder(&reminded, connection.id, last);
+                    return;
+                };
+                let bot = current.target_bot(&state);
+                let muted = match bot {
+                    Some(bot) => state.notification_muted(
+                        current.user_id,
+                        NotificationScope::Bot { bot },
+                        Some(bot),
+                    ),
+                    None => {
+                        state.notification_muted(current.user_id, NotificationScope::Space, None)
+                    }
+                };
+                current.user_id == connection.user_id
+                    && current.status == ChannelStatus::Active
+                    && current.sync_mode == SyncMode::Smart
+                    && keepalive_window_due(now_micros(), current.last_inbound_at)
+                    && !muted
+                    && keepalive_has_work(&state, current.user_id, now_micros())
+            };
+            if !still_due {
+                forget_reminder(&reminded, connection.id, last);
+                return;
+            }
+            match send_text(&server, &current, KEEPALIVE_TEXT).await {
+                Ok(()) => tracing::debug!(
                     target: "neha::channel",
                     event = "channel.keepalive_sent",
                     "a nearly expired WeChat window reminder reached the phone"
-                );
+                ),
+                Err(error) => {
+                    forget_reminder(&reminded, connection.id, last);
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.keepalive_failed",
+                        error = %error,
+                        "a 24-hour window reminder could not be sent"
+                    );
+                }
             }
-            Err(error) => tracing::warn!(
-                target: "neha::channel",
-                event = "channel.keepalive_failed",
-                error = %error,
-                "a 24-hour window reminder could not be sent"
-            ),
-        }
+        });
+    }
+}
+
+/// Clears a reminder mark when this window's send did not happen.
+fn forget_reminder(reminded: &Arc<std::sync::Mutex<HashMap<Id, i64>>>, connection: Id, last: i64) {
+    if let Ok(mut guard) = reminded.lock()
+        && guard.get(&connection) == Some(&last)
+    {
+        guard.remove(&connection);
     }
 }
 
@@ -3846,6 +4375,7 @@ mod tests {
                 tag: "#A1".to_owned(),
                 tool: "shell".to_owned(),
                 summary: "run git status".to_owned(),
+                cautions: vec![Caution::NotUndoable],
                 cross_bot: false,
             },
             BatchCard::Question {
@@ -3859,20 +4389,45 @@ mod tests {
                 tag: "#A9".to_owned(),
                 tool: "write_file".to_owned(),
                 summary: "x".repeat(200),
+                cautions: Vec::new(),
                 cross_bot: true,
             },
         ]);
         assert!(text.starts_with("有 3 条待处理请求："));
         assert!(text.contains("[Launch · ship it] 审批 (#A1) 工具：shell 摘要：run git status"));
+        assert!(
+            text.contains("注意：不可撤销"),
+            "a merged approval keeps its cautions"
+        );
         assert!(text.contains("[Team · deploy] 提问 (#Q1a2b3c4d) Which region?"));
         assert!(text.contains("[Ada] 审批 (#A9)"));
         // Long summaries are capped in a batch line.
-        assert!(text.chars().count() < 500);
+        assert!(text.chars().count() < 700);
         assert!(text.contains("审批：1 #A1 允许一次，0 #A1 拒绝"));
         assert!(text.contains("审批：1 #A9 允许一次，0 #A9 拒绝"));
         assert!(text.contains("提问：回答内容 #Q1a2b3c4d，或 /skip #Q1a2b3c4d 跳过"));
         assert!(!text.contains("全部允许"));
         assert!(!text.contains("本 Chat"));
+    }
+
+    #[test]
+    fn a_large_waiting_burst_stays_one_bounded_message() {
+        let cards = (0..20)
+            .map(|index| BatchCard::Approval {
+                source: format!("Board · Task {index}"),
+                tag: format!("#A{}", index + 1),
+                tool: "shell".to_owned(),
+                summary: "run a command".to_owned(),
+                cautions: vec![Caution::NotUndoable],
+                cross_bot: false,
+            })
+            .collect::<Vec<_>>();
+        let text = batch_waiting_text(&cards);
+        assert!(text.starts_with("有 20 条待处理请求（先列前 8 条）："));
+        assert!(text.contains("另有 12 项待处理，请发送 /status 查看。"));
+        assert!(text.chars().count() <= TERMINAL_FALLBACK_LIMIT);
+        assert!(!text.contains("#A9"));
+        assert!(text.contains("#A8"));
     }
 
     struct PermissionFixture {
@@ -4441,6 +4996,7 @@ mod tests {
             outcome,
             reason: reason.map(str::to_owned),
             bot: None,
+            transition_seq: 0,
         };
         assert_eq!(
             terminal_single_text(&entry(TerminalOutcome::Completed, None)),
@@ -4467,6 +5023,7 @@ mod tests {
                 outcome: TerminalOutcome::Completed,
                 reason: None,
                 bot: None,
+                transition_seq: 0,
             },
             TerminalEntry {
                 board: Id::new(),
@@ -4476,6 +5033,7 @@ mod tests {
                 outcome: TerminalOutcome::Failed,
                 reason: Some("tests failed".to_owned()),
                 bot: None,
+                transition_seq: 0,
             },
         ];
         let input: serde_json::Value =
@@ -4487,7 +5045,11 @@ mod tests {
         assert_eq!(items[0]["state"], "completed");
         assert!(items[0].get("reason").is_none());
         assert_eq!(items[1]["state"], "failed");
-        assert_eq!(items[1]["reason"], "tests failed");
+        assert!(
+            items[1].get("reason").is_none(),
+            "a free-text failure reason never reaches the assist Model"
+        );
+        assert!(!input.to_string().contains("tests failed"));
         for item in items {
             let keys = item
                 .as_object()
@@ -4497,7 +5059,7 @@ mod tests {
                 .collect::<HashSet<_>>();
             assert!(
                 keys.iter()
-                    .all(|key| matches!(key.as_str(), "board" | "task" | "state" | "reason"))
+                    .all(|key| matches!(key.as_str(), "board" | "task" | "state"))
             );
         }
     }
@@ -4525,6 +5087,7 @@ mod tests {
                 outcome: TerminalOutcome::Completed,
                 reason: None,
                 bot: None,
+                transition_seq: 0,
             },
             TerminalEntry {
                 board: Id::new(),
@@ -4534,6 +5097,7 @@ mod tests {
                 outcome: TerminalOutcome::Failed,
                 reason: Some("denied".to_owned()),
                 bot: None,
+                transition_seq: 0,
             },
         ];
         assert_eq!(
@@ -4560,6 +5124,7 @@ mod tests {
                 outcome: TerminalOutcome::Completed,
                 reason: None,
                 bot: None,
+                transition_seq: 0,
             },
             TerminalEntry {
                 board: Id::new(),
@@ -4569,6 +5134,7 @@ mod tests {
                 outcome: TerminalOutcome::Failed,
                 reason: Some("denied".to_owned()),
                 bot: None,
+                transition_seq: 0,
             },
             TerminalEntry {
                 board: Id::new(),
@@ -4578,6 +5144,7 @@ mod tests {
                 outcome: TerminalOutcome::Failed,
                 reason: None,
                 bot: None,
+                transition_seq: 0,
             },
         ];
         let text = terminal_fallback_text(&entries);
@@ -4594,9 +5161,15 @@ mod tests {
                 outcome: TerminalOutcome::Completed,
                 reason: None,
                 bot: None,
+                transition_seq: 0,
             })
             .collect::<Vec<_>>();
-        assert!(terminal_fallback_text(&many).chars().count() <= TERMINAL_FALLBACK_LIMIT);
+        let bounded = terminal_fallback_text(&many);
+        assert!(bounded.chars().count() <= TERMINAL_FALLBACK_LIMIT);
+        assert!(
+            bounded.contains("另有 ") && bounded.contains(" 项未列出"),
+            "the fallback tells the User how many Tasks it could not list"
+        );
     }
 
     #[test]
@@ -4635,19 +5208,51 @@ mod tests {
         let presence = crate::presence::Presence::with_clock(Box::new(clock));
         let connection = Id::new();
         presence.connect(fixture.owner, Id::new(), connection, None);
-        let entry = |board: Id, board_name: &str| TerminalEntry {
+        let board_task = Id::new();
+        let group_task = Id::new();
+        let transition = 7_i64;
+        let mut state = fixture.state;
+        for (task, group) in [(board_task, fixture.board), (group_task, fixture.group)] {
+            state.tasks.insert(
+                task,
+                crate::state::TaskView {
+                    task,
+                    group,
+                    root_message: Id::new(),
+                    thread: Id::new(),
+                    owner: fixture.owner,
+                    assignee: None,
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                    state: TaskState::Completed,
+                    active_run: None,
+                    claimed_by: None,
+                    created: Timestamp::UNIX_EPOCH,
+                    // A later non-state edit advances changed_seq; the notice
+                    // must still follow the Task's current terminal state.
+                    changed_seq: Seq::from_i64(transition + 1).unwrap(),
+                },
+            );
+        }
+        let entry = |board: Id, board_name: &str, task: Id| TerminalEntry {
             board,
             board_name: board_name.to_owned(),
-            task: Id::new(),
+            task,
             title: "Ship".to_owned(),
             outcome: TerminalOutcome::Completed,
             reason: None,
             bot: Some(fixture.bot),
+            transition_seq: transition,
         };
-        let entries = || vec![entry(fixture.board, "Launch"), entry(fixture.group, "Team")];
+        let entries = || {
+            vec![
+                entry(fixture.board, "Launch", board_task),
+                entry(fixture.group, "Team", group_task),
+            ]
+        };
         // Viewing a Board suppresses every entry of that Board.
         presence.report(fixture.owner, connection, true, Some(fixture.board));
-        let live = live_terminal_entries(&fixture.state, &presence, fixture.owner, entries());
+        let live = live_terminal_entries(&state, &presence, fixture.owner, entries());
         assert_eq!(
             live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
             vec![fixture.group]
@@ -4655,7 +5260,7 @@ mod tests {
 
         // A Board mute suppresses its entries even without a viewing lease.
         presence.report(fixture.owner, connection, false, None);
-        let mut muted = fixture.state;
+        let mut muted = state;
         muted.notification_mutes.insert(
             (
                 fixture.owner,
@@ -4669,6 +5274,64 @@ mod tests {
         assert_eq!(
             live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
             vec![fixture.group]
+        );
+    }
+
+    #[test]
+    fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_transition() {
+        let fixture = permission_fixture();
+        let mut state = fixture.state;
+        let task = Id::new();
+        state.tasks.insert(
+            task,
+            crate::state::TaskView {
+                task,
+                group: fixture.board,
+                root_message: Id::new(),
+                thread: Id::new(),
+                owner: fixture.owner,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: TaskState::Completed,
+                active_run: None,
+                claimed_by: None,
+                created: Timestamp::UNIX_EPOCH,
+                changed_seq: Seq::from_i64(50).unwrap(),
+            },
+        );
+        let presence = crate::presence::Presence::default();
+        let entry = |transition_seq: i64| TerminalEntry {
+            board: fixture.board,
+            board_name: "Launch".to_owned(),
+            task,
+            title: "Ship".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: Some(fixture.bot),
+            transition_seq,
+        };
+        // changed_seq is 50 while the completion is 7: a title/tag edit after
+        // completion must not suppress the notice.
+        assert_eq!(
+            live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7)]).len(),
+            1
+        );
+        // If the Task completed twice, only the newest terminal transition is
+        // reported.
+        let live =
+            live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7), entry(10)]);
+        assert_eq!(
+            live.iter()
+                .map(|entry| entry.transition_seq)
+                .collect::<Vec<_>>(),
+            vec![10]
+        );
+        // A reopened Task suppresses both stale terminal transitions.
+        state.tasks.get_mut(&task).unwrap().state = TaskState::Claimed;
+        assert!(
+            live_terminal_entries(&state, &presence, fixture.owner, vec![entry(7), entry(10)],)
+                .is_empty()
         );
     }
 
@@ -4690,18 +5353,8 @@ mod tests {
     fn a_reminder_needs_the_users_own_active_or_scheduled_work() {
         let fixture = permission_fixture();
         let now = 1_700_000_000_000_000;
-        assert!(keepalive_has_work(
-            &fixture.state,
-            fixture.owner,
-            Some(fixture.bot),
-            now
-        ));
-        assert!(!keepalive_has_work(
-            &fixture.state,
-            fixture.outsider,
-            Some(fixture.bot),
-            now
-        ));
+        assert!(keepalive_has_work(&fixture.state, fixture.owner, now));
+        assert!(!keepalive_has_work(&fixture.state, fixture.outsider, now));
     }
 
     #[test]

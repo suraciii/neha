@@ -580,14 +580,14 @@ export default function ChannelsSection(props: {
                               fallback={
                                 <Show when={targetOf(current()).kind === "chosen"}>
                                   <div class="row__actions">
-                                    <button
-                                      class="btn btn--quiet btn--sm"
-                                      type="button"
+                                    <Button
+                                      variant="quiet"
+                                      size="sm"
                                       disabled={busy() || connecting()}
                                       onClick={() => void patchChannel({ follow_primary: true })}
                                     >
                                       {t("settings.channels.target.follow")}
-                                    </button>
+                                    </Button>
                                   </div>
                                 </Show>
                               }

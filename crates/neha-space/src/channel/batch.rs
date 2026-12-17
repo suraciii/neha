@@ -108,9 +108,11 @@ impl<T> TerminalWindow<T> {
 /// Per-connection sliding windows for Board Task terminal results.
 pub(crate) struct TerminalBatch<T> {
     windows: BTreeMap<Id, TerminalWindow<T>>,
-    /// `(connection, task)` pairs seen recently, so a redelivered terminal
-    /// transition never becomes a second message.
-    seen: HashMap<(Id, Id), i64>,
+    /// `(connection, transition)` pairs seen recently, so a redelivered
+    /// terminal Event never becomes a second message. The transition is the
+    /// Event's sequence: a Task that reopens and ends again is a new
+    /// transition and is not mistaken for a duplicate.
+    seen: HashMap<(Id, i64), i64>,
 }
 
 impl<T> Default for TerminalBatch<T> {
@@ -125,13 +127,14 @@ impl<T> Default for TerminalBatch<T> {
 impl<T> TerminalBatch<T> {
     /// Adds one terminal result to a connection's window.
     ///
-    /// Returns `false` when the same Task already appeared for that connection
-    /// within the deduplication TTL. Callers flush due windows before pushing
-    /// a new entry so an entry never extends a window that already expired.
-    pub(crate) fn push(&mut self, connection: Id, task: Id, value: T, now: i64) -> bool {
+    /// Returns `false` when the same transition already appeared for that
+    /// connection within the deduplication TTL. Callers flush due windows
+    /// before pushing a new entry so an entry never extends a window that
+    /// already expired.
+    pub(crate) fn push(&mut self, connection: Id, transition: i64, value: T, now: i64) -> bool {
         self.seen
             .retain(|_, seen_at| now.saturating_sub(*seen_at) <= TERMINAL_SEEN_TTL_US);
-        let key = (connection, task);
+        let key = (connection, transition);
         if self.seen.contains_key(&key) {
             return false;
         }
@@ -254,9 +257,8 @@ mod tests {
     #[test]
     fn a_lone_terminal_result_flushes_after_sixty_seconds() {
         let connection = connection();
-        let task = Id::new();
         let mut batch = TerminalBatch::default();
-        assert!(batch.push(connection, task, "completed", 1_000));
+        assert!(batch.push(connection, 1, "completed", 1_000));
         assert!(batch.due(1_000 + TERMINAL_BATCH_QUIET_US - 1).is_empty());
         assert_eq!(
             batch.due(1_000 + TERMINAL_BATCH_QUIET_US),
@@ -268,12 +270,10 @@ mod tests {
     fn a_second_terminal_result_resets_the_quiet_deadline_within_ninety_seconds() {
         let connection = connection();
         let mut batch = TerminalBatch::default();
-        let first = Id::new();
-        let second = Id::new();
-        batch.push(connection, first, "first", 0);
+        batch.push(connection, 1, "first", 0);
         // The second result moves the quiet deadline to 90s, which still equals
         // the 90s cap from the first result.
-        batch.push(connection, second, "second", 30_000_000);
+        batch.push(connection, 2, "second", 30_000_000);
         assert!(batch.due(89_999_999).is_empty());
         assert_eq!(
             batch.due(90_000_000),
@@ -285,9 +285,9 @@ mod tests {
     fn the_maximum_window_caps_a_steady_stream_at_ninety_seconds() {
         let connection = connection();
         let mut batch = TerminalBatch::default();
-        batch.push(connection, Id::new(), "first", 0);
-        batch.push(connection, Id::new(), "second", 40_000_000);
-        batch.push(connection, Id::new(), "third", 70_000_000);
+        batch.push(connection, 1, "first", 0);
+        batch.push(connection, 2, "second", 40_000_000);
+        batch.push(connection, 3, "third", 70_000_000);
         let deadline = TERMINAL_BATCH_MAX_US;
         assert!(batch.due(deadline - 1).is_empty());
         assert_eq!(
@@ -299,21 +299,27 @@ mod tests {
     #[test]
     fn terminal_duplicates_drop_inside_the_window_and_after_a_flush() {
         let connection = connection();
-        let task = Id::new();
         let mut batch = TerminalBatch::default();
-        assert!(batch.push(connection, task, "completed", 0));
-        assert!(!batch.push(connection, task, "failed", 10));
+        assert!(batch.push(connection, 7, "completed", 0));
+        assert!(
+            !batch.push(connection, 7, "completed", 10),
+            "a redelivered transition is a duplicate"
+        );
         assert_eq!(
             batch.due(TERMINAL_BATCH_QUIET_US),
             vec![(connection, vec!["completed"])]
         );
         assert!(
-            !batch.push(connection, task, "failed", TERMINAL_BATCH_QUIET_US + 1),
-            "a recently delivered Task stays deduplicated"
+            !batch.push(connection, 7, "completed", TERMINAL_BATCH_QUIET_US + 1),
+            "a recently delivered transition stays deduplicated"
+        );
+        assert!(
+            batch.push(connection, 8, "failed", TERMINAL_BATCH_QUIET_US + 1),
+            "a Task that reopened and ended again is a new transition"
         );
         assert!(batch.push(
             connection,
-            task,
+            7,
             "failed",
             TERMINAL_BATCH_QUIET_US + 1 + TERMINAL_SEEN_TTL_US + 1
         ));

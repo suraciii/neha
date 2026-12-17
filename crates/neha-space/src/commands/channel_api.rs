@@ -71,16 +71,21 @@ pub(crate) async fn auth_start(
     Authed { account, .. }: Authed,
     Json(body): Json<ChannelAuthStartBody>,
 ) -> Result<Json<ChannelAuthStarted>, ApiError> {
-    if let Some(bot) = body.target_bot_id {
-        ensure_target(&server, account.id, bot)?;
-    }
     server.channels.ensure_loaded().await?;
+    let existing = server.channels.connection_for(account.id).is_some();
+    let mut target = body.target_bot_id;
+    if let Some(bot) = target {
+        ensure_target(&server, account.id, bot)?;
+        // On a first connection a target that is the Primary Bot is the
+        // following state, not an override. A re-scan keeps its replace
+        // semantics and is normalized when it confirms.
+        if !existing && primary_bot(&server, account.id) == Some(bot) {
+            target = None;
+        }
+    }
     // Only an explicit target from this request is stored: a re-scan that
     // names none keeps the connection's chosen target, or keeps following.
-    let started = server
-        .channels
-        .auth_start(account.id, body.target_bot_id)
-        .await?;
+    let started = server.channels.auth_start(account.id, target).await?;
     Ok(Json(ChannelAuthStarted {
         auth_id: started.auth_id,
         qrcode_content: started.qrcode_content,
@@ -96,10 +101,22 @@ pub(crate) async fn auth_poll(
 ) -> Result<Json<ChannelAuthPoll>, ApiError> {
     server.channels.ensure_loaded().await?;
     let polled = server.channels.auth_poll(account.id, auth).await?;
+    let status = polled.status;
+    let mut connection = polled.connection;
+    if let Some(current) = &connection
+        && current
+            .target_bot_id
+            .is_some_and(|bot| primary_bot(&server, account.id) == Some(bot))
+        && let Ok(cleared) = server
+            .channels
+            .apply_settings(account.id, Some(None), None)
+            .await
+    {
+        connection = Some(cleared);
+    }
     Ok(Json(ChannelAuthPoll {
-        status: polled.status.to_owned(),
-        connection: polled
-            .connection
+        status: status.to_owned(),
+        connection: connection
             .as_ref()
             .map(|connection| summary(&server, connection)),
     }))
@@ -140,7 +157,16 @@ pub(crate) async fn patch(
     let target = if follow_primary {
         Some(None)
     } else {
-        body.target_bot_id.map(Some)
+        body.target_bot_id.map(|bot| {
+            // Naming the current Primary Bot is the following state, not an
+            // override; store it as None so a later Primary Bot change moves
+            // the connection and a restart never clears a real override.
+            if primary_bot(&server, account.id) == Some(bot) {
+                None
+            } else {
+                Some(bot)
+            }
+        })
     };
     let connection = server
         .channels
@@ -180,6 +206,12 @@ fn ensure_target(server: &Arc<SpaceServer>, user: Id, bot: Id) -> Result<(), Api
     } else {
         Err(ApiError::not_found("no such Bot"))
     }
+}
+
+/// The User's current Primary Bot, when the state still names one.
+fn primary_bot(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
+    let state = server.state.read().ok()?;
+    state.primary_bot(user)
 }
 
 fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> ChannelSummary {

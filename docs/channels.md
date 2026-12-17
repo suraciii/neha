@@ -62,9 +62,9 @@ The command repeats the WeChat 8.0.70 and ClawBot path requirement, prints the Q
 
 An Approval card names the Bot, carries a tag such as `#A1`, and shows the tool, a short summary, the working directory when there is one, and the cautions the action carries. A caution says that an action cannot be undone, changes security, or shares data outside the Chat. An Approval tag stays bound to its Approval across a Space restart; an unknown or expired tag is refused rather than answering a newer card.
 
-A Question from a Board or Group carries a tag of eight hexadecimal digits, such as `#Q3fa9c1e2`; a Question in a merged list carries one too. A Question tag is derived from the Question itself and stays the same. A Question in your Chat with the target Bot keeps its short form without a tag only when it arrives alone. A Board or Group card always shows its tag. A reply with a tag settles the original item where it lives, in its Chat, Board, or Group.
+A Question from a Board or Group carries a tag of eight hexadecimal digits, such as `#Q3fa9c1e2`; a Question in a merged list carries one too. A Question tag is derived from the Question itself and stays the same. A Question in your Chat with the target Bot keeps its short form without a tag only when it is the only item waiting in that Chat. A Board or Group card always shows its tag. A reply with a tag settles the original item where it lives, in its Chat, Board, or Group.
 
-Waiting cards pass through a four-second window. One card then arrives on its own; two or more become one list that keeps each card's source, summary, and tag when it has one.
+Waiting cards pass through a four-second window. One card then arrives on its own; two or more become one list that keeps each card's source, summary, cautions, and tag when it has one. A very large burst lists the first eight cards and points to `/status` for the rest.
 
 | Waiting item | Reply in WeChat |
 | --- | --- |
@@ -76,13 +76,13 @@ Waiting cards pass through a four-second window. One card then arrives on its ow
 | Control request | `0`, `暂不`, or `skip` declines |
 | Credential request | `0`, `拒绝`, or `decline` declines; enter the value in a Neha client |
 
-A Board or Group card asks for its tag. A bare reply still settles its item only under two rules. When exactly one item waits in your Chat with the target Bot, a bare number, synonym, or answer text settles it, even when a Board or Group also waits. When that Chat has nothing waiting, a bare reply settles the single item waiting for you across all your Chats, Boards, and Groups; with two or more waiting, include the tag.
+A Board or Group card asks for its tag. A bare reply still settles its item only under two rules. When exactly one item waits in your Chat with the target Bot, a bare number, synonym, or answer text settles it, even when a Board or Group also waits. When that Chat has nothing waiting, a bare reply settles the single item waiting for you in a Board or Group; another Bot's private Chat never takes a bare reply, and with two or more waiting items include the tag. A Credential or Control request is bare-answerable only in the target Bot's Chat.
 
 `yes` and `no` are not accepted. Only `2`, `总是允许`, or `always` creates a lasting rule its scope names. `全部允许` applies only to pending Approvals in the target Bot's Chat and never settles a Board or Group card.
 
 On a tagged Approval, `允许` or `allow` works in place of `1`, `总是允许` or `always` works in place of `2`, and `拒绝` or `deny` works in place of `0`.
 
-`/status` repeats the waiting items in the Chat, Boards, and Groups and their tags. An answer in WeChat is the same decision as an answer in the Chat; [Approvals](approvals.md) covers what each answer allows.
+`/status` reports the target Bot, the Chat state, and the waiting items in the target Bot's Chat, Boards, and Groups, and repeats their tags. An answer in WeChat is the same decision as an answer in the Chat; [Approvals](approvals.md) covers what each answer allows.
 
 A Credential request sends only a reminder to WeChat. Enter the value in a Neha client; a value typed in WeChat never reaches the Vault.
 
@@ -90,7 +90,7 @@ A Credential request sends only a reminder to WeChat. Enter the value in a Neha 
 
 | Command | What it does |
 | --- | --- |
-| `/status` | Reports the connection, the target Bot, and the waiting items in the Chat, Boards, and Groups, and repeats their tags |
+| `/status` | Reports the target Bot, the Chat state, and the waiting items in the target Bot's Chat, Boards, and Groups, and repeats their tags |
 | `/stop` | Stops the Run working for the Chat |
 | `/help` | Lists the commands and the reply forms |
 
@@ -106,7 +106,7 @@ The connection has two sync modes:
 | A Board Task completes or fails | Sent as one buffered report after 60–90 seconds, under the same proactive conditions | Not sent |
 | A waiting Approval, Question, Credential, or Control request in the target Bot's Chat | Sent when the 24-hour window is open and no fresh desktop Active lease or mute covers it | Not sent |
 | An Automation result in a Chat, however short | Sent when the 24-hour window is open and no fresh desktop Active lease or mute covers it | Not sent |
-| A non-WeChat Run longer than 120 seconds | Sent when the 24-hour window is open and no fresh desktop Active lease names the Chat and no mute covers it | Not sent |
+| A non-WeChat Run longer than 120 seconds | Sent when the 24-hour window is open, no fresh desktop Active lease exists, and no mute covers it | Not sent |
 | A non-WeChat Run of 120 seconds or less | Not sent | Not sent |
 | Progress, a tool call, or reasoning | Never sent | Never sent |
 
@@ -138,7 +138,7 @@ A proactive message is one WeChat did not just ask for, and it needs a WeChat me
 
 When the window is closed, Settings keeps the green **已连接** pill and adds a quiet line: `主动推送已暂时休眠：在微信发任意消息，即可恢复未来 24 小时的推送。` Any WeChat message opens a new 24-hour window. A connection that needs a new scan or is paused hides that line, because its real recovery is elsewhere.
 
-When about two hours of the window remain—between 1.5 and 2.5 hours—and a Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule Automation is due within the next 24 hours, an active connection sends one reminder: `微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。` A Watcher Automation does not count. The reminder goes out once in each 24-hour window; any incoming WeChat message renews the window and resets it, and a failed attempt is tried again on a later check.
+When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule Automation you created is due within the next 24 hours, an active smart-sync connection sends one reminder: `微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。` A Watcher Automation does not count, 仅微信对话 sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once in each 24-hour window and any incoming WeChat message renews the window and resets it; a failed attempt is tried again on a later check. The once-per-window mark lives in memory, so a Space restart can send the same window's reminder once more.
 
 A browser client on a desktop can report an Active lease for the Chat, Group, or Board it is being used for. A fresh lease suppresses notifications for another client. [Notifications](notifications.md#desktop-activity) covers the lease and the mutes.
 
@@ -157,6 +157,8 @@ When the connection follows your Primary Bot, Settings reads **当前对话对�
 The CLI shows a following target as `主助手（<名称>）`, or `主助手（当前无可用 Bot）` when no Primary Bot is usable, and an explicit target as that Bot's name.
 
 Each sync mode states what it sends under the control: smart sync answers what you ask in WeChat and pushes scheduled work, long Runs, and waiting requests after you leave the desk, while WeChat only answers what you ask in WeChat. A paused connection shows **暂时中断**, which is a delivery interruption rather than a closed 24-hour window.
+
+Naming the current Primary Bot as the target stores following, not an override. A connection created by an earlier version may have the Primary Bot of that time stored as its target; on the next Space start a target that still names the current Primary Bot is cleared to following. If you changed your Primary Bot before upgrading, the old target can remain as an explicit choice; choose **恢复跟随主助手** or run `neha channel target wechat --follow` to follow it again.
 
 Switching the Primary Bot, deleting the Primary Bot, and choosing or clearing an explicit target need no new scan. Deleting a Bot never disconnects WeChat: if the deleted Bot was your explicit target, the target clears and the connection follows your Primary Bot; if it was your Primary Bot, the connection follows the next Primary Bot. If you can no longer use an explicit target, the connection falls back to your Primary Bot. A disconnect removes the connection and its credentials.
 

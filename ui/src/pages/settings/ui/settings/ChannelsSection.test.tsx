@@ -77,7 +77,6 @@ describe("the WeChat channel section", () => {
     const view = render(() => (
       <ChannelsSection
         shown
-        bots={bots}
         onHead={(head) => {
           heads.push(head ?? {});
         }}

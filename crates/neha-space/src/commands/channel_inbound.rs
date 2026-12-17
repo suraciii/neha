@@ -23,7 +23,7 @@ use crate::error::ApiError;
 use crate::identity::{Account, Session};
 use crate::server::SpaceServer;
 use crate::state::waits::{ActiveWait, WaitSlots};
-use crate::state::{ChatStatus, State, StateAccess};
+use crate::state::{ChatStatus, ContainerKind, State, StateAccess};
 
 /// The most Files one inbound message may hand to the Space.
 const MAX_FILES: usize = 4;
@@ -121,7 +121,7 @@ struct ChatAttention {
     bot_name: String,
     chat_status: ChatStatus,
     approvals: Vec<(Id, String)>,
-    questions: Vec<String>,
+    questions: Vec<(Id, String)>,
     takeovers: Vec<(Id, Option<String>)>,
     vaults: Vec<String>,
     other_approvals: Vec<(Id, Id, Id, Id, String)>,
@@ -455,22 +455,6 @@ async fn dispatch(
         ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
     if !text.is_empty()
-        && let Some((question, options)) = pending_question(server, chat)
-    {
-        return answer_question(
-            server,
-            connection,
-            account,
-            session,
-            inbound,
-            question,
-            options.as_deref(),
-            text,
-            &control,
-        )
-        .await;
-    }
-    if !text.is_empty()
         && let Some(pending) = only_pending(server, chat)
         && settle_pending(
             server, connection, account, session, inbound, pending, text, &control,
@@ -481,7 +465,7 @@ async fn dispatch(
     }
     if !text.is_empty()
         && !chat_waiting_exists(server, chat)
-        && let Some(pending) = unique_answerable_pending(server, account.id)
+        && let Some(pending) = unique_answerable_pending(server, account.id, chat)
         && settle_pending(
             server, connection, account, session, inbound, pending, text, &control,
         )
@@ -1002,17 +986,6 @@ fn declines_vault(text: &str) -> bool {
     )
 }
 
-/// Returns the Chat's waiting Question that any text may answer.
-fn pending_question(server: &SpaceServer, chat: Id) -> Option<(Id, Option<Vec<String>>)> {
-    let state = server.state.read().ok()?;
-    state
-        .questions
-        .values()
-        .filter(|view| view.chat == chat && view.pending())
-        .min_by_key(|view| view.seq)
-        .map(|view| (view.question, view.input.options.clone()))
-}
-
 /// Answers or skips the Chat's waiting Question.
 #[allow(clippy::too_many_arguments)]
 async fn answer_question(
@@ -1098,21 +1071,40 @@ fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
         })
 }
 
-/// Returns the one waiting item this account may answer in any container.
+/// Returns the one waiting item this account may answer outside its Chat.
 ///
-/// The private Chat's bare-answer rules run first; this fallback only runs
-/// when the Chat has nothing waiting. Two or more answerable items are
-/// ambiguous and answer `None`.
-fn unique_answerable_pending(server: &SpaceServer, account: Id) -> Option<Pending> {
+/// The target Bot's Chat's bare-answer rules run first; this fallback only
+/// runs when that Chat has nothing waiting. Only Boards and Groups and the
+/// target Chat itself are addressable: another Bot's private Chat and items
+/// the channel never sends (Credential and Control requests outside the
+/// target Chat) are not answered by a bare reply. Two or more answerable
+/// items are ambiguous and answer `None`.
+fn unique_answerable_pending(
+    server: &SpaceServer,
+    account: Id,
+    target_chat: Id,
+) -> Option<Pending> {
     let state = server.state.read().ok()?;
-    unique_answerable_pending_in_state(&state, account)
+    unique_answerable_pending_in_state(&state, account, target_chat)
 }
 
 /// Returns the one pending item `account` may answer in any container.
-fn unique_answerable_pending_in_state(state: &State, account: Id) -> Option<Pending> {
+fn unique_answerable_pending_in_state(
+    state: &State,
+    account: Id,
+    target_chat: Id,
+) -> Option<Pending> {
     let mut pending = Vec::new();
     for view in &state.approvals {
         if view.decided.is_some() || view.expired {
+            continue;
+        }
+        if !addressable_conversation(state, view.chat, target_chat)
+            || !matches!(
+                state.container_kind(view.chat),
+                Some(ContainerKind::Chat | ContainerKind::Group | ContainerKind::Board)
+            )
+        {
             continue;
         }
         if state.is_threaded_container(view.chat) && !state.reads_container(view.chat, account) {
@@ -1130,6 +1122,9 @@ fn unique_answerable_pending_in_state(state: &State, account: Id) -> Option<Pend
     }
     for view in state.questions.values() {
         if !view.pending() {
+            continue;
+        }
+        if !addressable_conversation(state, view.chat, target_chat) {
             continue;
         }
         let Some(run) = state.runs.get(&view.run) else {
@@ -1150,6 +1145,9 @@ fn unique_answerable_pending_in_state(state: &State, account: Id) -> Option<Pend
         if !view.pending() || view.acting != account {
             continue;
         }
+        if !target_chat_only(state, view.chat, target_chat) {
+            continue;
+        }
         if state.credential_refusal(view, account).is_some() {
             continue;
         }
@@ -1166,6 +1164,7 @@ fn unique_answerable_pending_in_state(state: &State, account: Id) -> Option<Pend
     for view in state.runs.values() {
         if let Some(waiting) = &view.waiting
             && outbound::takeover_wait_pending(waiting)
+            && target_chat_only(state, view.chat, target_chat)
             && state.takeover_refusal(view, account).is_none()
             && let Some(request) = waiting.request
         {
@@ -1180,6 +1179,21 @@ fn unique_answerable_pending_in_state(state: &State, account: Id) -> Option<Pend
     } else {
         None
     }
+}
+
+/// Whether a bare reply may address one Conversation: the target Bot's Chat,
+/// or a Board or Group. Another Bot's private Chat stays out of the fallback.
+fn addressable_conversation(state: &State, chat: Id, target_chat: Id) -> bool {
+    match state.container_kind(chat) {
+        Some(ContainerKind::Chat) => chat == target_chat,
+        Some(ContainerKind::Group | ContainerKind::Board) => true,
+        None => false,
+    }
+}
+
+/// Whether one waiting item belongs to the target Bot's Chat itself.
+fn target_chat_only(state: &State, chat: Id, target_chat: Id) -> bool {
+    state.container_kind(chat) == Some(ContainerKind::Chat) && chat == target_chat
 }
 
 /// Returns the Chat's active Run, when one works or waits.
@@ -1224,17 +1238,36 @@ async fn status_summary(
             .get(&chat)
             .map(|view| view.status)
             .unwrap_or_default();
-        let approvals = state
+        let mut approvals: Vec<(neha::seq::Seq, Id, String)> = state
             .approvals
             .iter()
             .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-            .map(|view| (view.approval, short(&view.summary, 60)))
+            .filter_map(|view| {
+                let audience = state.approval_audience(view, account)?;
+                audience
+                    .can_answer
+                    .then(|| (view.seq, view.approval, short(&audience.summary, 60)))
+            })
             .collect();
-        let questions = state
+        approvals.sort_by_key(|(seq, _, _)| *seq);
+        let approvals = approvals
+            .into_iter()
+            .map(|(_, approval, summary)| (approval, summary))
+            .collect();
+        let mut questions: Vec<(neha::seq::Seq, Id, String)> = state
             .questions
             .values()
-            .filter(|view| view.chat == chat && view.pending())
-            .map(|view| short(&view.input.text, 60))
+            .filter(|view| {
+                view.chat == chat
+                    && view.pending()
+                    && state.question_refusal(view, account).is_none()
+            })
+            .map(|view| (view.seq, view.question, short(&view.input.text, 60)))
+            .collect();
+        questions.sort_by_key(|(seq, _, _)| *seq);
+        let questions = questions
+            .into_iter()
+            .map(|(_, question, text)| (question, text))
             .collect();
         let takeovers = state
             .runs
@@ -1268,7 +1301,7 @@ async fn status_summary(
             })
             .map(|view| short(&view.label, 60))
             .collect();
-        let mut other_approvals = Vec::new();
+        let mut other_approvals: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
         for view in &state.approvals {
             if view.chat == chat || !state.is_threaded_container(view.chat) {
                 continue;
@@ -1286,6 +1319,7 @@ async fn status_summary(
                 continue;
             }
             other_approvals.push((
+                view.seq,
                 view.approval,
                 view.chat,
                 view.run,
@@ -1293,7 +1327,12 @@ async fn status_summary(
                 short(&audience.summary, 60),
             ));
         }
-        let mut other_questions = Vec::new();
+        other_approvals.sort_by_key(|entry| entry.0);
+        let other_approvals = other_approvals
+            .into_iter()
+            .map(|(_, approval, chat, run, bot, summary)| (approval, chat, run, bot, summary))
+            .collect();
+        let mut other_questions: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
         for view in state.questions.values() {
             if view.chat == chat || !state.is_threaded_container(view.chat) || !view.pending() {
                 continue;
@@ -1308,6 +1347,7 @@ async fn status_summary(
                 continue;
             }
             other_questions.push((
+                view.seq,
                 view.question,
                 view.chat,
                 view.run,
@@ -1315,6 +1355,11 @@ async fn status_summary(
                 short(&view.input.text, 60),
             ));
         }
+        other_questions.sort_by_key(|entry| entry.0);
+        let other_questions = other_questions
+            .into_iter()
+            .map(|(_, question, chat, run, bot, text)| (question, chat, run, bot, text))
+            .collect();
         ChatAttention {
             bot_name,
             chat_status,
@@ -1349,8 +1394,9 @@ async fn status_summary(
         lines.push("待回答提问：无".to_owned());
     } else {
         lines.push(format!("待回答提问：{} 个", attention.questions.len()));
-        for (index, question) in attention.questions.iter().enumerate() {
-            lines.push(format!("{}. {question}", index + 1));
+        for (index, (question, text)) in attention.questions.iter().enumerate() {
+            let tag = crate::channel::batch::question_tag(*question);
+            lines.push(format!("{}. {tag} {text}", index + 1));
         }
     }
     if !attention.takeovers.is_empty() {
@@ -2208,15 +2254,16 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_reply_reaches_a_cross_container_item_only_when_it_is_the_one() {
-        let (mut state, owner, _other, bot, _chat, _run, question) = chat_question_state();
-        match unique_answerable_pending_in_state(&state, owner) {
+    fn a_bare_reply_addresses_only_the_target_chat_or_a_shared_item() {
+        let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
+        match unique_answerable_pending_in_state(&state, owner, chat) {
             Some(Pending::Question {
                 question: found, ..
             }) => assert_eq!(found, question),
-            _ => panic!("the one pending Chat Question should be bare-answerable"),
+            _ => panic!("the one pending target-Chat Question should be bare-answerable"),
         }
-        // A second pending Question anywhere makes the bare reply ambiguous.
+        // A Question in another Bot's private Chat is never bare-answerable and
+        // does not make the target Chat's single Question ambiguous.
         let second_chat = Id::new();
         let second_run = Id::new();
         let second_question = Id::new();
@@ -2267,6 +2314,53 @@ mod tests {
                 seq: neha::seq::Seq::from_i64(3).unwrap(),
             },
         );
-        assert!(unique_answerable_pending_in_state(&state, owner).is_none());
+        match unique_answerable_pending_in_state(&state, owner, chat) {
+            Some(Pending::Question {
+                question: found, ..
+            }) => assert_eq!(found, question),
+            _ => panic!("another Bot's private Chat stays outside the bare reply"),
+        }
+        assert!(
+            unique_answerable_pending_in_state(&state, owner, Id::new()).is_none(),
+            "two private Chats are not cross-container bare-answerable"
+        );
+        // A second pending Question in the target Chat makes a bare reply
+        // ambiguous; the card's tag is then required.
+        let third_run = Id::new();
+        let third_question = Id::new();
+        let mut run_view = crate::commands::fixtures::run_view(None);
+        run_view.id = third_run;
+        run_view.chat = chat;
+        run_view.bot = bot;
+        run_view.acting = owner;
+        run_view.status = RunStatus::Waiting;
+        run_view.question = Some(third_question);
+        state.runs.insert(third_run, run_view);
+        state.questions.insert(
+            third_question,
+            crate::state::QuestionView {
+                question: third_question,
+                message: Id::new(),
+                run: third_run,
+                chat,
+                bot,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q3".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Third?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(4).unwrap(),
+            },
+        );
+        assert!(unique_answerable_pending_in_state(&state, owner, chat).is_none());
     }
 }
