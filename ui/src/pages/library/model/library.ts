@@ -24,6 +24,7 @@ import { t } from "@/shared/i18n";
 import { orderBots } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { createCapabilities } from "./capabilities";
+import type { DirectoryMeta } from "./directory";
 import { browseBase } from "./selectors";
 import { isNewerVersion } from "./version";
 
@@ -80,6 +81,7 @@ export function createLibrary(deps: LibraryDeps) {
   const [urlPreview, setUrlPreview] = createSignal<{
     request: UrlPreviewRequest;
     view: UrlPreviewView;
+    directory: DirectoryMeta | null;
   } | null>(null);
   const [directorySearch, setDirectorySearch] = createSignal<DirectorySearchView | null>(null);
   const [directorySearchBusy, setDirectorySearchBusy] = createSignal(false);
@@ -952,7 +954,10 @@ export function createLibrary(deps: LibraryDeps) {
 
   // Reads one MCP URL's preview: the Space probes the server and synthesizes
   // the exact package the install would record. Nothing is installed here.
-  async function openUrlPreview(request: UrlPreviewRequest): Promise<boolean> {
+  async function openUrlPreview(
+    request: UrlPreviewRequest,
+    directory: DirectoryMeta | null = null,
+  ): Promise<boolean> {
     if (!isAdmin() || libraryBusy() || request.url.trim() === "") return false;
     const token = ++urlPreviewToken;
     beginLibraryWork();
@@ -960,7 +965,7 @@ export function createLibrary(deps: LibraryDeps) {
     try {
       const view = await commands.command("plugin_preview_url", request, INDEX_PACKAGE_TIMEOUT_MS);
       if (!urlPreviewCurrent(token)) return false;
-      setUrlPreview({ request, view });
+      setUrlPreview({ request, view, directory });
       return true;
     } catch (reason) {
       if (urlPreviewCurrent(token)) setBrowseError(messageFor(reason));

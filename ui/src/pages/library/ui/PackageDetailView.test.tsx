@@ -200,6 +200,44 @@ describe("PackageDetailView", () => {
     expect(view.container.querySelector(".package-detail a")).toBeNull();
   });
 
+  it("shows a directory preview's publisher badge and documentation link", () => {
+    const { view } = renderPage({
+      package: { ...page, enabled: null },
+      directoryMeta: { first_party: true, official: true },
+      resourceDocumentation: "https://mcp.example.com/docs",
+    });
+    const badge = element(view, '[data-directory-badge="first-party"]');
+    expect(badge.textContent).toContain("Official domain verified");
+    const docs = element<HTMLAnchorElement>(view, "[data-url-preview-documentation] a");
+    expect(docs.getAttribute("href")).toBe("https://mcp.example.com/docs");
+    expect(docs.getAttribute("target")).toBe("_blank");
+    expect(docs.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("distinguishes official and community publishers and leaves a manual preview unbadged", () => {
+    const official = renderPage({
+      package: { ...page, enabled: null },
+      directoryMeta: { first_party: false, official: true },
+    });
+    expect(element(official.view, '[data-directory-badge="official"]').textContent).toContain(
+      "Official publisher",
+    );
+    const community = renderPage({
+      package: { ...page, enabled: null },
+      directoryMeta: { first_party: false, official: false },
+    });
+    expect(element(community.view, '[data-directory-badge="community"]').textContent).toContain(
+      "Community registry",
+    );
+    const manual = renderPage({
+      package: { ...page, enabled: null },
+      signInRequired: false,
+      resourceDocumentation: "javascript:alert(1)",
+    });
+    expect(manual.view.container.querySelector("[data-directory-badge]")).toBeNull();
+    expect(manual.view.container.querySelector("[data-url-preview-documentation]")).toBeNull();
+  });
+
   it("shows what a package brings in the pre-install preview", () => {
     const { view } = renderPage({ package: { ...page, enabled: null } });
     const contents = element(view, '[data-group="contents"]');

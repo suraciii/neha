@@ -437,6 +437,8 @@ pub(super) async fn mcp_sign_in_callback(
         secrets: &server.secrets,
         locks: &server.locks,
         mcp_tools: &server.plane.mcp_tools,
+        config: server.plane.config.as_ref(),
+        deployment_plugins: server.plane.deployment_plugins.as_ref(),
     };
     match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
         .await

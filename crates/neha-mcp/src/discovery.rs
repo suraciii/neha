@@ -36,10 +36,15 @@ use reqwest::Url;
 use serde_json::Value;
 
 use crate::SecurityPolicy;
-use crate::mcp::oauth::{canonical_identifier, protected_resource_metadata_url};
+use crate::host_suffix::{
+    local_host, public_suffix_len, registrable_domain, site_of, valid_domain,
+};
+use crate::mcp::oauth::{canonical_identifier, protected_resource_metadata_urls};
 use crate::mcp::{McpClient, McpError, McpTool, ServerInfo};
-use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
-use crate::plugins::{AssetMediaType, safe_icon};
+use crate::net::{
+    apply_outbound_policy, endpoint_is_allowed, find_policy_error, public_address, url_is_loopback,
+};
+use crate::plugins::{AssetMediaType, MAX_SYNTHESIZED_PLUGIN_NAME_BYTES, safe_icon};
 
 /// How long one discovery request, and one discovery stage, may take.
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(4);
@@ -69,9 +74,10 @@ pub const MAX_TOOL_NAME_CHARS: usize = 128;
 pub const MAX_TOOL_DESCRIPTION_CHARS: usize = 200;
 /// The most bytes a derived name may carry.
 ///
-/// Both the plugin name rule (64 bytes) and an MCP server name rule (32 bytes)
-/// admit the derived name; the shorter one bounds it.
-pub const MAX_NAME_BYTES: usize = 32;
+/// Synthesis turns a plugin name into the MCP server name `<name>-mcp`, which
+/// the record admits up to 32 bytes; [`MAX_SYNTHESIZED_PLUGIN_NAME_BYTES`] is
+/// the room left over, so a name discovery derives always installs.
+pub const MAX_NAME_BYTES: usize = MAX_SYNTHESIZED_PLUGIN_NAME_BYTES;
 /// The most characters of a server-supplied name before it is cleaned.
 const MAX_NAME_SOURCE_CHARS: usize = 200;
 /// The most bytes a link or icon address may carry.
@@ -197,9 +203,11 @@ async fn read_details_within(
         .with_timeout(timeout);
 
     // The protocol probe and the server card are independent; both answer
-    // within the stage budget.
+    // within the stage budget. The original trimmed text is what the
+    // canonical resource identifier is computed from, so a root URL without a
+    // trailing slash keeps the spelling its caller wrote.
     let (probe, card) = futures_util::future::join(
-        probe_mcp(&mut client, &http, &address, security, timeout),
+        probe_mcp(&mut client, &http, &address, text, security, timeout),
         probe_server_card(&http, &address, security),
     )
     .await;
@@ -324,36 +332,48 @@ struct McpProbe {
 }
 
 /// Probes the MCP server's handshake, tools, and authorization advertisement.
+///
+/// The handshake and every tool page are one stage under one timeout: a slow
+/// or paginating server cannot multiply its per-request timeout across the
+/// pages and hold the preview for tens of seconds. Whatever the handshake
+/// already reported survives a stage timeout.
 async fn probe_mcp(
     client: &mut McpClient,
     http: &reqwest::Client,
     address: &Url,
+    endpoint_text: &str,
     security: &SecurityPolicy,
     timeout: Duration,
 ) -> McpProbe {
     let mut probe = McpProbe::default();
-    match client.open_details().await {
-        Ok(open) => {
-            probe.server_info = Some(open.server_info);
-            if open.tools_supported {
-                match client.tools().await {
-                    Ok(tools) => probe.tools = summarize_tools(tools),
-                    Err(McpError::NotConnected { status }) if is_auth_status(status) => {
-                        probe.auth_required = true;
+    let stage = async {
+        match client.open_details().await {
+            Ok(open) => {
+                probe.server_info = Some(open.server_info.clone());
+                if open.tools_supported {
+                    match client.tools().await {
+                        Ok(tools) => probe.tools = summarize_tools(tools),
+                        Err(McpError::NotConnected { status }) if is_auth_status(status) => {
+                            probe.auth_required = true;
+                        }
+                        Err(_) => {}
                     }
-                    Err(_) => {}
                 }
             }
+            Err(McpError::NotConnected { status }) if is_auth_status(status) => {
+                probe.auth_required = true;
+            }
+            Err(_) => {}
         }
-        Err(McpError::NotConnected { status }) if is_auth_status(status) => {
-            probe.auth_required = true;
-        }
-        Err(_) => {}
-    }
+    };
+    let _ = tokio::time::timeout(timeout, stage).await;
 
     if probe.auth_required
-        && let Ok(Some(metadata)) =
-            tokio::time::timeout(timeout, read_protected_resource(http, address, security)).await
+        && let Ok(Some(metadata)) = tokio::time::timeout(
+            timeout,
+            read_protected_resource(http, address, endpoint_text, security),
+        )
+        .await
     {
         probe.resource_name = metadata.resource_name;
         probe.resource_documentation = metadata.resource_documentation;
@@ -418,29 +438,45 @@ struct ProtectedResource {
 
 /// Reads and validates the RFC 9728 protected resource metadata.
 ///
-/// The document counts only when it names this exact resource and at least one
-/// authorization server whose address obeys the transport and outbound policy.
-/// Anything else is no advertisement: the probe still reports that a sign-in
-/// is required, without quoting a document that does not describe this server.
+/// The path-scoped document is read first; the origin-root document is tried
+/// only when the path-scoped address definitely answered `404`. A timeout,
+/// policy refusal, non-404 status, malformed document, or a document that does
+/// not name this exact resource ends the read without masking the failure at
+/// another address.
+///
+/// The document counts only when it names this exact resource — spelled the
+/// way the caller wrote the endpoint, without forcing or dropping a trailing
+/// slash — and at least one authorization server whose address obeys the
+/// transport and outbound policy. Anything else is no advertisement: the probe
+/// still reports that a sign-in is required, without quoting a document that
+/// does not describe this server.
 async fn read_protected_resource(
     client: &reqwest::Client,
     endpoint: &Url,
+    endpoint_text: &str,
     security: &SecurityPolicy,
 ) -> Option<ProtectedResource> {
-    let metadata_url = protected_resource_metadata_url(endpoint).ok()?;
-    let fetched = fetch(
-        client,
-        &metadata_url,
-        MAX_PROTECTED_RESOURCE_BYTES,
-        security,
-    )
-    .await
-    .ok()?;
+    let metadata_urls = protected_resource_metadata_urls(endpoint).ok()?;
+    let resource = canonical_identifier(endpoint_text, endpoint);
+    let mut fetched = None;
+    for (position, metadata_url) in metadata_urls.iter().enumerate() {
+        match fetch(client, metadata_url, MAX_PROTECTED_RESOURCE_BYTES, security).await {
+            Ok(answer) => {
+                fetched = Some(answer);
+                break;
+            }
+            // Only a definite 404 at the path-scoped document says the
+            // origin-root document is the one this server publishes.
+            Err(FetchFailure::Status(404)) if position + 1 < metadata_urls.len() => continue,
+            Err(_) => return None,
+        }
+    }
+    let fetched = fetched?;
     let document: Value = serde_json::from_slice(&fetched.body).ok()?;
     let object = document.as_object()?;
 
-    let resource = object.get("resource")?.as_str()?;
-    if resource != canonical_identifier(endpoint.as_str(), endpoint) {
+    let advertised = object.get("resource")?.as_str()?;
+    if advertised != resource {
         return None;
     }
     let servers = object.get("authorization_servers")?.as_array()?;
@@ -609,7 +645,7 @@ async fn read_homepage(
                 return None;
             }
             let next = current.join(&location).ok()?;
-            if !homepage_redirect_allowed(&next, &site) {
+            if !homepage_redirect_allowed(&next, current.scheme(), &site) {
                 return None;
             }
             redirects = redirects.saturating_add(1);
@@ -622,16 +658,41 @@ async fn read_homepage(
 }
 
 /// Whether a homepage redirect stays on the same site and transport rule.
-fn homepage_redirect_allowed(next: &Url, site: &str) -> bool {
+///
+/// An HTTPS homepage never redirects to HTTP. A redirect from a public site
+/// never lands on the Space's own machine or a local-only name, and a public
+/// homepage stays on the default HTTPS port; a loopback page is a test or
+/// local site and keeps its own port.
+fn homepage_redirect_allowed(next: &Url, base_scheme: &str, site: &str) -> bool {
     if !addressable(next) {
         return false;
     }
-    // A public homepage stays on the default HTTPS port; a loopback page is a
-    // test or local site and keeps its port.
+    if base_scheme == "https" && next.scheme() != "https" {
+        return false;
+    }
+    if !site_is_loopback(site) && host_is_local(next) {
+        return false;
+    }
     if next.scheme() == "https" && next.port_or_known_default() != Some(443) {
         return false;
     }
     matches!(site_of(next.host_str().unwrap_or_default()), Some(target) if target == site)
+}
+
+/// Whether a site name is the local machine: `localhost` or a loopback IP.
+fn site_is_loopback(site: &str) -> bool {
+    site.eq_ignore_ascii_case("localhost")
+        || site
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// Whether a URL points at the local machine or a local-only name.
+fn host_is_local(url: &Url) -> bool {
+    url_is_loopback(url)
+        || url
+            .host_str()
+            .is_some_and(|host| local_host(host.trim_end_matches('.')))
 }
 
 /// Fetches the first icon candidate that returns a valid image.
@@ -1002,144 +1063,6 @@ fn default_name_for_host(host: &str) -> String {
     sanitize_plugin_name(candidate).unwrap_or_else(|| "remote-mcp".to_owned())
 }
 
-/// Returns the registrable domain (`eTLD+1`) of one host name.
-///
-/// The public suffix comes from the small local table below; no third-party
-/// service is asked. IP literals, single-label names, and names that are
-/// themselves a public suffix have none.
-fn registrable_domain(host: &str) -> Option<String> {
-    let host = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
-        return None;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.iter().any(|label| !valid_dns_label(label)) {
-        return None;
-    }
-    if !labels
-        .last()
-        .is_some_and(|tld| tld.chars().any(|character| character.is_ascii_alphabetic()))
-    {
-        return None;
-    }
-    let suffix_len = public_suffix_len(&labels);
-    if labels.len() <= suffix_len {
-        return None;
-    }
-    Some(labels[labels.len() - suffix_len - 1..].join("."))
-}
-
-/// Whether the label is one DNS label.
-fn valid_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-}
-
-/// The site two hosts belong to, for the redirect rule.
-///
-/// A public host is its registrable domain; a loopback or IP host is itself.
-fn site_of(host: &str) -> Option<String> {
-    let host = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    if let Some(domain) = registrable_domain(&host) {
-        return Some(domain);
-    }
-    if host.parse::<std::net::IpAddr>().is_ok() || host == "localhost" || !host.contains('.') {
-        return Some(host);
-    }
-    None
-}
-
-/// The length in labels of the public suffix ending `labels`.
-///
-/// The table holds the multi-label public suffixes and the private suffixes a
-/// hosted MCP endpoint commonly lives under. Every other host has a one-label
-/// suffix.
-fn public_suffix_len(labels: &[&str]) -> usize {
-    if labels.len() >= 2 {
-        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-        if MULTI_LABEL_SUFFIXES.contains(&last_two.as_str()) {
-            return 2;
-        }
-    }
-    1
-}
-
-/// The multi-label public suffixes and shared hosting suffixes this build
-/// knows. A suffix outside the list is treated as its last label.
-const MULTI_LABEL_SUFFIXES: &[&str] = &[
-    // Shared hosting and platform suffixes.
-    "appspot.com",
-    "azurewebsites.net",
-    "cloudfront.net",
-    "deno.dev",
-    "fly.dev",
-    "github.io",
-    "gitlab.io",
-    "herokuapp.com",
-    "modal.run",
-    "netlify.app",
-    "ngrok.app",
-    "ngrok.io",
-    "onrender.com",
-    "pages.dev",
-    "railway.app",
-    "replit.app",
-    "trycloudflare.com",
-    "vercel.app",
-    "web.app",
-    "workers.dev",
-    // Country-code second-level registries.
-    "ac.jp",
-    "ac.uk",
-    "co.id",
-    "co.il",
-    "co.in",
-    "co.jp",
-    "co.kr",
-    "co.nz",
-    "co.th",
-    "co.uk",
-    "co.za",
-    "com.ar",
-    "com.au",
-    "com.br",
-    "com.cn",
-    "com.co",
-    "com.hk",
-    "com.mx",
-    "com.my",
-    "com.ph",
-    "com.sg",
-    "com.tr",
-    "com.tw",
-    "com.ua",
-    "com.vn",
-    "go.jp",
-    "gov.au",
-    "gov.uk",
-    "ne.jp",
-    "net.au",
-    "net.nz",
-    "org.au",
-    "org.uk",
-];
-
 /// Whether the address obeys the transport rule: HTTPS anywhere, or HTTP on a
 /// loopback address, with no credentials.
 fn addressable(url: &Url) -> bool {
@@ -1158,6 +1081,18 @@ fn addressable(url: &Url) -> bool {
 /// Relative references resolve against the endpoint, server card, or homepage
 /// that named them; `data:` and other schemes are refused here, before any
 /// fetch.
+///
+/// A document never lets the Space reach a destination the document's own
+/// transport does not justify:
+///
+/// - An HTTPS document never names an HTTP icon, so a public site cannot
+///   downgrade the transport.
+/// - A document that is not itself on a loopback address never names a
+///   loopback address, a private network, a local-only name, or a single-label
+///   host, and its HTTPS icons stay on the default port 443.
+///
+/// A loopback endpoint keeps its own local test servers, including their
+/// ports and plain HTTP.
 fn resolve_icon_url(src: &str, base: &Url) -> Option<Url> {
     let src = src.trim();
     if src.is_empty() || src.len() > MAX_URL_BYTES {
@@ -1167,8 +1102,40 @@ fn resolve_icon_url(src: &str, base: &Url) -> Option<Url> {
     if joined.as_str().len() > MAX_URL_BYTES || !addressable(&joined) {
         return None;
     }
+    if base.scheme() == "https" && joined.scheme() != "https" {
+        return None;
+    }
+    if !url_is_loopback(base) {
+        if !public_icon_target(&joined) {
+            return None;
+        }
+        if joined.scheme() == "https" && joined.port_or_known_default() != Some(443) {
+            return None;
+        }
+    }
 
     Some(joined)
+}
+
+/// Whether an icon address from a non-loopback document names a public host.
+///
+/// An IP literal must be globally routable; a name must be a valid public DNS
+/// domain of at least two labels and must not be a local-only name
+/// (`localhost`, `.local`, `.internal`). This rejects loopback, private,
+/// link-local, and metadata addresses before a request is made.
+fn public_icon_target(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return public_address(address);
+    }
+    if !valid_domain(host) || url_is_loopback(url) {
+        return false;
+    }
+
+    true
 }
 
 /// Keeps one website or documentation link only when it is a safe HTTPS (or

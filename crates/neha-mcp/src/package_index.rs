@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 use crate::plugins::{
     AssetMediaType, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, asset_media_type_of,
-    check_http_server, safe_homepage, safe_icon,
+    check_http_server, normalize_plugin_name, safe_homepage, safe_icon,
 };
 
 pub use neha::config::{MAX_INDEXES, base_key, parse_base};
@@ -55,6 +55,16 @@ pub const MAX_ICON_FETCHES: usize = 32;
 pub const MAX_ICON_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 /// The most relative icons one index read fetches at once.
 const ICON_FETCH_CONCURRENCY: usize = 4;
+/// How long one relative icon fetch may take.
+///
+/// An icon is display data: one slow icon server must not hold a browse page
+/// open for the archive timeout of thirty seconds.
+const ICON_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long the whole relative-icon stage may take.
+///
+/// Icons still unfetched when the budget runs out are skipped; the index
+/// document itself still answers.
+const ICON_STAGE_BUDGET: Duration = Duration::from_secs(10);
 /// The most packages one index may name.
 pub const MAX_INDEX_PACKAGES: usize = 500;
 /// The most packages one browse page carries from every index together.
@@ -483,7 +493,7 @@ fn parse_v2_entry(position: usize, entry: &serde_json::Value) -> Result<IndexPac
         }
     };
     let keywords = match fields.get("keywords") {
-        None => Vec::new(),
+        None | Some(serde_json::Value::Null) => Vec::new(),
         Some(serde_json::Value::Array(items)) => {
             if items.len() > MAX_PACKAGE_KEYWORDS
                 || items.iter().any(|item| {
@@ -550,7 +560,20 @@ fn parse_v2_entry(position: usize, entry: &serde_json::Value) -> Result<IndexPac
             };
             IndexPayload::Archive { archive, sha256 }
         }
-        (false, true) => IndexPayload::Mcp(parse_v2_mcp(&label, fields.get("mcp"))?),
+        (false, true) => {
+            let server = parse_v2_mcp(&label, fields.get("mcp"))?;
+            // An inline MCP entry is synthesized into a plugin whose manifest
+            // name normalizes as the plugin name rule requires; a name that
+            // cannot become one would fail at install, so the index names no
+            // such entry. The install path still requires the spelling to
+            // already be normalized, so the entry and manifest name one key.
+            if let Err(reason) = normalize_plugin_name(&name) {
+                return Err(format!(
+                    "{label} names an inline MCP package that cannot be synthesized: {reason}"
+                ));
+            }
+            IndexPayload::Mcp(server)
+        }
     };
     let icon = match v2_text(&label, fields, "icon")? {
         None => None,
@@ -587,13 +610,16 @@ fn parse_v2_entry(position: usize, entry: &serde_json::Value) -> Result<IndexPac
 }
 
 /// Reads one optional text field of a version 2 entry.
+///
+/// A missing field and JSON `null` both mean the entry declares no value. A
+/// non-text value of any other type is refused.
 fn v2_text<'a>(
     label: &str,
     fields: &'a serde_json::Map<String, serde_json::Value>,
     field: &str,
 ) -> Result<Option<&'a str>, String> {
     match fields.get(field) {
-        None => Ok(None),
+        None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(text)) => Ok(Some(text)),
         Some(_) => Err(format!("{label} has a `{field}` field that is not text")),
     }
@@ -616,9 +642,17 @@ fn parse_v2_mcp(label: &str, value: Option<&serde_json::Value>) -> Result<Inline
         Some(serde_json::Value::String(url)) => url.clone(),
         Some(_) => return Err(format!("{label} has an `mcp` whose `url` is not text")),
     };
+    // The record rule is the one an MCP server is stored under, so an index
+    // cannot name a URL the record would refuse.
+    if !neha::record::McpServerAdded::valid_url(&url) {
+        return Err(format!(
+            "{label} has an `mcp` whose `url` is not an https address, or http on a loopback \
+             address, with no user information, query string, or fragment"
+        ));
+    }
     let mut headers = BTreeMap::new();
     match fields.get("headers") {
-        None => {}
+        None | Some(serde_json::Value::Null) => {}
         Some(serde_json::Value::Object(configured)) => {
             for (name, value) in configured {
                 let Some(value) = value.as_str() else {
@@ -636,7 +670,7 @@ fn parse_v2_mcp(label: &str, value: Option<&serde_json::Value>) -> Result<Inline
         }
     }
     let auth_required = match fields.get("auth_required") {
-        None => false,
+        None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Bool(auth_required)) => *auth_required,
         Some(_) => {
             return Err(format!(
@@ -845,7 +879,25 @@ pub async fn fetch_index(
 /// image of the type its extension names. A path that cannot be fetched or read
 /// leaves the entry without an icon: an icon is display data, and one
 /// unreadable image does not hide the index's packages.
+///
+/// Each icon has its own four-second timeout and the whole icon stage has a
+/// ten-second budget: a slow icon server cannot hold the index response open
+/// for minutes.
 async fn resolve_icons(base: &str, document: &mut IndexDocument, security: crate::SecurityPolicy) {
+    resolve_icons_within(base, document, security, ICON_TIMEOUT, ICON_STAGE_BUDGET).await;
+}
+
+/// Reads relative icons under one per-icon timeout and one stage budget.
+///
+/// The timeouts are parameters so tests can exercise a slow icon server
+/// without waiting the production four and ten seconds.
+async fn resolve_icons_within(
+    base: &str,
+    document: &mut IndexDocument,
+    security: crate::SecurityPolicy,
+    icon_timeout: Duration,
+    stage_budget: Duration,
+) {
     // Every relative icon path leaves the document before a request is made:
     // an entry past the fetch or byte budget keeps no path, so a later read
     // cannot fetch it either.
@@ -860,18 +912,40 @@ async fn resolve_icons(base: &str, document: &mut IndexDocument, security: crate
     if paths.is_empty() {
         return;
     }
+    let deadline = tokio::time::Instant::now() + stage_budget;
     let mut retained = 0_usize;
     for chunk in paths.chunks(ICON_FETCH_CONCURRENCY) {
         if retained >= MAX_ICON_TOTAL_BYTES {
             return;
         }
-        let answers = join_all(chunk.iter().map(|(_, path)| {
-            let security = security.clone();
-            let base = base.to_owned();
-            let path = path.clone();
-            async move { resolve_icon(&base, &path, security).await }
-        }))
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        // An icon in the last chunk cannot outlive the stage budget: the
+        // per-icon timeout shrinks to whatever budget is left, so the icons
+        // that did answer in time still keep their image.
+        let per_icon = icon_timeout.min(remaining);
+        let answers = tokio::time::timeout(
+            remaining,
+            join_all(chunk.iter().map(|(_, path)| {
+                let security = security.clone();
+                let base = base.to_owned();
+                let path = path.clone();
+                async move {
+                    tokio::time::timeout(per_icon, resolve_icon(&base, &path, security))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+            })),
+        )
         .await;
+        // The stage budget ran out: the icons that did not answer in time are
+        // skipped and the index keeps the icons it already has.
+        let Ok(answers) = answers else {
+            return;
+        };
         for ((position, _), icon) in chunk.iter().zip(answers) {
             let Some(icon) = icon else {
                 continue;

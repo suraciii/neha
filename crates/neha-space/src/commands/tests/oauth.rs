@@ -296,6 +296,8 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     let (finished, events) =
         super::super::complete_sign_in(writes, &pending, &token_response("user-token"))
@@ -350,6 +352,8 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     let (finished, events) =
         super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
@@ -532,6 +536,8 @@ async fn a_failed_connect_keeps_the_working_credential() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     assert!(
         super::super::complete_sign_in(writes, &pending, &token_response("sign-in-rollback"))
@@ -1493,6 +1499,118 @@ async fn a_new_server_without_a_configured_client_registers_dynamically() {
     assert!(choice.send_resource);
 }
 
+#[tokio::test]
+async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
+    let mut space = TestSpace::open().await;
+    let seam = std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig::default(),
+            oauth_clients: Vec::new(),
+        },
+    ));
+    space.set_deployment_plugins(seam.clone());
+    let admin = account(true);
+    let context = space.context();
+    let cursor = space.plane.store.last_seq().await.unwrap();
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: None,
+        name: Some("docs".to_owned()),
+        url: "https://docs.example/mcp".to_owned(),
+        scope: neha::record::McpScope::Space,
+        plan: sign_in_plan(),
+    };
+
+    // The sign-in started while custom URLs were allowed; disabling them
+    // before completion refuses to record the new server and stores no token.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig {
+            allow_custom_mcp_urls: false,
+            ..PluginsConfig::default()
+        },
+        oauth_clients: Vec::new(),
+    });
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("new-token"))
+        .await
+        .expect_err("a new server is refused when custom URLs are off at completion");
+    assert!(error.contains("custom MCP URL"), "{error}");
+    assert!(
+        space.plane.state.read().unwrap().mcps.is_empty(),
+        "the refused sign-in adds no server"
+    );
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "the refused sign-in appends no event"
+    );
+
+    // Allowing custom URLs lets the same completion record the server.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig::default(),
+        oauth_clients: Vec::new(),
+    });
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
+    };
+    let (server, _events) =
+        super::super::complete_sign_in(writes, &pending, &token_response("new-token"))
+            .await
+            .unwrap();
+    assert!(space.plane.state.read().unwrap().mcp(server).is_some());
+
+    // An existing server's credential can still be completed while custom
+    // URLs are off: the policy governs adding a new endpoint, not signing in
+    // to one the Space already holds.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig {
+            allow_custom_mcp_urls: false,
+            ..PluginsConfig::default()
+        },
+        oauth_clients: Vec::new(),
+    });
+    let pending_existing = super::super::PendingExchange {
+        server: Some(server),
+        ..pending
+    };
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
+    };
+    let (finished, _events) = super::super::complete_sign_in(
+        writes,
+        &pending_existing,
+        &token_response("existing-token"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(finished, server);
+    assert_eq!(
+        stored_oauth(&space, server, None).await.access_token,
+        "existing-token"
+    );
+}
+
 /// Runs a fake token endpoint that answers one rotation-shaped token.
 async fn fake_rotation_token_endpoint() -> (String, tokio::task::JoinHandle<()>) {
     use axum::Router;
@@ -1669,6 +1787,8 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     let error = super::super::complete_sign_in(writes, &pending, &token_response("old-client"))
         .await
@@ -1764,6 +1884,8 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     let error = super::super::complete_sign_in(writes, &pending, &token_response("old-callback"))
         .await
@@ -1806,6 +1928,8 @@ async fn a_finished_sign_in_records_the_planned_client_source() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
         .await
@@ -1906,6 +2030,8 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     super::super::complete_sign_in(
         writes,

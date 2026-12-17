@@ -4,10 +4,11 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use super::open_child_file;
 use super::{
-    ArchiveTooLarge, CappedReader, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES,
-    MAX_PACKAGE_FILES, PluginError, Source, authorize_source, digest, extract_archive,
-    extract_archive_subdir, fetch_archive, fetch_archive_within, parse_source,
-    read_authorized_directory, read_directory, read_installed_package, repository_archive_url,
+    ArchiveTooLarge, CappedReader, MAX_MONOREPO_ARCHIVE_BYTES, MAX_MONOREPO_ENTRIES,
+    MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, PluginError,
+    Source, authorize_source, digest, extract_archive, extract_archive_subdir, fetch_archive,
+    fetch_archive_within, parse_source, read_authorized_directory, read_directory,
+    read_installed_package, repository_archive_url,
 };
 use crate::plugins::{
     PLUGIN_SCHEMA, repository_source_identity, repository_subdir_source_identity, validate,
@@ -56,6 +57,35 @@ fn tarball(entries: &[(&str, &[u8])]) -> Vec<u8> {
     builder.finish().unwrap();
 
     gzip(builder.into_inner().unwrap())
+}
+
+/// Appends one regular file to a tar builder.
+fn append_file(builder: &mut tar::Builder<Vec<u8>>, path: &str, bytes: &[u8]) {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o644);
+    builder.append_data(&mut header, path, bytes).unwrap();
+}
+
+/// Appends one symlink to a tar builder.
+fn append_symlink(builder: &mut tar::Builder<Vec<u8>>, path: &str, target: &str) {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_mode(0o777);
+    builder.append_link(&mut header, path, target).unwrap();
+}
+
+/// Appends one empty directory to a tar builder.
+fn append_directory(builder: &mut tar::Builder<Vec<u8>>, path: &str) {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_size(0);
+    header.set_mode(0o755);
+    builder
+        .append_data(&mut header, path, std::io::empty())
+        .unwrap();
 }
 
 /// Builds a `.tar.gz` whose entry names are written straight into the
@@ -284,8 +314,6 @@ fn refuses_a_subdirectory_that_is_not_a_safe_relative_path() {
         "plugins weekly",
         "plugins/we@kly",
         "plugins/weekly#extra",
-        "plugins/plugins",
-        "plugins/weekly/plugins",
     ] {
         let raw = format!("https://github.com/acme/weekly-tools@{COMMIT}#{subdir}");
         let error = parse_source(&raw).unwrap_err();
@@ -294,6 +322,37 @@ fn refuses_a_subdirectory_that_is_not_a_safe_relative_path() {
             "{subdir:?} must be refused, answered {error}"
         );
     }
+}
+
+#[test]
+fn allows_a_repository_subdirectory_with_a_repeated_component() {
+    // A repository may nest `plugins/github/github`: a repeated component is
+    // a directory name like any other.
+    let source = parse_source(&format!(
+        "https://github.com/acme/weekly-tools@{COMMIT}#plugins/github/github"
+    ))
+    .expect("a repeated component names a nested package directory");
+
+    assert_eq!(
+        source,
+        Source::Repository {
+            url: "https://github.com/acme/weekly-tools".to_owned(),
+            commit: COMMIT.to_owned(),
+            subdir: Some("plugins/github/github".to_owned()),
+        }
+    );
+
+    let bytes = tarball(&[(
+        "repo-0123456/plugins/github/github/plugin.json",
+        plugin_json("github.tools").as_bytes(),
+    )]);
+    let files = extract_archive_subdir(&bytes, Some("plugins/github/github"), &mut Vec::new())
+        .expect("the nested package selects its own directory");
+
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["plugin.json"]
+    );
 }
 
 #[test]
@@ -527,7 +586,7 @@ fn a_subdirectory_extraction_still_refuses_an_escaping_entry() {
 fn a_subdirectory_extraction_refuses_an_unsafe_subdirectory() {
     let bytes = tarball(&[("repo-0123456/plugin.json", b"{}")]);
 
-    for subdir in ["../escape", "/absolute", "a//b", "a/a", ""] {
+    for subdir in ["../escape", "/absolute", "a//b", ""] {
         let error = extract_archive_subdir(&bytes, Some(subdir), &mut Vec::new()).unwrap_err();
         assert!(
             matches!(error, PluginError::InvalidSource(_)),
@@ -566,6 +625,191 @@ fn a_subdirectory_extraction_keeps_links_skipped() {
     );
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert!(skipped[0].contains("linked.md"), "{skipped:?}");
+}
+
+#[test]
+fn reads_a_monorepo_subdirectory_past_the_single_package_quotas() {
+    // 250 regular files in the repository, only five under the selected
+    // subdirectory. Sibling entries are outside the package: they count
+    // toward neither the package limits nor its skipped report, and the
+    // repository archive limits, not the package limits, bound them.
+    use std::io::Read as _;
+
+    let manifest = plugin_json("weekly.tools");
+    let mut builder = tar::Builder::new(Vec::new());
+    append_file(
+        &mut builder,
+        "repo-0123456/plugins/weekly/plugin.json",
+        manifest.as_bytes(),
+    );
+    for index in 1..5 {
+        append_file(
+            &mut builder,
+            &format!("repo-0123456/plugins/weekly/file-{index}.md"),
+            b"x",
+        );
+    }
+    append_symlink(
+        &mut builder,
+        "repo-0123456/plugins/weekly/linked.md",
+        "../outside.md",
+    );
+    for index in 5..250 {
+        let path = format!("repo-0123456/plugins/other/file-{index}.md");
+        if index == 5 {
+            // Larger than the whole-package byte budget, so only the
+            // repository stream cap can bound it.
+            let size = MAX_MONOREPO_ARCHIVE_BYTES / 2;
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(size);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, &path, std::io::repeat(b's').take(size))
+                .unwrap();
+        } else {
+            append_file(&mut builder, &path, b"x");
+        }
+    }
+    // More sibling entries than one package may hold: only the repository
+    // archive entry cap counts them.
+    for index in 0..MAX_PACKAGE_ENTRIES {
+        append_directory(
+            &mut builder,
+            &format!("repo-0123456/plugins/other/dir-{index}/"),
+        );
+    }
+    append_symlink(
+        &mut builder,
+        "repo-0123456/plugins/other/sibling.md",
+        "../weekly/plugin.json",
+    );
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    assert!(
+        bytes.len() < MAX_PACKAGE_BYTES as usize,
+        "a monorepo archive still fetches within the repository body limit"
+    );
+    let mut skipped = Vec::new();
+
+    let files = extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut skipped)
+        .expect("only the selected subdirectory counts toward the package limits");
+
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "file-1.md",
+            "file-2.md",
+            "file-3.md",
+            "file-4.md",
+            "plugin.json"
+        ]
+    );
+    assert_eq!(
+        validate(&files).unwrap().manifest.name,
+        "weekly.tools",
+        "the selected package is re-rooted and validates"
+    );
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].starts_with("linked.md: "), "{skipped:?}");
+    assert!(
+        skipped.iter().all(|report| !report.contains("other")),
+        "a sibling entry is not reported: {skipped:?}"
+    );
+}
+
+#[test]
+fn refuses_a_monorepo_past_its_overall_limits() {
+    // More entries than a repository archive may hold, even outside the
+    // selected subdirectory.
+    let mut builder = tar::Builder::new(Vec::new());
+    for index in 0..MAX_MONOREPO_ENTRIES + 1 {
+        append_directory(
+            &mut builder,
+            &format!("repo-0123456/plugins/other/dir-{index}/"),
+        );
+    }
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)) && error.to_string().contains("entries"),
+        "answered {error}"
+    );
+
+    // A repository archive that expands past the hard cap is refused before
+    // its siblings are decompressed whole.
+    use std::io::Read as _;
+
+    let mut builder = tar::Builder::new(Vec::new());
+    let size = MAX_MONOREPO_ARCHIVE_BYTES + 1;
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(size);
+    header.set_mode(0o644);
+    builder
+        .append_data(
+            &mut header,
+            "repo-0123456/plugins/other/big.bin",
+            std::io::repeat(0).take(size),
+        )
+        .unwrap();
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)),
+        "answered {error}"
+    );
+}
+
+#[test]
+fn a_subdirectory_package_still_enforces_its_own_limits() {
+    // Sibling files do not raise the package's limits, and the files under
+    // the selected subdirectory still meet them.
+    let mut builder = tar::Builder::new(Vec::new());
+    for index in 0..MAX_PACKAGE_FILES + 1 {
+        append_file(
+            &mut builder,
+            &format!("repo/plugins/weekly/file-{index}.md"),
+            b"x",
+        );
+    }
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)) && error.to_string().contains("files"),
+        "answered {error}"
+    );
+
+    let big = vec![b'x'; MAX_PACKAGE_FILE_BYTES as usize + 1];
+    let bytes = tarball(&[("repo/plugins/weekly/plugin.json", &big)]);
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)),
+        "answered {error}"
+    );
+
+    // Directories under the selected subdirectory count toward its entry
+    // limit, like every other package entry.
+    let mut builder = tar::Builder::new(Vec::new());
+    for index in 0..MAX_PACKAGE_ENTRIES {
+        append_directory(&mut builder, &format!("repo/plugins/weekly/dir-{index}/"));
+    }
+    append_file(&mut builder, "repo/plugins/weekly/plugin.json", b"{}");
+    builder.finish().unwrap();
+    let bytes = gzip(builder.into_inner().unwrap());
+    let error =
+        extract_archive_subdir(&bytes, Some("plugins/weekly"), &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, PluginError::TooLarge(_)) && error.to_string().contains("entries"),
+        "answered {error}"
+    );
 }
 
 #[test]

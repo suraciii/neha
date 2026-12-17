@@ -755,6 +755,7 @@ describe("Plugins Discover", () => {
     });
     space.directoryResults = [entry];
     const preview = urlPluginPreview({
+      resource_documentation: "https://mcp.drawio.example/docs",
       plugin: {
         url: entry.mcp_url,
         name: "drawio",
@@ -797,6 +798,12 @@ describe("Plugins Discover", () => {
     expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "No sign-in needed",
     );
+    expect(
+      element(view, '[data-package-detail] [data-directory-badge="first-party"]').textContent,
+    ).toContain("Official domain verified");
+    expect(
+      element<HTMLAnchorElement>(view, "[data-url-preview-documentation] a").getAttribute("href"),
+    ).toBe("https://mcp.drawio.example/docs");
 
     click(button(view, "Install"));
     click(button(view, "Confirm"));
@@ -810,6 +817,36 @@ describe("Plugins Discover", () => {
         "connect",
       ),
     );
+  });
+
+  it("marks a community directory preview and keeps its published verification", async () => {
+    space.browse = { ...space.browse, public_directory_kind: "mcp_registry" };
+    const entry = directoryEntry({
+      name: "notes",
+      mcp_url: "https://mcp.notes.example/mcp",
+      first_party: false,
+      official: false,
+    });
+    space.directoryResults = [entry];
+    space.urlPreviews[entry.mcp_url] = urlPluginPreview({
+      plugin: { url: entry.mcp_url, name: entry.name },
+    });
+    const view = await boot();
+
+    click(button(view, "Search public MCP directory"));
+    type(element<HTMLInputElement>(view, 'input[name="directory_search"]'), "notes");
+    click(element<HTMLButtonElement>(view, "[data-directory-submit]"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-directory-name="notes"]')).toBeTruthy(),
+    );
+    click(element<HTMLButtonElement>(view, `[data-directory-open="${entry.mcp_url}"]`));
+
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    expect(
+      element(view, '[data-package-detail] [data-directory-badge="community"]').textContent,
+    ).toContain("Community registry");
+    expect(view.container.querySelector('[data-directory-badge="first-party"]')).toBeNull();
+    expect(view.container.querySelector("[data-url-preview-documentation]")).toBeNull();
   });
 
   describe("Coding, the built-in pure Skill package", () => {

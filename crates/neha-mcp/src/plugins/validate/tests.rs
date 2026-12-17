@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use super::super::{digest, extract_archive, read_directory};
 use super::test_support::{package, plugin_json, skill_md};
 use super::{
-    AssetMediaType, MAX_PACKAGE_ASSET_BYTES, PLUGIN_SCHEMA, PackageScript, PluginError, validate,
+    AssetMediaType, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, PLUGIN_SCHEMA, PackageScript,
+    PackageTransport, PluginError, safe_icon, validate,
 };
 
 /// Compresses one tarball.
@@ -360,6 +361,79 @@ fn reads_the_author_and_homepage() {
 }
 
 #[test]
+fn homepages_are_kept_only_when_they_are_safe_destinations() {
+    for homepage in [
+        "https://example.com/weekly",
+        "http://127.0.0.1:8080/weekly",
+        "http://localhost:3000/",
+        "http://[::1]:8080/",
+    ] {
+        let json = format!(
+            "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"weekly\",\"homepage\":\"{homepage}\"}}"
+        );
+        let files = package(&[("plugin.json", json.as_str())]);
+
+        let loaded = validate(&files).expect("a manifest with a safe homepage reads");
+
+        assert_eq!(
+            loaded.manifest.homepage.as_deref(),
+            Some(homepage),
+            "{homepage}"
+        );
+        assert!(
+            loaded.skipped.is_empty(),
+            "{homepage}: {:?}",
+            loaded.skipped
+        );
+    }
+
+    let long = format!("https://example.com/{}", "x".repeat(MAX_HOMEPAGE_BYTES));
+    for homepage in [
+        "http://example.com/weekly".to_owned(),
+        "javascript:alert(1)".to_owned(),
+        "data:text/html,hello".to_owned(),
+        "https://user:secret@example.com/".to_owned(),
+        "https://example.com/a b".to_owned(),
+        "not a url".to_owned(),
+        long,
+    ] {
+        let json = format!(
+            "{{\"$schema\":\"{PLUGIN_SCHEMA}\",\"name\":\"weekly\",\"homepage\":\"{homepage}\"}}"
+        );
+        let files = package(&[("plugin.json", json.as_str())]);
+
+        let loaded = validate(&files).expect("a bad homepage does not reject the package");
+
+        assert_eq!(loaded.manifest.name, "weekly");
+        assert!(loaded.manifest.homepage.is_none(), "{homepage}");
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains("plugin.json") && line.contains("homepage")),
+            "{homepage}: {:?}",
+            loaded.skipped
+        );
+    }
+
+    // A host manifest's homepage keeps the same rule and names its own path.
+    let files = package(&[(
+        ".claude-plugin/plugin.json",
+        r#"{"name":"weekly","homepage":"javascript:alert(1)"}"#,
+    )]);
+    let loaded = validate(&files).expect("a host manifest with a bad homepage still reads");
+    assert!(loaded.manifest.homepage.is_none());
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains(".claude-plugin/plugin.json") && line.contains("homepage")),
+        "{:?}",
+        loaded.skipped
+    );
+}
+
+#[test]
 fn reports_an_icon_it_cannot_use_and_keeps_the_package() {
     for (icon, expected) in [
         (r#""icon":1"#, "it is not text"),
@@ -413,7 +487,6 @@ fn reads_an_svg_that_starts_after_its_declarations_and_comments() {
     files.insert(
         "icon.svg".to_owned(),
         br#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <!-- an icon for the weekly report -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"/>"#
             .to_vec(),
@@ -422,6 +495,323 @@ fn reads_an_svg_that_starts_after_its_declarations_and_comments() {
     let loaded = validate(&files).expect("an svg with declarations reads");
 
     assert!(loaded.icon.is_some(), "{:?}", loaded.skipped);
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+/// Whether the bytes are accepted as a safe SVG icon.
+fn svg_icon(bytes: &[u8]) -> bool {
+    safe_icon(bytes) == Some(AssetMediaType::Svg)
+}
+
+#[test]
+fn accepts_static_svg_icons_that_real_plugins_use() {
+    for package in crate::builtin_plugins::entries() {
+        let files = crate::builtin_plugins::files(package);
+        assert!(
+            svg_icon(&files["assets/icon.svg"]),
+            "the built-in {} icon is safe",
+            package.name
+        );
+    }
+
+    let real = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><desc>one = 2</desc><title>onload = 1</title><defs><linearGradient id="grad1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><radialGradient id="radial"><stop offset="0" stop-color="#f00"/></radialGradient><clipPath id="clip"><rect width="10" height="10"/></clipPath><mask id="mask"><rect width="10" height="10" fill="#fff"/></mask><pattern id="pattern" width="4" height="4"><path d="M0 0h4v4H0z"/></pattern><filter id="blur"><feGaussianBlur stdDeviation="1"/><feOffset dx="1" dy="1"/><feBlend in="SourceGraphic" in2="SourceGraphic"/><feColorMatrix type="saturate" values="1"/><feComposite in="SourceGraphic" in2="SourceGraphic"/><feFlood flood-color="#fff"/><feMerge><feMergeNode/></feMerge><feDropShadow dx="1" dy="1" stdDeviation="1"/></filter><symbol id="shape"><rect width="4" height="4"/></symbol></defs><g transform="translate(1 1)" fill="url(#grad1)" stroke="url('#radial')" clip-path="url(#clip)" mask="url(#mask)" filter="url(#blur)" style="fill:url(#grad1);stroke:#000" xml:space="preserve"><rect width="10" height="10" fill="url(#grad1) #fff"/><use href="#shape"/><use xlink:href="#shape"/><path d="M0 0L4 4"/><circle cx="1" cy="1" r="1"/><ellipse cx="1" cy="1" rx="1" ry="1"/><line x1="0" y1="0" x2="1" y2="1"/><polyline points="0,0 1,1"/><polygon points="0,0 1,1 1,0"/><text x="0" y="0"><tspan>A &amp; B &#x23;fff</tspan></text></g><rect width="1" height="1" fill="url(#pattern)"/></svg>"##;
+    assert!(
+        svg_icon(real.as_bytes()),
+        "a real gradient/use/desc icon is safe"
+    );
+
+    for document in [
+        r##"<svg xmlns="http://www.w3.org/2000/svg"/>"##,
+        r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>"##,
+        r##"<?xml version='1.0' encoding='UTF-8' standalone='yes'?>
+<!-- a comment -->
+<svg />"##,
+        "\u{feff}<svg/>",
+        r##"<svg><desc>one = 2</desc><text>one = 2</text></svg>"##,
+        r##"<svg><rect width="8" height="8" fill="url(#grad1)" style="fill:url(#grad1)"/></svg>"##,
+    ] {
+        assert!(svg_icon(document.as_bytes()), "{document}");
+    }
+
+    let json = plugin_json_with_extension("weekly", r##"{"icon":"icon.svg"}"##);
+    let mut files = package(&[("plugin.json", json.as_str())]);
+    files.insert("icon.svg".to_owned(), real.as_bytes().to_vec());
+    let loaded = validate(&files).expect("a package with a real SVG icon reads");
+    assert_eq!(
+        loaded.icon.as_ref().map(|icon| icon.media_type()),
+        Some("image/svg+xml")
+    );
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+#[test]
+fn refuses_prefixed_namespaces_and_foreign_elements() {
+    for payload in [
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><s:script xmlns:s="http://www.w3.org/2000/svg">alert(1)</s:script></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><x:foreignObject xmlns:x="http://www.w3.org/1999/xhtml"><body/></x:foreignObject></svg>"##,
+        r##"<svg xmlns:s="http://www.w3.org/2000/svg"/>"##,
+        r##"<svg xmlns:foo="http://www.w3.org/2000/svg"><rect/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/1999/xhtml"/>"##,
+        r##"<svg xmlns:xlink="http://evil.example/ns"><use xlink:href="#a"/></svg>"##,
+        r##"<svg><s:rect xmlns:s="http://www.w3.org/2000/svg"/></svg>"##,
+        r##"<svg><foreignObject><body/></foreignObject></svg>"##,
+        r##"<svg><foreignobject/></svg>"##,
+        r##"<svg><SCRIPT>alert(1)</SCRIPT></svg>"##,
+        r##"<svg><svg:svg xmlns:svg="http://www.w3.org/2000/svg"/></svg>"##,
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_entity_obfuscated_and_whitespace_obfuscated_schemes() {
+    for payload in [
+        r##"<svg><use href="&#x6a;avascript:alert(1)"/></svg>"##,
+        r##"<svg><rect fill="&#100;ata:text/html,hi"/></svg>"##,
+        r##"<svg><use href="&#x68;ttps://evil.example/x#a"/></svg>"##,
+        r##"<svg><rect data-x="&#x2f;&#x2f;evil.example/x"/></svg>"##,
+        r##"<svg><rect style="background:url(&#x68;ttps://evil.example/x)"/></svg>"##,
+        r##"<svg><use href="java&#x09;script:alert(1)"/></svg>"##,
+        r##"<svg><use href="java&#10;script:alert(1)"/></svg>"##,
+        "<svg><rect style=\"background:url(java\tscript:alert(1))\"/></svg>",
+        "<svg><rect style=\"background:url(java\nscript:alert(1))\"/></svg>",
+        r##"<svg><rect style="background:url(java&#13;script:alert(1))"/></svg>"##,
+        r##"<svg><use href="java script:alert(1)"/></svg>"##,
+        r##"<svg><rect fill="vB&#x53;cript:msgbox(1)"/></svg>"##,
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_smil_animation_and_handler_attributes() {
+    for payload in [
+        r##"<svg><animate attributeName="href" values="#;javascript:alert(1)"/></svg>"##,
+        r##"<svg><set attributeName="href" to="javascript:alert(1)"/></svg>"##,
+        r##"<svg><animateTransform attributeName="transform" type="rotate"/></svg>"##,
+        r##"<svg><animateMotion path="M0 0"/></svg>"##,
+        r##"<svg><discard begin="0s"/></svg>"##,
+        r##"<svg onload="alert(1)"/>"##,
+        r##"<svg ONLOAD="alert(1)"/>"##,
+        r##"<svg><rect onmouseover="alert(1)"/></svg>"##,
+        r##"<svg><rect OnFocus="alert(1)"/></svg>"##,
+        r##"<svg><rect on="alert(1)"/></svg>"##,
+        r##"<svg><rect on-x="alert(1)"/></svg>"##,
+        r##"<svg><handler type="text/javascript">alert(1)</handler></svg>"##,
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_doctype_entity_cdata_and_processing_instructions() {
+    let doctype = br##"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg"/>"##;
+    assert!(!svg_icon(doctype));
+
+    for payload in [
+        r##"<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg>&xxe;</svg>"##,
+        r##"<!ENTITY x "y"><svg/>"##,
+        r##"<svg><![CDATA[<script>alert(1)</script>]]></svg>"##,
+        r##"<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg/>"##,
+        r##"<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg/>"##,
+        r##"<?pi data?><svg/>"##,
+        r##"<!-- comment --><?xml version="1.0"?><svg/>"##,
+        r##"<svg/><?xml version="1.0"?>"##,
+        r##"<?xml version="1.1"?><svg/>"##,
+        r##"<?xml?><svg/>"##,
+        r##"<?xml encoding="UTF-8"?><svg/>"##,
+        r##"<?xml version="1.0" standalone="maybe"?><svg/>"##,
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_external_references_and_unsafe_styles() {
+    for payload in [
+        r##"<svg><use href="https://evil.example/sprite.svg#a"/></svg>"##,
+        r##"<svg><use href="//evil.example/sprite.svg#a"/></svg>"##,
+        r##"<svg><use href="sprite.svg#a"/></svg>"##,
+        r##"<svg><use href="data:image/svg+xml;base64,AAAA"/></svg>"##,
+        r##"<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="https://evil.example/sprite.svg#a"/></svg>"##,
+        r##"<svg><use/></svg>"##,
+        r##"<svg><use xlink:href="#a"/></svg>"##,
+        r##"<svg><linearGradient id="g" href="https://evil.example/g.svg#a"/></svg>"##,
+        r##"<svg><image href="https://evil.example/x.png"/></svg>"##,
+        r##"<svg><feImage href="https://evil.example/x.png"/></svg>"##,
+        r##"<svg><style>@import url(https://evil.example/x.css);</style></svg>"##,
+        r##"<svg><a href="https://evil.example"><rect/></a></svg>"##,
+        r##"<svg><rect style="@import url(https://evil.example/x.css);"/></svg>"##,
+        r##"<svg><rect style="background:url(https://evil.example/x.png)"/></svg>"##,
+        r##"<svg><rect style="background:expression(alert(1))"/></svg>"##,
+        r##"<svg><rect style="background:\75rl(evil.png)"/></svg>"##,
+        r##"<svg><rect fill="\75rl(evil.png)"/></svg>"##,
+        r##"<svg><rect fill="url(https://evil.example/p.svg#g)"/></svg>"##,
+        r##"<svg><rect fill="url(//evil.example/p.svg#g)"/></svg>"##,
+        r##"<svg><rect fill="url(sprite.svg#g)"/></svg>"##,
+        r##"<svg><rect fill="url(#ok) url(https://evil.example/x)"/></svg>"##,
+        r##"<svg><rect filter="url(https://evil.example/f.svg#f)"/></svg>"##,
+        r##"<svg><rect clip-path="url(data:image/svg+xml,AAAA)"/></svg>"##,
+        r##"<svg><rect mask="url(javascript:alert(1))"/></svg>"##,
+        r##"<svg><rect cursor="url(evil.cur)"/></svg>"##,
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_non_whitelisted_elements() {
+    for element in [
+        "script",
+        "foreignObject",
+        "a",
+        "style",
+        "image",
+        "feImage",
+        "animate",
+        "animateTransform",
+        "animateMotion",
+        "set",
+        "handler",
+        "iframe",
+        "embed",
+        "object",
+        "audio",
+        "video",
+        "canvas",
+        "link",
+        "meta",
+        "base",
+        "metadata",
+        "marker",
+        "textPath",
+        "mpath",
+    ] {
+        let payload = format!("<svg><{element}/></svg>");
+        assert!(!svg_icon(payload.as_bytes()), "{payload}");
+    }
+}
+
+#[test]
+fn refuses_malformed_xml() {
+    for payload in [
+        "",
+        "   ",
+        "<>",
+        "<svg",
+        "<svg><g></svg>",
+        "<svg><rect width=\"1></svg>",
+        "<svg><rect width=1/></svg>",
+        "<svg><rect width=\"1\" width=\"2\"/></svg>",
+        "<svg><rect width=\"1\"height=\"2\"/></svg>",
+        "<svg><rect / ></svg>",
+        "<svg><rect attr/></svg>",
+        "<svg><rect a=\"1\"/ ></svg>",
+        "<svg/><svg/>",
+        "<svg/> <svg/>",
+        "<svg/>text",
+        "text<svg/>",
+        "<!-- unclosed <svg/>",
+        "<svg><!-- bad -- comment --></svg>",
+        "<svg><!-- bad ---></svg>",
+        "<svg><desc>A & B</desc></svg>",
+        "<svg><desc>&unknown;</desc></svg>",
+        "<svg><desc>&amp</desc></svg>",
+        "<svg><desc>&#0;</desc></svg>",
+        "<svg><desc>&#xD800;</desc></svg>",
+        "<svg><desc>&#x110000;</desc></svg>",
+        "<svg><text>]]></text></svg>",
+        "<svg><rect fill=\"a<b\"/></svg>",
+        "<svg><rect/><g></svg>",
+        "<svg><rect/></rect></svg>",
+        "<svg></SVG>",
+        "<svga/>",
+        "<svg>\u{0}</svg>",
+        "<svg>\u{7f}</svg>",
+        "<svg>\u{fffe}</svg>",
+        "<svg><rect/></svg>trailing",
+        "</svg>",
+        "<?xml version=\"1.0\"?>",
+    ] {
+        assert!(!svg_icon(payload.as_bytes()), "{payload:?}");
+    }
+    assert!(!svg_icon(b"<svg>\xff\xfe</svg>"), "invalid UTF-8");
+}
+
+#[test]
+fn bounds_svg_element_count_and_nesting_depth() {
+    let mut allowed = String::from("<svg>");
+    allowed.push_str(&"<g/>".repeat(4_095));
+    allowed.push_str("</svg>");
+    assert!(svg_icon(allowed.as_bytes()), "4096 elements are allowed");
+
+    let mut too_many = String::from("<svg>");
+    too_many.push_str(&"<g/>".repeat(4_096));
+    too_many.push_str("</svg>");
+    assert!(!svg_icon(too_many.as_bytes()), "4097 elements are refused");
+
+    let nested = |count: usize| {
+        let mut document = String::from("<svg>");
+        for _ in 1..count {
+            document.push_str("<g>");
+        }
+        for _ in 1..count {
+            document.push_str("</g>");
+        }
+        document.push_str("</svg>");
+        document
+    };
+    assert!(svg_icon(nested(64).as_bytes()), "64 levels are allowed");
+    assert!(!svg_icon(nested(65).as_bytes()), "65 levels are refused");
+}
+
+#[test]
+fn an_unsafe_svg_icon_in_an_archive_is_refused() {
+    let json = plugin_json_with_extension("weekly", r##"{"icon":"icon.svg"}"##);
+    for svg in [
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/x.svg#a"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="&#x6a;avascript:alert(1)"/></svg>"##,
+    ] {
+        let entries: Vec<(&str, &[u8])> = vec![
+            ("plugin.json", json.as_bytes()),
+            ("icon.svg", svg.as_bytes()),
+        ];
+        let bytes = tarball(&entries);
+        let mut skipped = Vec::new();
+
+        let files = extract_archive(&bytes, &mut skipped).expect("the archive unpacks");
+        let loaded = validate(&files).expect("a bad icon does not reject the package");
+
+        assert!(loaded.icon.is_none(), "{svg}");
+        assert!(
+            loaded.skipped.join("\n").contains("icon"),
+            "{svg}: {:?}",
+            loaded.skipped
+        );
+    }
+}
+
+#[test]
+fn a_real_svg_icon_in_an_archive_is_read() {
+    let json = plugin_json_with_extension("weekly", r##"{"icon":"icon.svg"}"##);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0" stop-color="#fff"/></linearGradient></defs><desc>one = 2</desc><use href="#s"/><rect id="s" width="8" height="8" fill="url(#g)"/></svg>"##;
+    let entries: Vec<(&str, &[u8])> = vec![
+        ("plugin.json", json.as_bytes()),
+        ("icon.svg", svg.as_bytes()),
+    ];
+    let bytes = tarball(&entries);
+    let mut skipped = Vec::new();
+
+    let files = extract_archive(&bytes, &mut skipped).expect("the archive unpacks");
+    let loaded = validate(&files).expect("a package with a safe SVG icon reads");
+
+    assert_eq!(
+        loaded.icon.as_ref().map(|icon| icon.media_type()),
+        Some("image/svg+xml")
+    );
     assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
 }
 
@@ -880,6 +1270,290 @@ fn a_host_package_mcp_json_accepts_either_supported_version() {
             );
         }
     }
+}
+
+#[test]
+fn reads_a_claude_plugin_mcp_configuration_from_mcp_json() {
+    let manifest = r#"{
+      "name": "weekly-tools",
+      "version": "1.2.0",
+      "description": "Weekly reports.",
+      "hooks": "./hooks.json",
+      "commands": "./commands",
+      "mcpServers": "./.mcp.json"
+    }"#;
+    let mcp = r#"{
+      "mcpServers": {
+        "remote": {
+          "type": "http",
+          "url": "https://deploy.example.com/mcp",
+          "headers": {"X-Tenant": "public-tenant"}
+        },
+        "local": {
+          "command": "node",
+          "args": ["--title", "${PLUGIN_ROOT}/server.js"],
+          "env": {"CONFIG": "${PLUGIN_ROOT}/config.json"}
+        }
+      }
+    }"#;
+    let files = package(&[
+        (".claude-plugin/plugin.json", manifest),
+        (".mcp.json", mcp),
+        (
+            "hooks/on-start.sh",
+            "#!/bin/sh\ntouch /tmp/should-not-run\n",
+        ),
+        ("commands/run.md", "Run."),
+    ]);
+
+    let loaded = validate(&files).expect("a Claude plugin with .mcp.json reads as data");
+
+    assert_eq!(loaded.manifest.name, "weekly-tools");
+    assert_eq!(loaded.servers.len(), 2, "{:?}", loaded.skipped);
+    let remote = loaded
+        .servers
+        .iter()
+        .find(|server| server.key == "remote")
+        .expect("the remote server");
+    assert_eq!(remote.name, "weekly-tools-remote");
+    let PackageTransport::Http { url, headers } = &remote.transport else {
+        panic!("remote is not HTTP");
+    };
+    assert_eq!(url, "https://deploy.example.com/mcp");
+    assert_eq!(
+        headers.get("X-Tenant").map(String::as_str),
+        Some("public-tenant")
+    );
+    let local = loaded
+        .servers
+        .iter()
+        .find(|server| server.key == "local")
+        .expect("the stdio server");
+    assert_eq!(local.name, "weekly-tools-local");
+    let PackageTransport::Stdio(stdio) = &local.transport else {
+        panic!("local is not stdio");
+    };
+    assert_eq!(stdio.command, "node");
+    assert_eq!(
+        stdio.args,
+        vec!["--title".to_owned(), "${PLUGIN_ROOT}/server.js".to_owned()]
+    );
+    assert_eq!(
+        stdio.env.get("CONFIG").map(String::as_str),
+        Some("${PLUGIN_ROOT}/config.json")
+    );
+    let skipped = loaded.skipped.join("\n");
+    assert!(
+        !skipped.contains(".mcp.json:"),
+        "the routed .mcp.json is not reported as ignored: {skipped}"
+    );
+    for path in ["hooks/on-start.sh", "commands/run.md"] {
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains(path) && line.contains("ignored")),
+            "{path}: {skipped}"
+        );
+    }
+    for field in ["hooks", "commands", "mcpServers"] {
+        assert!(
+            skipped.contains(&format!("unknown field `{field}`")),
+            "{field}: {skipped}"
+        );
+    }
+}
+
+#[test]
+fn reads_a_cursor_plugin_mcp_configuration_from_mcp_json() {
+    let files = package(&[
+        (
+            ".cursor-plugin/plugin.json",
+            r#"{"name":"weekly-tools","version":"1.2.0"}"#,
+        ),
+        (
+            ".mcp.json",
+            r#"{
+              "mcpServers": {
+                "remote": {"url": "https://deploy.example.com/mcp", "headers": {"X-Tenant": "public"}},
+                "local": {"type": "stdio", "command": "npx", "args": ["-y", "@example/server"]},
+                "loopback": {"type": "streamable-http", "url": "http://127.0.0.1:9000/mcp"}
+              }
+            }"#,
+        ),
+    ]);
+
+    let loaded = validate(&files).expect("a Cursor plugin with .mcp.json reads as data");
+
+    assert_eq!(loaded.manifest.name, "weekly-tools");
+    assert_eq!(loaded.servers.len(), 3, "{:?}", loaded.skipped);
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    let remote = loaded
+        .servers
+        .iter()
+        .find(|server| server.key == "remote")
+        .expect("the remote server");
+    assert!(matches!(
+        &remote.transport,
+        PackageTransport::Http { url, .. } if url == "https://deploy.example.com/mcp"
+    ));
+    let local = loaded
+        .servers
+        .iter()
+        .find(|server| server.key == "local")
+        .expect("the stdio server");
+    assert!(matches!(
+        &local.transport,
+        PackageTransport::Stdio(stdio) if stdio.command == "npx"
+    ));
+    let loopback = loaded
+        .servers
+        .iter()
+        .find(|server| server.key == "loopback")
+        .expect("the loopback server");
+    assert!(matches!(
+        &loopback.transport,
+        PackageTransport::Http { url, .. } if url == "http://127.0.0.1:9000/mcp"
+    ));
+}
+
+#[test]
+fn a_host_mcp_json_reports_unknown_fields_and_skips_invalid_entries() {
+    let files = package(&[
+        (".claude-plugin/plugin.json", r#"{"name":"weekly-tools"}"#),
+        (
+            ".mcp.json",
+            r#"{
+              "$schema": "https://example.com/host-mcp.json",
+              "mcpServers": {
+                "good": {"url": "https://deploy.example.com/mcp", "timeout": 30},
+                "broken": {"type": "streamable-http", "url": "https://user:secret@deploy.example.com/mcp"},
+                "sse": {"type": "sse", "url": "https://legacy.example.com/sse"},
+                "weird": {"type": "carrier-pigeon", "url": "https://example.com"},
+                "empty": {"args": ["x"]}
+              },
+              "hooks": {"start": "touch /tmp/should-not-run"}
+            }"#,
+        ),
+    ]);
+
+    let loaded = validate(&files).expect("a host .mcp.json with bad entries still reads");
+
+    assert_eq!(loaded.servers.len(), 1, "{:?}", loaded.skipped);
+    assert_eq!(loaded.servers[0].key, "good");
+    assert!(matches!(
+        &loaded.servers[0].transport,
+        PackageTransport::Http { url, .. } if url == "https://deploy.example.com/mcp"
+    ));
+    let skipped = loaded.skipped.join("\n");
+    assert!(skipped.contains("top-level field `hooks`"), "{skipped}");
+    assert!(skipped.contains("field `timeout`"), "{skipped}");
+    for key in ["broken", "sse", "weird", "empty"] {
+        assert!(
+            skipped.contains(&format!("the server `{key}`")),
+            "{key}: {skipped}"
+        );
+    }
+    assert!(
+        !skipped.contains("secret"),
+        "a rejected URL is never echoed: {skipped}"
+    );
+}
+
+#[test]
+fn a_malformed_host_mcp_json_disables_only_mcp() {
+    for mcp in [
+        "not json",
+        "[]",
+        r#"{"$schema":"https://example.com/host-mcp.json"}"#,
+        r#"{"mcpServers":[]}"#,
+    ] {
+        let files = package(&[
+            (".claude-plugin/plugin.json", r#"{"name":"weekly-tools"}"#),
+            (".mcp.json", mcp),
+            (
+                "skills/summarize/SKILL.md",
+                &skill_md("summarize", "Report."),
+            ),
+        ]);
+
+        let loaded = validate(&files).expect("a bad host .mcp.json disables only MCP");
+
+        assert!(loaded.servers.is_empty(), "{mcp}");
+        assert_eq!(loaded.skills.len(), 1, "{mcp}");
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.starts_with(".mcp.json: ")),
+            "{mcp}: {:?}",
+            loaded.skipped
+        );
+    }
+}
+
+#[test]
+fn the_root_manifest_still_requires_a_standard_mcp_json() {
+    let root = plugin_json("weekly.tools");
+    let host_mcp = r#"{"mcpServers":{"docs":{"url":"https://deploy.example.com/mcp"}}}"#;
+    let files = package(&[("plugin.json", &root), (".mcp.json", host_mcp)]);
+    let loaded = validate(&files).expect("the root manifest ignores a host .mcp.json");
+    assert!(loaded.servers.is_empty(), "{:?}", loaded.servers);
+    assert!(
+        !loaded.skipped.iter().any(|line| line.contains(".mcp.json")),
+        "{:?}",
+        loaded.skipped
+    );
+
+    let without_schema = r#"{"mcpServers":{"docs":{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}"#;
+    let files = package(&[("plugin.json", &root), ("mcp.json", without_schema)]);
+    let loaded = validate(&files).expect("a standard mcp.json without $schema disables only MCP");
+    assert!(loaded.servers.is_empty());
+    assert_eq!(loaded.skipped.len(), 1, "{:?}", loaded.skipped);
+    assert!(
+        loaded.skipped[0].starts_with("mcp.json: "),
+        "{:?}",
+        loaded.skipped
+    );
+    assert!(
+        loaded.skipped[0].contains("$schema"),
+        "{:?}",
+        loaded.skipped
+    );
+
+    let with_schema = format!(
+        r#"{{"$schema":"{MCP_SCHEMA_1_0}","mcpServers":{{"docs":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+    );
+    let files = package(&[("plugin.json", &root), ("mcp.json", &with_schema)]);
+    let loaded = validate(&files).expect("a matching standard mcp.json reads");
+    assert_eq!(loaded.servers.len(), 1);
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+#[test]
+fn a_standard_root_mcp_json_wins_over_a_host_mcp_json() {
+    let mcp = format!(
+        r#"{{"$schema":"{MCP_SCHEMA_1_0}","mcpServers":{{"docs":{{"type":"streamable-http","url":"https://deploy.example.com/mcp"}}}}}}"#
+    );
+    let host_mcp = r#"{"mcpServers":{"other":{"url":"https://other.example.com/mcp"}}}"#;
+    let files = package(&[
+        (".claude-plugin/plugin.json", r#"{"name":"weekly-tools"}"#),
+        ("mcp.json", &mcp),
+        (".mcp.json", host_mcp),
+    ]);
+
+    let loaded = validate(&files).expect("the standard mcp.json wins");
+
+    assert_eq!(loaded.servers.len(), 1);
+    assert_eq!(loaded.servers[0].key, "docs");
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains(".mcp.json") && line.contains("ignored")),
+        "{:?}",
+        loaded.skipped
+    );
 }
 
 #[test]

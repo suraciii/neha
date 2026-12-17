@@ -15,14 +15,24 @@ use std::time::Duration;
 
 use flate2::Compression;
 
-use super::{PluginError, extract_archive};
+use super::{
+    MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES, PluginError,
+    extract_archive,
+};
 
 /// Encodes one validated package deterministically.
+///
+/// The same limits a stored archive is decoded with apply before anything is
+/// written: at most [`MAX_PACKAGE_FILES`] files (and [`MAX_PACKAGE_ENTRIES`]
+/// entries), each at most [`MAX_PACKAGE_FILE_BYTES`] bytes, and
+/// [`MAX_PACKAGE_BYTES`] in all. A package past a limit is refused instead of
+/// being stored as an archive that can never be read back.
 pub fn encode(
     files: &BTreeMap<String, Vec<u8>>,
     executables: &BTreeSet<String>,
 ) -> Result<Vec<u8>, PluginError> {
     validate_file_tree(files)?;
+    validate_limits(files)?;
     let mut archive = tar::Builder::new(Vec::new());
     for (path, bytes) in files {
         validate_path(path)?;
@@ -90,6 +100,7 @@ pub fn materialize(
     executables: &BTreeSet<String>,
 ) -> Result<(PathBuf, Arc<PackageExtraction>), PluginError> {
     validate_file_tree(files)?;
+    validate_limits(files)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("neha-plugin-");
     #[cfg(unix)]
@@ -195,6 +206,41 @@ fn write_files(
     Ok(())
 }
 
+/// Rejects a file map past the limits a stored package is decoded with.
+///
+/// Encoding and extraction are two readers of one package shape; checking the
+/// same file count, per-file size, and total size before storing keeps them
+/// symmetric, so an archive written here is one [`decode`] can read back.
+fn validate_limits(files: &BTreeMap<String, Vec<u8>>) -> Result<(), PluginError> {
+    if files.len() > MAX_PACKAGE_ENTRIES {
+        return Err(PluginError::TooLarge(format!(
+            "a package carries more than {MAX_PACKAGE_ENTRIES} entries"
+        )));
+    }
+    if files.len() > MAX_PACKAGE_FILES {
+        return Err(PluginError::TooLarge(format!(
+            "a package carries more than {MAX_PACKAGE_FILES} files"
+        )));
+    }
+    let mut total = 0_u64;
+    for (path, bytes) in files {
+        let size = bytes.len() as u64;
+        if size > MAX_PACKAGE_FILE_BYTES {
+            return Err(PluginError::TooLarge(format!(
+                "the package file `{path}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"
+            )));
+        }
+        total = total.saturating_add(size);
+        if total > MAX_PACKAGE_BYTES {
+            return Err(PluginError::TooLarge(format!(
+                "a package is more than {MAX_PACKAGE_BYTES} bytes"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 /// Rejects a file map where one file is also another file's parent.
 fn validate_file_tree(files: &BTreeMap<String, Vec<u8>>) -> Result<(), PluginError> {
     for path in files.keys() {
@@ -289,7 +335,10 @@ fn archive_error(error: std::io::Error) -> PluginError {
 #[cfg(test)]
 mod tests {
     use super::{decode, encode, executable_paths, materialize, planned_root};
-    use crate::plugins::{PackageTransport, validate};
+    use crate::plugins::{
+        MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_PACKAGE_FILE_BYTES, MAX_PACKAGE_FILES,
+        PackageTransport, PluginError, validate,
+    };
     use std::collections::BTreeSet;
 
     fn files() -> std::collections::BTreeMap<String, Vec<u8>> {
@@ -411,6 +460,50 @@ mod tests {
 
         assert!(encode(&files, &BTreeSet::new()).is_err());
         assert!(materialize(&files, &BTreeSet::new()).is_err());
+    }
+
+    #[test]
+    fn an_archive_is_not_written_past_the_stored_limits() {
+        let per_file = MAX_PACKAGE_FILE_BYTES as usize;
+        let oversized =
+            std::collections::BTreeMap::from([("big".to_owned(), vec![0_u8; per_file + 1])]);
+        let error = encode(&oversized, &BTreeSet::new()).unwrap_err();
+        assert!(matches!(error, PluginError::TooLarge(_)), "{error}");
+        assert!(error.to_string().contains("bytes"), "{error}");
+        assert!(materialize(&oversized, &BTreeSet::new()).is_err());
+
+        let many: std::collections::BTreeMap<_, _> = (0..MAX_PACKAGE_FILES + 1)
+            .map(|index| (format!("f{index}"), Vec::new()))
+            .collect();
+        let error = encode(&many, &BTreeSet::new()).unwrap_err();
+        assert!(matches!(error, PluginError::TooLarge(_)), "{error}");
+        assert!(error.to_string().contains("files"), "{error}");
+
+        let too_many_entries: std::collections::BTreeMap<_, _> = (0..MAX_PACKAGE_ENTRIES + 1)
+            .map(|index| (format!("f{index}"), Vec::new()))
+            .collect();
+        let error = encode(&too_many_entries, &BTreeSet::new()).unwrap_err();
+        assert!(matches!(error, PluginError::TooLarge(_)), "{error}");
+        assert!(error.to_string().contains("entries"), "{error}");
+
+        let count = (MAX_PACKAGE_BYTES as usize / per_file) + 1;
+        let total: std::collections::BTreeMap<_, _> = (0..count)
+            .map(|index| (format!("f{index}"), vec![0_u8; per_file]))
+            .collect();
+        let error = encode(&total, &BTreeSet::new()).unwrap_err();
+        assert!(matches!(error, PluginError::TooLarge(_)), "{error}");
+        assert!(
+            error.to_string().contains(&MAX_PACKAGE_BYTES.to_string()),
+            "{error}"
+        );
+
+        // A package at the bounds encodes and decodes back to the same files.
+        let at_bound = std::collections::BTreeMap::from([
+            ("a".to_owned(), vec![1_u8; per_file]),
+            ("b".to_owned(), b"small".to_vec()),
+        ]);
+        let encoded = encode(&at_bound, &BTreeSet::new()).unwrap();
+        assert_eq!(decode(&encoded).unwrap(), at_bound);
     }
 
     #[cfg(unix)]

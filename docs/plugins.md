@@ -103,16 +103,22 @@ digest are what the record keeps.
 `#<subdir>` optionally names a package directory inside the repository, as in
 `https://github.com/acme/repo@<commit>#plugins/weekly`. The subdirectory is a
 non-empty relative path of `/`-separated components of letters, digits, `.`,
-`_`, and `-`, with no empty, duplicate, `.`, or `..` component and no
-backslash; anything else is refused. The Space extracts the archive, strips
-the one wrapper directory the archive shares, and then reads only the files
-under the subdirectory, re-rooted at the package root. A subdirectory the
-archive does not hold is refused whole, with no partial Plugin. A root source
-keeps the identity `repository:<url>`, while a subdirectory source has its own
-identity `repository:<url>#<subdir>`, so the root Plugin and a Plugin in a
-subdirectory of the same repository never collide or update each other. The
-allow list still covers the repository URL: the subdirectory lives inside the
-archive that URL names.
+`_`, and `-`, with no empty, `.`, or `..` component and no backslash;
+components may repeat, so `plugins/github/github` names a package. Anything
+else is refused. The Space streams the archive, strips the one wrapper
+directory the archive shares, and then reads only the files under the
+subdirectory, re-rooted at the package root. Entries outside the subdirectory
+are neither buffered in memory nor reported in the skipped list; only entries
+under it count toward the package limits (200 files, 256 KiB per file, 1024
+entries, and 4 MiB in total). The whole archive stream is bounded at 32 MiB
+and 10,000 entries, so a large monorepo does not fail or exhaust memory
+because of its siblings. A subdirectory the archive does not hold is refused
+whole, with no partial Plugin. A root source keeps the identity
+`repository:<url>`, while a subdirectory source has its own identity
+`repository:<url>#<subdir>`, so the root Plugin and a Plugin in a subdirectory
+of the same repository never collide or update each other. The allow list
+still covers the repository URL: the subdirectory lives inside the archive
+that URL names.
 
 A directory source is read where it is and gets no commit: use it for a Plugin
 you built yourself, not for one to distribute.
@@ -150,7 +156,12 @@ and every file outside the Neha package shape — `skills/` and `mcp.json` — i
 reported in skipped. That includes host-only `hooks/`, `rules/`, `.lsp.json`,
 `commands/`, `agents/`, and other data: none of it is executed or registered.
 The package still loads Skills from `skills/` and MCP servers from `mcp.json`;
-either supported `mcp.json` version is accepted for a host manifest. When a
+either supported `mcp.json` version is accepted for a host manifest. When a host
+manifest is used and the package has no root `mcp.json`, a root `.mcp.json` in
+the Claude/Cursor style is read as data: its `mcpServers` entries use the same
+safe URL/command/argument/environment/header rules and need no `$schema`;
+unknown fields and invalid entries are reported in skipped. Host hooks and
+commands remain reported and are never read or executed. When a
 root `plugin.json` exists, it wins and a host manifest beside it is reported
 and ignored. A package with no manifest at any of those locations is refused.
 
@@ -193,6 +204,10 @@ target/debug/neha plugin preview-url https://mcp.example.com/mcp
 target/debug/neha plugin install-url https://mcp.example.com/mcp \
   --name drawio --yes
 ```
+
+`--from-public-directory` marks a preview or install as claimed by an enabled
+public directory entry; the Space still re-runs the directory search and
+verifies the address, name, and package digest before accepting the claim.
 
 The preview reads what the server says about itself: an MCP handshake for its
 name, version, description, website, icon, and public tool list; a server card
@@ -363,8 +378,9 @@ icon and the preview image are optional. A declaration the Space cannot use is
 reported as a skipped part and the rest of the Plugin loads.
 
 `homepage`, when the manifest declares one, is shown as a link only when it is
-at most 2048 bytes and an HTTP or HTTPS address; a longer one is reported and
-left out rather than clipped into an address the Plugin never declared.
+at most 2048 bytes and an HTTPS address with a host, or an HTTP address on a
+loopback host; otherwise it is reported and left out rather than clipped into
+an address the Plugin never declared.
 
 `engines.neha` is a SemVer range in Cargo's comparator form: a comma-separated
 list such as `>=2026.12.0`, `^0.1`, or `*`, and a bare version is a caret range.
@@ -490,8 +506,9 @@ that breaks a rule, or a path that leaves the index base, is refused with a
 report for the entry. One index read fetches at most 32 relative icon paths
 and retains at most 2 MiB of icon bytes in all, fetching at most four at once;
 entries past either budget keep their package and lose only the icon.
-`homepage` is shown as a link only when it is an HTTP or HTTPS address with a
-host, no credentials or whitespace, and at most 2048 bytes.
+`homepage` is shown as a link only when it is an HTTPS address with a host, or
+an HTTP address on a loopback host, with no credentials or whitespace, and at
+most 2048 bytes.
 
 A browse entry and index install show the icon the entry resolved; the
 installed package keeps the same synthesized bytes.
@@ -621,9 +638,13 @@ a Plugin's installation or enabled state.
 
 The main `neha` CLI is for operating a Space. Its Plugin commands install,
 show, list, enable, disable, and remove Plugins, browse the configured indexes
-with `plugin browse`, install a directory entry with `plugin install-index`,
-and preview or install one MCP address with `plugin preview-url` and
-`plugin install-url`. It has no Plugin developer scaffolding.
+with `plugin browse`, search the enabled public directory with `plugin search`,
+install a directory entry with `plugin install-index`, and preview or install
+one MCP address with `plugin preview-url` and `plugin install-url`
+(`--from-public-directory` accepts a directory-claimed address). `plugin
+search <query>` prints bounded results with verification labels and sign-in
+facts; only signed-in members may search, and the server enforces custom-URL
+policy. It has no Plugin developer scaffolding.
 
 `plugin remove` deletes the Plugin and its MCP server credentials atomically in
 one transaction, leaving the immutable archive in the File store. A failed

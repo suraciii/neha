@@ -363,6 +363,13 @@ pub(crate) struct SignInWrites<'a> {
     pub locks: &'a crate::commands::Locks,
     /// Successful MCP tool listings invalidated by the finished credential.
     pub mcp_tools: &'a super::McpToolsCache,
+    /// The Space configuration a sign-in completion falls back to when no
+    /// Deployment seam is installed.
+    pub config: &'a crate::config::SpaceConfig,
+    /// The Control Plane's Deployment plugin settings seam, when one is
+    /// installed. A finished sign-in reads it again to enforce the policy that
+    /// was in force at start.
+    pub deployment_plugins: Option<&'a std::sync::Arc<dyn crate::seam::DeploymentPlugins>>,
 }
 
 /// Records what a finished sign-in changed: the Vault credential and the
@@ -442,6 +449,17 @@ pub(crate) async fn complete_sign_in(
             (existing, user, event_scope)
         }
         None => {
+            // A new server enters the record only when its sign-in finishes,
+            // and a Deployment that forbids custom MCP URLs forbids that entry
+            // as much as it forbids `mcp add`. Ask again now: the policy may
+            // have changed while the person was signing in.
+            let deployment =
+                crate::seam::deployment_plugin_snapshot(writes.deployment_plugins, writes.config)
+                    .await
+                    .map_err(|_| "the Deployment's plugin settings cannot be read".to_owned())?;
+            if !deployment.plugins.allow_custom_mcp_urls {
+                return Err("this Deployment does not allow adding a custom MCP URL".to_owned());
+            }
             let Some(name) = pending.name.as_deref() else {
                 return Err("the sign-in named no MCP server".to_owned());
             };
@@ -1319,6 +1337,8 @@ pub(super) async fn mcp_sign_in_finish(
         secrets: context.secrets,
         locks: context.locks,
         mcp_tools: context.mcp_tools,
+        config: context.config,
+        deployment_plugins: context.deployment_plugins,
     };
     match exchange_and_commit(context.oauth, context.signins, &pending, &code, writes).await {
         Err(_) => {

@@ -4,7 +4,7 @@
 //! walks, archive extraction, and the limits those readers enforce. Package
 //! interpretation and validation stay in the sibling `validate` module.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,6 +24,12 @@ pub const MAX_PACKAGE_ENTRIES: usize = 1024;
 pub const MAX_PACKAGE_FILE_BYTES: u64 = 256 * 1024;
 /// The most bytes one package carries.
 pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
+/// The most bytes one monorepo archive stream may expand to when a package is
+/// read from a `#subdir`.
+const MAX_MONOREPO_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
+/// The most entries one monorepo archive may hold when a package is read from
+/// a `#subdir`.
+const MAX_MONOREPO_ENTRIES: usize = 10_000;
 /// The most redirects one archive fetch follows.
 const MAX_REDIRECTS: usize = 3;
 /// How long one archive fetch may take to connect.
@@ -63,9 +69,9 @@ pub enum Source {
 /// and is refused: what the record pins is a commit, so what the package holds
 /// cannot change under it. `#<subdir>` optionally names the package directory
 /// inside the repository: a non-empty relative path of components of ASCII
-/// letters, digits, `.`, `_`, and `-`, with no empty, duplicate, `.`, or `..`
-/// component, no backslash, and no second `#`. Anything else that holds no
-/// `://` is a directory path, read as it is written.
+/// letters, digits, `.`, `_`, and `-`, with no empty, `.`, or `..` component,
+/// no backslash, and no second `#`; components may repeat. Anything else that
+/// holds no `://` is a directory path, read as it is written.
 ///
 /// # Errors
 ///
@@ -152,13 +158,13 @@ fn valid_commit(commit: &str) -> bool {
 ///
 /// A subdirectory is a non-empty relative path of `/`-separated components of
 /// ASCII letters, digits, `.`, `_`, and `-`; no component may be empty, `.`,
-/// or `..`, and no component may repeat. A backslash, whitespace, control
-/// character, or a leading separator is refused.
+/// or `..`, while a component may repeat, so `plugins/github/github` names a
+/// package. A backslash, whitespace, control character, or a leading separator
+/// is refused.
 fn valid_subdir(subdir: &str) -> bool {
     if subdir.is_empty() || subdir.contains('\\') {
         return false;
     }
-    let mut seen = BTreeSet::new();
     for part in subdir.split('/') {
         if part.is_empty()
             || part == "."
@@ -166,7 +172,6 @@ fn valid_subdir(subdir: &str) -> bool {
             || !part
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            || !seen.insert(part)
         {
             return false;
         }
@@ -183,7 +188,7 @@ fn require_valid_subdir(subdir: &str) -> Result<(), PluginError> {
 
     Err(PluginError::InvalidSource(
         "a repository subdirectory is a non-empty relative path of letters, digits, `.`, `_`, \
-         or `-` components, with no empty, duplicate, `.`, or `..` component, and no backslash"
+         or `-` components, with no empty, `.`, or `..` component, and no backslash"
             .to_owned(),
     ))
 }
@@ -1034,8 +1039,16 @@ pub fn extract_archive(
 /// [`extract_archive`] does, and only then is the package under `subdir`
 /// selected: the subdirectory prefix is removed so the package's files sit at
 /// the package root. Without a subdirectory the map is that of
-/// [`extract_archive`]. When the archive holds no regular file under `subdir`,
-/// the read is refused whole: no partial package is returned.
+/// [`extract_archive`]. With a subdirectory the archive stream is read twice:
+/// once to find the shared wrapper root and refuse an escaping entry anywhere
+/// in the archive, and once to read only the entries under `subdir`. The whole
+/// stream is bounded by a 32 MiB expansion limit and a 10,000-entry limit, and
+/// only entries under `subdir` count toward the single-package limits
+/// ([`MAX_PACKAGE_ENTRIES`], [`MAX_PACKAGE_FILES`], [`MAX_PACKAGE_FILE_BYTES`],
+/// and [`MAX_PACKAGE_BYTES`]). A non-regular entry outside `subdir` is ignored
+/// and not reported in `skipped`; one inside is reported by its
+/// package-relative path. When the archive holds no regular file under
+/// `subdir`, the read is refused whole: no partial package is returned.
 ///
 /// # Errors
 ///
@@ -1047,15 +1060,12 @@ pub fn extract_archive_subdir(
     subdir: Option<&str>,
     skipped: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
-    if let Some(subdir) = subdir {
-        require_valid_subdir(subdir)?;
-    }
-    let files = strip_root(extract_tar_gz(bytes, skipped)?);
+    let Some(subdir) = subdir else {
+        return Ok(strip_root(extract_tar_gz(bytes, skipped)?));
+    };
+    require_valid_subdir(subdir)?;
 
-    match subdir {
-        None => Ok(files),
-        Some(subdir) => select_subdir(files, subdir),
-    }
+    extract_monorepo_subdir(bytes, subdir, skipped)
 }
 
 /// Extracts every regular file of a `.tar.gz` into a package file map.
@@ -1128,25 +1138,172 @@ fn extract_tar_gz(
     Ok(files)
 }
 
-/// Selects the package files under `subdir` and re-roots them at the package
-/// root.
-fn select_subdir(
-    files: BTreeMap<String, Vec<u8>>,
+/// Opens one monorepo archive stream under the repository archive limits.
+fn monorepo_archive(bytes: &[u8]) -> tar::Archive<CappedReader<flate2::read::GzDecoder<&[u8]>>> {
+    let decoder = flate2::read::GzDecoder::new(bytes);
+
+    tar::Archive::new(CappedReader::new(decoder, MAX_MONOREPO_ARCHIVE_BYTES))
+}
+
+/// Refuses one monorepo archive past its overall entry limit.
+fn count_monorepo_entry(entries: &mut usize) -> Result<(), PluginError> {
+    *entries = entries.saturating_add(1);
+    if *entries > MAX_MONOREPO_ENTRIES {
+        return Err(PluginError::TooLarge(format!(
+            "a repository archive carries more than {MAX_MONOREPO_ENTRIES} entries"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Returns one archive entry's path text.
+fn entry_path<R: std::io::Read>(entry: &tar::Entry<'_, R>) -> Result<String, PluginError> {
+    let named = entry.path().map_err(archive_error)?;
+    let Some(name) = named.to_str() else {
+        return Err(PluginError::Archive(
+            "a package path is not text".to_owned(),
+        ));
+    };
+
+    Ok(name.to_owned())
+}
+
+/// Returns the one leading directory every regular file of a monorepo archive
+/// shares, when there is one.
+///
+/// This is the wrapper root [`strip_root`] removes from a whole package
+/// archive, found before a subdirectory is selected. Every regular entry's
+/// path is normalized, so an entry that leaves the package root is refused
+/// wherever it sits in the archive. Non-regular entries do not decide the
+/// root, matching the whole-package read.
+fn monorepo_shared_root(bytes: &[u8]) -> Result<Option<String>, PluginError> {
+    let mut archive = monorepo_archive(bytes);
+    let mut entries_seen = 0_usize;
+    let mut root: Option<String> = None;
+    let mut has_regular_file = false;
+    let mut unshared = false;
+    let entries = archive.entries().map_err(archive_error)?;
+    for entry in entries {
+        let entry = entry.map_err(archive_error)?;
+        count_monorepo_entry(&mut entries_seen)?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            continue;
+        }
+        let name = entry_path(&entry)?;
+        if !kind.is_file() {
+            continue;
+        }
+        let key = normalize(&name)?;
+        has_regular_file = true;
+        if unshared {
+            continue;
+        }
+        match key.split_once('/').map(|(head, _)| head) {
+            Some(head) => match root.as_deref() {
+                None => root = Some(head.to_owned()),
+                Some(current) if current == head => {}
+                Some(_) => {
+                    root = None;
+                    unshared = true;
+                }
+            },
+            None => {
+                root = None;
+                unshared = true;
+            }
+        }
+    }
+
+    Ok(if has_regular_file && !unshared {
+        root
+    } else {
+        None
+    })
+}
+
+/// Streams a monorepo archive and reads only the package under `subdir`.
+fn extract_monorepo_subdir(
+    bytes: &[u8],
     subdir: &str,
+    skipped: &mut Vec<String>,
 ) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
-    let prefix = format!("{subdir}/");
-    let selected: BTreeMap<String, Vec<u8>> = files
-        .into_iter()
-        .filter_map(|(path, bytes)| {
-            path.strip_prefix(&prefix)
-                .map(|relative| (relative.to_owned(), bytes))
-        })
-        .collect();
-    if selected.is_empty() {
+    let root = monorepo_shared_root(bytes)?;
+    let mut prefix = String::new();
+    if let Some(root) = root {
+        prefix.push_str(&root);
+        prefix.push('/');
+    }
+    prefix.push_str(subdir);
+    prefix.push('/');
+
+    let mut archive = monorepo_archive(bytes);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut total = 0_u64;
+    let mut entries_seen = 0_usize;
+    let mut package_entries = 0_usize;
+    let mut regular_files = 0_usize;
+    let entries = archive.entries().map_err(archive_error)?;
+    for entry in entries {
+        let mut entry = entry.map_err(archive_error)?;
+        count_monorepo_entry(&mut entries_seen)?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            // A directory entry never carries package data. It counts toward
+            // the package's entry limit only when it sits under `subdir`; a
+            // directory path outside the package is ignored as the
+            // whole-package read ignores it.
+            if let Ok(name) = entry_path(&entry)
+                && let Ok(key) = normalize(&name)
+                && key.strip_prefix(&prefix).is_some()
+            {
+                count_entry(&mut package_entries)?;
+            }
+            continue;
+        }
+        let name = entry_path(&entry)?;
+        let key = normalize(&name)?;
+        let Some(relative) = key.strip_prefix(&prefix).map(str::to_owned) else {
+            continue;
+        };
+        if !kind.is_file() {
+            count_entry(&mut package_entries)?;
+            skipped.push(format!(
+                "{relative}: a package entry is not a regular file, skipped"
+            ));
+            continue;
+        }
+        count_entry(&mut package_entries)?;
+        count_regular_file(&mut regular_files)?;
+        let size = entry.header().size().map_err(archive_error)?;
+        if size > MAX_PACKAGE_FILE_BYTES {
+            return Err(PluginError::TooLarge(format!(
+                "the package file `{relative}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"
+            )));
+        }
+        if total.saturating_add(size) > MAX_PACKAGE_BYTES {
+            return Err(PluginError::TooLarge(format!(
+                "a package is more than {MAX_PACKAGE_BYTES} bytes"
+            )));
+        }
+        let mut entry_bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        (&mut entry)
+            .take(MAX_PACKAGE_FILE_BYTES.saturating_add(1))
+            .read_to_end(&mut entry_bytes)
+            .map_err(archive_error)?;
+        if entry_bytes.len() as u64 > MAX_PACKAGE_FILE_BYTES {
+            return Err(PluginError::TooLarge(format!(
+                "the package file `{relative}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"
+            )));
+        }
+        insert(&mut files, &mut total, relative, entry_bytes)?;
+    }
+    if regular_files == 0 {
         return Err(PluginError::Subdir(subdir.to_owned()));
     }
 
-    Ok(selected)
+    Ok(files)
 }
 
 /// A reader that refuses to yield more bytes than its cap.

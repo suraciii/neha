@@ -8,6 +8,11 @@ import Disclosure from "@/shared/ui/Disclosure";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import StatePill from "@/shared/ui/StatePill";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
+import {
+  type DirectoryMeta,
+  directoryVerification,
+  directoryVerificationKey,
+} from "../model/directory";
 import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { displayPackageDescription, displayPackageName } from "../model/text";
@@ -51,6 +56,10 @@ export interface PackageDetailViewProps {
   signInRequired?: boolean;
   /** The sign-in service's published name, when the probe found one. */
   resourceName?: string | null;
+  /** The protected resource's documentation link, when the URL probe read one. */
+  resourceDocumentation?: string | null;
+  /** A public directory entry's verification, when this previews one. */
+  directoryMeta?: DirectoryMeta | null;
   serverTools: Record<string, ServerToolsRead>;
   skillDetails: Record<string, SkillDetailRead>;
   capabilityRevision: number;
@@ -59,10 +68,10 @@ export interface PackageDetailViewProps {
   onLoadScript: (skill: string, script: string) => Promise<string>;
 }
 
-function homepage(homepage: string | null): string | null {
-  if (homepage === null) return null;
-  const address = homepage.trim();
-  return /^https?:\/\/[^\s]+$/i.test(address) ? address : null;
+function webAddress(address: string | null | undefined): string | null {
+  if (address === null || address === undefined) return null;
+  const trimmed = address.trim();
+  return /^https?:\/\/[^\s]+$/i.test(trimmed) ? trimmed : null;
 }
 
 function run(action: () => Promise<unknown>) {
@@ -114,7 +123,18 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PackageView => props.package;
   const enabled = (): boolean | null => view().enabled;
   const preview = () => props.onInstall !== undefined || enabled() === null;
-  const homepageAddress = () => homepage(view().homepage);
+  const homepageAddress = () => webAddress(view().homepage);
+  const documentationAddress = () => webAddress(props.resourceDocumentation);
+  const directoryBadge = () => {
+    const meta = props.directoryMeta;
+    if (meta === null || meta === undefined) return null;
+    const verification = directoryVerification(meta);
+    return {
+      verification,
+      icon: verification === "first-party" ? ("shield" as const) : ("globe" as const),
+      label: t(directoryVerificationKey(meta)),
+    };
+  };
   const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
   const bots = () => ownedBots(props.bots, props.accountId);
   const [confirming, setConfirming] = createSignal(false);
@@ -206,6 +226,13 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             )}
           </Show>
           <div class="package-detail__badges">
+            <Show when={directoryBadge()}>
+              {(badge) => (
+                <span data-directory-badge={badge().verification}>
+                  <Badge icon={badge().icon}>{badge().label}</Badge>
+                </span>
+              )}
+            </Show>
             <Show when={!preview() && enabled() !== null}>
               <Badge tone={enabled() ? "success" : "neutral"}>
                 {enabled() ? t("package.enabled") : t("package.disabled")}
@@ -305,7 +332,13 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       {/* A URL preview states what the live server said: whether its tools need
           a sign-in and the public tools the probe could list. The package facts
           above stay the same shape every preview uses. */}
-      <Show when={props.urlTools !== undefined || props.signInRequired !== undefined}>
+      <Show
+        when={
+          props.urlTools !== undefined ||
+          props.signInRequired !== undefined ||
+          documentationAddress() !== null
+        }
+      >
         <section
           class="library__group"
           data-group="url-preview"
@@ -330,6 +363,18 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 <div class="fact">
                   <span class="fact__label">{t("plugins.urlPreview.resource")}</span>
                   <span class="fact__value">{name()}</span>
+                </div>
+              )}
+            </Show>
+            <Show when={documentationAddress()}>
+              {(address) => (
+                <div class="fact" data-url-preview-documentation>
+                  <span class="fact__label">{t("plugins.urlPreview.documentation")}</span>
+                  <span class="fact__value mono">
+                    <a href={address()} target="_blank" rel="noopener noreferrer">
+                      {address()}
+                    </a>
+                  </span>
                 </div>
               )}
             </Show>

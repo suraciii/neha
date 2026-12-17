@@ -1,6 +1,8 @@
 //! Wire shapes for Deployment plugin catalog settings and official MCP OAuth
 //! clients.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -13,7 +15,7 @@ pub struct AdminPluginIndex {
     /// An optional human-readable label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Whether the Operator vouches for this index as an official Connectors
+    /// Whether the Operator vouches for this index as an official MCP plugin
     /// catalog.
     pub trusted: bool,
 }
@@ -102,7 +104,7 @@ pub struct AdminMcpOAuthClientView {
 }
 
 /// Request payload for creating or updating one Deployment MCP OAuth client.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct AdminMcpOAuthClientInput {
     /// The MCP server URL the client is registered for.
@@ -124,4 +126,59 @@ pub struct AdminMcpOAuthClientInput {
     /// Whether to send the protected resource indicator on authorization and
     /// token requests.
     pub send_resource: bool,
+}
+
+impl fmt::Debug for AdminMcpOAuthClientInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The secret is write-only. A printable form that reaches a log or an
+        // error names only whether one was supplied, never the value.
+        formatter
+            .debug_struct("AdminMcpOAuthClientInput")
+            .field("url", &self.url)
+            .field("label", &self.label)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("auth_method", &self.auth_method)
+            .field("scopes", &self.scopes)
+            .field("send_resource", &self.send_resource)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_client_input_debug_redacts_the_client_secret() {
+        let input = AdminMcpOAuthClientInput {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            label: Some("Example".to_owned()),
+            client_id: "client-123".to_owned(),
+            client_secret: Some("super-secret-value".to_owned()),
+            auth_method: "client_secret_basic".to_owned(),
+            scopes: Some("read".to_owned()),
+            send_resource: true,
+        };
+        let debug = format!("{input:?}");
+        assert!(
+            !debug.contains("super-secret-value"),
+            "the client secret reached Debug: {debug}"
+        );
+        assert!(debug.contains("[redacted]"), "{debug}");
+        assert!(debug.contains("client-123"), "{debug}");
+        assert!(debug.contains("https://mcp.example.com/mcp"), "{debug}");
+
+        let mut public = input;
+        public.client_secret = None;
+        let debug = format!("{public:?}");
+        assert!(
+            debug.contains("client_secret: None"),
+            "a public client states that it carries no secret: {debug}"
+        );
+        assert!(!debug.contains("redacted"), "{debug}");
+    }
 }

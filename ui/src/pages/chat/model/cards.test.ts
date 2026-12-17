@@ -29,6 +29,7 @@ describe("cards", () => {
     // origin or the Space under it.
     expect(cardCsp(null)).toContain("default-src 'none'");
     expect(cardCsp(null)).toContain("connect-src 'none'");
+    expect(cardCsp(null)).toContain("base-uri 'self'");
   });
 
   it("gives a card the local capabilities it needs without widening its frame", () => {
@@ -40,6 +41,7 @@ describe("cards", () => {
       "media-src 'self' data: blob:",
       "font-src 'self' data:",
       "connect-src 'none'",
+      "base-uri 'self'",
       "object-src 'none'",
       "worker-src blob:",
     ]);
@@ -79,8 +81,15 @@ describe("cards", () => {
     expect(cardSandboxUrl(mixed)).toBe(
       `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src https://embed.example.com")}`,
     );
-    expect(cardSandboxUrl("default-src 'none'; frame-src")).toBe(
-      `/api/mcp/card/sandbox?csp=${encodeURIComponent("frame-src")}`,
+    // A frame-src with no source, or only 'none', blocks every navigation the
+    // same way a missing directive does; the query is omitted instead of
+    // carrying an empty or `'none'` frame rule.
+    expect(cardSandboxUrl("default-src 'none'; frame-src")).toBe("/api/mcp/card/sandbox");
+    expect(cardSandboxUrl("default-src 'none'; frame-src 'none'")).toBe("/api/mcp/card/sandbox");
+    expect(cardSandboxUrl("  FRAME-SRC   'NONE'  ")).toBe("/api/mcp/card/sandbox");
+    // Only the first frame-src counts, even when it blocks every frame.
+    expect(cardSandboxUrl("frame-src 'none'; frame-src https://later.example")).toBe(
+      "/api/mcp/card/sandbox",
     );
 
     // A policy with no frame-src omits the query cleanly, and a long policy's

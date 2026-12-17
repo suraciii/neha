@@ -1407,6 +1407,7 @@ const app: Record<AppKey, string> = {
   "plugins.update.notNewer": "索引声明的版本不是更新；请先移除或等待新版本。",
   "plugins.update.stale": "已安装插件在更新完成前发生变化，请刷新后重试。",
   "plugins.updateAvailable": "有更新",
+  "plugins.urlPreview.documentation": "文档",
   "plugins.urlPreview.noSignIn": "无需登录",
   "plugins.urlPreview.noTools": "服务器未公开列出任何工具。",
   "plugins.urlPreview.resource": "登录服务",

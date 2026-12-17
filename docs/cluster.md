@@ -827,6 +827,46 @@ table. [Host many Spaces](multi-space.md#require-single-sign-on) covers the
 setting and the offline recovery command. The single-Space Cluster overlay
 reads the same ConfigMap and Host Deployment.
 
+## Plugin and OAuth client seeds
+
+A Deployment may seed its plugin catalog and official MCP OAuth clients in
+`<root>/host/config.toml` (falling back to `<root>/config.toml`):
+
+```toml
+[plugins]
+indexes = ["https://plugins.example.com/neha"]
+sources = ["https://github.com/acme/"]
+
+[[mcp.oauth_clients]]
+url = "https://mcp.example.com/mcp"
+client_id = "replace-with-the-issued-client-id"
+client_secret_env = "NEHA_MCP_EXAMPLE_CLIENT_SECRET"
+```
+
+The `neha-host` Pod and every `neha-space` Pod read that seed independently at
+start. Both roles mount the same `neha-space-config` ConfigMap at
+`/data/config.toml` in the Cluster overlays; keep that mount on both
+Deployments. Any environment variable named by `client_secret_env` must also be
+present on both the `neha-host` and `neha-space` Deployments, from one shared
+Secret, because a Space Pod resolves the seed from its own Pod environment. A
+seed mounted only on the Host Pod leaves Space Pods with no OAuth clients even
+though the Host lists them.
+
+The Console is the other source of truth: saving plugin settings or OAuth
+clients in Console stores them in PostgreSQL (`host_plugin_settings` and
+`host_mcp_oauth_clients`) and seals client secrets with the Deployment key.
+Every Pod reads that stored override live, without a restart or a local
+`config.toml`. A Console save overrides the matching config seed for every
+Space, so a Deployment whose Operator manages plugins in Console needs neither
+the ConfigMap section nor the `client_secret_env` Secret on Space Pods.
+
+Each Space Pod logs `event = "hosting.plugin_sources"` at start with
+`plugins_source` and `oauth_clients_source` (`config` or `console`) and the
+counts its local seed carried, never a client secret or address. The warning
+`event = "hosting.plugin_sources.empty"` means the Pod read no seed and no
+Console override; check that the `neha-space-config` ConfigMap and any
+`client_secret_env` Secret are mounted on the Space Deployment.
+
 ## Single-Space Cluster
 
 The same Host, Gateway, Space, and Supervisor images also run a Hosted

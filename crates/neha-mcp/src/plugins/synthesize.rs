@@ -18,12 +18,12 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::PluginError;
 use super::validate::{
     AssetMediaType, CLIENT_EXTENSION, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, MCP_SCHEMA,
     PLUGIN_SCHEMA, check_http_server, safe_homepage, safe_icon, valid_plugin_name,
     valid_server_name, validate,
 };
+use super::{MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES, PluginError};
 
 /// The Neha version range a synthesized package declares.
 pub const SYNTHESIZED_ENGINES: &str = ">=2026.12.0";
@@ -31,8 +31,28 @@ pub const SYNTHESIZED_ENGINES: &str = ">=2026.12.0";
 pub const DEFAULT_SYNTHESIZED_VERSION: &str = "1.0.0";
 /// The `mcp.json` key of the one server a synthesized package configures.
 const SERVER_KEY: &str = "mcp";
+/// The longest plugin name a synthesized package can carry.
+///
+/// The manifest name normalizes periods to hyphens and appends `-<SERVER_KEY>`
+/// to form its one MCP server name, which the record admits up to
+/// [`neha::record::MAX_MCP_NAME_BYTES`] bytes. A plugin name longer than the
+/// room left over could never be installed, so discovery clips and checks
+/// against this same bound.
+pub const MAX_SYNTHESIZED_PLUGIN_NAME_BYTES: usize =
+    neha::record::MAX_MCP_NAME_BYTES - 1 - SERVER_KEY.len();
+/// A compile-time guard on the derivation above: the synthesized plugin name
+/// budget is the server name budget minus one hyphen and the server key.
+const _: () = assert!(MAX_SYNTHESIZED_PLUGIN_NAME_BYTES == 28);
 /// The most bytes a version the record can hold carries.
 const MAX_VERSION_BYTES: usize = 128;
+/// The most bytes a synthesized plugin's description may carry.
+const MAX_DESCRIPTION_BYTES: usize = 4096;
+/// The most headers one synthesized server may configure.
+const MAX_HEADERS: usize = 32;
+/// The most bytes one synthesized header name may carry.
+const MAX_HEADER_NAME_BYTES: usize = 256;
+/// The most bytes one synthesized header value may carry.
+const MAX_HEADER_VALUE_BYTES: usize = 4096;
 
 /// The fields a caller gives to synthesize one inline MCP Plugin.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,14 +118,22 @@ pub fn normalize_plugin_name(raw: &str) -> Result<String, String> {
 /// # Errors
 ///
 /// Returns [`PluginError::Spec`] when the name is unusable, the endpoint or a
-/// header breaks the server rules, the homepage or version does not fit the
-/// record, or the icon is not a safe image of its declared type.
+/// header breaks the server rules, the description, headers, homepage, or
+/// version does not fit the record, the icon is not a safe image of its
+/// declared type, or the generated files outgrow the package limits.
 pub fn synthesize_mcp_plugin(
     spec: &InlineMcpPluginSpec,
 ) -> Result<BTreeMap<String, Vec<u8>>, PluginError> {
     let name = normalize_plugin_name(&spec.name).map_err(PluginError::Spec)?;
     let version = spec_version(spec.version.as_deref()).map_err(PluginError::Spec)?;
     let description = spec.description.as_deref().filter(|text| !text.is_empty());
+    if let Some(description) = description
+        && (description.len() > MAX_DESCRIPTION_BYTES || description.chars().any(char::is_control))
+    {
+        return Err(PluginError::Spec(format!(
+            "the plugin description is at most {MAX_DESCRIPTION_BYTES} printable bytes"
+        )));
+    }
     let homepage = spec.homepage.as_deref().filter(|text| !text.is_empty());
     if let Some(homepage) = homepage
         && !safe_homepage(homepage)
@@ -115,6 +143,7 @@ pub fn synthesize_mcp_plugin(
              printable bytes with no credentials"
         )));
     }
+    check_headers(&spec.headers)?;
     check_http_server(&spec.url, &spec.headers)
         .map_err(|reason| PluginError::Spec(format!("mcp.json: the server `mcp` {reason}")))?;
     let icon = spec_icon(spec.icon.as_ref())?;
@@ -134,6 +163,7 @@ pub fn synthesize_mcp_plugin(
     if let Some((path, bytes)) = icon {
         files.insert(path, bytes);
     }
+    check_package_limits(&files)?;
     // The package every caller installs goes through the same reader a
     // fetched archive does, so synthesis cannot answer a package that reader
     // would refuse or silently skip a part of.
@@ -142,6 +172,57 @@ pub fn synthesize_mcp_plugin(
     })?;
 
     Ok(files)
+}
+
+/// Rejects headers past the synthesized package's bounds before any document
+/// is built.
+///
+/// `check_http_server` validates each header's syntax and meaning; these
+/// bounds keep the generated `mcp.json` small enough for the stored archive,
+/// and the reasons never repeat a header name or value.
+fn check_headers(headers: &BTreeMap<String, String>) -> Result<(), PluginError> {
+    if headers.len() > MAX_HEADERS {
+        return Err(PluginError::Spec(format!(
+            "the plugin configures more than {MAX_HEADERS} headers"
+        )));
+    }
+    for (name, value) in headers {
+        if name.len() > MAX_HEADER_NAME_BYTES || value.len() > MAX_HEADER_VALUE_BYTES {
+            return Err(PluginError::Spec(format!(
+                "a plugin header is a name of at most {MAX_HEADER_NAME_BYTES} bytes and a value of \
+                 at most {MAX_HEADER_VALUE_BYTES} bytes"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Rejects a synthesized package whose files would not survive the stored
+/// archive's limits.
+///
+/// The archive a fetched package is read with caps one file at
+/// [`MAX_PACKAGE_FILE_BYTES`] and the whole package at [`MAX_PACKAGE_BYTES`].
+/// Checking the same limits before a package is stored keeps a synthesis
+/// defect from becoming a record that can never be read back.
+fn check_package_limits(files: &BTreeMap<String, Vec<u8>>) -> Result<(), PluginError> {
+    let mut total = 0_u64;
+    for (path, bytes) in files {
+        let size = bytes.len() as u64;
+        if size > MAX_PACKAGE_FILE_BYTES {
+            return Err(PluginError::Spec(format!(
+                "the synthesized package file `{path}` is more than {MAX_PACKAGE_FILE_BYTES} bytes"
+            )));
+        }
+        total = total.saturating_add(size);
+    }
+    if total > MAX_PACKAGE_BYTES {
+        return Err(PluginError::Spec(format!(
+            "the synthesized package is more than {MAX_PACKAGE_BYTES} bytes"
+        )));
+    }
+
+    Ok(())
 }
 
 /// Returns the version the manifest declares, or why one cannot be kept.
@@ -258,11 +339,12 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DEFAULT_SYNTHESIZED_VERSION, InlineMcpPluginSpec, SYNTHESIZED_ENGINES,
-        normalize_plugin_name, synthesize_mcp_plugin,
+        DEFAULT_SYNTHESIZED_VERSION, InlineMcpPluginSpec, MAX_SYNTHESIZED_PLUGIN_NAME_BYTES,
+        SYNTHESIZED_ENGINES, normalize_plugin_name, synthesize_mcp_plugin,
     };
     use crate::plugins::{
-        AssetMediaType, MCP_SCHEMA, PLUGIN_SCHEMA, PackageTransport, PluginError, digest, validate,
+        AssetMediaType, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILE_BYTES, MCP_SCHEMA, PLUGIN_SCHEMA,
+        PackageTransport, PluginError, digest, validate,
     };
 
     /// The leading bytes of a small PNG.
@@ -399,11 +481,12 @@ mod tests {
 
     #[test]
     fn a_name_is_normalized_and_unusable_names_are_refused() {
+        assert_eq!(MAX_SYNTHESIZED_PLUGIN_NAME_BYTES, 28);
         assert_eq!(normalize_plugin_name("  Draw.IO  ").unwrap(), "draw.io");
         assert_eq!(normalize_plugin_name("draw.io").unwrap(), "draw.io");
         assert_eq!(
-            normalize_plugin_name(&"a".repeat(28)).unwrap(),
-            "a".repeat(28)
+            normalize_plugin_name(&"a".repeat(MAX_SYNTHESIZED_PLUGIN_NAME_BYTES)).unwrap(),
+            "a".repeat(MAX_SYNTHESIZED_PLUGIN_NAME_BYTES)
         );
 
         for (raw, expected) in [
@@ -415,7 +498,10 @@ mod tests {
             ("draw--io", "lowercase letters"),
             ("draw..io", "lowercase letters"),
             ("dräwio", "lowercase letters"),
-            (&"a".repeat(29), "too long"),
+            (
+                &"a".repeat(MAX_SYNTHESIZED_PLUGIN_NAME_BYTES + 1),
+                "too long",
+            ),
             (&"a".repeat(65), "lowercase letters"),
         ] {
             let error = normalize_plugin_name(raw).unwrap_err();
@@ -428,6 +514,79 @@ mod tests {
         let error = synthesize_mcp_plugin(&one).unwrap_err();
         assert!(matches!(error, PluginError::Spec(_)), "{error}");
         assert!(error.to_string().contains("lowercase letters"), "{error}");
+    }
+
+    #[test]
+    fn an_oversized_description_or_headers_are_refused_before_storing() {
+        // A description past the field bound, including one far past the whole
+        // package file bound, is refused before any file is built.
+        for description in [
+            "d".repeat(4097),
+            "d".repeat(300 * 1024),
+            "first line\nsecond line".to_owned(),
+        ] {
+            let mut one = spec();
+            one.description = Some(description);
+            let error = synthesize_mcp_plugin(&one).unwrap_err();
+            assert!(matches!(error, PluginError::Spec(_)), "{error}");
+            assert!(error.to_string().contains("description"), "{error}");
+            assert!(
+                error.to_string().len() < 512,
+                "the oversized description is never echoed: {error}"
+            );
+        }
+        // A description at the bound still synthesizes a valid package.
+        let mut one = spec();
+        one.description = Some("d".repeat(4096));
+        let files = synthesize_mcp_plugin(&one).unwrap();
+        assert!(validate(&files).is_ok());
+
+        // Too many headers, a long name, or a long value is refused with a
+        // reason that never repeats a header value.
+        let mut many = spec();
+        many.headers = (0..33)
+            .map(|index| (format!("X-Header-{index}"), "value".to_owned()))
+            .collect();
+        let error = synthesize_mcp_plugin(&many).unwrap_err();
+        assert!(error.to_string().contains("headers"), "{error}");
+
+        let mut long_value = spec();
+        long_value.headers = BTreeMap::from([("X-Tenant".to_owned(), "v".repeat(4097))]);
+        let error = synthesize_mcp_plugin(&long_value).unwrap_err();
+        assert!(error.to_string().contains("header"), "{error}");
+
+        let mut long_name = spec();
+        long_name.headers = BTreeMap::from([("X".repeat(257), "value".to_owned())]);
+        let error = synthesize_mcp_plugin(&long_name).unwrap_err();
+        assert!(error.to_string().contains("header"), "{error}");
+
+        // Each header is inside its own bound, but the generated `mcp.json`
+        // would outgrow the package file limit: JSON escaping doubles every
+        // quote, and the file check refuses before the bytes could be stored.
+        let mut escaped = spec();
+        escaped.headers = (0..32)
+            .map(|index| (format!("X-Header-{index}"), "\"".repeat(4096)))
+            .collect();
+        let error = synthesize_mcp_plugin(&escaped).unwrap_err();
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
+        assert!(error.to_string().contains("mcp.json"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&MAX_PACKAGE_FILE_BYTES.to_string()),
+            "{error}"
+        );
+
+        // Every package synthesis does answer stays inside the archive limits
+        // a fetched package is read with.
+        let files = synthesize_mcp_plugin(&spec()).unwrap();
+        assert!(
+            files
+                .values()
+                .all(|bytes| bytes.len() as u64 <= MAX_PACKAGE_FILE_BYTES)
+        );
+        let total: u64 = files.values().map(|bytes| bytes.len() as u64).sum();
+        assert!(total <= MAX_PACKAGE_BYTES);
     }
 
     #[test]

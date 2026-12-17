@@ -38,6 +38,12 @@ export interface ManualAddProps {
 
 export type ManualKind = "mcp" | "skill" | "source";
 
+// A personal raw MCP server's name is the server key itself, which the Space
+// admits up to 32 bytes. A Space package synthesizes `<name>-mcp` as its
+// server key, so its plugin name is capped at 28 bytes to fit that suffix.
+const RAW_MCP_NAME_MAX_LENGTH = 32;
+const PACKAGE_NAME_MAX_LENGTH = 28;
+
 interface ScriptDraft {
   id: number;
   name: string;
@@ -134,7 +140,7 @@ function CustomMcp(props: {
               <Field label={t("integrations.name")}>
                 <Input
                   name="server_name"
-                  maxlength={64}
+                  maxlength={RAW_MCP_NAME_MAX_LENGTH}
                   required
                   value={name()}
                   onInput={(event) => setName(event.currentTarget.value)}
@@ -188,7 +194,7 @@ function CustomMcp(props: {
             <Field label={t("plugins.manual.url.nameOptional")}>
               <Input
                 name="server_name"
-                maxlength={64}
+                maxlength={PACKAGE_NAME_MAX_LENGTH}
                 value={name()}
                 onInput={(event) => setName(event.currentTarget.value)}
               />

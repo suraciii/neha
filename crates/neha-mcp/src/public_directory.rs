@@ -40,6 +40,7 @@ use serde_json::Value;
 
 use crate::SecurityPolicy;
 use crate::discovery::{clean_display, safe_link_url};
+use crate::host_suffix::{is_public_suffix, valid_dns_label, valid_domain};
 use crate::mcp::header_class;
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
@@ -260,7 +261,10 @@ fn effective_base(kind: PublicDirectoryKind, base: &str) -> &str {
 #[must_use]
 pub fn is_first_party_catalog_host(url: &str, domain: &str) -> bool {
     let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    if !valid_domain(&domain) {
+    // A shared or public suffix names no single publisher: a catalog entry
+    // whose `domain` is `co.uk`, `workers.dev`, `run.app`, `up.railway.app`,
+    // or `github.io` must not make every tenant under it first-party.
+    if !valid_domain(&domain) || is_public_suffix(&domain) {
         return false;
     }
     let Ok(address) = Url::parse(url.trim()) else {
@@ -445,34 +449,31 @@ fn parse_mcp_registry(document: &Value) -> Result<Vec<DirectoryEntry>, Directory
         let Some(remotes) = server.get("remotes").and_then(Value::as_array) else {
             continue;
         };
-        let Some(remote) = remotes.iter().filter_map(Value::as_object).find(|remote| {
-            remote.get("type").and_then(Value::as_str) == Some("streamable-http")
-                && remote
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_some_and(valid_mcp_url)
-        }) else {
-            continue;
-        };
-        let Some(mcp_url) = remote
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .map(str::to_owned)
+        // One entry may offer several streamable-http remotes. The first one
+        // whose URL and configured headers are safe to install is used; a
+        // remote that carries a secret header (or an unconfigurable required
+        // header) does not discard a later usable one.
+        let Some((remote, mcp_url, headers)) = remotes
+            .iter()
+            .filter_map(Value::as_object)
+            .find_map(|remote| {
+                if remote.get("type").and_then(Value::as_str) != Some("streamable-http") {
+                    return None;
+                }
+                let url = remote.get("url").and_then(Value::as_str).map(str::trim)?;
+                if !valid_mcp_url(url) {
+                    return None;
+                }
+                let headers = safe_headers(remote.get("headers"))?;
+                Some((remote, url.to_owned(), headers))
+            })
         else {
             continue;
         };
-        let Some(headers) = safe_headers(remote.get("headers")) else {
-            continue;
-        };
-        let official = !name.to_ascii_lowercase().starts_with("io.github.");
+        let official = !is_community_namespace(&name);
         let first_party = official
-            && publisher_domain(&name).is_some_and(|domain| {
-                Url::parse(&mcp_url)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .is_some_and(|host| host_matches_domain(&host, &domain))
-            });
+            && publisher_domain(&name)
+                .is_some_and(|domain| is_first_party_catalog_host(&mcp_url, &domain));
         entries.push(DirectoryEntry {
             name,
             version,
@@ -593,7 +594,22 @@ fn safe_headers(value: Option<&Value>) -> Option<BTreeMap<String, String>> {
                     return None;
                 }
                 let name = entry.get("name")?.as_str()?;
-                let value = entry.get("value")?.as_str()?;
+                // The registry's `KeyValueInput` marks a header as required
+                // with `isRequired: true`. An optional header may carry no
+                // value: there is nothing to configure, so it is skipped. A
+                // required header with no value cannot be configured, so the
+                // remote is unusable and a later remote may be tried instead.
+                let required = entry.get("isRequired").and_then(Value::as_bool) == Some(true);
+                let value = match entry.get("value") {
+                    Some(Value::String(value)) => value.as_str(),
+                    None | Some(Value::Null) => {
+                        if required {
+                            return None;
+                        }
+                        continue;
+                    }
+                    Some(_) => return None,
+                };
                 insert_header(&mut headers, &mut seen, name, value)?;
             }
             Some(headers)
@@ -656,44 +672,39 @@ fn host_matches_domain(host: &str, domain: &str) -> bool {
     host.strip_suffix(&format!(".{domain}")).is_some()
 }
 
+/// Whether a registry entry's namespace is a GitHub community publication.
+///
+/// `io.github` is the namespace every GitHub-hosted repository publishes
+/// under; its entries are community publications, never the official
+/// publisher. Both a bare `io.github/name` and a dotted `io.github.user/name`
+/// are community; `io.githubfoo/name` is a different namespace, not a prefix
+/// of `io.github`.
+fn is_community_namespace(name: &str) -> bool {
+    let namespace = name
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    namespace == "io.github" || namespace.starts_with("io.github.")
+}
+
 /// The domain a registry entry's reverse-DNS namespace names, if it has one.
 ///
 /// `com.foreverworks/notion` names `foreverworks.com`; `io.github.*` is a
-/// community repository publication and names no publisher domain.
+/// community repository publication and names no publisher domain. A
+/// namespace that reverses to a shared or public suffix names no publisher
+/// domain either.
 fn publisher_domain(name: &str) -> Option<String> {
-    let namespace = name.split('/').next()?;
-    if namespace.to_ascii_lowercase().starts_with("io.github.") {
+    if is_community_namespace(name) {
         return None;
     }
+    let namespace = name.split('/').next()?;
     let labels: Vec<&str> = namespace.split('.').collect();
     if labels.len() < 2 || labels.iter().any(|label| !valid_dns_label(label)) {
         return None;
     }
     let domain = labels.iter().rev().copied().collect::<Vec<_>>().join(".");
-    valid_domain(&domain).then_some(domain)
-}
-
-/// Whether the text is a DNS domain of at least two labels, not an IP literal.
-fn valid_domain(domain: &str) -> bool {
-    if !domain.contains('.') || domain.parse::<std::net::IpAddr>().is_ok() {
-        return false;
-    }
-    let labels: Vec<&str> = domain.split('.').collect();
-    labels.iter().all(|label| valid_dns_label(label))
-        && labels.last().is_some_and(|tld| {
-            tld.len() >= 2 && tld.chars().any(|character| character.is_ascii_alphabetic())
-        })
-}
-
-/// Whether the label is one DNS label.
-fn valid_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && label
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-')
+    (valid_domain(&domain) && !is_public_suffix(&domain)).then_some(domain)
 }
 
 /// Builds the HTTP client every directory search shares.

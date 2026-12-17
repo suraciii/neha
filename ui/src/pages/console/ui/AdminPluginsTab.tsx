@@ -1,5 +1,5 @@
 //! Operator Deployment plugin settings: catalog, discovery policy, and
-//! official OAuth clients (Connectors).
+//! official OAuth clients for MCP plugins.
 
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "@/shared/i18n";

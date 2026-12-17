@@ -1,0 +1,172 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { McpServer } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import { button, element, type View } from "@/test/view";
+import type { ServerOAuthInfo } from "../model/library";
+import PluginConnection, { type PluginConnectionProps } from "./PluginConnection";
+
+const server: McpServer = {
+  server: "s1",
+  name: "Search",
+  url: "https://mcp.example.com/search",
+  scope: "space",
+  user: null,
+  by: "u1",
+  by_name: "Ada",
+  connected: true,
+  credential: "space",
+};
+
+function oauthInfo(): ServerOAuthInfo {
+  return {
+    server: server.server,
+    url: server.url ?? "",
+    issuer: "https://auth.example.com",
+    redirect_uri: "http://localhost:7337/api/mcp/oauth/callback",
+    registration_supported: false,
+    scopes_supported: [],
+    sign_in_ready: false,
+    reason: "client_required",
+  };
+}
+
+function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
+  const onOAuthInfo = vi.fn(async () => oauthInfo());
+  const onOAuthClientSet = vi.fn(async () => true);
+  const props: PluginConnectionProps = {
+    servers: [server],
+    accountId: "u1",
+    isAdmin: true,
+    members: 1,
+    busy: false,
+    scope: "space",
+    onScopeChange: vi.fn(),
+    onSignIn: vi.fn(async () => {}),
+    onConnect: vi.fn(async () => {}),
+    onRetry: vi.fn(async () => {}),
+    onOAuthInfo,
+    onOAuthClientSet,
+    onOAuthClientClear: vi.fn(async () => true),
+    ...overrides,
+  };
+  const view = render(() => <PluginConnection {...props} />);
+  flush();
+  return { view, onOAuthInfo, onOAuthClientSet };
+}
+
+async function openOAuth(view: View): Promise<HTMLElement> {
+  flush(() => fireEvent.click(element(view, '[data-oauth-toggle="s1"]')));
+  await waitFor(() =>
+    expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+      "Reading the OAuth settings",
+    ),
+  );
+  return element<HTMLElement>(view, '[data-oauth-settings="s1"]');
+}
+
+function secretHint(view: View): HTMLElement {
+  const input = element<HTMLInputElement>(view, 'input[name="oauth_client_secret_s1"]');
+  const hint = input.closest("label")?.querySelector<HTMLElement>(".field__hint");
+  if (!hint) throw new Error("no secret hint");
+  return hint;
+}
+
+function typeInto(view: View, name: string, value: string) {
+  const input = element<HTMLInputElement>(view, `input[name="${name}"]`);
+  flush(() => fireEvent.input(input, { target: { value } }));
+  return input;
+}
+
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
+
+describe("PluginConnection OAuth client form", () => {
+  it("keeps a new client form neutral until the reader interacts", async () => {
+    const { view } = renderConnection();
+    await openOAuth(view);
+    const hint = secretHint(view);
+
+    // The default confidential method must not read as an error before the
+    // reader touches the form.
+    expect(hint.textContent).toBe("Kept in the Vault. Leave it empty for a public client.");
+    expect(hint.classList.contains("field__hint--warn")).toBe(false);
+    const save = button(view, "Save client");
+    expect(save.disabled).toBe(true);
+
+    typeInto(view, "oauth_client_id_s1", "client-123");
+    expect(hint.textContent).toBe(
+      "A confidential client needs its secret on every save. Enter one here, or choose No secret.",
+    );
+    expect(hint.classList.contains("field__hint--warn")).toBe(true);
+    expect(save.disabled).toBe(true);
+
+    typeInto(view, "oauth_client_secret_s1", "client-secret");
+    expect(hint.textContent).toBe("Kept in the Vault. Leave it empty for a public client.");
+    expect(hint.classList.contains("field__hint--warn")).toBe(false);
+    expect(save.disabled).toBe(false);
+  });
+
+  it("saves a public client without leaving a missing-secret warning behind", async () => {
+    const { view, onOAuthClientSet } = renderConnection();
+    await openOAuth(view);
+    const hint = secretHint(view);
+    const secret = element<HTMLInputElement>(view, 'input[name="oauth_client_secret_s1"]');
+
+    flush(() => fireEvent.click(button(view, "No secret")));
+    expect(secret.disabled).toBe(true);
+    expect(hint.classList.contains("field__hint--warn")).toBe(false);
+    typeInto(view, "oauth_client_id_s1", "public-client");
+    expect(hint.classList.contains("field__hint--warn")).toBe(false);
+
+    const save = button(view, "Save client");
+    expect(save.disabled).toBe(false);
+    flush(() => fireEvent.click(save));
+    await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
+    expect(onOAuthClientSet.mock.calls[0]).toEqual([
+      "s1",
+      "public-client",
+      null,
+      null,
+      "none",
+      true,
+    ]);
+    // Once saved the form resets to a fresh default, still without an error.
+    await waitFor(() =>
+      expect(secretHint(view).classList.contains("field__hint--warn")).toBe(false),
+    );
+    expect(secretHint(view).textContent).toBe(
+      "Kept in the Vault. Leave it empty for a public client.",
+    );
+  });
+
+  it("shows the missing-secret prompt when a prefilled confidential form is submitted", async () => {
+    const { view, onOAuthClientSet } = renderConnection({
+      servers: [
+        {
+          ...server,
+          oauth_client: {
+            client_id: "existing-client",
+            has_secret: true,
+            auth_method: "client_secret_basic",
+            send_resource: true,
+            source: "space",
+          },
+        },
+      ],
+    });
+    await openOAuth(view);
+    const hint = secretHint(view);
+    expect(hint.classList.contains("field__hint--warn")).toBe(false);
+
+    flush(() => fireEvent.submit(element<HTMLFormElement>(view, '[data-form="oauth-client-s1"]')));
+    expect(hint.classList.contains("field__hint--warn")).toBe(true);
+    expect(hint.textContent).toBe(
+      "A confidential client needs its secret on every save. Enter one here, or choose No secret.",
+    );
+    expect(onOAuthClientSet).not.toHaveBeenCalled();
+  });
+});

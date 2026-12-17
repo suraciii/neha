@@ -455,7 +455,7 @@ const console = {
   "console.admin.models.updateFailed": "The Model could not be saved.",
   "console.admin.plugins.title": "Plugins",
   "console.admin.plugins.hint":
-    "Choose which plugin catalogs Spaces can browse and install from, and manage the OAuth clients Connectors sign in with.",
+    "Choose which plugin catalogs Spaces can browse and install from, and manage the official OAuth clients MCP plugins sign in with.",
   "console.admin.plugins.loadError": "Plugin settings could not be loaded.",
   "console.admin.plugins.on": "On",
   "console.admin.plugins.off": "Off",
@@ -488,7 +488,7 @@ const console = {
     "Spaces can browse these index URLs for additional plugins.",
   "console.admin.plugins.indexes.empty": "No extra plugin indexes yet.",
   "console.admin.plugins.indexes.url": "Index URL",
-  "console.admin.plugins.indexes.url.placeholder": "https://plugins.example.com/index.json",
+  "console.admin.plugins.indexes.url.placeholder": "https://plugins.example.com/neha",
   "console.admin.plugins.indexes.label": "Label (optional)",
   "console.admin.plugins.indexes.label.placeholder": "Team catalog",
   "console.admin.plugins.indexes.trusted": "Trusted index",
@@ -519,9 +519,9 @@ const console = {
   "console.admin.plugins.discovery.custom.title": "Allow custom MCP URLs",
   "console.admin.plugins.discovery.custom.hint":
     "Space Admins can connect an MCP server by URL outside the configured catalogs.",
-  "console.admin.plugins.oauth.title": "Official OAuth clients (Connectors)",
+  "console.admin.plugins.oauth.title": "Official OAuth clients",
   "console.admin.plugins.oauth.hint":
-    "Clients Spaces may use to sign in to MCP servers and built-in Connectors. Stored secrets are never displayed.",
+    "Clients Spaces may use to sign in to MCP servers and built-in MCP plugins. Stored secrets are never displayed.",
   "console.admin.plugins.oauth.empty": "No OAuth clients configured yet.",
   "console.admin.plugins.oauth.clientId": "Client ID",
   "console.admin.plugins.oauth.authMethod": "Token auth method",

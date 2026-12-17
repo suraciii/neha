@@ -79,6 +79,7 @@
 
 mod archive;
 mod source;
+mod svg;
 mod synthesize;
 mod validate;
 
@@ -95,8 +96,8 @@ pub use source::{
     read_authorized_directory, read_installed_package, repository_archive_url,
 };
 pub use synthesize::{
-    DEFAULT_SYNTHESIZED_VERSION, InlineMcpPluginSpec, SYNTHESIZED_ENGINES, normalize_plugin_name,
-    synthesize_mcp_plugin,
+    DEFAULT_SYNTHESIZED_VERSION, InlineMcpPluginSpec, MAX_SYNTHESIZED_PLUGIN_NAME_BYTES,
+    SYNTHESIZED_ENGINES, normalize_plugin_name, synthesize_mcp_plugin,
 };
 pub(crate) use validate::check_http_server;
 pub use validate::{

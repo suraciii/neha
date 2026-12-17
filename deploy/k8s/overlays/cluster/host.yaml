@@ -172,6 +172,12 @@ spec:
             limits:
               cpu: "2"
               memory: 512Mi
+          # Host reads [auth], the [plugins] seed, and [[mcp.oauth_clients]]
+          # from this shared ConfigMap. A Space Pod mounts the same ConfigMap
+          # and reads its own seed, so any client_secret_env Secret those
+          # clients name must also be mounted on the neha-space Deployment, or
+          # the catalog and clients must be saved in Console. See
+          # docs/cluster.md#plugin-and-oauth-client-seeds.
           volumeMounts:
             - name: home
               mountPath: /data
