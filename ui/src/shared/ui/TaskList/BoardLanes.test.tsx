@@ -65,6 +65,19 @@ describe("BoardLanes stylesheet", () => {
     expect(card.get("display")).toBe("grid");
     expect(card.get("gap")).toBe("0 var(--gap-cluster)");
     expect(card.get("padding")).toBe("var(--sp-3) var(--sp-4)");
+    // Every gap declaration any stacked card rule makes is that token pair: a
+    // later row-gap/column-gap override cannot quietly replace the S1 spacing.
+    const cardGaps = stackedRules
+      .filter((rule) =>
+        rule.selectors.some((selector) => /\.board-lanes__card(?![\w-])/.test(selector)),
+      )
+      .flatMap((rule) =>
+        ["gap", "row-gap", "column-gap"].flatMap((prop) => {
+          const value = declarationsOf(rule).get(prop);
+          return value === undefined ? [] : [`${prop}:${value}`];
+        }),
+      );
+    expect(cardGaps).toEqual(["gap:0 var(--gap-cluster)"]);
     expect(card.get("border-radius")).toBe("var(--r-card-phone)");
     expect(declarationsOf(ruleFor(stackedRules, ".board-lanes__lanes")).get("gap")).toBe(
       "var(--gap-section)",

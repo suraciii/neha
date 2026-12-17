@@ -32,14 +32,25 @@ describe("the Console shell's main column", () => {
       );
     // Under 900px the account name and the long Back label fold away, leaving
     // one square glyph for Back; under 360px the brand name folds away too.
+    expect(narrow(".console__bar .page__actions")).toContain("flex:1 1 auto");
+    expect(narrow(".host__bar-actions")).toContain("flex:1 1 auto");
     expect(narrow(".console__bar .host__who")).toContain("display:none");
     expect(narrow(".console__back-label")).toContain("display:none");
     expect(narrow(".console__back-icon")).toContain("display:inline");
     expect(narrow(".console__back")).toContain("max-width:none");
+    expect(narrow(".console__back")).toContain("flex:0 0 auto");
+    expect(narrow(".console__back")).toContain("min-width:var(--h-ctl-md)");
+    expect(narrow(".console__bar .host__brand")).toContain("min-width:var(--h-ctl-md)");
+    expect(narrow(".console__bar .host__brand")).toContain("min-height:var(--h-ctl-md)");
     expect(
       declarationsInMedia(".console__brand-name", /max-width:\s*360px/, { path }).map(
         (declaration) => `${declaration.prop}:${declaration.value}`,
       ),
     ).toContain("display:none");
+    expect(
+      declarationsInMedia(".host__bar-actions", /max-width:\s*360px/, { path }).map(
+        (declaration) => `${declaration.prop}:${declaration.value}`,
+      ),
+    ).toContain("gap:var(--sp-1)");
   });
 });

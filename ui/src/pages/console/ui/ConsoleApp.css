@@ -1616,6 +1616,8 @@
     }
 
     .console__back {
+      flex: 0 0 auto;
+      min-width: var(--h-ctl-md);
       max-width: none;
     }
 
@@ -1626,11 +1628,24 @@
     .console__back-label {
       display: none;
     }
+
+    /* The brand link keeps a 40px hit area even when its name folds away. */
+    .console__bar .host__brand {
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      justify-content: center;
+    }
   }
 
   @media (max-width: 360px) {
     .console__brand-name {
       display: none;
+    }
+
+    .console__bar.page__head,
+    .console__bar .page__head-inner,
+    .host__bar-actions {
+      gap: var(--sp-1);
     }
   }
 }

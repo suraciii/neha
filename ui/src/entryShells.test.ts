@@ -111,7 +111,7 @@ describe("the HTML entry shells", () => {
     const header = parseCsp(controlPlaneCsp(), "Control Plane header");
     // frame-ancestors is ignored in a meta policy by specification; every
     // other directive must match the header exactly.
-    expect(header.has("frame-ancestors")).toBe(true);
+    expect(header.get("frame-ancestors")).toEqual(["'none'"]);
     const meta = new Map(header);
     meta.delete("frame-ancestors");
     const consoleCsp = cspContent(read("console.html"));
