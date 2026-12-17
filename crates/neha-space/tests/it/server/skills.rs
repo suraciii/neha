@@ -247,7 +247,7 @@ async fn a_skill_update_never_runs_a_replacement_under_an_old_approval() {
         add_script_rule(bot, neha::record::RuleEffect::Ask, "hello", "hello.sh"),
     )
     .await;
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     let marker = std::path::Path::new(&workspace).join("marker.txt");
 
     let first = run_of(&submit(&mut socket, chat, "run it", None).await);
@@ -1654,7 +1654,7 @@ async fn a_waiting_script_does_not_consume_consent_after_a_switch_to_instruction
     .await;
     // A Hosted run starts in the Bot's own directory inside the Space
     // Computer's Workspace, which is where the script would write.
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
 
     let queued = submit(&mut socket, chat, "run it", None).await;
     let run = run_of(&queued);

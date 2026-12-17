@@ -1793,7 +1793,7 @@ async fn a_computer_that_cannot_start_fails_the_run() {
     let (bot, chat, computer) = tool_bot(&mut socket, base).await;
     // The runtime creates `.tmp` in the Computer's Workspace root; a file
     // in its place makes the run fail instead of starting half-prepared.
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     let root = workspace.parent().unwrap();
     std::fs::create_dir_all(root).unwrap();
     std::fs::write(root.join(".tmp"), "not a directory").unwrap();
@@ -1919,7 +1919,7 @@ async fn a_failed_retry_keeps_every_attempt_usage() {
     assert_eq!(shown["status"], "failed");
     assert_eq!(shown["usage"]["uncached_input"], 48);
     assert_eq!(shown["usage"]["output"], 14);
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     assert!(!workspace.join("never.txt").exists());
     socket.close(None).await.unwrap();
     provider_task.abort();

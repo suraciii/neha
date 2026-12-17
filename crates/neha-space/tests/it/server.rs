@@ -2643,12 +2643,25 @@ use neha_space::test_support::server::MAX_PAIRING_FIELD_BYTES;
 const MACHINE_WORKSPACE: &str = "/home/ada/.neha/workspace";
 
 /// Returns one Bot's directory inside its Hosted Computer's Workspace.
-fn hosted_workspace(running: &Running, computer: Id, bot: Id) -> std::path::PathBuf {
+async fn bot_folder(socket: &mut Socket, bot: Id) -> String {
+    let shown = command(socket, Id::new(), CommandCall::BotShow { bot }).await;
+    shown["bot"]["workspace_dir"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| bot.to_string())
+}
+
+async fn hosted_workspace(
+    socket: &mut Socket,
+    running: &Running,
+    computer: Id,
+    bot: Id,
+) -> std::path::PathBuf {
     running
         .server_home()
         .join("workspaces")
         .join(computer.to_string())
-        .join(bot.to_string())
+        .join(bot_folder(socket, bot).await)
 }
 
 fn machine_token() -> String {

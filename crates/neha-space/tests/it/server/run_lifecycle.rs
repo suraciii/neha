@@ -13,7 +13,7 @@ async fn a_fatal_post_commit_append_stops_the_runtime_before_the_next_action() {
     ])
     .await;
     let (bot, chat, computer) = tool_bot(&mut socket, base).await;
-    let workspace = hosted_workspace(&running, computer, bot);
+    let workspace = hosted_workspace(&mut socket, &running, computer, bot).await;
     let marker = workspace.join("fatal-marker.txt");
     let run = run_of(&submit(&mut socket, chat, "run the action", None).await);
     wait_for_requests(&recorded, 1).await;
