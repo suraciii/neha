@@ -105,6 +105,39 @@ describe("the menu panel", () => {
     expect(document.activeElement).toBe(item);
   });
 
+  it("keeps focus on an item that turns unavailable while its request settles", async () => {
+    const chosen = vi.fn();
+    const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+    const [busy, setBusy] = createSignal(false);
+    render(() => (
+      <div>
+        <button ref={setAnchor} type="button">
+          More
+        </button>
+        <MenuPanel anchor={anchor()} open={true} label="Actions" onClose={() => undefined}>
+          <MenuItem label="Mute" ariaDisabled={busy()} onSelect={chosen} />
+        </MenuPanel>
+      </div>
+    ));
+    await settle();
+    const item = document.querySelector<HTMLButtonElement>("[role='menuitem']");
+    if (!item) throw new Error("no menu item");
+    expect(document.activeElement).toBe(item);
+
+    flush(() => setBusy(true));
+    // A native disabled button would drop the keyboard to the document body
+    // in a real browser; the busy guard keeps it on the item.
+    expect(item.hasAttribute("disabled")).toBe(false);
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(item);
+    flush(() => fireEvent.click(item));
+    expect(chosen).not.toHaveBeenCalled();
+
+    flush(() => setBusy(false));
+    flush(() => fireEvent.click(item));
+    expect(chosen).toHaveBeenCalledTimes(1);
+  });
+
   it("opens on its first enabled item and walks the enabled items", async () => {
     openMenu();
     await settle();

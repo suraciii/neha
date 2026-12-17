@@ -1183,8 +1183,11 @@ export default function Roster(props: RosterProps) {
                               : t("notify.bot.mute", { name: bot.name })
                           }
                           data-mute-action={bot.id}
-                          disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
-                          onSelect={() => void toggleBotMute(bot)}
+                          ariaDisabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
+                          onSelect={() => {
+                            if (props.notificationBusy({ kind: "bot", bot: bot.id })) return;
+                            void toggleBotMute(bot);
+                          }}
                         />
                         <Show when={botMuteError()}>
                           <p class="field__error" role="alert">

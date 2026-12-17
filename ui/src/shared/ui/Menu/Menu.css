@@ -60,9 +60,15 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  .action-menu__item:hover:not(:disabled),
+  .action-menu__item:hover:not(:disabled):not([aria-disabled="true"]),
   .action-menu__item:focus-visible {
     background: var(--ink-hover-soft);
+  }
+
+  .action-menu__item:disabled,
+  .action-menu__item[aria-disabled="true"] {
+    color: var(--ink-4);
+    cursor: not-allowed;
   }
 
   @media (forced-colors: none) {
@@ -72,7 +78,7 @@
     }
   }
 
-  .action-menu__item:active:not(:disabled) {
+  .action-menu__item:active:not(:disabled):not([aria-disabled="true"]) {
     transform: translateY(1px);
   }
 
@@ -87,7 +93,7 @@
     color: var(--danger);
   }
 
-  .action-menu__item--danger:hover:not(:disabled),
+  .action-menu__item--danger:hover:not(:disabled):not([aria-disabled="true"]),
   .action-menu__item--danger:focus-visible {
     background: var(--danger-soft);
   }
