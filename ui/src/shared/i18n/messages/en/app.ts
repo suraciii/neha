@@ -2290,6 +2290,8 @@ const app = {
   "settings.preferences.app": "This app",
   "settings.preferences.app.note":
     "Saved by the app for every Space; kept across restarts and updates.",
+  "settings.preferences.automations.pauseConfirm": "Pause Automations?",
+  "settings.preferences.automations.pauseHint": "They resume when you turn Automations back on.",
   "settings.preferences.browser": "This browser only",
   "settings.preferences.display": "Display",
   "settings.preferences.display.note": "Kept by this view alone; may reset when the app reopens.",
@@ -2456,6 +2458,7 @@ const app = {
   "settings.spaceUsage.unpricedWarning":
     "Unpriced Space models: {count}. Members with a monthly limit can’t use them.",
   "settings.accountAndSecurity": "Account & security",
+  "settings.accountDevices": "Devices & security",
   "settings.membersAndInvitations": "Members & invitations",
   "settings.title": "Settings",
   "settings.usage.byBot.title": "By Bot",

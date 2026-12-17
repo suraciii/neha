@@ -14,6 +14,7 @@ export type SidebarTab = (typeof tabs)[number];
 
 export default function ChatSidebar(props: {
   bot: Bot;
+  soloLocal?: boolean;
   account: Account;
   users: User[];
   boards?: BoardView[];
@@ -97,6 +98,7 @@ export default function ChatSidebar(props: {
         <Show when={props.tab === "library"}>
           <BotLibrary
             bot={props.bot}
+            soloLocal={props.soloLocal}
             account={props.account}
             users={props.users}
             boards={props.boards ?? []}

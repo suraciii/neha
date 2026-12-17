@@ -11,6 +11,7 @@ type ChatOverlaysProps = Pick<
   | "users"
   | "bots"
   | "computers"
+  | "soloLocal"
   | "group"
   | "commands"
   | "onChangeMember"
@@ -56,6 +57,7 @@ export default function ChatOverlays(props: ChatOverlaysProps) {
             users={props.users}
             bots={props.bots ?? []}
             computers={props.computers ?? []}
+            soloLocal={props.soloLocal}
             group={group()}
             onChange={(member, add) => props.onChangeMember?.(member, add) ?? Promise.resolve(null)}
             onChangeGrant={(principal, role) =>

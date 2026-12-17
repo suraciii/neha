@@ -68,6 +68,8 @@ interface BoardThreadProps {
   task: TaskView;
   title: string;
   account: Account;
+  // A one-person Local Deployment has nobody to share a Page with.
+  soloLocal?: boolean;
   users: User[];
   bots: Bot[];
   computers: Computer[];
@@ -1237,6 +1239,7 @@ export default function BoardThread(props: BoardThreadProps) {
             account={props.account}
             users={props.users}
             boards={props.boards}
+            soloLocal={props.soloLocal}
             pageEvents={props.pageEvents}
             onClose={pageOverlay.close}
           />

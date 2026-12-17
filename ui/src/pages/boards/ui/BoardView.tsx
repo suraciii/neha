@@ -64,6 +64,9 @@ interface BoardViewProps {
   // Where a Search result lands inside this Board, once.
   focus: BoardFocusRequest | null;
   account: Account;
+  // A one-person Local Deployment keeps Board settings and Bots while dropping
+  // every human sharing surface; its settings entry says what it opens.
+  soloLocal?: boolean;
   // Every readable Board, so a Page in Library names its Board.
   boards: Board[];
   users: User[];
@@ -623,7 +626,7 @@ export default function BoardView(props: BoardViewProps) {
     ];
     if (manage()) {
       items.push({
-        label: t("boards.share"),
+        label: props.soloLocal ? t("boards.settings.title") : t("boards.share"),
         onSelect: () => setSettingsOpen(true),
       });
     }
@@ -761,7 +764,7 @@ export default function BoardView(props: BoardViewProps) {
                         />
                         <Show when={manage()}>
                           <Button variant="quiet" onClick={() => setSettingsOpen(true)}>
-                            {t("boards.share")}
+                            {props.soloLocal ? t("boards.settings.title") : t("boards.share")}
                           </Button>
                         </Show>
                         <Show when={lifecycleItems().length > 0}>
@@ -996,6 +999,7 @@ export default function BoardView(props: BoardViewProps) {
                       boards={props.boards}
                       account={props.account}
                       users={props.users}
+                      soloLocal={props.soloLocal}
                       commands={props.commands}
                       events={props.events}
                       pageEvents={props.pageEvents}
@@ -1019,6 +1023,7 @@ export default function BoardView(props: BoardViewProps) {
                   title={boardTaskTitle(task())}
                   account={props.account}
                   users={props.users}
+                  soloLocal={props.soloLocal}
                   bots={props.bots}
                   computers={props.computers}
                   credentials={props.credentials}
@@ -1137,6 +1142,7 @@ export default function BoardView(props: BoardViewProps) {
                 board={shown}
                 account={props.account}
                 users={props.users}
+                soloLocal={props.soloLocal}
                 bots={props.bots}
                 computers={props.computers}
                 commands={props.commands}

@@ -3,6 +3,7 @@
 use crate::commands::computers::hosted_computer_available;
 use crate::commands::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
 use crate::commands::{CommandContext, Outcome};
+use crate::config::DeploymentMode;
 use crate::error::ApiError;
 
 /// Reads the Space's name, authoritative origin, and Computer support.
@@ -11,7 +12,10 @@ use crate::error::ApiError;
 /// the directory names the Space, the deployment decides the origin a Computer
 /// pairs through, and the existing Hosted, Local, and SSH checks decide each
 /// kind's availability.
-pub(crate) async fn space_info(context: &CommandContext<'_>) -> SpaceInfoResult {
+///
+/// The member count reads the same projection as the User list, so a Local
+/// Space reports `solo_local` while it holds at most one User.
+pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfoResult, ApiError> {
     // The name only labels the answer, so a directory read failure falls back
     // to `null` instead of failing the whole read.
     let name = context
@@ -30,7 +34,15 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> SpaceInfoResult 
         .trim_end_matches('/')
         .to_owned();
     let refusal_reason = context.ssh.dial_refusal().map(str::to_owned);
-    SpaceInfoResult {
+    let member_count = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        super::accounts::members(&state).len()
+    };
+    let deployment = context.deployment;
+    Ok(SpaceInfoResult {
         name,
         origin,
         computers: SpaceInfoComputers {
@@ -45,13 +57,15 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> SpaceInfoResult 
                 refusal_reason,
             },
         },
-    }
+        deployment_mode: Some(deployment),
+        solo_local: deployment == DeploymentMode::Local && member_count <= 1,
+    })
 }
 
 /// Reads the Space info as a command result.
 pub(super) async fn space_info_command(context: &CommandContext<'_>) -> Result<Outcome, ApiError> {
     let result =
-        serde_json::to_value(space_info(context).await).map_err(crate::commands::json_error)?;
+        serde_json::to_value(space_info(context).await?).map_err(crate::commands::json_error)?;
     Ok(Outcome {
         committed: None,
         result,

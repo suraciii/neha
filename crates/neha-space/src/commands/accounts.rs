@@ -12,7 +12,7 @@ use crate::state::{State, UserView};
 use super::{CommandContext, Outcome, append, json_error, read, recorded_outcome, replay_owned};
 
 /// Returns the Space's Users in the order they joined.
-fn members(state: &State) -> Vec<&UserView> {
+pub(super) fn members(state: &State) -> Vec<&UserView> {
     state
         .user_order
         .iter()

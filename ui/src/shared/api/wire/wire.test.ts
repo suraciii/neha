@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import type { DeploymentConfig } from "@/generated/host";
+import { isSoloLocal } from "./wire";
+
+const base: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "open",
+  default_space_quota: 1,
+  passkey_enabled: false,
+  default_space_id: null,
+  root_origin: "https://neha.test",
+  domain: "neha.test",
+  password_login: true,
+  external_providers: [],
+  account: null,
+};
+
+const local = (overrides: Partial<DeploymentConfig> = {}): DeploymentConfig => ({
+  ...base,
+  deployment_mode: "local",
+  ...overrides,
+});
+
+const hosted = (overrides: Partial<DeploymentConfig> = {}): DeploymentConfig => ({
+  ...base,
+  deployment_mode: "standalone",
+  require_email: true,
+  ...overrides,
+});
+
+describe("isSoloLocal", () => {
+  it("is true for a Local Deployment with one member, even with Remote Access on", () => {
+    expect(isSoloLocal(local(), 1)).toBe(true);
+    expect(isSoloLocal(local(), 0)).toBe(true);
+    expect(isSoloLocal(local({ connect_enabled: true }), 1)).toBe(true);
+    expect(
+      isSoloLocal(local({ connect_enabled: true, external_origin: "https://neha.example" }), 1),
+    ).toBe(true);
+  });
+
+  it("falls back to collaboration for a historical multi-member Local Deployment", () => {
+    expect(isSoloLocal(local(), 2)).toBe(false);
+    expect(isSoloLocal(local({ connect_enabled: true }), 3)).toBe(false);
+  });
+
+  it("keeps collaboration for Hosted Deployments however many members they have", () => {
+    expect(isSoloLocal(hosted(), 1)).toBe(false);
+    expect(isSoloLocal(hosted({ deployment_mode: "cluster" }), 2)).toBe(false);
+  });
+
+  it("is false when the Deployment is not known yet", () => {
+    expect(isSoloLocal(null, 1)).toBe(false);
+    expect(isSoloLocal(undefined, 1)).toBe(false);
+  });
+});

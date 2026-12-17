@@ -822,4 +822,43 @@ describe("AccountSection Local loopback mode", () => {
     await waitFor(() => expect(remote.getByText("No passkey yet.")).toBeTruthy());
     expect(remote.getByRole("button", { name: "Change password" })).toBeTruthy();
   });
+
+  it("keeps solo Local credential factors in a quiet fold under devices even without Remote Access", async () => {
+    hostMe.mockResolvedValue({ ...identity, has_password: false });
+    const view = renderSection(
+      {
+        require_email: false,
+        email_delivery: false,
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        connect_enabled: false,
+      },
+      { soloLocal: true },
+    );
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+
+    // The devices group leads, Sessions follows, and the credential factors sit
+    // beneath them in a closed fold.
+    const groups = Array.from(
+      view.container.querySelectorAll<HTMLElement>(".settings-account__group"),
+    );
+    expect(groups).toHaveLength(3);
+    expect(groups[0]?.textContent).toContain("Connect a new device");
+    expect(groups[1]?.textContent).toContain("Sessions");
+    const fold = groups[2]?.querySelector<HTMLDetailsElement>("details.disclosure");
+    expect(fold).toBeTruthy();
+    expect(fold?.querySelector("summary")?.textContent).toContain("Password & sign-in");
+    expect(fold?.open).toBe(false);
+    expect(view.queryByRole("heading", { name: "Sign-in and security" })).toBeNull();
+
+    flush(() => {
+      if (fold) fireEvent.click(fold.querySelector("summary") as HTMLElement);
+    });
+    expect(fold?.open).toBe(true);
+    const setPassword = view.getByRole("button", { name: "Set password" });
+    flush(() => fireEvent.click(setPassword));
+    // A passwordless account sets its first password without a current one.
+    expect(view.container.querySelector('input[name="new_password"]')).toBeTruthy();
+    expect(view.container.querySelector('input[name="current_password"]')).toBeNull();
+  });
 });

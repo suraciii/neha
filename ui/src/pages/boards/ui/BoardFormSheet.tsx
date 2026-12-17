@@ -11,6 +11,9 @@ import { boardCommandError } from "../model/errors";
 
 interface BoardFormSheetProps {
   account: Account;
+  // A one-person Local Deployment has no other people to add or open the
+  // Board to, so its form keeps the name, labels, Bots, and claimants only.
+  soloLocal?: boolean;
   bots: Bot[];
   users: User[];
   computers: Computer[];
@@ -35,6 +38,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
   onSettled(() => input?.focus());
 
   const people = () => props.users.filter((known) => known.id !== props.account.id);
+  const solo = () => props.soloLocal === true;
   // The sheet names Bots without their Computers, so same-named Bots are told
   // apart by ID tail.
   const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
@@ -79,11 +83,11 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
       const result = await props.commands.command("board_create", {
         name: name().trim(),
         ...(description().trim() === "" ? {} : { description: description().trim() }),
-        users: users(),
+        users: solo() ? [] : users(),
         bots: bots(),
         claimants: claimants(),
         tags: taskTags(tags()),
-        public: shared(),
+        public: solo() ? false : shared(),
       });
       props.onCreated(result.board);
     } catch (reason) {
@@ -131,22 +135,24 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
         />
       </Field>
 
-      <fieldset class="board-form__choices">
-        <legend class="field__label">{t("boards.form.users")}</legend>
-        <span class="field__hint">{t("boards.form.usersHint")}</span>
-        <For each={people()}>
-          {(user) => (
-            <Checkbox
-              class="board-form__choice"
-              name={`board_user_${user.id}`}
-              checked={users().includes(user.id)}
-              onChange={() => toggle(users, setUsers, user.id)}
-            >
-              <span>{user.display_name}</span>
-            </Checkbox>
-          )}
-        </For>
-      </fieldset>
+      <Show when={!solo()}>
+        <fieldset class="board-form__choices">
+          <legend class="field__label">{t("boards.form.users")}</legend>
+          <span class="field__hint">{t("boards.form.usersHint")}</span>
+          <For each={people()}>
+            {(user) => (
+              <Checkbox
+                class="board-form__choice"
+                name={`board_user_${user.id}`}
+                checked={users().includes(user.id)}
+                onChange={() => toggle(users, setUsers, user.id)}
+              >
+                <span>{user.display_name}</span>
+              </Checkbox>
+            )}
+          </For>
+        </fieldset>
+      </Show>
 
       <fieldset class="board-form__choices">
         <legend class="field__label">{t("boards.form.bots")}</legend>
@@ -164,7 +170,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
           )}
         </For>
       </fieldset>
-      <Show when={localBotSelected() && sharedWithOthers()}>
+      <Show when={!solo() && localBotSelected() && sharedWithOthers()}>
         <p class="field__hint" data-local-bot-note>
           {t("collaboration.localBotNote")}
         </p>
@@ -201,17 +207,19 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
         />
       </Field>
 
-      <Checkbox
-        class="board-form__choice"
-        name="board_public"
-        checked={shared()}
-        onChange={(checked) => setShared(checked)}
-      >
-        <span>
-          {t("boards.form.public")}
-          <span class="field__hint">{t("boards.form.publicHint")}</span>
-        </span>
-      </Checkbox>
+      <Show when={!solo()}>
+        <Checkbox
+          class="board-form__choice"
+          name="board_public"
+          checked={shared()}
+          onChange={(checked) => setShared(checked)}
+        >
+          <span>
+            {t("boards.form.public")}
+            <span class="field__hint">{t("boards.form.publicHint")}</span>
+          </span>
+        </Checkbox>
+      </Show>
 
       <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
     </DialogShell>

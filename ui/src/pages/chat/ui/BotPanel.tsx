@@ -103,9 +103,17 @@ const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[]
 
 // The page a deep link names, keeping the home for an entry the Space cannot
 // show (an older Space has no Automations to link to).
-function entrySection(entry: BotPanelEntry | undefined, standingSupported: boolean): Section {
+function entrySection(
+  entry: BotPanelEntry | "share" | undefined,
+  standingSupported: boolean,
+  soloLocal: boolean,
+): Section {
   const requested = entry ?? "info";
-  return requested === "standing" && !standingSupported ? "info" : requested;
+  if (requested === "standing" && !standingSupported) return "info";
+  // A personal Local Deployment hides who may use the Bot, so a deep link to
+  // that page lands on the settings home instead.
+  if (requested === "share" && soloLocal) return "info";
+  return requested;
 }
 
 function channelStateLabel(status: ChannelSummary["status"]): string {
@@ -122,7 +130,12 @@ function channelStateLabel(status: ChannelSummary["status"]): string {
 }
 
 interface BotPanelProps {
-  initialTab?: BotPanelEntry;
+  // A caller may deep-link the access page by name even though the public
+  // entries never include it; a personal Local Deployment sends it home.
+  initialTab?: BotPanelEntry | "share";
+  // A one-person Local Deployment drops who-may-use-it and keeps the Group
+  // response mode on the settings home instead of a hidden access page.
+  soloLocal?: boolean;
   mobile?: boolean;
   account: Account;
   // The Boards the reader can see, so a Page shared through a Board names it.
@@ -232,10 +245,21 @@ export default function BotPanel(props: BotPanelProps) {
     const saved = SECTIONS.find((page) => page === state.nehaBotSection);
     if (saved === "rules" && props.bot.owner !== props.account.id) return "info";
     if (saved === "standing" && !props.standing.supported) return "info";
+    if (saved === "share" && props.soloLocal) return "info";
     return saved;
   }
-  const entry = () => recordedSection() ?? entrySection(props.initialTab, props.standing.supported);
+  const entry = () =>
+    recordedSection() ??
+    entrySection(props.initialTab, props.standing.supported, props.soloLocal === true);
   const [section, setSection] = createSignal<Section>(untrack(entry));
+  // The access page is unreachable in a personal Local Deployment, including a
+  // section the panel was already showing when the deployment changed.
+  createEffect(
+    () => [props.soloLocal, section()] as const,
+    ([soloLocal, page]) => {
+      if (soloLocal && page === "share") setSection("info");
+    },
+  );
   // Advanced settings start folded, so the home stays the short page the
   // everyday owner needs; opening another Bot folds them again.
   const [advanced, setAdvanced] = createSignal(false);
@@ -992,6 +1016,33 @@ export default function BotPanel(props: BotPanelProps) {
     return items;
   };
 
+  // How the Bot answers in a Group. A personal Local Deployment hides the
+  // access page, so its settings home carries this one setting instead: its
+  // multi-Bot Groups still choose between mentions and every message.
+  const groupResponseSection = () => (
+    <section class="bot-section" aria-label={t("bot.response.group")}>
+      <h2 class="bot-section__title">{t("bot.response.group")}</h2>
+      <Show
+        when={isOwner()}
+        fallback={
+          <p class="bot-section__note">{responseLabel(props.bot?.response_mode ?? "mentions")}</p>
+        }
+      >
+        <SegmentedControl<ResponseMode>
+          label={t("bot.response.group")}
+          value={draft().responseMode}
+          disabled={props.busy}
+          items={[
+            { value: "mentions", label: t("bot.response.mentions") },
+            { value: "all", label: t("bot.response.all") },
+          ]}
+          onChange={(next) => void chooseResponseMode(next)}
+        />
+        <p class="bot-section__note">{t("bot.response.note")}</p>
+      </Show>
+    </section>
+  );
+
   return (
     <section
       class="page bot-panel"
@@ -1352,18 +1403,24 @@ export default function BotPanel(props: BotPanelProps) {
                         </p>
                       )}
                     </Show>
-                    <button
-                      class="bot-settings__row"
-                      type="button"
-                      data-bot-tab="share"
-                      onClick={() => openSection("share")}
-                    >
-                      <Icon name="users" size="sm" />
-                      <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
-                      <span class="bot-settings__row-value">{accessRowLabel()}</span>
-                      <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
-                    </button>
+                    <Show when={!props.soloLocal}>
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-tab="share"
+                        onClick={() => openSection("share")}
+                      >
+                        <Icon name="users" size="sm" />
+                        <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
+                        <span class="bot-settings__row-value">{accessRowLabel()}</span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
+                      </button>
+                    </Show>
                   </div>
+
+                  <Show when={props.soloLocal}>
+                    <div class="bot-settings__group">{groupResponseSection()}</div>
+                  </Show>
 
                   <button
                     class="bot-settings__disclose"
@@ -1569,29 +1626,7 @@ export default function BotPanel(props: BotPanelProps) {
                         </div>
                       </Show>
                     </section>
-                    <section class="bot-section" aria-label={t("bot.response.group")}>
-                      <h2 class="bot-section__title">{t("bot.response.group")}</h2>
-                      <Show
-                        when={isOwner()}
-                        fallback={
-                          <p class="bot-section__note">
-                            {responseLabel(bot().response_mode ?? "mentions")}
-                          </p>
-                        }
-                      >
-                        <SegmentedControl<ResponseMode>
-                          label={t("bot.response.group")}
-                          value={draft().responseMode}
-                          disabled={props.busy}
-                          items={[
-                            { value: "mentions", label: t("bot.response.mentions") },
-                            { value: "all", label: t("bot.response.all") },
-                          ]}
-                          onChange={(next) => void chooseResponseMode(next)}
-                        />
-                        <p class="bot-section__note">{t("bot.response.note")}</p>
-                      </Show>
-                    </section>
+                    {groupResponseSection()}
                   </Match>
 
                   <Match when={section() === "computer"}>

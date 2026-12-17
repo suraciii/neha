@@ -6,19 +6,37 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use super::super::CommandContext;
 use super::super::fixtures::TestSpace;
 use super::super::space_info::space_info;
 use super::test_support::{pending, vault_recorder_space};
-use crate::config::SpaceConfig;
+use crate::config::{DeploymentMode, SpaceConfig};
 use crate::ssh::{SshEgress, SshPool};
+
+/// Records `count` Users joining the Space with the given role.
+async fn seed_members(space: &TestSpace, count: usize, is_admin: bool) {
+    let drafts = (0..count)
+        .map(|index| {
+            let user = Id::new();
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(user),
+                json!({"display_name": format!("User {index}"), "is_admin": is_admin}),
+            )
+        })
+        .collect();
+    space
+        .record(Id::new(), "seed-space-info-members", drafts, json!({}))
+        .await;
+}
 
 #[tokio::test]
 async fn the_space_reports_its_name_origin_and_supported_computers() {
     let space = TestSpace::open().await;
-    let info = space_info(&space.context()).await;
+    let info = space_info(&space.context()).await.unwrap();
     assert_eq!(info.name, None, "the fixture directory names no Space");
     assert_eq!(
         info.origin, "http://neha-test.localhost:8080",
@@ -29,6 +47,11 @@ async fn the_space_reports_its_name_origin_and_supported_computers() {
     assert!(info.computers.ssh.available);
     assert!(!info.computers.ssh.public_hosts_only);
     assert_eq!(info.computers.ssh.refusal_reason, None);
+    assert_eq!(info.deployment_mode, Some(DeploymentMode::Local));
+    assert!(
+        info.solo_local,
+        "a Local Space with no Users is a personal edition"
+    );
     assert_eq!(
         serde_json::to_value(&info).unwrap(),
         json!({
@@ -43,15 +66,67 @@ async fn the_space_reports_its_name_origin_and_supported_computers() {
                     "refusal_reason": null,
                 },
             },
+            "deployment_mode": "local",
+            "solo_local": true,
         })
     );
+}
+
+#[tokio::test]
+async fn a_local_space_stops_being_solo_local_once_a_second_member_joins() {
+    let space = TestSpace::open().await;
+    seed_members(&space, 1, true).await;
+    let info = space_info(&space.context()).await.unwrap();
+    assert_eq!(info.deployment_mode, Some(DeploymentMode::Local));
+    assert!(
+        info.solo_local,
+        "a Local Space with one member runs for one person"
+    );
+    let value = serde_json::to_value(&info).unwrap();
+    assert_eq!(value["deployment_mode"], "local");
+    assert_eq!(value["solo_local"], true);
+
+    seed_members(&space, 1, false).await;
+    let info = space_info(&space.context()).await.unwrap();
+    assert_eq!(info.deployment_mode, Some(DeploymentMode::Local));
+    assert!(
+        !info.solo_local,
+        "a Local Space with two members keeps collaboration"
+    );
+    let value = serde_json::to_value(&info).unwrap();
+    assert_eq!(value["deployment_mode"], "local");
+    assert!(
+        value.get("solo_local").is_none(),
+        "a false solo_local is omitted from the wire: {value}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_deployment_reports_its_mode_and_is_never_solo_local() {
+    let space = TestSpace::open().await;
+    seed_members(&space, 1, true).await;
+    for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+        let context = CommandContext {
+            deployment,
+            ..space.context()
+        };
+        let info = space_info(&context).await.unwrap();
+        assert_eq!(info.deployment_mode, Some(deployment));
+        assert!(
+            !info.solo_local,
+            "a {deployment} deployment is never a personal edition"
+        );
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["deployment_mode"], deployment.as_str());
+        assert!(value.get("solo_local").is_none());
+    }
 }
 
 #[tokio::test]
 async fn a_public_only_deployment_reports_public_ssh_hosts_only() {
     let mut space = TestSpace::open().await;
     space.update_config(|config| config.policy.security.allow_private_endpoints = false);
-    let info = space_info(&space.context()).await;
+    let info = space_info(&space.context()).await.unwrap();
     assert!(info.computers.ssh.public_hosts_only);
     assert!(
         info.computers.ssh.available,
@@ -74,7 +149,7 @@ async fn a_delegated_outbound_proxy_refuses_ssh_with_its_reason() {
         ssh: &ssh,
         ..space.context()
     };
-    let info = space_info(&context).await;
+    let info = space_info(&context).await.unwrap();
     assert!(!info.computers.ssh.available);
     assert!(
         !info.computers.ssh.public_hosts_only,
@@ -99,12 +174,12 @@ async fn the_external_origin_wins_over_the_browser_origin() {
         ..space.context()
     };
     assert_eq!(
-        space_info(&context).await.origin,
+        space_info(&context).await.unwrap().origin,
         "https://space.example.com",
         "the authoritative external origin loses its trailing slash"
     );
     assert_eq!(
-        space_info(&space.context()).await.origin,
+        space_info(&space.context()).await.unwrap().origin,
         "http://neha-test.localhost:8080"
     );
 }
@@ -115,6 +190,7 @@ async fn hosted_support_follows_the_hosted_backend() {
     assert!(
         !space_info(&space.context_without_hosted_backend())
             .await
+            .unwrap()
             .computers
             .hosted,
         "a Space without a Hosted backend offers no Hosted Computer"
@@ -129,6 +205,7 @@ async fn hosted_support_follows_the_hosted_backend() {
     assert!(
         space_info(&space.context_with_worker(&worker))
             .await
+            .unwrap()
             .computers
             .hosted,
         "a worker-backed Space offers a Hosted Computer"
@@ -174,7 +251,7 @@ async fn the_management_tool_reads_the_same_summary() {
     )
     .await
     .expect("space_info is served without approval");
-    let expected = serde_json::to_value(space_info(&space.context()).await).unwrap();
+    let expected = serde_json::to_value(space_info(&space.context()).await.unwrap()).unwrap();
     assert_eq!(
         answer, expected,
         "the management read path and the command share one builder"

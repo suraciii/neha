@@ -6,7 +6,7 @@ This guide follows [Share a Space with other people](users.md), so the Space, it
 
 ## Create a Group
 
-In the browser, choose **New Group** below the Chats in the roster. Name the Group and pick its User and Bot members. The member picker offers Users of the Space and Bots you can use.
+In the browser, choose **New Group** below the Chats in the roster. Name the Group and pick its User and Bot members. The member picker offers Users of the Space and Bots you can use. In a personal Local Space, pick only Bots: the Users and public controls are hidden.
 
 From the CLI, create a Group with the same members:
 
@@ -26,7 +26,7 @@ Every User member must be allowed to use every Bot member. Share a Bot with thos
 
 ## Manage members
 
-The Group header's members control opens the Group's Users and Bots. The record names the member who added each Bot.
+The Group header's members control opens the Group's Users and Bots. In a personal Local Space it lists Bots only. The record names the member who added each Bot.
 
 | Change | Who can make it |
 | --- | --- |
