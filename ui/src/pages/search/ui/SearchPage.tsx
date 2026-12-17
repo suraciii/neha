@@ -3,7 +3,7 @@
 // with them); the page runs the Space's search and hands the chosen result back
 // to the shell, which navigates.
 import type { Accessor } from "solid-js";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type {
   Account,
   BoardView,
@@ -16,7 +16,7 @@ import type {
   SearchResults,
   User,
 } from "@/shared/api";
-import SearchDialog, { type SearchFilters } from "./SearchDialog";
+import SearchDialog, { type RecentSearchVisit, type SearchFilters } from "./SearchDialog";
 
 export interface SearchPageProps {
   commands: Commands;
@@ -35,6 +35,23 @@ export interface SearchPageProps {
 }
 
 export default function SearchPage(props: SearchPageProps) {
+  // The results opened from the surface during this visit. It stays in memory
+  // only: no record title enters browser storage, so a shared browser never
+  // shows one reader's matches to the next.
+  const [recent, setRecent] = createSignal<RecentSearchVisit[]>([]);
+
+  function openResult(kind: SearchKind, result: SearchResult): boolean {
+    const opened = props.onOpen(kind, result);
+    if (!opened) return false;
+    setRecent((known) =>
+      [
+        { kind, result },
+        ...known.filter((visit) => visit.kind !== kind || visit.result.id !== result.id),
+      ].slice(0, 5),
+    );
+    return true;
+  }
+
   // Runs one search for the surface. The Space groups the matches by kind and
   // reads only what this account can read.
   async function runSearch(query: string, filters: SearchFilters): Promise<SearchResults> {
@@ -57,8 +74,9 @@ export default function SearchPage(props: SearchPageProps) {
         groups={props.groups()}
         boards={props.boards()}
         users={props.users()}
+        recent={recent()}
         onSearch={runSearch}
-        onOpen={props.onOpen}
+        onOpen={openResult}
         onClose={props.onClose}
       />
     </Show>

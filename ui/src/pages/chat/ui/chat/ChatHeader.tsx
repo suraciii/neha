@@ -14,10 +14,13 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import { createProcessList } from "@/shared/lib/processes";
 import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import StatePill from "@/shared/ui/StatePill";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
@@ -439,9 +442,15 @@ export default function ChatHeader(props: ChatHeaderProps) {
         props.canStop ? " chat__head--stoppable" : ""
       }${quiet() ? " chat__head--quiet" : ""}`}
     >
-      <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
-        <Icon name="chevron-left" size="sm" />
-      </button>
+      <IconButton
+        class="chat__back"
+        icon="chevron-left"
+        label={t("chat.back")}
+        size="lg"
+        shape="circle"
+        variant="outline"
+        onClick={props.onBack}
+      />
       {/* The picture and name open the Bot's details as one focus target. */}
       <div class="chat__identity">
         <Show
@@ -550,17 +559,20 @@ export default function ChatHeader(props: ChatHeaderProps) {
       <Show when={props.group}>
         {(group) => (
           <div class="chat__group-menu-wrap">
-            <button
+            <IconButton
               class="chat__group-more"
-              type="button"
-              ref={groupMenuTrigger}
-              aria-label={t("group.more", { name: group().name })}
-              aria-haspopup="menu"
-              aria-expanded={groupMenu() ? "true" : "false"}
+              icon="more"
+              label={t("group.more", { name: group().name })}
+              ref={(element) => {
+                groupMenuTrigger = element;
+              }}
+              size="lg"
+              shape="circle"
+              variant="outline"
+              ariaHasPopup="menu"
+              ariaExpanded={groupMenu()}
               onClick={() => setGroupMenu((open) => !open)}
-            >
-              <Icon name="more" size="sm" />
-            </button>
+            />
             <MenuPanel
               anchor={groupMenuTrigger}
               open={groupMenu()}
@@ -590,7 +602,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               />
               <Show when={group().owner === props.account.id || group().everyone === undefined}>
                 <MenuItem
-                  icon={group().owner === props.account.id ? "x" : "arrow-right"}
+                  icon={group().owner === props.account.id ? "trash" : "arrow-right"}
                   danger
                   label={
                     group().owner === props.account.id
@@ -618,17 +630,18 @@ export default function ChatHeader(props: ChatHeaderProps) {
             </span>
           }
         >
-          <button
+          <Button
             class="chat__attention"
-            type="button"
-            aria-label={status.attention().long}
+            variant="primary"
+            size="sm"
+            icon="alert"
+            ariaLabel={status.attention().long}
             title={status.attention().long}
             onClick={props.onJumpToWait}
           >
-            <Icon name="alert" size="sm" />
             <span class="chat__attention-long">{status.attention().long}</span>
             <span class="chat__attention-short">{status.attention().short}</span>
-          </button>
+          </Button>
         </Show>
       </Show>
       <div class="chat__tools">
@@ -670,46 +683,46 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
         </Show>
         <Show when={available() && !props.sidebarOpen && props.onBotSettings}>
-          <button
+          <IconButton
             class="chat__bot-settings"
-            type="button"
+            icon="gear"
+            label={t("bot.settings.title")}
+            size="lg"
+            shape="circle"
+            variant="outline"
             onClick={() => props.onBotSettings?.()}
-            aria-label={t("bot.settings.title")}
-            title={t("bot.settings.title")}
-          >
-            <Icon name="gear" size="sm" />
-          </button>
+          />
         </Show>
         <Show when={available() && props.canStop}>
-          <button
+          <Button
             class="chat__stop"
-            type="button"
-            aria-label={t("chat.stop.aria", { name: status.title() })}
+            variant="quiet"
+            size="sm"
+            icon="stop"
+            ariaLabel={t("chat.stop.aria", { name: status.title() })}
             title={t("chat.stop")}
+            loading={props.stopping}
             disabled={props.stopping}
             onClick={props.onStop}
           >
-            <Show
-              when={props.stopping}
-              fallback={<Icon name="stop" size="sm" class="chat__stop-icon" />}
-            >
-              <Icon name="clock" size="sm" />
-            </Show>
             <span class="chat__stop-label">
               {props.stopping ? t("chat.stopping") : t("chat.stop")}
             </span>
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={available() && status.failed()}>
         <span
-          class="chat__state chat__state--failed"
+          class="chat__state-wrap"
           role="status"
           aria-label={t("chat.failed")}
           title={t("chat.failed")}
         >
-          <Icon name="alert" size="sm" />
-          <span class="chat__state-long">{t("chat.failed")}</span>
+          <StatePill
+            class="chat__state chat__state--failed"
+            state="failed"
+            label={t("chat.failed")}
+          />
         </span>
       </Show>
     </header>

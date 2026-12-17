@@ -9,7 +9,11 @@ import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/seq";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import PageHeader from "@/shared/ui/PageHeader";
+import { LoadingState } from "@/shared/ui/Spinner";
+import Switch from "@/shared/ui/Switch";
 import { standingNext, standingWhen } from "../model/standing";
 import "./AutomationsPage.css";
 
@@ -34,6 +38,12 @@ function stateOf(work: StandingWorkView): { label: string; kind: string } {
     };
   }
   return { label: t("bot.standing.status.active"), kind: "active" };
+}
+
+// The switch names the change it applies, with the Automation it belongs to.
+function pauseLabel(work: StandingWorkView): string {
+  const action = work.paused ? t("automations.resume") : t("automations.pause");
+  return `${action} ${work.name}`;
 }
 
 export default function AutomationsPage(props: AutomationsPageProps) {
@@ -61,7 +71,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       setRows(Array.isArray(works) ? works : []);
       setSpacePaused(space.standing_work_paused === true);
       setLoaded(true);
-    } catch (reason) {
+    } catch {
       if (read !== reads) return;
       setReadError(t("automations.loadFailed"));
       if (!loaded()) setRows([]);
@@ -136,9 +146,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
         <div class="automations-page__body">
           <div class="automations-page__column">
             <Show when={spacePaused()}>
-              <p class="automations-page__note" role="status">
-                {t("automations.spacePaused")}
-              </p>
+              <Banner tone="info">{t("automations.spacePaused")}</Banner>
             </Show>
             <Show when={readError()}>
               {(said) => (
@@ -155,15 +163,15 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                 list again cannot retry the change the User asked for. */}
             <Show when={actionError()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
             <Show when={!readError() && loading() && !loaded()}>
-              <p class="automations-page__empty" role="status">
-                {t("common.loading")}
-              </p>
+              <LoadingState class="automations-page__empty" label={t("common.loading")} />
             </Show>
             <Show when={!readError() && loaded() && rows().length === 0}>
-              <div class="automations-page__empty">
-                <p>{t("automations.empty")}</p>
-                <p class="automations-page__hint">{t("automations.empty.hint")}</p>
-              </div>
+              <EmptyState
+                class="automations-page__empty"
+                align="start"
+                title={t("automations.empty")}
+                description={t("automations.empty.hint")}
+              />
             </Show>
             <For each={groups()}>
               {(group) => (
@@ -198,34 +206,28 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                             </span>
                             <div class="automations-page__actions">
                               <Show when={!work.done && work.can_manage === true}>
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
+                                <Switch
+                                  class="automations-page__switch"
+                                  checked={!work.paused}
                                   disabled={busy() !== null}
-                                  onClick={() => void setPaused(work, !work.paused)}
-                                >
-                                  {work.paused ? t("automations.resume") : t("automations.pause")}
-                                </button>
+                                  ariaLabel={pauseLabel(work)}
+                                  onChange={(on) => void setPaused(work, !on)}
+                                />
                                 <Show when={!work.paused}>
-                                  <button
-                                    class="btn btn--quiet"
-                                    type="button"
+                                  <Button
+                                    variant="quiet"
                                     disabled={busy() !== null}
                                     onClick={() => void runNow(work.work)}
                                   >
                                     {t("automations.runNow")}
-                                  </button>
+                                  </Button>
                                 </Show>
                               </Show>
                               <Show when={group.bot}>
                                 {(bot) => (
-                                  <button
-                                    class="btn btn--quiet"
-                                    type="button"
-                                    onClick={() => props.onOpenBot(bot())}
-                                  >
+                                  <Button variant="quiet" onClick={() => props.onOpenBot(bot())}>
                                     {t("automations.openBot")}
-                                  </button>
+                                  </Button>
                                 )}
                               </Show>
                             </div>

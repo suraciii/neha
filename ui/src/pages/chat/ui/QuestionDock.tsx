@@ -3,7 +3,9 @@ import type { BotPicture, QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { QuestionCard } from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./QuestionDock.css";
 
 interface QuestionDockProps {
@@ -50,12 +52,12 @@ export default function QuestionDock(props: QuestionDockProps) {
 
   return (
     <section class="question-dock" aria-label={props.heading}>
-      <button
+      <Button
+        variant="ghost"
         class="question-dock__head"
-        type="button"
-        aria-expanded={folded() ? "false" : "true"}
-        aria-controls={bodyId()}
-        aria-label={label()}
+        ariaExpanded={!folded()}
+        ariaControls={bodyId()}
+        ariaLabel={label()}
         onClick={toggleFold}
       >
         <BotAvatar name={props.authorName} picture={props.authorPicture} size="sm" />
@@ -69,7 +71,7 @@ export default function QuestionDock(props: QuestionDockProps) {
           <span class="question-dock__draft">{t("group.question.draftShort")}</span>
         </Show>
         <Icon name={folded() ? "chevron-up" : "chevron-down"} size="sm" />
-      </button>
+      </Button>
       <div class="question-dock__body" id={bodyId()} hidden={folded()}>
         <QuestionCard
           question={props.question}
@@ -88,28 +90,23 @@ export default function QuestionDock(props: QuestionDockProps) {
           onDecide={decide}
         />
         <Show when={confirmSkip()}>
-          <div class="question-dock__confirm">
-            <span>{t("group.question.skipConfirm")}</span>
-            <button
-              class="btn btn--ghost"
-              type="button"
-              disabled={props.pending}
-              onClick={() => setConfirmSkip(false)}
-            >
-              {t("group.question.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.pending}
-              onClick={() => {
-                setConfirmSkip(false);
-                props.onDecide(props.question, { kind: "skipped" });
-              }}
-            >
-              {t("group.question.confirmSkip")}
-            </button>
-          </div>
+          <InlineConfirm
+            armed={true}
+            class="question-dock__confirm"
+            label={t("group.question.confirmSkip")}
+            cancelLabel={t("group.question.cancel")}
+            confirmLabel={t("group.question.confirmSkip")}
+            hint={t("group.question.skipConfirm")}
+            tone="neutral"
+            disabled={props.pending}
+            working={props.pending}
+            onArm={() => {}}
+            onCancel={() => setConfirmSkip(false)}
+            onConfirm={async () => {
+              setConfirmSkip(false);
+              props.onDecide(props.question, { kind: "skipped" });
+            }}
+          />
         </Show>
       </div>
       <Show when={props.error}>

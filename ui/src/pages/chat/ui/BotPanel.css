@@ -1096,6 +1096,57 @@
     white-space: nowrap;
   }
 
+  /* Above four effort choices the row folds into one compact radio column:
+     every choice keeps its name and a 40px touch row on a phone. */
+
+  .bot-model__levels {
+    display: grid;
+    gap: 2px;
+    max-height: min(220px, 38vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .bot-model__level-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__level-row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-model__level-row:has(.bot-model__radio:checked) {
+    background: var(--accent-soft);
+  }
+
+  .bot-model__level-row:has(.bot-model__radio:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .bot-model__level-row .icon {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink-2);
+  }
+
+  .bot-model__level-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .bot-model__effort-note {
     color: var(--ink-4);
     font-size: var(--text-sm);

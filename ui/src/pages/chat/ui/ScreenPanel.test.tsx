@@ -207,7 +207,9 @@ function live() {
 }
 
 function ariaButton(view: ReturnType<typeof render>, label: string): HTMLButtonElement {
-  const found = view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const found =
+    view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ??
+    view.baseElement.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (!found) throw new Error(`no ${label} button in the panel`);
   return found;
 }
@@ -539,9 +541,7 @@ describe("the screen panel's controls", () => {
 describe("the screen panel's layout and overlay styles", () => {
   const SCREEN_CSS = "pages/chat/ui/ScreenPanel.css";
 
-  it("lets the landscape Vault and Keys popovers receive their own presses", () => {
-    const base = findRules(".screen__pop", { path: SCREEN_CSS })[0];
-    expect(base && declValue(base, "pointer-events")).toBe("auto");
+  it("lets the landscape Vault and Keys popovers float above the press-through chrome", () => {
     // The landscape chrome box itself stays transparent to presses so the
     // picture receives touches around the floating pills...
     const landscapeChrome = findRules(".screen.screen--room .screen__chrome", {
@@ -549,15 +549,11 @@ describe("the screen panel's layout and overlay styles", () => {
       media: /max-height: 500px/,
     })[0];
     expect(landscapeChrome && declValue(landscapeChrome, "pointer-events")).toBe("none");
-    // ...while the popover mounted inside it opts back into hit testing.
-    const landscapePop = findRules(/\.screen__chrome \.screen__pop$/, {
-      path: SCREEN_CSS,
-      media: /max-height: 500px/,
-    });
-    expect(landscapePop.length).toBeGreaterThan(0);
-    for (const rule of landscapePop) {
-      expect(declValue(rule, "pointer-events")).toBe("auto");
-    }
+    // ...while the popovers are placed by the shared Popover portal, so they
+    // no longer sit inside the press-through box and need no local override.
+    const pop = findRules(".screen__pop", { path: SCREEN_CSS })[0];
+    expect(pop && declValue(pop, "position")).toBeUndefined();
+    expect(pop && declValue(pop, "pointer-events")).toBeUndefined();
   });
 
   it("keeps the narrow room header in its width budget", () => {
@@ -1338,7 +1334,7 @@ describe("the screen's Vault blind fill", () => {
     expect(vaultButton.getAttribute("aria-label")).toBe("Vault");
     fireEvent.click(vaultButton);
     flush();
-    const picker = view.container.querySelector(".screen__vault");
+    const picker = view.baseElement.querySelector(".screen__vault");
     expect(picker?.getAttribute("role")).toBe("dialog");
     expect(picker?.getAttribute("aria-label")).toBe("Fill from Vault");
     const text = picker?.textContent ?? "";
@@ -1353,13 +1349,13 @@ describe("the screen's Vault blind fill", () => {
     expect(text).not.toContain("Bastion SSH");
     expect(text).not.toContain("hunter2-secret");
     expect(text).not.toContain("10.0.0.5");
-    expect(view.container.textContent).not.toContain("hunter2-secret");
+    expect(view.baseElement.textContent).not.toContain("hunter2-secret");
 
     fireEvent.click(ariaButton(view, "Fill Password from Corp login"));
     flush();
     expect(current().screen.vaultFill).toHaveBeenCalledTimes(1);
     expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "password");
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
   });
 
   it("hides the Vault button when no entry can fill a single-line field", () => {
@@ -1404,8 +1400,8 @@ describe("the screen's Vault blind fill", () => {
     expect(commands.command).toHaveBeenCalledWith("vault_list", {});
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    expect(view.container.querySelector(".screen__vault")?.textContent).toContain("Corp login");
-    expect(view.container.textContent).not.toContain("hunter2-secret");
+    expect(view.baseElement.querySelector(".screen__vault")?.textContent).toContain("Corp login");
+    expect(view.baseElement.textContent).not.toContain("hunter2-secret");
   });
 
   it("closes the picker on Escape or an outside press without filling", () => {
@@ -1420,23 +1416,23 @@ describe("the screen's Vault blind fill", () => {
 
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
       "Fill Username from Corp login",
     );
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(current().screen.vaultFill).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(bridge);
 
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     const outside = new Event("pointerdown", { bubbles: true, cancelable: true });
     document.body.dispatchEvent(outside);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(current().screen.vaultFill).not.toHaveBeenCalled();
     // On a desktop an outside press returns typing focus to the bridge.
     expect(document.activeElement).toBe(bridge);
@@ -1460,7 +1456,7 @@ describe("the screen's Vault blind fill", () => {
     expect(vaultKey.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(vaultKey);
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     expect(vaultKey.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
     flush();
@@ -1539,11 +1535,11 @@ describe("the screen's desktop controls", () => {
     const toggle = button(view, "screen__keys-btn");
     expect(toggle.getAttribute("aria-label")).toBe("Keys");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(view.container.querySelector(".screen__keypad")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__keypad")).toBeNull();
 
     fireEvent.click(toggle);
     flush();
-    const popover = view.container.querySelector(".screen__keys-pop");
+    const popover = view.baseElement.querySelector(".screen__keys-pop");
     expect(popover?.getAttribute("role")).toBe("dialog");
     expect(popover?.textContent).toContain("Esc");
     expect(popover?.textContent).toContain("Tab");
@@ -1560,11 +1556,11 @@ describe("the screen's desktop controls", () => {
     ]);
     // The popover stays open for another key, and Escape closes it without
     // reaching the desktop.
-    expect(view.container.querySelector(".screen__keys-pop")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__keys-pop")).not.toBeNull();
     current().screen.send.mockClear();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
     flush();
-    expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__keys-pop")).toBeNull();
     expect(current().screen.send).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(bridge);
   });
@@ -2908,7 +2904,7 @@ describe("the screen's Vault picker lifecycle", () => {
     // and the revealed view stay frozen while the picker is open.
     fireEvent.click(ariaButton(view, "Vault"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     expect(view.container.querySelector(".screen__keys")).not.toBeNull();
     expect(stage()).toBe(revealed);
 
@@ -2917,7 +2913,7 @@ describe("the screen's Vault picker lifecycle", () => {
     flush();
     const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
     expect(document.activeElement).toBe(bridge);
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(view.container.querySelector(".screen__keys")).not.toBeNull();
     expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "username");
 
@@ -2941,12 +2937,12 @@ describe("the screen's Vault picker lifecycle", () => {
     flush();
     fireEvent.click(ariaButton(view, "Vault"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
 
     const outside = new Event("pointerdown", { bubbles: true, cancelable: true });
     document.body.dispatchEvent(outside);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     const bridge = view.container.querySelector(".screen__ime-bridge");
     expect(document.activeElement).not.toBe(bridge);
     expect(view.container.querySelector(".screen__keys")).toBeNull();
@@ -2973,14 +2969,14 @@ describe("the screen's Vault picker lifecycle", () => {
     const openVault = () => {
       fireEvent.click(button(view, "screen__vault-btn"));
       flush();
-      expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+      expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     };
 
     // Escape.
     openVault();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(document.activeElement).toBe(bridge);
     expect(showsKeysWhenTouch()).toBe(false);
 
@@ -2988,7 +2984,7 @@ describe("the screen's Vault picker lifecycle", () => {
     openVault();
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(document.activeElement).toBe(bridge);
     expect(showsKeysWhenTouch()).toBe(false);
 
@@ -3013,7 +3009,7 @@ describe("the screen's Vault picker lifecycle", () => {
     const footerVault = () => button(view, "screen__vault-btn");
     const keyboardShown = () => view.container.querySelector(".screen__keys") !== null;
     const expectClosedWithStableFocus = async () => {
-      expect(view.container.querySelector(".screen__vault")).toBeNull();
+      expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
       expect(keyboardShown()).toBe(false);
       expect(document.activeElement).not.toBe(bridge);
       await waitFor(() => expect(document.activeElement).toBe(footerVault()));
@@ -3022,7 +3018,7 @@ describe("the screen's Vault picker lifecycle", () => {
     // Escape.
     fireEvent.click(footerVault());
     flush();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closeShortcutLayer()).toBe(true);
     flush();
     await expectClosedWithStableFocus();
 
@@ -3064,10 +3060,10 @@ describe("the screen's Vault picker lifecycle", () => {
     expect(keyRowKey.className).toContain("screen__vault-key");
     fireEvent.click(keyRowKey);
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
+    expect(closeShortcutLayer()).toBe(true);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(keyRowKey.isConnected).toBe(false);
     expect(view.container.querySelector(".screen__keys")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "screen__vault-btn")));
@@ -3099,10 +3095,10 @@ describe("the screen's Vault picker lifecycle", () => {
 
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     setEntries([]);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(view.container.querySelector(".screen__vault-btn")).toBeNull();
     expect(view.container.querySelector(".screen__keys")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(back));
@@ -3115,10 +3111,10 @@ describe("the screen's Vault picker lifecycle", () => {
     flush();
     fireEvent.click(ariaButton(view, "Vault"));
     flush();
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
     setEntries([]);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(view.container.querySelector(".screen__keys")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(back));
     expect(document.activeElement).not.toBe(document.body);
@@ -3144,9 +3140,11 @@ describe("the screen's Vault picker lifecycle", () => {
     flush(() => current().callbacks.onControl(true));
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    const picker = () => view.container.querySelector(".screen__vault");
+    const picker = () => view.baseElement.querySelector(".screen__vault");
     expect(picker()?.textContent).toContain("user0 · 0.example");
-    const filter = picker()?.querySelector<HTMLInputElement>(".screen__vault-filter");
+    const filter = picker()?.querySelector<HTMLInputElement>(
+      ".screen__vault-filter .search-input__field",
+    );
     if (!filter) throw new Error("a long login list has no filter");
     fireEvent.input(filter, { target: { value: "user6" } });
     flush();
@@ -3197,7 +3195,9 @@ describe("the screen's Vault picker lifecycle", () => {
     await waitFor(() => expect(view.container.querySelector(".screen__vault-btn")).not.toBeNull());
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
-    expect(view.container.querySelector(".screen__vault")?.textContent).toContain("Fetched login");
+    expect(view.baseElement.querySelector(".screen__vault")?.textContent).toContain(
+      "Fetched login",
+    );
 
     setParent([
       vaultEntry({
@@ -3208,14 +3208,14 @@ describe("the screen's Vault picker lifecycle", () => {
       }),
     ]);
     flush();
-    expect(view.container.querySelector(".screen__vault")?.textContent).toContain("Parent login");
-    expect(view.container.querySelector(".screen__vault")?.textContent).not.toContain(
+    expect(view.baseElement.querySelector(".screen__vault")?.textContent).toContain("Parent login");
+    expect(view.baseElement.querySelector(".screen__vault")?.textContent).not.toContain(
       "Fetched login",
     );
 
     setParent([]);
     flush();
-    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
     expect(view.container.querySelector(".screen__vault-btn")).toBeNull();
   });
 
@@ -3236,7 +3236,7 @@ describe("the screen's Vault picker lifecycle", () => {
     fireEvent.keyDown(last, { key: "Tab" });
     flush();
     expect(document.activeElement).toBe(first);
-    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
   });
 });
 
@@ -3733,7 +3733,7 @@ describe("the screen's touch edge and soft keyboard", () => {
     expect(view.container.querySelector(".screen__paste")).toBeNull();
     fireEvent.click(button(view, "screen__keys-btn"));
     flush();
-    const popover = view.container.querySelector(".screen__keys-pop");
+    const popover = view.baseElement.querySelector(".screen__keys-pop");
     expect(popover).not.toBeNull();
     expect(popover?.textContent).toContain("Esc");
     expect(popover?.textContent).toContain("Tab");
@@ -3754,7 +3754,7 @@ describe("the screen's touch edge and soft keyboard", () => {
     try {
       document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
       flush();
-      expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
+      expect(view.baseElement.querySelector(".screen__keys-pop")).toBeNull();
       document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
       expect(reachedBody).not.toHaveBeenCalled();
     } finally {
@@ -3852,7 +3852,7 @@ describe("the screen's remaining f1 regressions", () => {
     flush();
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
     flush();
-    expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
+    expect(view.baseElement.querySelector(".screen__keys-pop")).toBeNull();
     expect(document.activeElement).toBe(view.container.querySelector(".screen__ime-bridge"));
   });
 });
@@ -3878,10 +3878,10 @@ describe("the screen's completion-click swallow", () => {
       // delivers its click only after pointerup, often a long task later.
       fireEvent.click(vaultButton);
       flush();
-      expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+      expect(view.baseElement.querySelector(".screen__vault")).not.toBeNull();
       under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
       flush();
-      expect(view.container.querySelector(".screen__vault")).toBeNull();
+      expect(view.baseElement.querySelector(".screen__vault")).toBeNull();
       under.dispatchEvent(new Event("pointerup", { bubbles: true, cancelable: true }));
       await vi.advanceTimersByTimeAsync(150);
       under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -3930,6 +3930,9 @@ describe("the screen's completion-click swallow", () => {
       flush();
       view.unmount();
       flush();
+      // The shared Popover may still hold its one placement frame; the
+      // swallow fallback is gone with the panel once that frame drains.
+      await vi.advanceTimersByTimeAsync(20);
       expect(vi.getTimerCount()).toBe(0);
       under.remove();
     } finally {

@@ -1,4 +1,12 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type {
   Account,
   BoardView,
@@ -17,9 +25,12 @@ import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import Kbd from "@/shared/ui/Kbd";
+import SearchInput from "@/shared/ui/SearchInput";
 import "./SearchDialog.css";
 
-// How long the surface waits after a keystroke before it asks the Space.
+// How long the surface waits after a keystroke before it asks the Space. A
+// fast typist keeps the last answer on screen until the new one lands.
 const SEARCH_DELAY_MS = 150;
 
 // How far back each time range reaches, in hours.
@@ -63,6 +74,138 @@ export interface SearchFilters {
   older: boolean;
 }
 
+/** One result the reader opened from the surface, kept for this visit. */
+export interface RecentSearchVisit {
+  kind: SearchKind;
+  result: SearchResult;
+}
+
+// The single mutually-exclusive narrowing: everything, one Bot, one Group, or
+// one Board. A Bot, Group, and Board never stack, so they share one choice.
+type SearchScope =
+  | { kind: "all" }
+  | { kind: "bot"; id: string }
+  | { kind: "group"; id: string }
+  | { kind: "board"; id: string };
+
+function parseScope(value: string): SearchScope {
+  const at = value.indexOf(":");
+  if (at <= 0) return { kind: "all" };
+  const kind = value.slice(0, at);
+  const id = value.slice(at + 1);
+  if (id === "" || (kind !== "bot" && kind !== "group" && kind !== "board")) {
+    return { kind: "all" };
+  }
+  return { kind, id };
+}
+
+function kindLabel(kind: SearchKind): string {
+  // The kind arrives from the Space: a newer Space may name a kind this build
+  // does not know, and the label falls back to the neutral word.
+  return t(Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : NEUTRAL_KIND);
+}
+
+function kindIcon(kind: SearchKind): IconName {
+  // Every labelled kind keeps its own mark; a kind this build does not know
+  // stays the neutral dot rather than borrowing another kind's icon.
+  if (kind === "file") return "file";
+  if (kind === "group") return "users";
+  if (kind === "board") return "columns";
+  if (kind === "canvas") return "book";
+  if (kind === "message" || kind === "bot") return "message";
+  return "dot";
+}
+
+// The words the reader typed mark the matching run in the title and snippet.
+// The preview is escaped before the pattern is built, so the query stays text.
+function Highlighted(props: { text: string; query: string }) {
+  const parts = createMemo(() => {
+    const source = plainPreview(props.text);
+    const needle = props.query.trim();
+    if (needle === "") return [source];
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return source.split(new RegExp(`(${escaped})`, "gi"));
+  });
+  return (
+    <For each={parts()}>
+      {(part, index) => (
+        <Show when={index() % 2 === 1} fallback={part}>
+          <mark class="search__mark">{part}</mark>
+        </Show>
+      )}
+    </For>
+  );
+}
+
+function ResultRow(props: {
+  kind: SearchKind;
+  result: SearchResult;
+  meta: string;
+  query: string;
+  bots: Bot[];
+  // An option in the combobox listbox keeps the keyboard in the field; a
+  // recent row is an ordinary button.
+  option?: { id: string; selected: boolean };
+  onOpen: () => void;
+  onHover?: () => void;
+}) {
+  const title = () => props.result.title ?? props.result.snippet ?? "";
+  const content = () => (
+    <>
+      <span class="search__row-head">
+        <Show
+          when={props.kind === "bot" ? props.result.title : null}
+          fallback={<Icon name={kindIcon(props.kind)} size="sm" />}
+        >
+          {(name) => {
+            const known = () => props.bots.find((bot) => bot.name === name());
+            return <BotAvatar name={name()} picture={known()?.picture} size="sm" />;
+          }}
+        </Show>
+        <span class="search__row-title">
+          <Highlighted text={title()} query={props.query} />
+        </span>
+      </span>
+      <Show when={props.result.title != null && props.result.snippet != null}>
+        <span class="search__row-snippet">
+          <Highlighted text={props.result.snippet ?? ""} query={props.query} />
+        </span>
+      </Show>
+      <span class="search__row-meta">{props.meta}</span>
+    </>
+  );
+  return (
+    <Show
+      when={props.option}
+      fallback={
+        <button class="search__row" type="button" onClick={() => props.onOpen()}>
+          {content()}
+        </button>
+      }
+    >
+      {(option) => (
+        // biome-ignore lint/a11y/useFocusableInteractive: the combobox keeps focus and moves aria-activedescendant; options stay out of the tab order.
+        <div
+          class="search__row"
+          id={option().id}
+          role="option"
+          tabindex={-1}
+          aria-selected={option().selected ? "true" : "false"}
+          onMouseEnter={props.onHover}
+          onClick={() => props.onOpen()}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            props.onOpen();
+          }}
+        >
+          {content()}
+        </div>
+      )}
+    </Show>
+  );
+}
+
 interface SearchDialogProps {
   account: Account;
   // Every Bot the surface may narrow the search to.
@@ -70,6 +213,8 @@ interface SearchDialogProps {
   groups: Group[];
   boards: BoardView[];
   users: User[];
+  // Results opened during this visit, so an empty surface offers them again.
+  recent?: RecentSearchVisit[];
   // Runs one search and answers the Space's grouped result.
   onSearch: (query: string, filters: SearchFilters) => Promise<SearchResults>;
   // Opens one result at its place; answers whether the client could open it.
@@ -79,20 +224,24 @@ interface SearchDialogProps {
 
 export default function SearchDialog(props: SearchDialogProps) {
   const [query, setQuery] = createSignal("");
-  const [bot, setBot] = createSignal("");
-  const [group, setGroup] = createSignal("");
-  const [board, setBoard] = createSignal("");
+  const [scope, setScope] = createSignal<SearchScope>({ kind: "all" });
   const [fileOnly, setFileOnly] = createSignal(false);
   const [range, setRange] = createSignal<SearchRange>("any");
   const [older, setOlder] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<SearchResults | null>(null);
+  // The words the shown answer was asked for: typing the next ones keeps the
+  // old rows on screen and their highlight stays true to them.
+  const [answeredQuery, setAnsweredQuery] = createSignal("");
+  const [active, setActive] = createSignal(0);
+  const listId = createUniqueId();
   let generation = 0;
   let composing = false;
   let timer: number | undefined;
   let input: HTMLInputElement | undefined;
-  let panel: HTMLDivElement | undefined;
+
+  const optionId = (index: number) => `${listId}-option-${index}`;
 
   // The instant a time range reaches back to, as the Space reads a time.
   function since(): string | null {
@@ -107,49 +256,82 @@ export default function SearchDialog(props: SearchDialogProps) {
     timer = undefined;
   }
 
-  // Retire the previous answer at the edit, before the next request is due.
-  function resetSearch(wide: boolean) {
-    clearTimer();
-    generation += 1;
-    setOlder(wide);
-    setLoading(false);
-    setError(null);
-    setAnswer(null);
+  function scopeFilters(): Pick<SearchFilters, "bot" | "group" | "board"> {
+    const current = scope();
+    return {
+      bot: current.kind === "bot" ? current.id : null,
+      group: current.kind === "group" ? current.id : null,
+      board: current.kind === "board" ? current.id : null,
+    };
+  }
+
+  function scopeValue(): string {
+    const current = scope();
+    return current.kind === "all" ? "all" : `${current.kind}:${current.id}`;
   }
 
   async function requestMatches(wide: boolean) {
     const current = generation;
     const words = query().trim();
-    if (composing || words === "") return;
+    if (composing || words === "") {
+      if (current === generation) setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const found = await props.onSearch(words, {
-        bot: bot() === "" ? null : bot(),
-        group: group() === "" ? null : group(),
-        board: board() === "" ? null : board(),
+        ...scopeFilters(),
         file: fileOnly(),
         since: since(),
         older: wide,
       });
       if (current !== generation) return;
       setAnswer(found);
+      setAnsweredQuery(words);
+      setError(null);
       setLoading(false);
+      setActive(0);
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
+      setAnswer(null);
+      setAnsweredQuery("");
       setLoading(false);
     }
   }
 
+  // An immediate read for a narrowing or a retry; the answer already on screen
+  // stays until the new one lands, so the list never blinks empty.
   function search(wide: boolean) {
-    resetSearch(wide);
+    clearTimer();
+    generation += 1;
+    setOlder(wide);
+    setError(null);
+    setActive(0);
+    if (composing || query().trim() === "") {
+      setLoading(false);
+      return;
+    }
     void requestMatches(wide);
   }
 
-  function typeQuery(value: string, isComposing = false) {
+  function typeQuery(value: string) {
     setQuery(value);
-    resetSearch(false);
-    if (composing || isComposing || value.trim() === "") return;
+    clearTimer();
+    generation += 1;
+    setOlder(false);
+    setError(null);
+    setActive(0);
+    if (value.trim() === "") {
+      setLoading(false);
+      setAnswer(null);
+      setAnsweredQuery("");
+      return;
+    }
+    if (composing) {
+      setLoading(false);
+      return;
+    }
     timer = window.setTimeout(() => {
       timer = undefined;
       void requestMatches(false);
@@ -162,22 +344,40 @@ export default function SearchDialog(props: SearchDialogProps) {
     queueMicrotask(() => search(false));
   }
 
-  function navigateResults(event: KeyboardEvent & { currentTarget: HTMLElement }) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    if (composing || event.isComposing || event.keyCode === 229) return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!input || !panel) return;
-
-    // Real focus follows the current rows across groups; Enter stays native.
-    const stops = [input, ...panel.querySelectorAll<HTMLElement>(".search__row")];
-    const index = stops.indexOf(event.currentTarget);
-    if (stops.length === 1 || index === -1) return;
-    event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    stops.at((index + step) % stops.length)?.focus();
+  function clearFilters() {
+    setScope({ kind: "all" });
+    setFileOnly(false);
+    setRange("any");
+    narrow();
+    input?.focus();
   }
 
-  onCleanup(clearTimer);
+  function onCompositionStart() {
+    composing = true;
+    clearTimer();
+    generation += 1;
+    setLoading(false);
+  }
+
+  function onCompositionEnd(event: CompositionEvent) {
+    composing = false;
+    typeQuery((event.currentTarget as HTMLInputElement).value);
+  }
+
+  function bindInput(element: HTMLInputElement) {
+    if (input === element) return;
+    input?.removeEventListener("compositionstart", onCompositionStart);
+    input?.removeEventListener("compositionend", onCompositionEnd);
+    input = element;
+    element.addEventListener("compositionstart", onCompositionStart);
+    element.addEventListener("compositionend", onCompositionEnd);
+  }
+
+  onCleanup(() => {
+    clearTimer();
+    input?.removeEventListener("compositionstart", onCompositionStart);
+    input?.removeEventListener("compositionend", onCompositionEnd);
+  });
 
   // The Chat or Bot a result sits in, in the User's words.
   function placeName(place: string | null | undefined): string | null {
@@ -244,43 +444,87 @@ export default function SearchDialog(props: SearchDialogProps) {
     return parts.join(" · ");
   }
 
-  function kindLabel(kind: SearchKind): string {
-    // The kind arrives from the Space: a newer Space may name a kind this
-    // build does not know, and the label falls back to the neutral word.
-    return t(Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : NEUTRAL_KIND);
-  }
-
-  function kindIcon(kind: SearchKind): IconName {
-    // Every labelled kind keeps its own mark; a kind this build does not know
-    // stays the neutral dot rather than borrowing another kind's icon.
-    if (kind === "file") return "file";
-    if (kind === "group") return "users";
-    if (kind === "board") return "columns";
-    if (kind === "canvas") return "book";
-    if (kind === "message" || kind === "bot") return "message";
-    return "dot";
-  }
-
   function groupsWithMatches(): SearchResults["groups"] {
     return answer()?.groups.filter((group) => group.results.length > 0) ?? [];
   }
+
+  const resultGroups = createMemo(() => {
+    let offset = 0;
+    return groupsWithMatches().map((group) => {
+      const start = offset;
+      offset += group.results.length;
+      return { kind: group.kind, results: group.results, start };
+    });
+  });
+
+  const flatResults = createMemo(() =>
+    resultGroups().flatMap((group) =>
+      group.results.map((result, index) => ({
+        kind: group.kind,
+        result,
+        index: group.start + index,
+      })),
+    ),
+  );
+
+  // The highlighted row wraps around; Enter opens it, or the first row when
+  // the pointer never chose one.
+  const effectiveActive = () => {
+    const count = flatResults().length;
+    if (count === 0) return -1;
+    const at = active();
+    return at >= 0 && at < count ? at : 0;
+  };
+
+  const activeOptionId = () => {
+    const at = effectiveActive();
+    return at >= 0 ? optionId(at) : undefined;
+  };
+
+  createEffect(
+    () => activeOptionId(),
+    (id) => {
+      if (id === undefined) return;
+      const row = document.getElementById(id);
+      if (row !== null && typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    },
+  );
 
   function hasOlder(): boolean {
     return answer()?.groups.some((group) => group.more) ?? false;
   }
 
   function hasActiveFilters(): boolean {
-    return bot() !== "" || group() !== "" || board() !== "" || fileOnly() || range() !== "any";
+    return scope().kind !== "all" || fileOnly() || range() !== "any";
   }
 
-  function clearFilters() {
-    setBot("");
-    setGroup("");
-    setBoard("");
-    setFileOnly(false);
-    setRange("any");
-    narrow();
-    input?.focus();
+  function openResult(kind: SearchKind, result: SearchResult) {
+    if (props.onOpen(kind, result)) props.onClose();
+  }
+
+  // The field owns the keyboard: the arrows move a virtual highlight while the
+  // caret stays in the field. Escape is not claimed here: SearchInput clears a
+  // non-empty query first, and an empty field lets the dialog close.
+  function onFieldKeyDown(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const count = flatResults().length;
+      if (count === 0) return;
+      event.preventDefault();
+      setActive((current) => {
+        const known = current >= 0 && current < count ? current : 0;
+        return event.key === "ArrowDown" ? (known + 1) % count : (known - 1 + count) % count;
+      });
+      return;
+    }
+    if (event.key !== "Enter") return;
+    const item = flatResults()[effectiveActive()];
+    if (item === undefined) return;
+    event.preventDefault();
+    openResult(item.kind, item.result);
   }
 
   return (
@@ -290,103 +534,74 @@ export default function SearchDialog(props: SearchDialogProps) {
       size="lg"
       class="search"
       rawBody
-      panelRef={(element) => {
-        panel = element;
-      }}
       initialFocus={() => input}
       onClose={props.onClose}
       headerContent={() => (
-        <div class="search__field">
-          <Icon name="search" size="sm" />
-          <input
-            class="search__input"
-            ref={input}
-            type="search"
-            value={query()}
-            placeholder={t("search.placeholder")}
-            aria-label={t("search.title")}
-            onKeyDown={navigateResults}
-            onCompositionStart={() => {
-              composing = true;
-              resetSearch(false);
-            }}
-            onCompositionEnd={(event) => {
-              composing = false;
-              typeQuery(event.currentTarget.value);
-            }}
-            onInput={(event) => typeQuery(event.currentTarget.value, event.isComposing)}
-          />
-        </div>
+        <SearchInput
+          class="search__field search__input"
+          value={query()}
+          placeholder={t("search.placeholder")}
+          ariaLabel={t("search.title")}
+          role="combobox"
+          ariaExpanded={resultGroups().length > 0}
+          ariaControls={resultGroups().length > 0 ? listId : undefined}
+          ariaActiveDescendant={activeOptionId()}
+          ariaAutocomplete="list"
+          ariaHasPopup="listbox"
+          ref={bindInput}
+          onInput={typeQuery}
+          onKeyDown={onFieldKeyDown}
+        />
       )}
     >
       {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
       <div class="search__filters" role="group" aria-label={t("search.filters")}>
-        <Show when={props.bots.length > 0}>
-          <label class="search__filter">
-            <span class="search__filter-label">{t("search.filter.bot")}</span>
-            <select
-              class="input search__select"
-              value={bot()}
-              onChange={(event) => {
-                setBot(event.currentTarget.value);
-                if (event.currentTarget.value) {
-                  setGroup("");
-                  setBoard("");
-                }
-                narrow();
-              }}
-            >
-              <option value="">{t("search.filter.allBots")}</option>
-              <For each={props.bots}>
-                {(known) => <option value={known.id}>{known.name}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
-        <Show when={props.groups.length > 0}>
-          <label class="search__filter">
-            <span class="search__filter-label">{t("search.filter.group")}</span>
-            <select
-              class="input search__select"
-              value={group()}
-              onChange={(event) => {
-                setGroup(event.currentTarget.value);
-                if (event.currentTarget.value) {
-                  setBot("");
-                  setBoard("");
-                }
-                narrow();
-              }}
-            >
-              <option value="">{t("search.filter.allGroups")}</option>
-              <For each={props.groups}>
-                {(known) => <option value={known.id}>{known.name}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
-        <Show when={props.boards.length > 0}>
-          <label class="search__filter">
-            <span class="search__filter-label">{t("search.filter.board")}</span>
-            <select
-              class="input search__select"
-              value={board()}
-              onChange={(event) => {
-                setBoard(event.currentTarget.value);
-                if (event.currentTarget.value) {
-                  setBot("");
-                  setGroup("");
-                }
-                narrow();
-              }}
-            >
-              <option value="">{t("search.filter.anyBoard")}</option>
-              <For each={props.boards}>
-                {(known) => <option value={known.board}>{known.name}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
+        <label class="search__filter">
+          <span class="search__filter-label">{t("search.scope")}</span>
+          <select
+            class="input search__select"
+            value={scopeValue()}
+            onChange={(event) => {
+              setScope(parseScope(event.currentTarget.value));
+              narrow();
+            }}
+          >
+            <option value="all">{t("search.scope.all")}</option>
+            <Show when={props.bots.length > 0}>
+              <optgroup label={t("search.kind.bot")}>
+                <For each={props.bots}>
+                  {(known) => (
+                    <option value={`bot:${known.id}`}>
+                      {t("search.filter.bot")}: {known.name}
+                    </option>
+                  )}
+                </For>
+              </optgroup>
+            </Show>
+            <Show when={props.groups.length > 0}>
+              <optgroup label={t("search.kind.group")}>
+                <For each={props.groups}>
+                  {(known) => (
+                    <option value={`group:${known.id}`}>
+                      {t("search.filter.group")}: {known.name}
+                    </option>
+                  )}
+                </For>
+              </optgroup>
+            </Show>
+            <Show when={props.boards.length > 0}>
+              <optgroup label={t("search.kind.board")}>
+                <For each={props.boards}>
+                  {(known) => (
+                    <option value={`board:${known.board}`}>
+                      {t("search.filter.board")}: {known.name}
+                    </option>
+                  )}
+                </For>
+              </optgroup>
+            </Show>
+          </select>
+        </label>
         <FilterChip
           active={fileOnly()}
           onClick={() => {
@@ -411,6 +626,11 @@ export default function SearchDialog(props: SearchDialogProps) {
             </For>
           </select>
         </label>
+        <Show when={hasActiveFilters()}>
+          <button class="btn btn--link search__filter-clear" type="button" onClick={clearFilters}>
+            {t("search.filter.clear")}
+          </button>
+        </Show>
       </div>
       <section
         class="search__body"
@@ -419,6 +639,27 @@ export default function SearchDialog(props: SearchDialogProps) {
         aria-label={t("search.results")}
       >
         <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
+          <Show when={props.recent !== undefined && props.recent.length > 0}>
+            <section class="search__recent" aria-label={t("search.recent")}>
+              <h2 class="search__heading">{t("search.recent")}</h2>
+              <ul class="search__results">
+                <For each={props.recent}>
+                  {(visit) => (
+                    <li>
+                      <ResultRow
+                        kind={visit.kind}
+                        result={visit.result}
+                        meta={meta(visit.kind, visit.result)}
+                        query=""
+                        bots={props.bots}
+                        onOpen={() => openResult(visit.kind, visit.result)}
+                      />
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
           <p class="search__state search__state-text search__hint">
             {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
             {t("search.kind.group")} · {t("search.kind.board")} · {t("search.kind.canvas")}
@@ -434,75 +675,56 @@ export default function SearchDialog(props: SearchDialogProps) {
             </div>
           )}
         </Show>
-        <Show when={!error() && loading()}>
+        <Show when={!error() && loading() && answer() === null}>
           <p class="search__state search__state-text" role="status">
             {t("search.loading")}
           </p>
         </Show>
-        <Show when={!error() && !loading() && answer() !== null}>
+        <Show when={!error() && answer() !== null}>
           <Show
-            when={groupsWithMatches().length > 0}
+            when={resultGroups().length > 0}
             fallback={
               <EmptyState
                 class="search__state"
                 live
                 title={t("search.empty", { query: query().trim() })}
-                action={
-                  <Show when={hasActiveFilters()}>
-                    <button class="btn btn--quiet btn--sm" type="button" onClick={clearFilters}>
-                      {t("search.filter.clear")}
-                    </button>
-                  </Show>
-                }
               />
             }
           >
-            <For each={groupsWithMatches()}>
-              {(group) => (
-                <section class="search__group" aria-label={kindLabel(group.kind)}>
-                  <h2 class="search__heading">{kindLabel(group.kind)}</h2>
-                  <ul class="search__results">
-                    <For each={group.results}>
-                      {(result) => (
-                        <li>
-                          <button
-                            class="search__row"
-                            type="button"
-                            onKeyDown={navigateResults}
-                            onClick={() => {
-                              if (props.onOpen(group.kind, result)) props.onClose();
-                            }}
-                          >
-                            <span class="search__row-head">
-                              <Show
-                                when={group.kind === "bot" ? result.title : null}
-                                fallback={<Icon name={kindIcon(group.kind)} size="sm" />}
-                              >
-                                {(name) => {
-                                  const known = () => props.bots.find((bot) => bot.name === name());
-                                  return (
-                                    <BotAvatar name={name()} picture={known()?.picture} size="sm" />
-                                  );
+            <div class="search__list" id={listId} role="listbox" aria-label={t("search.results")}>
+              <For each={resultGroups()}>
+                {(group) => (
+                  // biome-ignore lint/a11y/useSemanticElements: each kind group labels a listbox section, not a form fieldset.
+                  <section class="search__group" role="group" aria-label={kindLabel(group.kind)}>
+                    <h2 class="search__heading">{kindLabel(group.kind)}</h2>
+                    <ul class="search__results" role="presentation">
+                      <For each={group.results}>
+                        {(result, index) => {
+                          const flat = () => group.start + index();
+                          return (
+                            <li role="presentation">
+                              <ResultRow
+                                kind={group.kind}
+                                result={result}
+                                meta={meta(group.kind, result)}
+                                query={answeredQuery()}
+                                bots={props.bots}
+                                option={{
+                                  id: optionId(flat()),
+                                  selected: effectiveActive() === flat(),
                                 }}
-                              </Show>
-                              <span class="search__row-title">
-                                {plainPreview(result.title ?? result.snippet ?? "")}
-                              </span>
-                            </span>
-                            <Show when={result.title != null && result.snippet != null}>
-                              <span class="search__row-snippet">
-                                {plainPreview(result.snippet ?? "")}
-                              </span>
-                            </Show>
-                            <span class="search__row-meta">{meta(group.kind, result)}</span>
-                          </button>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </section>
-              )}
-            </For>
+                                onHover={() => setActive(flat())}
+                                onOpen={() => openResult(group.kind, result)}
+                              />
+                            </li>
+                          );
+                        }}
+                      </For>
+                    </ul>
+                  </section>
+                )}
+              </For>
+            </div>
             <Show when={hasOlder()}>
               <Show
                 when={!older()}
@@ -520,6 +742,31 @@ export default function SearchDialog(props: SearchDialogProps) {
           </Show>
         </Show>
       </section>
+      <footer class="search__foot">
+        <div class="search__keys">
+          <span class="search__key">
+            <Kbd size="sm" ariaLabel="Arrow up">
+              ↑
+            </Kbd>
+            <Kbd size="sm" ariaLabel="Arrow down">
+              ↓
+            </Kbd>
+            {t("search.key.move")}
+          </span>
+          <span class="search__key">
+            <Kbd size="sm" ariaLabel="Enter">
+              ↵
+            </Kbd>
+            {t("search.key.open")}
+          </span>
+          <span class="search__key">
+            <Kbd size="sm" ariaLabel="Escape">
+              Esc
+            </Kbd>
+            {t("search.key.escape")}
+          </span>
+        </div>
+      </footer>
     </DialogShell>
   );
 }

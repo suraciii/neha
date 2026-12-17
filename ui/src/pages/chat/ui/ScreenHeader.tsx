@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Button from "@/shared/ui/Button";
+import IconButton from "@/shared/ui/IconButton";
 import StatePill from "@/shared/ui/StatePill";
 import type { ScreenState } from "../model/screen";
 
@@ -39,16 +40,16 @@ export default function ScreenHeader(props: {
   return (
     <header class="screen__head">
       <Show when={props.immersive}>
-        <button
-          class="icon-btn page__back screen__back"
-          type="button"
+        <IconButton
+          icon="chevron-left"
+          label={t("screen.back")}
+          size="lg"
+          shape="circle"
+          variant="outline"
+          class="page__back screen__back"
           ref={(element) => props.setBackButton(element)}
           onClick={props.onDismiss}
-          aria-label={t("screen.back")}
-          title={t("screen.back")}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
+        />
       </Show>
       <h2 class="screen__title" title={props.title}>
         {props.title}
@@ -83,48 +84,51 @@ export default function ScreenHeader(props: {
             <Show
               when={props.controlled}
               fallback={
-                <button
-                  class="btn btn--primary screen__action"
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="sm"
+                  class="screen__action"
                   disabled={props.claiming}
                   onClick={props.onClaim}
                 >
                   {props.claiming ? t("screen.claiming") : t("screen.takeControl")}
-                </button>
+                </Button>
               }
             >
-              <button
-                class="btn btn--quiet screen__action"
-                type="button"
+              <Button
+                variant="quiet"
+                size="sm"
+                class="screen__action"
                 disabled={props.releasing}
                 onClick={props.onGiveBack}
               >
                 {props.releasing ? t("screen.releasing") : t("screen.done")}
-              </button>
+              </Button>
             </Show>
           }
         >
-          <button class="btn btn--quiet screen__action" type="button" onClick={props.onDismiss}>
+          <Button variant="quiet" size="sm" class="screen__action" onClick={props.onDismiss}>
             {t("screen.done")}
-          </button>
+          </Button>
         </Show>
       </Show>
       <Show when={props.hasWorkbench}>
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           class={
             props.workbenchOpen
-              ? "icon-btn screen__workbench-toggle screen__workbench-toggle--on"
-              : "icon-btn screen__workbench-toggle"
+              ? "screen__workbench-toggle screen__workbench-toggle--on"
+              : "screen__workbench-toggle"
           }
-          type="button"
-          ref={(element) => props.setWorkbenchTrigger(element)}
-          aria-label={workbenchLabel()}
+          icon="columns"
+          ariaLabel={workbenchLabel()}
           title={workbenchLabel()}
-          aria-expanded={props.workbenchOpen ? "true" : "false"}
-          aria-controls={props.workbenchId}
+          ariaExpanded={props.workbenchOpen}
+          ariaControls={props.workbenchId}
+          ref={(element) => props.setWorkbenchTrigger(element)}
           onClick={props.onToggleWorkbench}
         >
-          <Icon name="columns" size="sm" />
           <span class="screen__workbench-label">
             {props.workbenchOpen ? t("screen.workbench.screen") : t("screen.workbench.panels")}
           </span>
@@ -133,31 +137,25 @@ export default function ScreenHeader(props: {
               {props.runningProcesses}
             </span>
           </Show>
-        </button>
+        </Button>
       </Show>
       <Show when={props.landscape}>
-        <button
-          class="icon-btn screen__chrome-toggle"
-          type="button"
-          aria-label={t("screen.chrome.hide")}
-          title={t("screen.chrome.hide")}
-          aria-expanded="true"
+        <IconButton
+          icon="chevron-up"
+          label={t("screen.chrome.hide")}
+          class="screen__chrome-toggle"
+          ariaExpanded={true}
           onClick={props.onCollapseChrome}
-        >
-          <Icon name="chevron-up" size="sm" />
-        </button>
+        />
       </Show>
       <Show when={!props.immersive}>
-        <button
-          class="icon-btn screen__close"
-          type="button"
+        <IconButton
+          icon="x"
+          label={t("screen.close")}
+          class="screen__close"
           ref={(element) => props.setCloseButton(element)}
           onClick={props.onDismiss}
-          aria-label={t("screen.close")}
-          title={t("screen.close")}
-        >
-          <Icon name="x" size="sm" />
-        </button>
+        />
       </Show>
     </header>
   );

@@ -5,8 +5,12 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, StandingWorkFireView, StandingWorkView, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import ActionMenu from "@/shared/ui/ActionMenu";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { LoadingState } from "@/shared/ui/Spinner";
+import Switch from "@/shared/ui/Switch";
 import {
   type StandingWorkState,
   standingAbsolute,
@@ -190,13 +194,9 @@ function StandingWorkRow(props: StandingWorkRowProps) {
               {(error) => (
                 <div class="standing-work__history-error" role="alert">
                   <p>{error()}</p>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => props.onHistory(props.work.work)}
-                  >
+                  <Button variant="quiet" onClick={() => props.onHistory(props.work.work)}>
                     {t("bot.standing.retry")}
-                  </button>
+                  </Button>
                 </div>
               )}
             </Show>
@@ -232,6 +232,13 @@ function StandingWorkRow(props: StandingWorkRowProps) {
         >
           {statusOf(props.work).label}
         </span>
+        <Switch
+          class="standing-work__switch"
+          checked={!props.work.paused}
+          disabled={!props.canManage || props.standing.busy !== null}
+          ariaLabel={`${props.work.paused ? t("bot.standing.action.resume") : t("bot.standing.action.pause")} ${props.work.name}`}
+          onChange={(on) => props.onPause(props.work.work, !on)}
+        />
       </div>
       <p class="standing-work__creator">{t("bot.standing.creator", { name: creatorName() })}</p>
 
@@ -257,24 +264,14 @@ function StandingWorkRow(props: StandingWorkRowProps) {
       </Show>
 
       <div class="standing-work__actions">
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={!props.canManage || props.standing.busy !== null}
-          onClick={() => props.onPause(props.work.work, !props.work.paused)}
-        >
-          <Icon name={props.work.paused ? "play" : "pause"} size="sm" />
-          {props.work.paused ? t("bot.standing.action.resume") : t("bot.standing.action.pause")}
-        </button>
-        <button
-          class="btn btn--quiet"
-          type="button"
+        <Button
+          variant="quiet"
+          icon="play"
           disabled={!props.canManage || props.standing.busy !== null}
           onClick={() => props.onRun(props.work.work)}
         >
-          <Icon name="play" size="sm" />
           {t("bot.standing.action.run")}
-        </button>
+        </Button>
         <ActionMenu
           label={t("notify.rowMenu", { name: props.work.name })}
           disabled={props.standing.busy !== null}
@@ -357,42 +354,37 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
       <h2 class="bot-section__title">{t("bot.standing.title")}</h2>
 
       <Show when={props.standing.spacePaused}>
-        <div class="banner standing-work__space-paused" role="status">
-          <Icon name="pause" size="sm" />
-          <span>{t("bot.standing.spacePaused")}</span>
-        </div>
+        <Banner tone="info" class="standing-work__space-paused">
+          {t("bot.standing.spacePaused")}
+        </Banner>
       </Show>
 
       <Show when={props.standing.error}>
         {(error) => (
-          <div class="banner banner--error standing-work__error" role="alert">
-            <Icon name="alert" size="sm" />
-            <span>{error()}</span>
-            <Show when={!props.standing.loaded}>
-              <button class="link-btn" type="button" onClick={props.onLoad}>
-                {t("bot.standing.retry")}
-              </button>
-            </Show>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={props.standing.loaded ? undefined : t("bot.standing.retry")}
+            onRetry={props.standing.loaded ? undefined : props.onLoad}
+          >
+            {error()}
+          </Banner>
         )}
       </Show>
 
       <Show
         when={props.standing.loaded || props.standing.error}
-        fallback={
-          <p class="standing-work__muted" role="status">
-            {t("bot.standing.loading")}
-          </p>
-        }
+        fallback={<LoadingState label={t("bot.standing.loading")} />}
       >
         <Show
           when={props.standing.rows.length > 0}
           fallback={
             <Show when={!props.standing.error}>
-              <div class="side-empty standing-work__empty" role="status">
-                <p class="side-empty__title">{t("bot.standing.empty.title")}</p>
-                <p class="side-empty__text">{t("bot.standing.empty.text")}</p>
-              </div>
+              <EmptyState
+                class="standing-work__empty"
+                title={t("bot.standing.empty.title")}
+                description={t("bot.standing.empty.text")}
+                live
+              />
             </Show>
           }
         >

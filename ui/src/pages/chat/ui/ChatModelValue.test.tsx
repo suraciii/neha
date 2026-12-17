@@ -352,6 +352,35 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).toContain("GPT-5 · Medium");
   });
 
+  it("hands a refused save to the composer so the capsule keeps its single line", async () => {
+    const onError = vi.fn<(message: string | null) => void>();
+    const view = render(() => (
+      <ChatModelValue
+        account={account("u1")}
+        bot={bot("u1")}
+        models={models}
+        providers={providers}
+        vendors={vendors}
+        busy={false}
+        onModel={async () => false}
+        onError={onError}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+    await waitFor(() =>
+      expect(onError).toHaveBeenLastCalledWith("The Space did not save that Model choice."),
+    );
+    // The inline alert stays out of the way while the composer owns the message.
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
   it("names the default level in a shared Bot's value too", () => {
     const following = { ...bot("u1"), model: null, thinking: null } as Bot;
     const view = render(() => (

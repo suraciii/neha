@@ -9,7 +9,11 @@
 import { For, Show } from "solid-js";
 import type { StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
 import { type StandingWorkState, standingNext, standingWhen } from "../model/standing";
 
@@ -60,9 +64,9 @@ function ScheduleRow(props: {
   const state = () => scheduleState(props.work);
   return (
     <li class="computer__schedule-row" data-standing-work={props.work.work}>
-      <button
+      <Button
+        variant="ghost"
         class="computer__schedule-main"
-        type="button"
         onClick={() => props.schedule.onBot("standing")}
       >
         <span class="computer__schedule-head">
@@ -75,7 +79,7 @@ function ScheduleRow(props: {
         <span class={`computer__schedule-next computer__schedule-next--${state()}`}>
           {nextLine(props.work)}
         </span>
-      </button>
+      </Button>
       <Show when={!props.work.done}>
         <Switch
           class="computer__schedule-switch"
@@ -115,62 +119,54 @@ export default function SidebarSchedule(props: {
           {/* With rows, the title's plus is the one create entry. With none, the
               two quiet rows below are, so the same control is not drawn twice. */}
           <Show when={standing().rows.length > 0}>
-            <button
-              class="icon-btn computer__schedule-add"
-              type="button"
-              aria-label={t("bot.sidebar.schedule.create")}
-              title={t("bot.sidebar.schedule.create")}
+            <IconButton
+              icon="plus"
+              label={t("bot.sidebar.schedule.create")}
+              class="computer__schedule-add"
               onClick={() => props.schedule.onCreate()}
-            >
-              <Icon name="plus" size="sm" />
-            </button>
+            />
           </Show>
         </div>
 
         <Show when={standing().spacePaused}>
-          <p class="computer__notice">{t("bot.standing.spacePaused")}</p>
+          <Banner tone="info">{t("bot.standing.spacePaused")}</Banner>
         </Show>
 
         {/* A failed read or an unanswered pause gets one plain sentence and a
             retry; the record's own failure text stays out of the overview. */}
         <Show when={standing().error}>
-          <div class="computer__schedule-error" role="alert">
-            <p class="computer__schedule-error-text">{t("bot.sidebar.schedule.error")}</p>
-            <button
-              class="btn btn--quiet btn--sm"
-              type="button"
-              onClick={() => props.schedule.onLoad()}
-            >
-              {t("bot.standing.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("bot.standing.retry")}
+            onRetry={() => props.schedule.onLoad()}
+          >
+            {t("bot.sidebar.schedule.error")}
+          </Banner>
         </Show>
 
         <Show when={!standing().loaded && !standing().error}>
-          <p class="computer__loading" role="status">
-            {t("bot.standing.loading")}
-          </p>
+          <LoadingState label={t("bot.standing.loading")} />
         </Show>
 
         {/* A space with no schedule yet: two quiet entries, no empty headline. */}
         <Show when={standing().loaded && standing().rows.length === 0 && !standing().error}>
           <div class="computer__schedule-empty">
-            <button
+            <Button
+              variant="ghost"
               class="computer__schedule-action"
-              type="button"
+              icon="plus"
               onClick={() => props.schedule.onCreate()}
             >
-              <Icon name="plus" size="sm" />
               {t("bot.sidebar.schedule.create")}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="ghost"
               class="computer__schedule-action"
-              type="button"
+              icon="book"
               onClick={() => props.schedule.onBot("memory")}
             >
-              <Icon name="book" size="sm" />
               {t("bot.sidebar.memory.add")}
-            </button>
+            </Button>
           </div>
         </Show>
 
