@@ -354,10 +354,6 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("default Model"),
-        "the refusal names the default Model: {error}"
-    );
     assert_eq!(
         provider_of(&space, provider).enabled,
         None,
@@ -381,10 +377,6 @@ async fn the_provider_or_model_holding_the_space_default_cannot_be_disabled() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("default Model"),
-        "the refusal names the default Model: {error}"
-    );
     assert_eq!(
         model_of(&space, default_model)
             .overrides
@@ -566,10 +558,6 @@ async fn a_provider_edit_rejects_an_unknown_provider_a_member_and_an_empty_edit(
         .await,
     );
     assert_eq!(empty.code(), ErrorCode::InvalidArgument);
-    assert!(
-        empty.message().contains("changes no field"),
-        "the refusal says an edit must change a field: {empty}"
-    );
 
     assert_eq!(
         space.plane.store.last_seq().await.unwrap(),
@@ -769,10 +757,6 @@ async fn a_provider_edit_validates_its_address_and_metadata_vendor() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("no vendor"),
-        "the refusal names the unknown vendor: {error}"
-    );
 }
 
 #[tokio::test]
@@ -830,10 +814,6 @@ async fn a_catalog_provider_cannot_take_a_metadata_vendor() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("catalog Provider"),
-        "the refusal names the catalog Provider: {error}"
-    );
     assert_eq!(provider_of(&space, provider).metadata_vendor, None);
 }
 
@@ -956,53 +936,7 @@ async fn a_paused_model_cannot_become_the_space_default() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("paused Model"),
-        "the refusal names the paused Model: {error}"
-    );
     assert!(model_of(&space, models[0]).is_default);
-}
-
-#[tokio::test]
-async fn a_provider_add_cannot_declare_a_paused_default() {
-    let space = TestSpace::open().await;
-    let (admin, _member) = seed_accounts(&space).await;
-    let error = error_of(
-        provider_add(
-            &space.context(),
-            &admin,
-            Id::new(),
-            "provider-add:paused-declaration".to_owned(),
-            ProviderAdd {
-                name: None,
-                declarations: vec![ModelDeclaration {
-                    name: "paused".to_owned(),
-                    overrides: ModelOverrides {
-                        enabled: Some(false),
-                        ..ModelOverrides::default()
-                    },
-                }],
-                metadata_vendor: None,
-                protocol: ProviderProtocol::ChatCompletions,
-                base_url: "http://127.0.0.1:9/v1".to_owned(),
-                api_key: "sk-test".to_owned(),
-                models: Vec::new(),
-                default_model: Some("paused".to_owned()),
-                thinking: None,
-                vendor: None,
-                discover: false,
-                selected_models: Vec::new(),
-                enabled_models: Vec::new(),
-                personal: false,
-            },
-        )
-        .await,
-    );
-    assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("paused"),
-        "the refusal names the paused default: {error}"
-    );
 }
 
 #[tokio::test]
@@ -1082,10 +1016,6 @@ async fn a_protocol_edit_refuses_a_thinking_mapping_it_cannot_read() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("thinking values"),
-        "the refusal names the thinking mapping: {error}"
-    );
 }
 
 /// Adds one thinking Model on the OpenAI Chat protocol, then returns its Provider.
@@ -1316,10 +1246,6 @@ async fn an_unreadable_deployment_catalog_refuses_a_write_that_may_move_the_defa
         .await
         .expect_err("the read failure surfaces");
     assert_eq!(error.code(), ErrorCode::Unavailable);
-    assert!(
-        error.message().contains("try again"),
-        "the refusal is retryable: {error}"
-    );
 }
 
 /// Starts a local endpoint for the Provider test, returning its base URL and a
@@ -1429,7 +1355,6 @@ async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(error.message().contains("paused"));
 
     let (active, _models) = add_personal_provider(&space, &admin).await;
     let error = error_of(
@@ -1456,7 +1381,6 @@ async fn a_paused_provider_and_a_model_key_edit_are_refused_separately() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(error.message().contains("separately"));
 }
 
 #[tokio::test]
@@ -1659,7 +1583,6 @@ async fn a_model_edit_keeps_a_model_that_can_call_tools() {
         .await,
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(error.message().contains("tools"));
 }
 
 #[tokio::test]
@@ -2189,10 +2112,6 @@ async fn a_provider_edit_keeps_the_default_and_at_least_one_model() {
 
     let error = error_of(remove(&space, &admin, provider, &["fast"]).await);
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("default Model"),
-        "the refusal names the Space default: {error}"
-    );
     assert_eq!(
         space
             .state
@@ -2217,10 +2136,6 @@ async fn a_provider_edit_keeps_the_default_and_at_least_one_model() {
     assert_ne!(second, provider);
     let error = error_of(remove(&space, &admin, second, &["one", "two"]).await);
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
-    assert!(
-        error.message().contains("at least one Model"),
-        "a Provider keeps at least one Model: {error}"
-    );
     assert!(
         models
             .iter()

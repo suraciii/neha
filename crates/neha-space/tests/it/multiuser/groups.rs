@@ -2,9 +2,86 @@
 
 use super::*;
 
+/// Members share history and memory while an outsider is refused both; a
+/// later Member sees the past, and a deleted Group hides its orphaned entries.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_writes_and_edits_group_memory() {
-    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
+async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
+    let (mut fixture, mut outsider) = group_fixture(&["Scout", "Helper", "Eve"], Vec::new()).await;
+    let sent = group_send(
+        &mut fixture.owner,
+        group_message(fixture.group, "before the third User"),
+    )
+    .await;
+    assert_eq!(sent["status"], "sent");
+    let owner_history = group_history(&mut fixture).await;
+    let member_history = command(
+        &mut fixture.member,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+            thread: None,
+        },
+    )
+    .await;
+    assert_eq!(member_history, json!(owner_history));
+    assert_eq!(owner_history.len(), 1);
+    assert_eq!(owner_history[0]["text"], "before the third User");
+
+    let shown = command(
+        &mut fixture.owner,
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await;
+    assert_eq!(shown["owner"], fixture.owner_id.to_string());
+    assert_eq!(shown["members"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        try_command(
+            &mut outsider,
+            CommandCall::ConversationRead {
+                conversation: fixture.group,
+                from: None,
+                thread: None,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound
+    );
+    let (mut late, late_id, _late_token) = member_socket(&fixture.running, "Late").await;
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberAdd {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: late_id },
+        },
+    )
+    .await;
+    let late_history = command(
+        &mut late,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+            thread: None,
+        },
+    )
+    .await;
+    assert_eq!(late_history, json!(owner_history));
+    let member_history = command(
+        &mut fixture.member,
+        CommandCall::ConversationRead {
+            conversation: fixture.group,
+            from: None,
+            thread: None,
+        },
+    )
+    .await;
+    assert_eq!(member_history, late_history);
+    late.close(None).await.unwrap();
+
+    // A Member writes and edits Group memory; an outsider cannot write it.
     let bot = fixture.bots[0];
     let first = command(
         &mut fixture.member,
@@ -122,86 +199,6 @@ async fn a_member_writes_and_edits_group_memory() {
         ErrorCode::NotFound,
         "an orphaned Group entry cannot be removed as an active entry"
     );
-    fixture.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_group_gives_both_users_the_same_history_and_new_members_the_past() {
-    let (mut fixture, mut outsider) = group_fixture(&["Scout", "Helper", "Eve"], Vec::new()).await;
-    let sent = group_send(
-        &mut fixture.owner,
-        group_message(fixture.group, "before the third User"),
-    )
-    .await;
-    assert_eq!(sent["status"], "sent");
-    let owner_history = group_history(&mut fixture).await;
-    let member_history = command(
-        &mut fixture.member,
-        CommandCall::ConversationRead {
-            conversation: fixture.group,
-            from: None,
-            thread: None,
-        },
-    )
-    .await;
-    assert_eq!(member_history, json!(owner_history));
-    assert_eq!(owner_history.len(), 1);
-    assert_eq!(owner_history[0]["text"], "before the third User");
-
-    let shown = command(
-        &mut fixture.owner,
-        CommandCall::GroupShow {
-            group: fixture.group,
-        },
-    )
-    .await;
-    assert_eq!(shown["owner"], fixture.owner_id.to_string());
-    assert_eq!(shown["members"].as_array().unwrap().len(), 5);
-    assert_eq!(
-        try_command(
-            &mut outsider,
-            CommandCall::ConversationRead {
-                conversation: fixture.group,
-                from: None,
-                thread: None,
-            },
-        )
-        .await
-        .unwrap_err()
-        .0,
-        ErrorCode::NotFound
-    );
-    let (mut late, late_id, _late_token) = member_socket(&fixture.running, "Late").await;
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupMemberAdd {
-            group: fixture.group,
-            member: GroupMemberRef::User { id: late_id },
-        },
-    )
-    .await;
-    let late_history = command(
-        &mut late,
-        CommandCall::ConversationRead {
-            conversation: fixture.group,
-            from: None,
-            thread: None,
-        },
-    )
-    .await;
-    assert_eq!(late_history, json!(owner_history));
-    let member_history = command(
-        &mut fixture.member,
-        CommandCall::ConversationRead {
-            conversation: fixture.group,
-            from: None,
-            thread: None,
-        },
-    )
-    .await;
-    assert_eq!(member_history, late_history);
-
-    late.close(None).await.unwrap();
     outsider.close(None).await.unwrap();
     fixture.close().await;
 }
@@ -1175,110 +1172,25 @@ async fn a_group_thread_handoff_budget_stops_and_a_human_resets_it() {
     fixture.close().await;
 }
 
+/// Group Tasks promote one Message once, update their projection on
+/// reassignment, and refuse assignment by a non-creator or a Bot owner by
+/// another account.
 #[tokio::test(flavor = "multi_thread")]
-async fn task_assignment_requires_group_post_and_creator_bot_access() {
+async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
     let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let bot = fixture.bots[0];
-    let created = command(
-        &mut fixture.member,
-        CommandCall::TaskCreate {
-            group: fixture.group,
-            text: "existing Task".to_owned(),
-            assignee: None,
-            tags: Vec::new(),
-            needs: Vec::new(),
-        },
-    )
-    .await;
-    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+
+    // Promotion from a Message appends one addressed assignment reply.
     let sent = group_send(
         &mut fixture.member,
         group_message(fixture.group, "promote me"),
     )
     .await;
-    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
-    command(
-        &mut fixture.owner,
-        CommandCall::BotSharing(BotSharing {
-            bot,
-            access: BotAccess::OwnerOnly,
-        }),
-    )
-    .await;
-    let before = group_history(&mut fixture).await;
-
-    assert!(
-        try_command(
-            &mut fixture.member,
-            CommandCall::TaskCreate {
-                group: fixture.group,
-                text: "must not be created".to_owned(),
-                assignee: Some(bot),
-                tags: Vec::new(),
-                needs: Vec::new(),
-            },
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        try_command(
-            &mut fixture.member,
-            CommandCall::TaskPromote {
-                message: root,
-                board: None,
-                assignee: Some(bot),
-                tags: Vec::new(),
-                needs: Vec::new(),
-            },
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        try_command(
-            &mut fixture.member,
-            CommandCall::TaskUpdate {
-                task,
-                clear_assignee: None,
-                assignee: Some(bot),
-                tags: None,
-                needs: None,
-            },
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(group_history(&mut fixture).await, before);
-    let listed = command(
-        &mut fixture.member,
-        CommandCall::TaskList {
-            group: Some(fixture.group),
-            board: None,
-        },
-    )
-    .await;
-    let tasks = listed.as_array().unwrap();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0]["task"], json!(task));
-    assert!(tasks[0]["assignee"].is_null());
-    fixture.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn task_promotion_appends_one_addressed_assignment_reply() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
-    let bot = fixture.bots[0];
-    let sent = group_send(
-        &mut fixture.member,
-        group_message(fixture.group, "promote me"),
-    )
-    .await;
-    let root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    let promoted_root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
     command(
         &mut fixture.member,
         CommandCall::TaskPromote {
-            message: root,
+            message: promoted_root,
             board: None,
             assignee: Some(bot),
             tags: vec!["urgent".to_owned()],
@@ -1289,13 +1201,13 @@ async fn task_promotion_appends_one_addressed_assignment_reply() {
     let history = group_history(&mut fixture).await;
     let promoted = history
         .iter()
-        .find(|message| message["id"] == root.to_string())
+        .find(|message| message["id"] == promoted_root.to_string())
         .unwrap();
     assert_eq!(promoted["text"], "promote me");
     assert!(promoted["reply_to"].is_null());
     let replies = history
         .iter()
-        .filter(|message| message["reply_to"] == root.to_string())
+        .filter(|message| message["reply_to"] == promoted_root.to_string())
         .collect::<Vec<_>>();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["text"], "Assigned to the Bot.");
@@ -1312,12 +1224,117 @@ async fn task_promotion_appends_one_addressed_assignment_reply() {
     assert_eq!(listed.as_array().unwrap().len(), 1);
     assert_eq!(listed[0]["assignee"], json!(bot));
     assert_eq!(listed[0]["tags"], json!(["urgent"]));
-    fixture.close().await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_task_promotions_create_one_task() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    // Reassignment updates the projection once and appends one reply.
+    let assignments_before = group_history(&mut fixture)
+        .await
+        .iter()
+        .filter(|message| message["text"] == "Assigned to the Bot.")
+        .count();
+    let created = command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "reassign this Task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            clear_assignee: None,
+            assignee: Some(bot),
+            tags: None,
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["task"] == json!(task))
+        .unwrap()
+        .clone();
+    assert_eq!(projected["assignee"], json!(bot));
+
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            clear_assignee: None,
+            assignee: None,
+            tags: Some(vec!["urgent".to_owned()]),
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["task"] == json!(task))
+        .unwrap()
+        .clone();
+    assert_eq!(projected["assignee"], json!(bot));
+    assert_eq!(projected["tags"], json!(["urgent"]));
+
+    command(
+        &mut fixture.owner,
+        CommandCall::TaskUpdate {
+            task,
+            clear_assignee: Some(true),
+            assignee: None,
+            tags: None,
+            needs: None,
+        },
+    )
+    .await;
+    let listed = command(
+        &mut fixture.owner,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    let projected = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["task"] == json!(task))
+        .unwrap()
+        .clone();
+    assert_eq!(projected["assignee"], serde_json::Value::Null);
+    let assignments = group_history(&mut fixture)
+        .await
+        .iter()
+        .filter(|message| message["text"] == "Assigned to the Bot.")
+        .count();
+    assert_eq!(assignments, assignments_before + 1);
+
+    // Concurrent promotions of one Message create one Task.
     let sent = group_send(
         &mut fixture.member,
         group_message(fixture.group, "one root"),
@@ -1359,105 +1376,122 @@ async fn concurrent_task_promotions_create_one_task() {
     )
     .await;
     let tasks = listed.as_array().unwrap();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0]["root_message"], root.to_string());
-    fixture.close().await;
-}
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|task| task["root_message"] == root.to_string())
+            .count(),
+        1,
+        "one Message promotes one Task: {tasks:?}"
+    );
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_task_reassignment_updates_the_projection_once() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
-    let bot = fixture.bots[0];
+    // Assignment requires Group Post and access to the creator Bot.
     let created = command(
-        &mut fixture.owner,
+        &mut fixture.member,
         CommandCall::TaskCreate {
             group: fixture.group,
-            text: "reassign this Task".to_owned(),
+            text: "existing Task".to_owned(),
             assignee: None,
             tags: Vec::new(),
             needs: Vec::new(),
         },
     )
     .await;
-    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
-
-    command(
-        &mut fixture.owner,
-        CommandCall::TaskUpdate {
-            task,
-            clear_assignee: None,
-            assignee: Some(bot),
-            tags: None,
-            needs: None,
-        },
+    let existing: Id = serde_json::from_value(created["task"].clone()).unwrap();
+    let sent = group_send(
+        &mut fixture.member,
+        group_message(fixture.group, "promote me again"),
     )
     .await;
-    let listed = command(
+    let blocked_root: Id = serde_json::from_value(sent["message"].clone()).unwrap();
+    command(
         &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let before = group_history(&mut fixture).await;
+    let before_tasks = command(
+        &mut fixture.member,
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
         },
     )
     .await;
-    let projected = listed.as_array().unwrap()[0].clone();
-    assert_eq!(projected["assignee"], json!(bot));
 
-    command(
-        &mut fixture.owner,
-        CommandCall::TaskUpdate {
-            task,
-            clear_assignee: None,
-            assignee: None,
-            tags: Some(vec!["urgent".to_owned()]),
-            needs: None,
-        },
-    )
-    .await;
-    let listed = command(
-        &mut fixture.owner,
-        CommandCall::TaskList {
-            group: Some(fixture.group),
-            board: None,
-        },
-    )
-    .await;
-    let projected = listed.as_array().unwrap()[0].clone();
-    assert_eq!(projected["assignee"], json!(bot));
-    assert_eq!(projected["tags"], json!(["urgent"]));
-
-    command(
-        &mut fixture.owner,
-        CommandCall::TaskUpdate {
-            task,
-            clear_assignee: Some(true),
-            assignee: None,
-            tags: None,
-            needs: None,
-        },
-    )
-    .await;
-    let listed = command(
-        &mut fixture.owner,
-        CommandCall::TaskList {
-            group: Some(fixture.group),
-            board: None,
-        },
-    )
-    .await;
-    let projected = listed.as_array().unwrap()[0].clone();
-    assert_eq!(projected["assignee"], serde_json::Value::Null);
-    let assignments = group_history(&mut fixture)
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskCreate {
+                group: fixture.group,
+                text: "must not be created".to_owned(),
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
         .await
+        .is_err()
+    );
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskPromote {
+                message: blocked_root,
+                board: None,
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::TaskUpdate {
+                task: existing,
+                clear_assignee: None,
+                assignee: Some(bot),
+                tags: None,
+                needs: None,
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(group_history(&mut fixture).await, before);
+    let after_tasks = command(
+        &mut fixture.member,
+        CommandCall::TaskList {
+            group: Some(fixture.group),
+            board: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        after_tasks, before_tasks,
+        "an unauthorized assignment creates no Task"
+    );
+    let tasks = after_tasks.as_array().unwrap();
+    assert_eq!(tasks.len(), 4);
+    let existing_row = tasks
         .iter()
-        .filter(|message| message["text"] == "Assigned to the Bot.")
-        .count();
-    assert_eq!(assignments, 1);
+        .find(|row| row["task"] == json!(existing))
+        .unwrap();
+    assert!(existing_row["assignee"].is_null());
     fixture.close().await;
 }
 
+/// A Group reader lists and shows only its attached Board; a concurrent
+/// attach survives deleting another Board, and a Bot owner outside a Group
+/// can remove its Bot but not add it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_reader_lists_and_shows_its_attached_board() {
+async fn group_boards_follow_membership_and_survive_concurrent_attach_and_bot_ownership() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let created = command(
         &mut fixture.owner,
@@ -1496,12 +1530,8 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
             .is_err(),
         "a User outside the attached Group cannot show its Board"
     );
-    fixture.close().await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
-    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    // Deleting one Board does not clear a concurrent attach of another.
     let created = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
@@ -1575,6 +1605,81 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
         json!(second),
         "the deletion must not clear the concurrent attach"
     );
+
+    // A Bot owner outside a Group can remove its Bot but not add it.
+    let bot = fixture.bots[0];
+    let created = command(
+        &mut fixture.member,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Second".to_owned(),
+            users: vec![fixture.owner_id],
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    command(
+        &mut fixture.member,
+        CommandCall::GroupMemberRemove {
+            group,
+            member: GroupMemberRef::User {
+                id: fixture.owner_id,
+            },
+        },
+    )
+    .await;
+    assert_eq!(
+        try_command(
+            &mut fixture.owner,
+            CommandCall::GroupMemberAdd {
+                group,
+                member: GroupMemberRef::Bot { id: bot },
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::NotFound,
+        "a Bot owner outside the Group cannot add itself"
+    );
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupMemberRemove {
+            group,
+            member: GroupMemberRef::Bot { id: bot },
+        },
+    )
+    .await;
+
+    command(
+        &mut fixture.owner,
+        CommandCall::BotSharing(BotSharing {
+            bot,
+            access: BotAccess::OwnerOnly,
+        }),
+    )
+    .await;
+    let refused = try_command(
+        &mut fixture.member,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Refused".to_owned(),
+            users: vec![fixture.owner_id],
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
+    assert!(
+        refused.1.contains("Eve cannot use Scout yet"),
+        "{refused:?}"
+    );
+
+    outsider.close(None).await.unwrap();
     fixture.close().await;
 }
 
@@ -2441,85 +2546,6 @@ async fn a_revoked_members_access_ends_the_run_that_holds_their_steer() {
     );
 
     _outsider.close(None).await.unwrap();
-    fixture.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
-    let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
-    let bot = fixture.bots[0];
-    let created = command(
-        &mut fixture.member,
-        CommandCall::GroupCreate(neha::surface::GroupCreate {
-            description: None,
-            name: "Second".to_owned(),
-            users: vec![fixture.owner_id],
-            bots: vec![bot],
-            public: false,
-        }),
-    )
-    .await;
-    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
-    command(
-        &mut fixture.member,
-        CommandCall::GroupMemberRemove {
-            group,
-            member: GroupMemberRef::User {
-                id: fixture.owner_id,
-            },
-        },
-    )
-    .await;
-    assert_eq!(
-        try_command(
-            &mut fixture.owner,
-            CommandCall::GroupMemberAdd {
-                group,
-                member: GroupMemberRef::Bot { id: bot },
-            },
-        )
-        .await
-        .unwrap_err()
-        .0,
-        ErrorCode::NotFound,
-        "a Bot owner outside the Group cannot add itself"
-    );
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupMemberRemove {
-            group,
-            member: GroupMemberRef::Bot { id: bot },
-        },
-    )
-    .await;
-
-    command(
-        &mut fixture.owner,
-        CommandCall::BotSharing(BotSharing {
-            bot,
-            access: BotAccess::OwnerOnly,
-        }),
-    )
-    .await;
-    let refused = try_command(
-        &mut fixture.member,
-        CommandCall::GroupCreate(neha::surface::GroupCreate {
-            description: None,
-            name: "Refused".to_owned(),
-            users: vec![fixture.owner_id],
-            bots: vec![bot],
-            public: false,
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.0, ErrorCode::InvalidArgument);
-    assert!(
-        refused.1.contains("Eve cannot use Scout yet"),
-        "{refused:?}"
-    );
-
-    outsider.close(None).await.unwrap();
     fixture.close().await;
 }
 

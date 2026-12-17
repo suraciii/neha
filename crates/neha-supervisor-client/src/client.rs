@@ -40,6 +40,20 @@ pub struct SupervisorClient {
     connect_retry: ConnectRetryPolicy,
 }
 
+/// Reads the bounded Retry-After wait from a Supervisor answer.
+///
+/// The header is whole seconds on the wire; fractional seconds are accepted so
+/// a test Supervisor can exercise a sub-second retry window.
+fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let seconds = value.parse::<f64>().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
 /// Transport error produced before any HTTP status arrives from the Supervisor.
 enum TransportError {
     /// The request builder could not be cloned for retries.
@@ -482,13 +496,8 @@ impl SupervisorClient {
                     return ResetPostOutcome::Unknown;
                 }
                 let mut wait = delay;
-                if let Some(retry_after) = response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
-                    wait = wait.max(Duration::from_secs(retry_after).min(Duration::from_secs(5)));
+                if let Some(retry_after) = retry_after_duration(response.headers()) {
+                    wait = wait.max(retry_after.min(Duration::from_secs(5)));
                 }
                 tokio::time::sleep(wait).await;
                 delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
@@ -881,12 +890,7 @@ impl SupervisorClient {
             // is what lets a 503 tell the image pull apart from a request
             // budget timeout, and the final attempt already needs the text for
             // its error.
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(Duration::from_secs);
+            let retry_after = retry_after_duration(response.headers());
             let body = response.text().await.unwrap_or_default();
             if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 && supervisor_body_code(&body).as_deref() == Some("image_pulling")

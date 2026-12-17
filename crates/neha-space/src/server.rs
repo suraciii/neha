@@ -769,6 +769,19 @@ pub mod test_support {
         super::AcceptedSocket::enter(Arc::clone(server))
     }
 
+    /// Subscribes to every recorded event this process publishes.
+    ///
+    /// `nextest` gives each test its own process, so a wait helper can wake on
+    /// the event that settles its view instead of polling with sleeps.
+    pub fn subscribe_test_events() -> tokio::sync::broadcast::Receiver<neha::record::Event> {
+        super::fanout::test_bus::subscribe()
+    }
+
+    /// Subscribes to Computer channel connect and disconnect changes.
+    pub fn subscribe_test_links() -> tokio::sync::broadcast::Receiver<neha::id::Id> {
+        crate::computer_link::test_bus::subscribe()
+    }
+
     #[derive(Clone)]
     struct TestSession {
         space_id: String,
