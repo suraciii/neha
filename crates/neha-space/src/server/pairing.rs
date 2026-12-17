@@ -71,7 +71,10 @@ pub(super) async fn computer_pair_start(
             "the machine name is not usable: it must be at most 256 bytes and carry no control characters",
         ));
     }
+    // Windows canonicalizes a directory with a verbatim `\\?\` prefix; the
+    // machine and the record use the drive-letter spelling of the same path.
     let workspace = request.workspace.trim();
+    let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
     if !is_absolute_path(workspace) || !is_pairing_text(workspace) {
         return Err(ApiError::invalid_argument(
             "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",

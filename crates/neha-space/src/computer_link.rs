@@ -894,6 +894,7 @@ impl ComputerLink {
     ///
     /// A frame that never entered the queue ran nothing, so a caller holding
     /// a binder may bind a replacement channel and ask once more.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn read_attempt(
         &self,
         id: u64,
