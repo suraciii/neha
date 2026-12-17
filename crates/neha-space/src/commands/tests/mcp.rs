@@ -7300,7 +7300,6 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     };
 
     let (space, owner, computer, bot, chat, run) = computer_mcp_fixture("local").await;
-    let _ = chat;
     space.plane.state.write().unwrap().attended_runs.insert(run);
     let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
     let links = ComputerLinks::new();
@@ -7424,6 +7423,38 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     .await;
     assert!(unattended.is_empty());
     space.plane.state.write().unwrap().attended_runs.insert(run);
+    // A shared container sees none of its owner's Computer MCP tools, even
+    // while the owner attends the Run.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .chat = Id::new();
+    let (shared, _) = crate::commands::runs::discover_computer_mcp(
+        &space.plane.state,
+        Some(&links),
+        bot,
+        owner,
+        Some(run),
+    )
+    .await;
+    assert!(
+        shared.is_empty(),
+        "a shared container is offered no Computer MCP"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .chat = chat;
     // An SSH Computer runs no local daemon and offers no Computer MCP.
     space
         .plane
@@ -8094,6 +8125,45 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     assert!(review.rule.is_none());
     assert!(review.lasting_scope.is_none());
 
+    // A Hosted Computer is an isolated container: external taint adds no
+    // human card for a non-read-only Computer MCP call.
+    let hosted_fixture = computer_mcp_approval_fixture().await;
+    let hosted_model = computer_mcp_model();
+    hosted_fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&hosted_fixture.computer)
+        .unwrap()
+        .kind = "hosted".to_owned();
+    let mut hosted = vault_recorder(
+        &hosted_fixture.space,
+        &hosted_model,
+        (
+            hosted_fixture.owner,
+            hosted_fixture.bot,
+            hosted_fixture.chat,
+            hosted_fixture.run,
+        ),
+        vec![hosted_fixture.call.clone()],
+    );
+    hosted.mcp = hosted_fixture.catalog.clone();
+    hosted.tainted = true;
+    hosted.external_taint = true;
+    match hosted
+        .approve(1, &hosted_fixture.call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(dispatched.computer, Some(hosted_fixture.computer));
+        }
+        _ => panic!("external taint does not block a Hosted Computer MCP call"),
+    }
+
     // A read-only Computer MCP call stays allowed under taint.
     let mut read_only = vault_recorder(
         &fixture.space,
@@ -8111,6 +8181,42 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
             .unwrap(),
         neha_loop::Authorization::Allow(_)
     ));
+}
+
+#[tokio::test]
+async fn computer_mcp_is_refused_in_a_shared_container_even_after_first_use() {
+    use neha_loop::Recorder as _;
+
+    // The fixture records first use as allowed, so `first_use` is false and
+    // the old code fell through to Allow. In a shared container the call must
+    // still be refused instead of silently inheriting the owner's consent.
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let shared = Id::new();
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        state.runs.get_mut(&fixture.run).unwrap().chat = shared;
+    }
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    recorder.mcp = fixture.catalog.clone();
+    match recorder
+        .approve(1, &fixture.call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Refuse(reason) => {
+            assert!(
+                reason.contains("private conversation"),
+                "a shared container refuses Computer MCP: {reason}"
+            );
+        }
+        _ => panic!("a shared container never runs Computer MCP"),
+    }
 }
 
 #[tokio::test]
@@ -8339,6 +8445,46 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
         .expect("an Ask every card was recorded");
     assert_eq!(strict_card.reason, ApprovalReason::Rule);
     assert!(strict_card.rule.is_none());
+    assert_eq!(
+        strict_card.lasting_scope,
+        Some(neha::record::ApprovalScope::Tool {
+            tool: "echo".to_owned()
+        }),
+        "an Ask every write card offers the tool scope its Always allow writes"
+    );
+
+    // Under Ask every a read-only Computer MCP call runs without a card.
+    let readonly_fixture = computer_mcp_approval_fixture().await;
+    let readonly_model = computer_mcp_model();
+    readonly_fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&readonly_fixture.computer)
+        .unwrap()
+        .execution_policy = Some(LocalExecutionPolicy::AskEvery);
+    let mut readonly = vault_recorder(
+        &readonly_fixture.space,
+        &readonly_model,
+        (
+            readonly_fixture.owner,
+            readonly_fixture.bot,
+            readonly_fixture.chat,
+            readonly_fixture.run,
+        ),
+        vec![readonly_fixture.call.clone()],
+    );
+    readonly.mcp = readonly_fixture.read_only_catalog.clone();
+    assert!(matches!(
+        readonly
+            .approve(1, &readonly_fixture.call, Id::new(), &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Allow(_)
+    ));
 
     // A denied exact call stays refused for the rest of the Run. The next call
     // with different arguments is not the same denied call.

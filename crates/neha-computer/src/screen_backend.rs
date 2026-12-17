@@ -370,7 +370,7 @@ impl ScreenBackend for Desktops {
             ScreenCommand::BrowserNavigate { .. }
             | ScreenCommand::BrowserSnapshot { .. }
             | ScreenCommand::BrowserAct { .. } => {
-                return self.perform_browser(bot, display_number, command).await;
+                return self.perform_browser(bot, command).await;
             }
             #[cfg(not(feature = "daemon"))]
             ScreenCommand::BrowserNavigate { .. }

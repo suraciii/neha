@@ -1,20 +1,22 @@
-//! Offline CDP tests against a local loopback mock server.
+//! Offline CDP tests over an anonymous pipe mock.
 
-use futures_util::{SinkExt as _, StreamExt as _};
 use neha::computer::{BrowserAction, ScreenCommand};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
 
-use super::{BrowserSession, cdp_version, perform};
+use super::cdp::{BrowserPipes, CdpError};
+use super::{BrowserSession, perform};
 
 type Handler = Arc<dyn Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + Sync>;
+type SessionLog = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 struct MockCdp {
-    port: u16,
+    pipes: Mutex<Option<BrowserPipes>>,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    sessions: SessionLog,
     abort: tokio::task::AbortHandle,
 }
 
@@ -25,7 +27,22 @@ impl Drop for MockCdp {
 }
 
 impl MockCdp {
-    /// Returns every recorded CDP method call (and HTTP request path).
+    /// Returns a session attached to this mock's pipe.
+    fn session(&self) -> BrowserSession {
+        let mut session = BrowserSession::new();
+        session
+            .attach(
+                self.pipes
+                    .lock()
+                    .expect("mock pipes lock")
+                    .take()
+                    .expect("one mock pipe"),
+            )
+            .expect("the mock pipe attaches");
+        session
+    }
+
+    /// Returns every recorded CDP method call.
     fn calls(&self) -> Vec<(String, Value)> {
         self.calls.lock().expect("mock calls lock").clone()
     }
@@ -35,54 +52,97 @@ impl MockCdp {
         self.calls().into_iter().skip(mark).collect()
     }
 
+    /// Returns each recorded call's method and flattened session id.
+    fn sessions(&self) -> Vec<(String, Option<String>)> {
+        self.sessions.lock().expect("mock sessions lock").clone()
+    }
+
     fn mark(&self) -> usize {
         self.calls().len()
     }
 }
 
+fn target_infos(targets: Value) -> Value {
+    Value::Array(
+        targets
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut target| {
+                if let Some(object) = target.as_object_mut()
+                    && let Some(id) = object.remove("id")
+                {
+                    object.insert("targetId".to_owned(), id);
+                }
+                target
+            })
+            .collect(),
+    )
+}
+
 async fn spawn_mock(targets: Value, handler: Handler) -> MockCdp {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a loopback mock listener");
-    let port = listener.local_addr().expect("the mock address").port();
+    spawn_mock_after(targets, 0, handler).await
+}
+
+async fn spawn_mock_after(targets: Value, empty_targets_first: usize, handler: Handler) -> MockCdp {
+    let (parent_commands, server_commands) =
+        std::os::unix::net::UnixStream::pair().expect("mock command pipe");
+    let (parent_responses, server_responses) =
+        std::os::unix::net::UnixStream::pair().expect("mock response pipe");
+    server_commands
+        .set_nonblocking(true)
+        .expect("non-blocking mock pipe");
+    server_responses
+        .set_nonblocking(true)
+        .expect("non-blocking mock pipe");
+    let server_commands =
+        tokio::net::UnixStream::from_std(server_commands).expect("mock pipe joins the runtime");
+    let server_responses =
+        tokio::net::UnixStream::from_std(server_responses).expect("mock pipe joins the runtime");
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let calls_for_task = Arc::clone(&calls);
-    let task = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let targets = targets.clone();
-            let handler = Arc::clone(&handler);
-            let calls = Arc::clone(&calls_for_task);
-            tokio::spawn(async move {
-                serve_connection(stream, targets, handler, calls).await;
-            });
-        }
-    });
+    let sessions = Arc::new(Mutex::new(Vec::new()));
+    let targets = target_infos(targets);
+    let task = tokio::spawn(serve_pipe(
+        server_commands,
+        server_responses,
+        targets,
+        empty_targets_first,
+        handler,
+        Arc::clone(&calls),
+        Arc::clone(&sessions),
+    ));
     MockCdp {
-        port,
+        pipes: Mutex::new(Some(BrowserPipes::from_std(
+            parent_commands,
+            parent_responses,
+        ))),
         calls,
+        sessions,
         abort: task.abort_handle(),
     }
 }
 
-async fn serve_connection(
-    stream: tokio::net::TcpStream,
+async fn serve_pipe(
+    mut commands: tokio::net::UnixStream,
+    mut responses: tokio::net::UnixStream,
     targets: Value,
+    empty_targets_first: usize,
     handler: Handler,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    sessions: SessionLog,
 ) {
-    let mut peek = [0u8; 8192];
-    let n = stream.peek(&mut peek).await.unwrap_or(0);
-    let head = String::from_utf8_lossy(&peek[..n]).to_ascii_lowercase();
-    if head.contains("upgrade: websocket") {
-        let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
-            return;
-        };
-        let (mut sink, mut source) = ws.split();
-        while let Some(Ok(message)) = source.next().await {
-            let tokio_tungstenite::tungstenite::Message::Text(text) = message else {
-                continue;
-            };
-            let Ok(request) = serde_json::from_str::<Value>(text.as_str()) else {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut navigated = false;
+    let mut current_url = String::new();
+    let mut target_attempts = 0;
+    loop {
+        while let Some(position) = buffer.iter().position(|byte| *byte == 0) {
+            let frame: Vec<u8> = buffer.drain(..=position).collect();
+            let Ok(request) =
+                serde_json::from_str::<Value>(&String::from_utf8_lossy(&frame[..position]))
+            else {
                 continue;
             };
             let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -92,69 +152,76 @@ async fn serve_connection(
                 .unwrap_or_default()
                 .to_owned();
             let params = request.get("params").cloned().unwrap_or(Value::Null);
+            let session = request
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             calls
                 .lock()
                 .expect("mock calls lock")
                 .push((method.clone(), params.clone()));
-            let reply = match handler(&method, &params) {
-                Ok(result) => json!({"id": id, "result": result}),
-                Err((code, message)) => {
-                    json!({"id": id, "error": {"code": code, "message": message}})
+            sessions
+                .lock()
+                .expect("mock sessions lock")
+                .push((method.clone(), session));
+            let reply = if method == "Target.getTargets" {
+                if target_attempts < empty_targets_first {
+                    target_attempts += 1;
+                    Some(json!({"id": id, "result": {"targetInfos": []}}))
+                } else {
+                    Some(json!({"id": id, "result": {"targetInfos": targets}}))
+                }
+            } else if method == "Target.attachToTarget" {
+                Some(json!({"id": id, "result": {"sessionId": "session-1"}}))
+            } else if method == "Target.detachFromTarget" {
+                Some(json!({"id": id, "result": {}}))
+            } else if method == "Page.getFrameTree" {
+                let url = if navigated {
+                    current_url.as_str()
+                } else {
+                    "about:blank"
+                };
+                let loader = if navigated { "loader-2" } else { "loader-1" };
+                Some(json!({
+                    "id": id,
+                    "result": {"frameTree": {"frame": {"id": "frame-1", "loaderId": loader, "url": url}}}
+                }))
+            } else {
+                if method == "Page.navigate" {
+                    navigated = true;
+                    current_url = params
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                } else if method == "Page.navigateToHistoryEntry" {
+                    navigated = true;
+                    current_url = "https://example.com/previous".to_owned();
+                }
+                match handler(&method, &params) {
+                    Ok(result) => Some(json!({"id": id, "result": result})),
+                    // A test handler uses code 0 to simulate a response that
+                    // never arrives, so a timeout can be exercised.
+                    Err((0, _)) => None,
+                    Err((code, message)) => {
+                        Some(json!({"id": id, "error": {"code": code, "message": message}}))
+                    }
                 }
             };
-            if sink
-                .send(tokio_tungstenite::tungstenite::Message::Text(
-                    reply.to_string().into(),
-                ))
-                .await
-                .is_err()
-            {
-                break;
+            let Some(reply) = reply else {
+                continue;
+            };
+            let mut encoded = reply.to_string();
+            encoded.push('\0');
+            if responses.write_all(encoded.as_bytes()).await.is_err() {
+                return;
             }
         }
-        return;
-    }
-    let mut stream = stream;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        match stream.read(&mut chunk).await {
+        match commands.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(read) => {
-                buf.extend_from_slice(&chunk[..read]);
-                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
         }
     }
-    let request_head = String::from_utf8_lossy(&buf);
-    let path = request_head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("/");
-    calls
-        .lock()
-        .expect("mock calls lock")
-        .push((format!("HTTP {path}"), Value::Null));
-    let body = match path {
-        "/json/list" => targets.to_string(),
-        "/json/version" => json!({
-            "Browser": "Chromium/123.0.0.0",
-            "Protocol-Version": "1.3",
-            "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser/test"
-        })
-        .to_string(),
-        _ => "{}".to_owned(),
-    };
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.shutdown().await;
 }
 
 fn one_page() -> Value {
@@ -230,12 +297,11 @@ fn full_handler() -> Handler {
 async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
     let mock = spawn_mock(one_page(), full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(mock.port);
+    let mut session = mock.session();
     let output = perform(
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserNavigate {
             url: "https://example.com".to_owned(),
         },
@@ -264,7 +330,6 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserNavigate {
             url: "file:///etc/passwd".to_owned(),
         },
@@ -276,15 +341,95 @@ async fn navigate_waits_for_load_and_reports_the_final_url_and_title() {
 }
 
 #[tokio::test]
-async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
-    let mock = spawn_mock(one_page(), full_handler()).await;
+async fn target_discovery_retries_until_a_cold_browser_exposes_its_page() {
+    let mock = spawn_mock_after(one_page(), 2, full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(mock.port);
+    let mut session = mock.session();
     let output = perform(
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
+        &ScreenCommand::BrowserNavigate {
+            url: "https://example.com".to_owned(),
+        },
+    )
+    .await
+    .expect("navigation waits for the page target");
+    assert!(output.contains("Status: loaded"), "{output}");
+    let listings = mock
+        .calls()
+        .into_iter()
+        .filter(|(method, _)| method == "Target.getTargets")
+        .count();
+    assert_eq!(
+        listings, 3,
+        "two empty target discoveries are retried with backoff before the page appears"
+    );
+}
+
+#[tokio::test]
+async fn a_timed_out_command_keeps_the_devtools_pipe_usable() {
+    let ignored = Arc::new(AtomicBool::new(false));
+    let skip = Arc::clone(&ignored);
+    let base = full_handler();
+    let handler: Handler = Arc::new(move |method, params| {
+        let expression = params
+            .get("expression")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if method == "Runtime.evaluate"
+            && expression.contains("timeout-probe")
+            && !skip.swap(true, Ordering::SeqCst)
+        {
+            // Code 0 tells the mock server to send no response at all.
+            return Err((0, String::new()));
+        }
+        base(method, params)
+    });
+    let mock = spawn_mock(one_page(), handler).await;
+    let mut session = mock.session();
+    session
+        .ensure_target()
+        .await
+        .expect("the page target attaches");
+    let timed_out = session
+        .command_raw_timeout(
+            "Runtime.evaluate",
+            json!({"expression": "timeout-probe"}),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        matches!(timed_out, Err(CdpError::Timeout)),
+        "the ignored command times out"
+    );
+    assert!(
+        session.client.is_some(),
+        "a timeout returns the pipe to the session"
+    );
+    assert!(
+        !session.needs_restart(),
+        "a timeout does not poison the pipe for a browser restart"
+    );
+    let next = session
+        .command_raw(
+            "Runtime.evaluate",
+            json!({"expression": "document.readyState"}),
+        )
+        .await
+        .expect("the same pipe still answers");
+    assert_eq!(next["result"]["value"]["ready"], "complete");
+}
+
+#[tokio::test]
+async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
+    let mock = spawn_mock(one_page(), full_handler()).await;
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let mut session = mock.session();
+    let output = perform(
+        &mut session,
+        "bot-1",
+        root.path(),
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
@@ -306,7 +451,6 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
                 target: "@e1".to_owned(),
@@ -332,7 +476,6 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
                 target: "@e9".to_owned(),
@@ -355,7 +498,6 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserSnapshot {
             query: Some("sign".to_owned()),
         },
@@ -372,7 +514,6 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Fill {
                 target: "@e2".to_owned(),
@@ -389,12 +530,11 @@ async fn snapshot_filters_and_actions_use_refs_from_the_latest_snapshot() {
 async fn actions_require_a_snapshot_first() {
     let mock = spawn_mock(one_page(), full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(mock.port);
+    let mut session = mock.session();
     let error = perform(
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Back,
         },
@@ -411,12 +551,11 @@ async fn actions_require_a_snapshot_first() {
 async fn fill_secret_checks_https_and_never_echoes_the_secret() {
     let mock = spawn_mock(one_page(), full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(mock.port);
+    let mut session = mock.session();
     perform(
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
@@ -427,7 +566,6 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
@@ -463,7 +601,6 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e9".to_owned(),
@@ -512,12 +649,11 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         }),
     )
     .await;
-    let mut http_session = BrowserSession::new(http_mock.port);
+    let mut http_session = http_mock.session();
     perform(
         &mut http_session,
         "bot-1",
         root.path(),
-        http_mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
@@ -527,7 +663,6 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &mut http_session,
         "bot-1",
         root.path(),
-        http_mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
@@ -580,12 +715,11 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         }),
     )
     .await;
-    let mut origin_session = BrowserSession::new(origin_mock.port);
+    let mut origin_session = origin_mock.session();
     perform(
         &mut origin_session,
         "bot-1",
         root.path(),
-        origin_mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
@@ -594,7 +728,6 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &mut origin_session,
         "bot-1",
         root.path(),
-        origin_mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
@@ -616,12 +749,11 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
     ]);
     let mock = spawn_mock(two_pages, full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(mock.port);
+    let mut session = mock.session();
     let snapshot = perform(
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
@@ -631,7 +763,6 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::SwitchTab { index: 1 },
         },
@@ -645,7 +776,6 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
         &mut session,
         "bot-1",
         root.path(),
-        mock.port,
         &ScreenCommand::BrowserAct {
             action: BrowserAction::Click {
                 target: "@e1".to_owned(),
@@ -660,22 +790,18 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
 #[tokio::test]
 async fn unavailable_cdp_suggests_another_strategy() {
     let root = tempfile::tempdir().expect("a temporary workspace");
-    // Bind and drop a listener to find a port that refuses connections.
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let port = listener.local_addr().expect("the address").port();
-    drop(listener);
-    let mut session = BrowserSession::new(port);
+    // A session without its inherited pipe has no CDP endpoint at all.
+    let mut session = BrowserSession::new();
     let error = perform(
         &mut session,
         "bot-1",
         root.path(),
-        port,
         &ScreenCommand::BrowserNavigate {
             url: "https://example.com".to_owned(),
         },
     )
     .await
-    .expect_err("no CDP listener");
+    .expect_err("no CDP pipe");
     assert!(error.contains("browser tools are unavailable"), "{error}");
     assert!(error.contains("another available tool"), "{error}");
     assert!(
@@ -685,331 +811,98 @@ async fn unavailable_cdp_suggests_another_strategy() {
 }
 
 #[tokio::test]
-async fn cdp_version_reads_the_loopback_version_endpoint() {
+async fn browser_commands_use_no_session_and_page_commands_use_the_attached_session() {
     let mock = spawn_mock(one_page(), full_handler()).await;
-    let version = cdp_version(mock.port).await.expect("the version endpoint");
-    assert_eq!(version["Browser"], "Chromium/123.0.0.0");
-}
-
-#[tokio::test]
-async fn a_huge_discovery_answer_is_refused_before_its_body_is_read() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let port = listener.local_addr().expect("the address").port();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("a request");
-        let mut request = [0u8; 1024];
-        let _ = stream.read(&mut request).await;
-        let _ = stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 600000\r\nContent-Type: application/json\r\n\r\n",
-            )
-            .await;
-        let _ = stream.flush().await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    });
-    let http = super::cdp::CdpHttp::new(port).expect("an HTTP client");
-    let error = http
-        .version()
-        .await
-        .expect_err("an oversized version answer");
-    assert!(error.contains("too large"), "{error}");
-    server.abort();
-}
-
-/// A real Chromium run is optional: the default gate never depends on a
-/// browser, while a developer with the Worker image can point this test at a
-/// live CDP endpoint to exercise the page scripts.
-#[tokio::test]
-#[ignore = "needs a live Chromium CDP endpoint (NEHA_CDP_LIVE_PORT and NEHA_CDP_LIVE_URL)"]
-async fn live_chromium_navigate_snapshot_fill_and_click() {
-    let Some(port) = std::env::var("NEHA_CDP_LIVE_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-    else {
-        return;
-    };
-    let url = std::env::var("NEHA_CDP_LIVE_URL").expect("NEHA_CDP_LIVE_URL");
-    let version = cdp_version(port).await.expect("a live CDP version");
-    let browser = version["Browser"].as_str().unwrap_or_default();
-    assert!(
-        browser.contains("Chrome") || browser.contains("Chromium"),
-        "{browser}"
-    );
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let bot = root.path().join("bot-1");
-    std::fs::create_dir_all(&bot).expect("the Bot folder");
-    std::fs::write(bot.join("upload.txt"), b"hello").expect("an upload file");
-    let mut session = BrowserSession::new(port);
-
-    let navigated = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserNavigate { url },
-    )
-    .await
-    .expect("the live page opens");
-    assert!(navigated.contains("Neha Live Browser Test"), "{navigated}");
-    assert!(navigated.contains("Status: loaded"), "{navigated}");
-
-    let snapshot = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("the live page snapshots");
-    assert!(snapshot.contains("Sign in"), "{snapshot}");
-    assert!(snapshot.contains("Password"), "{snapshot}");
-    assert!(
-        !snapshot.contains("Hidden button"),
-        "aria-hidden controls stay out of a plain snapshot: {snapshot}"
-    );
-    assert!(snapshot.contains("(secret)"), "{snapshot}");
-    assert!(
-        snapshot.contains("options=[us=United States, ca=Canada]"),
-        "{snapshot}"
-    );
-
-    // A query narrows the snapshot to matching controls and refs.
-    let filtered = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserSnapshot {
-            query: Some("country".to_owned()),
-        },
-    )
-    .await
-    .expect("a filtered snapshot");
-    assert!(filtered.contains("Controls matching"), "{filtered}");
-    assert!(filtered.contains("combobox \"Country\""), "{filtered}");
-    assert!(!filtered.contains("textbox \"Email\""), "{filtered}");
-
-    let fresh = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("a fresh snapshot");
-    assert!(fresh.contains("textbox \"Email\""), "{fresh}");
-    let reference = |needle: &str| {
-        fresh
-            .lines()
-            .find(|line| line.contains(needle))
-            .and_then(|line| line.split_whitespace().next())
-            .unwrap_or_else(|| panic!("no control matching {needle:?}: {fresh}"))
-            .to_owned()
-    };
-    let email = reference("textbox \"Email\"");
-    let password = reference("textbox \"Password\"");
-    let country = reference("combobox \"Country\"");
-    let sign_in = reference("button \"Sign in\"");
-
+    let mut session = mock.session();
     perform(
         &mut session,
         "bot-1",
         root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::Fill {
-                target: email,
-                text: "ada@example.com".to_owned(),
-            },
-        },
-    )
-    .await
-    .expect("fill writes the value");
-    perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::Select {
-                target: country,
-                value: "ca".to_owned(),
-            },
-        },
-    )
-    .await
-    .expect("select chooses an option");
-    let refusal = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::FillSecret {
-                target: password,
-                text: "live-secret-value".into(),
-            },
-        },
-    )
-    .await
-    .expect_err("plain HTTP refuses a Vault fill");
-    assert!(refusal.contains("HTTPS"), "{refusal}");
-    assert!(!refusal.contains("live-secret-value"), "{refusal}");
-    let after = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
         &ScreenCommand::BrowserSnapshot { query: None },
     )
     .await
-    .expect("a snapshot after actions");
-    assert!(after.contains("value=\"ada@example.com\""), "{after}");
-    assert!(after.contains("value=\"ca: Canada\""), "{after}");
-
-    // The newer snapshot replaced the previous refs; the old button ref is
-    // refused as stale instead of clicking by a guessed selector.
-    let stale = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::Click {
-                target: sign_in.clone(),
-            },
-        },
-    )
-    .await
-    .expect_err("a ref from an older snapshot");
-    assert!(stale.contains("STALE_SNAPSHOT"), "{stale}");
-    let reference_after = |needle: &str| {
-        after
-            .lines()
-            .find(|line| line.contains(needle))
-            .and_then(|line| line.split_whitespace().next())
-            .unwrap_or_else(|| panic!("no control matching {needle:?}: {after}"))
-            .to_owned()
+    .expect("a snapshot");
+    let sessions = mock.sessions();
+    let session_for = |method: &str| {
+        sessions
+            .iter()
+            .find(|(name, _)| name == method)
+            .unwrap_or_else(|| panic!("{method} was sent"))
+            .1
+            .clone()
     };
-    let sign_in = reference_after("button \"Sign in\"");
-    let next = reference_after("link \"Next page\"");
-    let clicked = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::Click { target: sign_in },
-        },
-    )
-    .await
-    .expect("the click runs");
-    assert!(clicked.contains("clicked"), "{clicked}");
-    // The page did not navigate, so the button click keeps the refs alive;
-    // clicking a link that wraps across lines still hits a point on the link
-    // and the next snapshot follows the new document.
-    let next_click = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::Click { target: next },
-        },
-    )
-    .await
-    .expect("the link click runs");
-    assert!(next_click.contains("clicked"), "{next_click}");
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    let next_page = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("the next page snapshots");
-    assert!(next_page.contains("Next Page"), "{next_page}");
-    assert!(next_page.contains("Back link"), "{next_page}");
+    assert_eq!(
+        session_for("Target.getTargets"),
+        None,
+        "browser-level target discovery carries no page session"
+    );
+    assert_eq!(
+        session_for("Target.attachToTarget"),
+        None,
+        "attach is a browser-level command"
+    );
+    assert_eq!(
+        session_for("Page.getFrameTree"),
+        Some("session-1".to_owned()),
+        "page commands route through the flattened session id"
+    );
+    assert_eq!(
+        session_for("Runtime.evaluate"),
+        Some("session-1".to_owned()),
+        "page scripts use the flattened session id"
+    );
 }
 
-/// Exercises the real `fillSecret` page script on an HTTPS origin. Run with
-/// `NEHA_CDP_LIVE_PORT`, `NEHA_CDP_LIVE_HTTPS_URL`, and a Chromium launched
-/// with a trusted or ignored local certificate.
 #[tokio::test]
-#[ignore = "needs a live Chromium CDP endpoint and an HTTPS page (NEHA_CDP_LIVE_HTTPS_URL)"]
-async fn live_chromium_https_fill_secret_runs_the_page_script() {
-    let Some(port) = std::env::var("NEHA_CDP_LIVE_PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-    else {
-        return;
-    };
-    let url = std::env::var("NEHA_CDP_LIVE_HTTPS_URL").expect("NEHA_CDP_LIVE_HTTPS_URL");
+async fn a_second_page_command_reuses_the_attached_session_without_reattaching() {
+    let mock = spawn_mock(one_page(), full_handler()).await;
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let mut session = BrowserSession::new(port);
-    let navigated = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserNavigate { url },
-    )
-    .await
-    .expect("the HTTPS page opens");
-    assert!(navigated.contains("https://"), "{navigated}");
-    let snapshot = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserSnapshot { query: None },
-    )
-    .await
-    .expect("the HTTPS page snapshots");
-    assert!(
-        snapshot.contains("textbox \"Password\" (secret)"),
-        "{snapshot}"
-    );
-    let password = snapshot
-        .lines()
-        .find(|line| line.contains("textbox \"Password\""))
-        .and_then(|line| line.split_whitespace().next())
-        .expect("a Password ref")
-        .to_owned();
-    let secret = "https-live-secret-value";
-    let filled = perform(
-        &mut session,
-        "bot-1",
-        root.path(),
-        port,
-        &ScreenCommand::BrowserAct {
-            action: BrowserAction::FillSecret {
-                target: password,
-                text: secret.into(),
-            },
-        },
-    )
-    .await
-    .expect("the HTTPS secret fill runs");
-    assert_eq!(filled, "done");
-    assert!(!filled.contains(secret));
-    // Read the field in the page's main world only to prove the fill script
-    // really wrote it; the tool result above never carries the value.
-    let client = session.client.as_mut().expect("the page connection");
-    let observed = client
-        .call(
-            "Runtime.evaluate",
-            json!({
-                "expression": "document.getElementById('password') ? document.getElementById('password').value : null",
-                "returnByValue": true
-            }),
-            Duration::from_secs(5),
+    let mut session = mock.session();
+    for _ in 0..2 {
+        perform(
+            &mut session,
+            "bot-1",
+            root.path(),
+            &ScreenCommand::BrowserSnapshot { query: None },
         )
         .await
-        .expect("the test reads the field");
-    assert_eq!(observed["result"]["value"], secret);
+        .expect("a snapshot");
+    }
+    let attaches = mock
+        .calls()
+        .into_iter()
+        .filter(|(method, _)| method == "Target.attachToTarget")
+        .count();
+    assert_eq!(attaches, 1, "one attachment serves repeated page commands");
+}
+
+#[tokio::test]
+async fn a_cancelled_rpc_drops_the_pipe_so_the_daemon_can_restart_the_browser() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    // A peer that reads but never answers: the RPC is cancelled while the
+    // pipe is taken, so the session must know the browser needs a restart.
+    let (parent_commands, _server_commands) =
+        std::os::unix::net::UnixStream::pair().expect("hanging command pipe");
+    let (parent_responses, _server_responses) =
+        std::os::unix::net::UnixStream::pair().expect("hanging response pipe");
+    let mut session = BrowserSession::new();
+    session
+        .attach(BrowserPipes::from_std(parent_commands, parent_responses))
+        .expect("the hanging pipe attaches");
+    let result = tokio::time::timeout(
+        Duration::from_millis(20),
+        perform(
+            &mut session,
+            "bot-1",
+            root.path(),
+            &ScreenCommand::BrowserSnapshot { query: None },
+        ),
+    )
+    .await;
+    assert!(result.is_err(), "the RPC is still waiting for its answer");
+    assert!(
+        session.needs_restart(),
+        "a cancelled RPC drops the pipe so the daemon restarts the browser"
+    );
 }

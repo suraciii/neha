@@ -2616,6 +2616,12 @@ async fn load_run_actions(
         q.push(" ELSE NULL END, 1, 4096) AS intent, ");
         push_screen_kinds(&mut q);
         q.push(" AS screen_kinds, ");
+        push_browser_kinds(&mut q);
+        q.push(" AS browser_kinds, CASE WHEN server_id IS NULL AND tool = 'browser_navigate' THEN SUBSTR(");
+        push_safe_json_string(&mut q, "arguments_json", "url");
+        q.push(", 1, 512) ELSE NULL END AS browser_url, CASE WHEN server_id IS NULL AND tool = 'browser_snapshot' THEN SUBSTR(");
+        push_safe_json_string(&mut q, "arguments_json", "query");
+        q.push(", 1, 200) ELSE NULL END AS browser_query, ");
         push_mcp_arg(&mut q);
         q.push(
             " AS mcp_arg, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN ",
@@ -2665,6 +2671,9 @@ async fn load_run_actions(
                 status,
                 intent: row.get_opt_str("intent")?,
                 screen_kinds: row.get_opt_str("screen_kinds")?,
+                browser_url: row.get_opt_str("browser_url")?,
+                browser_query: row.get_opt_str("browser_query")?,
+                browser_kinds: row.get_opt_str("browser_kinds")?,
                 mcp_arg: row.get_opt_str("mcp_arg")?,
                 skill_arg: row.get_opt_str("skill_arg")?,
                 from_path: row.get_opt_str("from_path")?,
@@ -2728,6 +2737,17 @@ fn push_safe_json_string(q: &mut Sql<'_>, column: &'static str, key: &'static st
 /// Appends an expression that extracts the first four `screen_act` action
 /// kinds, joined by `|`, for the shared summary rule.
 fn push_screen_kinds(q: &mut Sql<'_>) {
+    push_action_kinds(q, "screen_act");
+}
+
+/// Appends the same action-kind extraction for a `browser_act` call.
+fn push_browser_kinds(q: &mut Sql<'_>) {
+    push_action_kinds(q, "browser_act");
+}
+
+/// Appends an expression extracting the first four action kinds of `tool`,
+/// joined by `|`, for the built-in summary rule.
+fn push_action_kinds(q: &mut Sql<'_>, tool: &'static str) {
     match q.dialect() {
         Dialect::Sqlite => {
             const PATHS: [&str; 4] = [
@@ -2736,7 +2756,9 @@ fn push_screen_kinds(q: &mut Sql<'_>) {
                 "$.actions[2].kind",
                 "$.actions[3].kind",
             ];
-            q.push("(CASE WHEN server_id IS NULL AND tool = 'screen_act' AND json_valid(arguments_json) THEN (CASE WHEN json_type(arguments_json, '$.actions') = 'array' THEN NULLIF(SUBSTR(");
+            q.push("(CASE WHEN server_id IS NULL AND tool = '")
+                .push(tool)
+                .push("' AND json_valid(arguments_json) THEN (CASE WHEN json_type(arguments_json, '$.actions') = 'array' THEN NULLIF(SUBSTR(");
             for (index, path) in PATHS.iter().enumerate() {
                 if index > 0 {
                     q.push(" || '|' || ");
@@ -2758,7 +2780,9 @@ fn push_screen_kinds(q: &mut Sql<'_>) {
                 "{actions,3,kind}",
             ];
             const INDEXES: [&str; 4] = ["0", "1", "2", "3"];
-            q.push("(CASE WHEN server_id IS NULL AND tool = 'screen_act' AND LENGTH(arguments_json) = LENGTH(REPLACE(arguments_json, '\\u0000', '')) THEN (CASE WHEN jsonb_typeof((arguments_json::jsonb) -> 'actions') = 'array' THEN NULLIF(SUBSTR(");
+            q.push("(CASE WHEN server_id IS NULL AND tool = '")
+                .push(tool)
+                .push("' AND LENGTH(arguments_json) = LENGTH(REPLACE(arguments_json, '\\u0000', '')) THEN (CASE WHEN jsonb_typeof((arguments_json::jsonb) -> 'actions') = 'array' THEN NULLIF(SUBSTR(");
             for (index, (path, action)) in PATHS.iter().zip(INDEXES).enumerate() {
                 if index > 0 {
                     q.push(" || '|' || ");

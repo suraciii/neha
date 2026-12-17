@@ -193,6 +193,11 @@ fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
         tools::SKILL => single_line_summary(action.skill_arg.as_deref()),
         tools::SHELL => shell_summary(action.command.as_deref()),
         tools::SCREEN_ACT => screen_act_snapshot_summary(action.screen_kinds.as_deref()),
+        tools::BROWSER_NAVIGATE => browser_navigate_snapshot_summary(action.browser_url.as_deref()),
+        tools::BROWSER_SNAPSHOT => {
+            browser_snapshot_snapshot_summary(action.browser_query.as_deref())
+        }
+        tools::BROWSER_ACT => browser_act_snapshot_summary(action.browser_kinds.as_deref()),
         // A secret-typing tool never names its Vault entry or field, and a
         // process start without a label has no deterministic description.
         tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
@@ -414,12 +419,8 @@ fn browser_act_summary(arguments: &Value) -> Option<String> {
                 .unwrap_or("action");
             match kind {
                 "fill_secret" => {
-                    let entry = argument_str(action, "entry").unwrap_or_default();
-                    if entry.is_empty() {
-                        "fill secret".to_owned()
-                    } else {
-                        format!("fill secret {entry}")
-                    }
+                    // A Vault entry name never appears in a Run summary.
+                    "fill secret".to_owned()
                 }
                 "click" | "fill" | "type" | "select" | "upload" => {
                     let target = argument_str(action, "target").unwrap_or_default();
@@ -452,6 +453,69 @@ fn browser_act_summary(arguments: &Value) -> Option<String> {
         &one_line(&format!("Browser: {}", parts.join(" → "))),
         SUMMARY_CHARS,
     ))
+}
+
+/// Summarizes a projected `browser_navigate` call from its URL.
+fn browser_navigate_snapshot_summary(url: Option<&str>) -> Option<String> {
+    let url = url.unwrap_or_default().trim();
+    if url.is_empty() {
+        return Some("Open page".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!("open {}", clipped(url, 80))),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Summarizes a projected `browser_snapshot` call from its query.
+fn browser_snapshot_snapshot_summary(query: Option<&str>) -> Option<String> {
+    let query = query.unwrap_or_default().trim();
+    if query.is_empty() {
+        return Some("Browser snapshot".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!(
+            "browser snapshot matching \"{}\"",
+            clipped(query, 60)
+        )),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Summarizes a projected `browser_act` batch from its first action kinds.
+///
+/// Targets, typed text, file paths, and Vault entry or field names never
+/// travel in the projection, so the summary names only the action kinds.
+fn browser_act_snapshot_summary(browser_kinds: Option<&str>) -> Option<String> {
+    let browser_kinds = browser_kinds?;
+    let kinds: Vec<&str> = browser_kinds.split('|').collect();
+    let mut parts: Vec<String> = kinds
+        .iter()
+        .take(3)
+        .filter_map(|kind| {
+            let kind = kind.trim();
+            (!kind.is_empty()).then(|| browser_action_kind(kind).to_owned())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if kinds.get(3).is_some_and(|kind| !kind.trim().is_empty()) {
+        parts.push("…".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!("Browser: {}", parts.join(" → "))),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Maps one browser action kind to its readable verb.
+fn browser_action_kind(kind: &str) -> &str {
+    match kind {
+        "fill_secret" => "fill secret",
+        "switch_tab" => "switch tab",
+        other => other,
+    }
 }
 
 /// Summarizes a projected `screen_act` call from its `|`-joined action kinds.
@@ -724,6 +788,9 @@ mod tests {
             status: ActionStatus::Succeeded,
             intent: None,
             screen_kinds: None,
+            browser_url: None,
+            browser_query: None,
+            browser_kinds: None,
             mcp_arg: None,
             skill_arg: None,
             from_path: None,
@@ -1286,11 +1353,37 @@ mod tests {
                 )
             )
             .as_deref(),
-            Some("Browser: click @e1 → fill secret site-login → scroll right → …")
+            Some("Browser: click @e1 → fill secret → scroll right → …")
         );
         assert_eq!(
             summary(&state, &action("browser_act", json!({}))).as_deref(),
             Some("Browser action")
+        );
+
+        // A projected list summary keeps the browser meaning without any
+        // Vault entry, file path, or typed text.
+        let mut navigate = snapshot("browser_navigate");
+        navigate.browser_url = Some("https://example.com/login".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &navigate).summary.as_deref(),
+            Some("open https://example.com/login")
+        );
+        let mut browser_snapshot = snapshot("browser_snapshot");
+        browser_snapshot.browser_query = Some("Country".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &browser_snapshot).summary.as_deref(),
+            Some("browser snapshot matching \"Country\"")
+        );
+        let mut browser_act = snapshot("browser_act");
+        browser_act.browser_kinds = Some("click|fill_secret|upload|back".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &browser_act).summary.as_deref(),
+            Some("Browser: click → fill secret → upload → …")
+        );
+        browser_act.browser_kinds = Some("fill_secret".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &browser_act).summary.as_deref(),
+            Some("Browser: fill secret")
         );
     }
 

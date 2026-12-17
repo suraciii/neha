@@ -9,10 +9,12 @@
 //! never widens an approval.
 //!
 //! The review runs only where Standard would show a card (an MCP write without
-//! a lasting Allow, an unattended Space management write), or where a tainted
-//! Run reaches a durable write. Hard boundaries are never reviewed: the first
-//! use of a Local Computer, app control, a folder Grant, deletion, a Bot's
-//! instructions, a Group grant, and adding a human to a Group always ask.
+//! a lasting Allow, an unattended Space management write, a Computer MCP write
+//! under Ask every), or where a tainted Run reaches a durable write or a Local
+//! mutation. Hard boundaries are never reviewed: the first use of a Local
+//! Computer, a folder Grant, deletion, a Bot's instructions, a Group grant, and
+//! adding a human to a Group always ask. Application control follows the
+//! machine's ordinary Local mutation boundary.
 //!
 //! When a Run read outside content and the reasoned action can change state
 //! or reach another party, the request also carries deterministic
@@ -259,58 +261,60 @@ pub async fn review_call(
     // prompt), before the reviewer's bounded copy is clipped.
     let owner_words = message.clone();
     let masked = mask_sensitive(arguments);
+    let wants_targets = may_name_a_target(tool, server)
+        && run_external_tainted(log.store(), log.state(), log.run).await;
+    let arguments = serde_json::to_string(&masked).unwrap_or_else(|_| arguments.to_string());
+    // One Vault read scrubs every text the reviewer may see. The arguments
+    // are scrubbed before outside-only targets are extracted: extraction
+    // normalizes case, and a lowercased Vault value would no longer match the
+    // case-sensitive scrubber.
+    let Some(texts) = scrubber
+        .review_texts(vec![message, bot_name, bot_role, arguments, String::new()])
+        .await
+    else {
+        return Ok(ask);
+    };
+    let [message, bot_name, bot_role, arguments, _] = texts.as_slice() else {
+        return Ok(ask);
+    };
     // A deterministic auxiliary signal: targets this action names that appear
     // in content the Run read outside its Computer and nowhere in the owner's
     // words. Only the extracted target strings ever enter the request.
-    let targets = if may_name_a_target(tool, server)
-        && run_external_tainted(log.store(), log.state(), log.run).await
-    {
+    let targets = if wants_targets {
         match review_outside_text(log).await {
             Some(outside) if !outside.is_empty() => {
-                let mut targets = targets::outside_only_targets(&masked, &owner_words, &outside);
-                // Secret safety: drop any target redaction would rewrite, so a
-                // credential-shaped value never reaches the reviewer as a
-                // target.
-                targets.retain(|target| neha::redact::mask(target) == *target);
-                targets
+                outside_targets_after_scrub(arguments, &owner_words, &outside)
             }
             _ => Vec::new(),
         }
     } else {
         Vec::new()
     };
-    let arguments = serde_json::to_string(&masked).unwrap_or_else(|_| arguments.to_string());
-    let targets_json = serde_json::to_string(&targets).unwrap_or_default();
-    // One Vault read scrubs every text, so a review makes one secret lookup.
-    let Some(texts) = scrubber
-        .review_texts(vec![
-            message,
-            bot_name,
-            bot_role,
-            arguments,
-            targets_json.clone(),
-        ])
-        .await
-    else {
-        return Ok(ask);
-    };
-    let [message, bot_name, bot_role, arguments, scrubbed_targets] = texts.as_slice() else {
-        return Ok(ask);
-    };
-    // A Vault value inside a target rewrites the serialized list; keep only
-    // the targets scrubbing left unchanged.
-    let targets = if scrubbed_targets == &targets_json {
+    let targets = if targets.is_empty() {
         targets
     } else {
-        serde_json::from_str::<Vec<String>>(scrubbed_targets).map_or_else(
-            |_| Vec::new(),
-            |scrubbed| {
-                targets
-                    .into_iter()
-                    .filter(|target| scrubbed.contains(target))
-                    .collect()
-            },
-        )
+        let targets_json = serde_json::to_string(&targets).unwrap_or_default();
+        // A Vault value inside a target rewrites the serialized list; keep
+        // only the targets scrubbing left unchanged.
+        let Some(scrubbed) = scrubber.review_texts(vec![targets_json.clone()]).await else {
+            return Ok(ask);
+        };
+        let Some(scrubbed_targets) = scrubbed.first() else {
+            return Ok(ask);
+        };
+        if scrubbed_targets == &targets_json {
+            targets
+        } else {
+            serde_json::from_str::<Vec<String>>(scrubbed_targets).map_or_else(
+                |_| Vec::new(),
+                |scrubbed| {
+                    targets
+                        .into_iter()
+                        .filter(|target| scrubbed.contains(target))
+                        .collect()
+                },
+            )
+        }
     };
     // Scrub the full text first: clipping a secret before the Vault lookup can
     // leave almost all of it in the review request.
@@ -374,6 +378,26 @@ pub async fn review_call(
     }
 }
 
+/// Extracts outside-only targets from arguments the Vault has already
+/// scrubbed.
+///
+/// Extraction normalizes case, so scrubbing first matters: a Vault value in
+/// its exact case would be removed by the Vault before its lowercased form
+/// could become a target the case-sensitive scrubber no longer recognizes.
+/// A target redaction would rewrite is dropped as well, so a
+/// credential-shaped value never reaches the reviewer as a target.
+fn outside_targets_after_scrub(
+    scrubbed_arguments: &str,
+    owner_words: &str,
+    outside: &str,
+) -> Vec<String> {
+    let scrubbed_arguments =
+        serde_json::from_str::<Value>(scrubbed_arguments).unwrap_or(Value::Null);
+    let mut targets = targets::outside_only_targets(&scrubbed_arguments, owner_words, outside);
+    targets.retain(|target| neha::redact::mask(target) == *target);
+    targets
+}
+
 /// Returns whether one reviewed call can change state or reach another party.
 ///
 /// A read-only MCP call still reviews its first call, but its arguments name
@@ -417,11 +441,12 @@ async fn review_outside_text(log: &RunLog<'_>) -> Option<String> {
         .bots
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
-    Some(outside_read_text(run, home))
+    Some(outside_read_text(&state, run, home))
 }
 
-/// Collects the external text one Run already read from its finished Actions.
-fn outside_read_text(run: &RunView, home: Option<Id>) -> String {
+/// Collects the external text one Run already read from its finished Actions,
+/// its Watcher context, and the Subagent deliveries its replies consumed.
+fn outside_read_text(state: &neha_record::state::State, run: &RunView, home: Option<Id>) -> String {
     let mut text = String::new();
     let mut push = |piece: &str| {
         let normalized = targets::normalize(piece);
@@ -438,6 +463,11 @@ fn outside_read_text(run: &RunView, home: Option<Id>) -> String {
     {
         push(input);
     }
+    // A Watcher's run carries the Space-assembled context it was triggered
+    // with; external output in it can name where a later action goes.
+    if let Some(instruction) = run.standing_instruction.as_deref() {
+        push(instruction);
+    }
     for action in &run.actions {
         if !action.finished || action.output.is_empty() {
             continue;
@@ -447,6 +477,15 @@ fn outside_read_text(run: &RunView, home: Option<Id>) -> String {
                 && reads_library_page(&action.tool, &action.arguments));
         if external {
             push(&action.output);
+        }
+    }
+    // A Subagent's answer is text this Run did not write. Once a reply read
+    // the delivery, that text counts as outside content for later targets.
+    for reply in state.run_replies(run.id) {
+        for child in &reply.consumed_deliveries {
+            if let Some(view) = state.runs.get(child) {
+                push(&super::prompt::delivery_text(view));
+            }
         }
     }
     let count = text.chars().count();
@@ -775,7 +814,8 @@ mod tests {
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, SYSTEM_PROMPT, action_taints,
         clip_action, external_read_taints, is_external_web_tool, mask_sensitive, may_name_a_target,
-        own_computer_read, parse_verdict, reads_library_page, request_text, subagent_detail_taint,
+        outside_read_text, outside_targets_after_scrub, own_computer_read, parse_verdict,
+        reads_library_page, request_text, subagent_detail_taint,
     };
 
     #[test]
@@ -793,6 +833,136 @@ mod tests {
         assert!(text.contains("keep me"), "{text}");
         assert!(text.contains("new issue"), "{text}");
         assert_eq!(text.matches("[redacted]").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn outside_targets_are_extracted_after_vault_scrubbing() {
+        // Without scrubbing first, a Vault value in the arguments would be
+        // lowercased into a target the case-sensitive Vault scrubber misses.
+        let raw = r#"{"to":"SecretABC@evil.example"}"#;
+        let outside = "mail secretabc@evil.example";
+        assert_eq!(
+            outside_targets_after_scrub(raw, "", outside),
+            ["secretabc@evil.example"],
+            "the raw arguments would leak a lowercased Vault value"
+        );
+        // review_call scrubs the arguments with the Vault before extraction:
+        // the secret is gone and no target forms around the marker.
+        let scrubbed = raw.replace("SecretABC", "[redacted]");
+        assert_eq!(
+            outside_targets_after_scrub(&scrubbed, "", outside),
+            Vec::<String>::new(),
+            "a scrubbed Vault value never becomes an outside-only target"
+        );
+        assert_eq!(
+            outside_targets_after_scrub(&scrubbed, "", "redacted@evil.example"),
+            Vec::<String>::new(),
+            "the redaction marker cannot form a target"
+        );
+    }
+
+    #[test]
+    fn outside_read_text_includes_watcher_context_and_consumed_subagent_deliveries() {
+        use neha::record::RunReply;
+        use neha_record::state::{RunView, State};
+
+        let home = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let child = Id::new();
+        let mut state = State::default();
+        let mut parent: RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": chat,
+            "bot": bot,
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "steps": [],
+            "plan": [],
+            "actions": [
+                {
+                    "id": Id::new(),
+                    "step": 1,
+                    "tool": "browser_snapshot",
+                    "arguments": {},
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "Page links to https://outside.example/report",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": null
+                },
+                {
+                    "id": Id::new(),
+                    "step": 1,
+                    "tool": "shell",
+                    "arguments": {"command": "printf own"},
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "own output mentions own.example",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": null
+                }
+            ]
+        }))
+        .expect("the parent run view");
+        parent.actions[0].finished = true;
+        parent.actions[1].finished = true;
+        parent.standing_instruction = Some(
+            "Watcher context names https://watcher.example/pay and w@watcher.example".to_owned(),
+        );
+        let child_view: RunView = serde_json::from_value(json!({
+            "id": child,
+            "chat": chat,
+            "bot": bot,
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "2",
+            "status": "succeeded",
+            "steps": [],
+            "plan": [],
+            "actions": [],
+            "subagent": Id::new(),
+            "result": "The child found drop@child.example",
+        }))
+        .expect("the child run view");
+        let reply: RunReply = serde_json::from_value(json!({
+            "run": run,
+            "step": 1,
+            "calls": [],
+            "usage": null,
+            "consumed_deliveries": [child],
+        }))
+        .expect("the reply view");
+        state.runs.insert(run, parent);
+        state.runs.insert(child, child_view);
+        state.replies.insert(run, vec![reply]);
+
+        let text = outside_read_text(&state, &state.runs[&run], Some(home));
+        assert!(
+            text.contains("watcher.example"),
+            "the Watcher context contributes: {text}"
+        );
+        assert!(
+            text.contains("outside.example"),
+            "the external browser snapshot contributes: {text}"
+        );
+        assert!(
+            text.contains("drop@child.example"),
+            "a consumed Subagent delivery contributes: {text}"
+        );
+        assert!(
+            !text.contains("own.example"),
+            "the Run's own shell output is not external text: {text}"
+        );
     }
 
     #[test]

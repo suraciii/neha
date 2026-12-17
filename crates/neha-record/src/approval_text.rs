@@ -212,11 +212,12 @@ pub fn approval_summary(
                     if actions.is_empty() {
                         return None;
                     }
-                    let mut parts: Vec<String> =
-                        actions.iter().take(3).map(browser_action_summary).collect();
-                    if actions.len() > parts.len() {
-                        parts.push("…".to_owned());
-                    }
+                    // Every step is shown: a `fill_secret` or `upload` after
+                    // the third step is a blind fill or a file read the User
+                    // approves, so no step may be hidden behind an ellipsis.
+                    // Each step's fields are bounded so all 24 steps fit in
+                    // one unclipped summary.
+                    let parts: Vec<String> = actions.iter().map(browser_action_summary).collect();
                     Some(parts.join(" → "))
                 })
         }
@@ -261,18 +262,21 @@ fn browser_action_summary(action: &Value) -> String {
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or("action");
-    let target = action.get("target").and_then(Value::as_str);
+    let field = |name: &str, max: usize| {
+        action
+            .get(name)
+            .and_then(Value::as_str)
+            .map(|value| clip_chars(&sanitize_text(value), max))
+    };
+    let target = field("target", 32);
+    let target = target.as_deref();
     match kind {
         "click" | "fill" | "type" | "select" => {
             format!("{kind} {}", target.unwrap_or("control"))
         }
         "fill_secret" => {
-            let entry = action
-                .get("entry")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let field = action.get("field").and_then(Value::as_str);
-            let secret = match field {
+            let entry = field("entry", 48).unwrap_or_default();
+            let secret = match field("field", 24) {
                 Some(field) => format!("fill secret \"{entry}\" ({field})"),
                 None => format!("fill secret \"{entry}\""),
             };
@@ -283,20 +287,17 @@ fn browser_action_summary(action: &Value) -> String {
         }
         "press" => format!(
             "press {}",
-            action.get("key").and_then(Value::as_str).unwrap_or("a key")
+            field("key", 64).unwrap_or_else(|| "a key".to_owned())
         ),
         "scroll" => {
-            let direction = action
-                .get("direction")
-                .and_then(Value::as_str)
-                .unwrap_or("the page");
+            let direction = field("direction", 8).unwrap_or_else(|| "the page".to_owned());
             match target {
                 Some(target) => format!("scroll {direction} in {target}"),
                 None => format!("scroll {direction}"),
             }
         }
         "upload" => {
-            let path = action.get("path").and_then(Value::as_str);
+            let path = field("path", 96);
             match (path, target) {
                 (Some(path), Some(target)) => format!("upload {path:?} into {target}"),
                 (Some(path), None) => format!("upload {path:?}"),
@@ -312,8 +313,19 @@ fn browser_action_summary(action: &Value) -> String {
                 .unwrap_or_default()
         ),
         "back" => "back".to_owned(),
-        other => other.to_owned(),
+        other => clip_chars(&sanitize_text(other), 32),
     }
+}
+
+/// Bounds one field of a browser action summary by characters, keeping the
+/// beginning and marking the cut.
+fn clip_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut output: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    output.push('…');
+    output
 }
 
 /// Returns a summary computed without the card's working directory.
@@ -397,7 +409,7 @@ mod tests {
         let summary = approval_summary("browser_act", &arguments, None, PathStyle::Posix);
         assert_eq!(
             summary,
-            "browser_act: click @e1 → fill @e2 → fill secret \"bank\" (password) into @e3 → …"
+            "browser_act: click @e1 → fill @e2 → fill secret \"bank\" (password) into @e3 → back"
         );
         assert!(!summary.contains("typed-secret"), "{summary}");
         let upload = approval_summary(
@@ -407,5 +419,67 @@ mod tests {
             PathStyle::Posix,
         );
         assert_eq!(upload, "browser_act: upload \"report.pdf\" into @e4");
+    }
+
+    #[test]
+    fn a_browser_approval_summary_shows_every_secret_fill_and_upload_step() {
+        let arguments = json!({
+            "actions": [
+                {"kind": "click", "target": "@e1"},
+                {"kind": "fill", "target": "@e2", "text": "typed-secret"},
+                {"kind": "press", "key": "Tab"},
+                {"kind": "fill_secret", "target": "@e4", "entry": "bank", "field": "password"},
+                {"kind": "upload", "target": "@e5", "path": "report.pdf"},
+                {"kind": "scroll", "direction": "down"},
+                {"kind": "back"},
+            ]
+        });
+        let summary = approval_summary("browser_act", &arguments, None, PathStyle::Posix);
+        assert!(
+            summary.contains("fill secret \"bank\" (password) into @e4"),
+            "a fill_secret after step 3 must be named: {summary}"
+        );
+        assert!(
+            summary.contains("upload \"report.pdf\" into @e5"),
+            "an upload after step 3 must be named: {summary}"
+        );
+        assert!(summary.contains("click @e1"), "{summary}");
+        assert!(summary.contains("back"), "{summary}");
+        assert!(!summary.contains("typed-secret"), "{summary}");
+        assert!(!summary.contains("→ …"), "{summary}");
+        assert!(summary.len() < MAX_SUMMARY_BYTES, "{}", summary.len());
+    }
+
+    #[test]
+    fn a_full_browser_batch_of_24_steps_stays_unclipped() {
+        let mut actions = Vec::new();
+        for index in 0..24 {
+            if index == 23 {
+                actions.push(json!({
+                    "kind": "fill_secret",
+                    "target": format!("@e{}", index + 1),
+                    "entry": "e".repeat(80),
+                    "field": "f".repeat(40),
+                }));
+            } else if index == 22 {
+                actions.push(json!({
+                    "kind": "upload",
+                    "target": format!("@e{}", index + 1),
+                    "path": "p".repeat(200),
+                }));
+            } else {
+                actions.push(json!({"kind": "click", "target": format!("@e{}", index + 1)}));
+            }
+        }
+        let summary = approval_summary(
+            "browser_act",
+            &json!({"actions": actions}),
+            None,
+            PathStyle::Posix,
+        );
+        assert!(summary.contains("fill secret \"eeee"), "{summary}");
+        assert!(summary.contains("upload \"pppp"), "{summary}");
+        assert!(!summary.contains("bytes omitted"), "{summary}");
+        assert!(summary.len() < MAX_SUMMARY_BYTES, "{}", summary.len());
     }
 }

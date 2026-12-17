@@ -20,10 +20,38 @@ pub const INSTALL: &str = r##"(() => {
     if (text.length > max) text = text.slice(0, Math.max(0, max - 1)) + '\u2026';
     return text;
   };
+  const rootOf = (node) => {
+    try {
+      const root = node && node.getRootNode ? node.getRootNode() : document;
+      return root && root.getElementById ? root : document;
+    } catch (_) { return document; }
+  };
+  const byId = (el, id) => {
+    const root = rootOf(el);
+    if (root.getElementById) return root.getElementById(id);
+    return document.getElementById(id);
+  };
+  const parentOrHost = (node) => {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    try {
+      const root = node.getRootNode ? node.getRootNode() : null;
+      return root && root.host ? root.host : null;
+    } catch (_) { return null; }
+  };
   const isVisible = (el) => {
     if (!el || !el.isConnected) return false;
-    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
-    if (el.closest && el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    let node = el;
+    let guard = 0;
+    while (node && guard < 32) {
+      guard += 1;
+      if (node.nodeType === 1) {
+        if (node.hidden || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('inert')) return false;
+        if (node.closest && node.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+      }
+      const root = node.getRootNode ? node.getRootNode() : null;
+      node = root && root.host ? root.host : null;
+    }
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
     const style = window.getComputedStyle(el);
@@ -86,8 +114,15 @@ pub const INSTALL: &str = r##"(() => {
     if (rects.length === 0 && box.width > 0 && box.height > 0) rects = [box];
     for (const rect of rects.slice(0, 8)) {
       const point = pointOf(rect);
-      const at = document.elementFromPoint(point.x, point.y);
-      if (at && (at === el || el.contains(at))) return point;
+      let at = null;
+      let root = null;
+      try {
+        root = el.getRootNode ? el.getRootNode() : document;
+        at = root && root.elementFromPoint ? root.elementFromPoint(point.x, point.y) : null;
+      } catch (_) {}
+      if (!at) at = document.elementFromPoint(point.x, point.y);
+      const host = root && root.host ? root.host : null;
+      if (at && (at === el || el.contains(at) || (host && (at === host || host.contains(at))))) return point;
     }
     return null;
   };
@@ -109,7 +144,7 @@ pub const INSTALL: &str = r##"(() => {
       if (type === 'search') return 'searchbox';
       if (type === 'number') return 'spinbutton';
       if (type === 'range') return 'slider';
-      if (type === 'file') return 'button';
+      if (type === 'file') return 'file_input';
       return 'textbox';
     }
     if (el.isContentEditable) return 'textbox';
@@ -121,7 +156,7 @@ pub const INSTALL: &str = r##"(() => {
     const labelledby = el.getAttribute('aria-labelledby');
     if (labelledby) {
       const text = labelledby.split(/\s+/).map((id) => {
-        const other = document.getElementById(id);
+        const other = byId(el, id);
         return other ? (other.innerText || other.textContent || '') : '';
       }).join(' ');
       if (text.trim()) return text;
@@ -130,7 +165,13 @@ pub const INSTALL: &str = r##"(() => {
     if (aria && aria.trim()) return aria;
     if (el.id) {
       let label = '';
-      for (const candidate of document.querySelectorAll('label[for]')) {
+      let candidates = [];
+      try {
+        const root = rootOf(el);
+        candidates = Array.from(root.querySelectorAll('label[for]'));
+      } catch (_) {}
+      if (!candidates.length) candidates = Array.from(document.querySelectorAll('label[for]'));
+      for (const candidate of candidates) {
         if (candidate.htmlFor === el.id) label += ' ' + (candidate.innerText || candidate.textContent || '');
       }
       if (label.trim()) return label;
@@ -156,7 +197,7 @@ pub const INSTALL: &str = r##"(() => {
   };
   const contextOf = (el) => {
     const parts = [];
-    let node = el.parentElement;
+    let node = parentOrHost(el);
     let depth = 0;
     while (node && node !== document.body && depth < 4) {
       const tag = node.tagName.toLowerCase();
@@ -171,7 +212,7 @@ pub const INSTALL: &str = r##"(() => {
         if (!label && tag === 'form') label = 'form';
         if (label) parts.unshift(tag + ' ' + norm(label, 50));
       }
-      node = node.parentElement;
+      node = parentOrHost(node);
       depth += 1;
     }
     if (!parts.length) {
@@ -187,7 +228,7 @@ pub const INSTALL: &str = r##"(() => {
           sibling = sibling.previousElementSibling;
           steps += 1;
         }
-        current = current.parentElement;
+        current = parentOrHost(current);
       }
     }
     return parts.length ? norm(parts.slice(-2).join(' > '), 120) : null;
@@ -197,63 +238,65 @@ pub const INSTALL: &str = r##"(() => {
     state.refs = new Map();
     const queryLower = String(query == null ? '' : query).toLowerCase();
     const selector = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [contenteditable="true"], [contenteditable=""], [role], [onclick], [tabindex]';
-    const candidates = [];
     let total = 0;
     let hiddenCount = 0;
     let visibleCount = 0;
-    const scanLimit = 600;
-    for (const el of document.querySelectorAll(selector)) {
-      const role = roleOf(el);
-      if (!role) continue;
-      total += 1;
-      if (candidates.length >= scanLimit) continue;
-      candidates.push({ el, role });
-    }
+    let iframeCount = 0;
     const elements = [];
     const storeLimit = queryLower ? 100 : 200;
-    for (const candidate of candidates) {
-      const el = candidate.el;
-      const role = candidate.role;
-      const hidden = !isVisible(el);
-      if (hidden) hiddenCount += 1; else visibleCount += 1;
-      if (!queryLower && hidden) continue;
-      const tag = el.tagName.toLowerCase();
-      const type = (el.getAttribute('type') || '').toLowerCase();
-      const secret = tag === 'input' && type === 'password';
-      let value = null;
-      if (!secret && !['checkbox','radio'].includes(role)) {
-        if (tag === 'select') {
-          const selected = el.options[el.selectedIndex];
-          if (selected) value = norm((selected.value ? selected.value + ': ' : '') + (selected.textContent || ''), 160) || null;
-        } else if (el.isContentEditable) {
-          value = norm(el.textContent, 160) || null;
-        } else if (typeof el.value === 'string' && el.value.length) {
-          value = norm(el.value, 160);
+    const visit = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'iframe' || tag === 'frame') iframeCount += 1;
+        if (el.shadowRoot) visit(el.shadowRoot);
+        if (!el.matches(selector)) continue;
+        const role = roleOf(el);
+        if (!role) continue;
+        total += 1;
+        const hidden = !isVisible(el);
+        if (hidden) hiddenCount += 1; else visibleCount += 1;
+        // A hidden file input is still actionable: upload() drives it through
+        // DOM.setFileInputFiles, so it keeps a usable ref even when CSS hides it.
+        const hiddenFileInput = role === 'file_input' && !isDisabled(el);
+        if (!queryLower && hidden && !hiddenFileInput) continue;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        const secret = tag === 'input' && type === 'password';
+        let value = null;
+        if (!secret && !['checkbox','radio'].includes(role)) {
+          if (tag === 'select') {
+            const selected = el.options[el.selectedIndex];
+            if (selected) value = norm((selected.value ? selected.value + ': ' : '') + (selected.textContent || ''), 160) || null;
+          } else if (el.isContentEditable) {
+            value = norm(el.textContent, 160) || null;
+          } else if (typeof el.value === 'string' && el.value.length) {
+            value = norm(el.value, 160);
+          }
         }
+        let options = null;
+        if (tag === 'select') {
+          const list = Array.from(el.options).slice(0, 40).map((option) => norm(option.value, 40) + '=' + norm(option.textContent, 60));
+          if (list.length) options = norm(list.join(', '), 400);
+        }
+        const placeholder = el.getAttribute('placeholder') ? norm(el.getAttribute('placeholder'), 120) : null;
+        const disabled = isDisabled(el);
+        const checked = ['checkbox','radio','switch'].includes(role)
+          ? (el.checked === true || el.getAttribute('aria-checked') === 'true')
+          : null;
+        const name = norm(labelText(el), 120);
+        let context = null;
+        if (queryLower) {
+          context = contextOf(el);
+          const haystack = [role, name, value || '', placeholder || '', options || '', context || ''].join(' ').toLowerCase();
+          if (!haystack.includes(queryLower)) continue;
+        }
+        if (elements.length >= storeLimit) continue;
+        const ref = '@e' + state.next;
+        state.next += 1;
+        state.refs.set(ref, el);
+        elements.push({ ref, role, name, value, placeholder, options, disabled, hidden, secret, checked, context });
       }
-      let options = null;
-      if (tag === 'select') {
-        const list = Array.from(el.options).slice(0, 40).map((option) => norm(option.value, 40) + '=' + norm(option.textContent, 60));
-        if (list.length) options = norm(list.join(', '), 400);
-      }
-      const placeholder = el.getAttribute('placeholder') ? norm(el.getAttribute('placeholder'), 120) : null;
-      const disabled = isDisabled(el);
-      const checked = ['checkbox','radio','switch'].includes(role)
-        ? (el.checked === true || el.getAttribute('aria-checked') === 'true')
-        : null;
-      const name = norm(labelText(el), 120);
-      let context = null;
-      if (queryLower) {
-        context = contextOf(el);
-        const haystack = [role, name, value || '', placeholder || '', options || '', context || ''].join(' ').toLowerCase();
-        if (!haystack.includes(queryLower)) continue;
-      }
-      if (elements.length >= storeLimit) continue;
-      const ref = '@e' + state.next;
-      state.next += 1;
-      state.refs.set(ref, el);
-      elements.push({ ref, role, name, value, placeholder, options, disabled, hidden, secret, checked, context });
-    }
+    };
+    visit(document);
     return {
       url: location.href,
       title: document.title || '',
@@ -262,6 +305,7 @@ pub const INSTALL: &str = r##"(() => {
       total,
       hidden: hiddenCount,
       visible: visibleCount,
+      iframes: iframeCount,
       text: norm(document.body ? document.body.innerText : '', 1200),
     };
   };

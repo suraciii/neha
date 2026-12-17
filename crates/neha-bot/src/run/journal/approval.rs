@@ -55,8 +55,9 @@ pub struct ApprovalCard {
     /// Set for a tainted mutation and for a boundary card that is not a hard
     /// red line: the review Model may allow the action under its own mode, and
     /// a refusal still leaves the User the card. A hard line (an explicit Ask
-    /// rule, a blind secret fill, app control, a transfer, or a cross-computer
-    /// pivot) never sets it.
+    /// rule, a blind secret fill, a transfer, or a cross-computer pivot) never
+    /// sets it. Application control follows the machine's ordinary Local
+    /// mutation boundary rather than a separate hard line.
     pub auto_review: bool,
     pub dispatched: Dispatched,
 }
@@ -542,6 +543,16 @@ fn plan_approval_bound_with_taint(
         {
             return Ok(ApprovalPlan::Refuse(reason));
         }
+    }
+    // A Worker older than the Hosted browser tools would close its channel on
+    // the command or ignore the scroll axis. Refusing here keeps a first-use
+    // card (and the Vault audit behind a `fill_secret`) from asking for work
+    // the machine will never accept; the dispatch gate stays as the last word.
+    if neha_loop::tools::is_browser(&call.tool)
+        && let Some(version) = log.links().channel_version(computer)
+        && let Some(reason) = neha::computer::browser_cdp_version_refusal(version)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
     }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host

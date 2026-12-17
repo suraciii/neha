@@ -1481,7 +1481,7 @@ fn a_refused_input_leaves_a_requirement_the_record_replays_and_a_picture_ends() 
 fn a_text_only_observation_ends_the_requirement_while_an_unobserved_batch_does_not() {
     for (tool, arguments, observed) in [
         ("screenshot", serde_json::json!({}), true),
-        ("browser_snapshot", serde_json::json!({}), true),
+        ("browser_snapshot", serde_json::json!({}), false),
         (
             "browser_navigate",
             serde_json::json!({"url": "https://example.com"}),
