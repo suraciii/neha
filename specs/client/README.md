@@ -7,7 +7,7 @@ Neha serves one web client over HTTP and WebSocket from Control Plane and Space 
 ## Why this way
 
 - **Origin-served web client**: Serving the web client from Control Plane and Space origins keeps cookies scoped, works offline without external CDNs, and guarantees client-server version alignment.
-- **No client-side second Record**: Reading all persistent Space state from the Space's Record and projections prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
+- **No client-side second Record**: Reading all persistent Space state from the Space's Record prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
 - **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
 - **Console and Space view are separate surfaces**: One web client renders both. The Console serves a Deployment's Control Plane; a Space view serves one Space's work, settings, and administration.

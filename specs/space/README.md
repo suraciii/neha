@@ -9,10 +9,10 @@ A Space holds everything a User or trusted circle shares: Users, Bots, Memory, C
 ## Why this way
 
 - **One model everywhere**: Local and Hosted Spaces share the same Record, Bots, Groups, and Boards. Moving changes where the Space runs and how Accounts sign in, never what a Space is.
-- **Control Plane vs Space split**: The Control Plane owns Accounts, Sessions, Deployment Providers, Deployment plugin settings, Deployment OAuth clients, and multi-Space Hosting. Each Space owns its Record, Files, and Member projections so it stays self-contained and portable.
+- **Control Plane vs Space split**: The Control Plane owns Accounts, Sessions, Deployment Providers, Deployment plugin settings, Deployment OAuth clients, and multi-Space Hosting. Each Space owns its Record and Files and keeps its local Membership records so it stays self-contained and portable.
 - **Trust and Record boundary, not domain owner**: A Space scopes Membership, isolation, the Record, and Files. Bots, Computers, Messaging, Boards, Vault, Plugins, and Billing are peer domains scoped to a Space rather than children of Space.
 - **A private circle of trust**: Members of one Space trust one another, keeping Groups, Boards, and cross-Board routing low-friction while Chats, Personal Providers, and Vault entries stay private.
-- **Append-only Record as truth**: All durable Space state derives from the Space's Record; projections, search indexes, and client state are rebuildable views, never competing sources of truth.
+- **Authoritative Record state with a bounded Event stream**: Each Space's Record stores authoritative relational state directly, avoiding full genesis replay and unbounded log growth. An ordered, prunable Event stream carries committed changes for real-time delivery and short-window reconnects; clients never hold a competing source of truth.
 - **SQLite for Local, PostgreSQL for servers**: Single-machine Local Spaces stay zero-setup on embedded SQLite, while Standalone and Cluster server deployments require PostgreSQL so concurrent service workloads avoid single-writer SQLite contention.
 
 ## Principles
@@ -26,6 +26,7 @@ A Space holds everything a User or trusted circle shares: Users, Bots, Memory, C
 
 - Member departure does not yet reassign or close the departing Member's open Board Tasks, Threads, or Cards.
 - Protocol version negotiation admits only a fixed compatibility window rather than forward negotiation.
+- Space storage still derives rebuildable projections from an unpruned event log; authoritative state tables, independent command receipts, and Event pruning are not yet implemented.
 
 ## User stories
 
