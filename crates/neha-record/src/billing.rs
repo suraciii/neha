@@ -1980,36 +1980,26 @@ pub async fn fill_bot_usage_costs(
     now: Timestamp,
     usages: &mut HashMap<Id, crate::state::BotUsage>,
 ) {
-    let Ok(rows) = store.usage_records(Some(acting_user), None, false).await else {
+    let Ok(costs) = store
+        .bot_usage_costs(acting_user, bot_filter, now.as_microseconds())
+        .await
+    else {
         return;
     };
-    let now_micros = now.as_microseconds();
-    let week_cutoff = now_micros.saturating_sub(7 * 24 * 60 * 60 * 1_000_000);
-    let month_cutoff = now_micros.saturating_sub(30 * 24 * 60 * 60 * 1_000_000);
-    for row in rows {
-        let Some(bot_id) = row.bot_id else {
-            continue;
-        };
-        if bot_filter.is_some_and(|filter| filter != bot_id) {
-            continue;
-        }
+    for (bot_id, totals) in costs {
         let entry = usages.entry(bot_id).or_default();
         entry.total_cost_micro_usd = entry
             .total_cost_micro_usd
-            .saturating_add(row.cost_micro_usd);
+            .saturating_add(totals.total_cost_micro_usd);
         entry.cache_savings_micro_usd = entry
             .cache_savings_micro_usd
-            .saturating_add(row.cache_savings_micro_usd);
-        if row.created_at <= now_micros && row.created_at >= month_cutoff {
-            entry.last_30_days_cost_micro_usd = entry
-                .last_30_days_cost_micro_usd
-                .saturating_add(row.cost_micro_usd);
-            if row.created_at >= week_cutoff {
-                entry.last_7_days_cost_micro_usd = entry
-                    .last_7_days_cost_micro_usd
-                    .saturating_add(row.cost_micro_usd);
-            }
-        }
+            .saturating_add(totals.cache_savings_micro_usd);
+        entry.last_30_days_cost_micro_usd = entry
+            .last_30_days_cost_micro_usd
+            .saturating_add(totals.last_30_days_cost_micro_usd);
+        entry.last_7_days_cost_micro_usd = entry
+            .last_7_days_cost_micro_usd
+            .saturating_add(totals.last_7_days_cost_micro_usd);
     }
 }
 

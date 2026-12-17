@@ -1316,11 +1316,13 @@ confirm return `schema_upgrade_required` until the physical Host baseline is
 A fresh Host 16 deployment, or a deployment whose contract has completed,
 permits enrollment.
 
-PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
-`pg_trgm` or a text-only GIN index. Trigram acceleration is deferred. A later
-index must start with `space_id` and can use `btree_gin` with `pg_trgm`.
-Until then, `LIKE ESCAPE '\'` search remains correct, and the schema makes no
-performance promise.
+PostgreSQL has no `proj_messages_fts` table. Instead, `migrate-schema --expand`
+and fresh initialization ensure the `btree_gin` and `pg_trgm` extensions (resolving
+each extension's installed schema via `pg_extension.extnamespace`, installing into
+`public` only when absent) and build composite `(space_id, ...)` GIN trigram
+indexes (`proj_messages_text_trgm`, `proj_files_name_trgm`, and
+`proj_file_scopes_name_trgm`) concurrently outside the migration transaction.
+`LIKE ESCAPE '\'` search stays exact across both ASCII and CJK text.
 
 ## Roll out a release
 

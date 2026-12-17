@@ -343,6 +343,22 @@ pub fn resolve_named_computer(
 /// when every Action it recorded ran on the target.
 #[must_use]
 pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> bool {
+    tainted_outside_computer_with_cold(state, run, target, None)
+}
+
+/// Like [`tainted_outside_computer`], using cold-history evidence resolved from
+/// the projection so evicted clean child deliveries do not false-positive and
+/// evicted tainted parents or prior Subagent turns still fail closed.
+#[must_use]
+pub fn tainted_outside_computer_with_cold(
+    state: &State,
+    run: &RunView,
+    target: Id,
+    resolved: Option<&ResolvedOutsideTaint>,
+) -> bool {
+    if resolved.is_some_and(|evidence| evidence.tainted) {
+        return true;
+    }
     let Some(view) = state.runs.get(&run.id) else {
         return false;
     };
@@ -364,14 +380,28 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
     // prompt from its parent Run. Either an unproven prior turn or a tainted
     // parent makes this Run's input external even when it calls no new tool.
     if let Some(subagent) = view.subagent {
-        if let Some(parent_id) = view.subagent_parent
-            && let Some(parent) = state.runs.get(&parent_id)
-            && parent.id != view.id
-            && parent.subagent.is_none()
-            && (crate::run::auto_review::parent_hot_external_taint(state, parent_id).0
-                || tainted_outside_computer(state, parent, target))
-        {
-            return true;
+        if let Some(parent_id) = view.subagent_parent {
+            match state.runs.get(&parent_id) {
+                Some(parent) => {
+                    if parent.id != view.id
+                        && parent.subagent.is_none()
+                        && (crate::run::auto_review::parent_hot_external_taint(state, parent_id).0
+                            || tainted_outside_computer_with_cold(state, parent, target, resolved))
+                    {
+                        return true;
+                    }
+                }
+                None => {
+                    // An evicted parent Run cannot prove itself clean from Hot
+                    // state alone; fail closed unless the projection explicitly
+                    // proved `external_taint == Some(false)`.
+                    if !resolved
+                        .is_some_and(|evidence| evidence.clean_cold_runs.contains(&parent_id))
+                    {
+                        return true;
+                    }
+                }
+            }
         }
         if state.runs.values().any(|prior| {
             prior.id != view.id
@@ -465,13 +495,16 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
     state.run_replies(run.id).iter().any(|reply| {
         // A consumed delivery is text the child produced. Only a child known
         // clean leaves the target alone; a child that left Hot cannot prove
-        // itself clean, so it fails closed like the taint scan does.
-        let delivered = reply.consumed_deliveries.iter().any(|child| {
-            state
-                .runs
-                .get(child)
-                .is_none_or(|child| child.external_taint != Some(false))
-        });
+        // itself clean unless its durable projection row proved
+        // `external_taint == Some(false)`, so unresolved cold deliveries still
+        // fail closed.
+        let delivered = reply
+            .consumed_deliveries
+            .iter()
+            .any(|child| match state.runs.get(child) {
+                Some(child) => child.external_taint != Some(false),
+                None => !resolved.is_some_and(|evidence| evidence.clean_cold_runs.contains(child)),
+            });
         // A detail read carries the child's durable flag. A plain list and a
         // definite refusal carry no external text, so they stay clean.
         let read = reply.calls.iter().any(|call| {
@@ -495,7 +528,7 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
 
 /// The earlier turns and parent evidence of one Subagent whose history may be
 /// cold.
-pub struct SubagentHistory {
+struct SubagentHistory {
     chat: Id,
     bot: Id,
     acting: Id,
@@ -504,14 +537,60 @@ pub struct SubagentHistory {
     known: std::collections::HashMap<Id, Option<bool>>,
     hot_tainted: bool,
     cold_flags: Vec<Id>,
-    /// Whether this history reads the external flag instead of the aggregate.
-    external: bool,
 }
 
-/// Captures the identity and Hot evidence of a Subagent's parent Run and
-/// earlier turns without cloning the whole State.
-pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
-    subagent_history_axis(state, run, false)
+/// Evidence a synchronous Hot scan cannot decide without querying cold Run rows
+/// from the projection.
+pub struct ColdOutsideTaint {
+    subagent: Option<SubagentHistory>,
+    cold_deliveries: Vec<Id>,
+}
+
+/// Cold-history taint evidence resolved from the projection for one Run.
+#[derive(Clone, Debug, Default)]
+pub struct ResolvedOutsideTaint {
+    /// Whether cold Subagent history (parent or earlier turns) or any missing /
+    /// externally tainted cold delivery already proved the Run tainted.
+    pub tainted: bool,
+    /// Evicted Run IDs (Subagent parent or consumed child deliveries) whose
+    /// durable projection row explicitly proved `external_taint == Some(false)`.
+    clean_cold_runs: std::collections::HashSet<Id>,
+}
+
+/// Captures the cold external-taint evidence (Subagent parent/earlier turns and
+/// evicted `consumed_deliveries`) of one Run without cloning the whole State.
+///
+/// Returns `None` when the Run is not a Subagent and every consumed delivery is
+/// still resident in Hot `state.runs`, avoiding any database round trip on the
+/// common path.
+pub fn cold_outside_taint(state: &State, run: &RunView) -> Option<ColdOutsideTaint> {
+    let subagent = subagent_history_external(state, run);
+    let mut cold_deliveries = Vec::new();
+    let mut collect_cold_deliveries = |run_id: Id| {
+        for reply in state.run_replies(run_id) {
+            for child in &reply.consumed_deliveries {
+                if !state.runs.contains_key(child) && !cold_deliveries.contains(child) {
+                    cold_deliveries.push(*child);
+                }
+            }
+        }
+    };
+    collect_cold_deliveries(run.id);
+    if run.subagent.is_some()
+        && let Some(parent_id) = run.subagent_parent
+        && let Some(parent) = state.runs.get(&parent_id)
+        && parent.id != run.id
+        && parent.subagent.is_none()
+    {
+        collect_cold_deliveries(parent.id);
+    }
+    if subagent.is_none() && cold_deliveries.is_empty() {
+        return None;
+    }
+    Some(ColdOutsideTaint {
+        subagent,
+        cold_deliveries,
+    })
 }
 
 /// Captures the identity and Hot evidence of a Subagent's parent Run and
@@ -520,21 +599,14 @@ pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory>
 /// The approval boundary asks this question: a parent that only read its own
 /// machine left no external content, while a parent that read outside taints
 /// its child before the child's next Local mutation.
-pub fn subagent_history_external(state: &State, run: &RunView) -> Option<SubagentHistory> {
-    subagent_history_axis(state, run, true)
-}
-
-fn subagent_history_axis(state: &State, run: &RunView, external: bool) -> Option<SubagentHistory> {
+fn subagent_history_external(state: &State, run: &RunView) -> Option<SubagentHistory> {
     let subagent = run.subagent?;
     let mut known = std::collections::HashMap::new();
     let mut hot_tainted = false;
     let mut cold_flags = Vec::new();
     if let Some(parent_id) = run.subagent_parent {
-        let (parent_tainted, parent_cold) = if external {
-            crate::run::auto_review::parent_hot_external_taint(state, parent_id)
-        } else {
-            crate::run::auto_review::parent_hot_taint(state, parent_id)
-        };
+        let (parent_tainted, parent_cold) =
+            crate::run::auto_review::parent_hot_external_taint(state, parent_id);
         hot_tainted |= parent_tainted;
         cold_flags.extend(parent_cold);
     }
@@ -546,13 +618,8 @@ fn subagent_history_axis(state: &State, run: &RunView, external: bool) -> Option
             && other.acting == run.acting
             && other.seq < run.seq
     }) {
-        let flag = if external {
-            prior.external_taint
-        } else {
-            prior.tainted
-        };
-        known.insert(prior.id, flag);
-        hot_tainted |= flag != Some(false);
+        known.insert(prior.id, prior.external_taint);
+        hot_tainted |= prior.external_taint != Some(false);
     }
     Some(SubagentHistory {
         chat: run.chat,
@@ -563,29 +630,91 @@ fn subagent_history_axis(state: &State, run: &RunView, external: bool) -> Option
         known,
         hot_tainted,
         cold_flags,
-        external,
     })
 }
 
-/// Resolves whether a Subagent's parent Run and earlier turns are proven clean.
+/// Resolves cold Subagent history and evicted consumed deliveries from the
+/// projection in one bounded pass.
 ///
-/// A parent or prior turn the record no longer returns fails closed; a query
-/// failure is treated the same way. The Hot answer is already enough to ask.
-pub async fn subagent_history_tainted(
+/// Any missing row, legacy `tainted == None`, or query failure fails closed to
+/// `tainted = true`. Only evicted deliveries explicitly proven `Some(false)`
+/// are admitted as clean.
+pub async fn resolve_outside_taint(
+    reader: &neha_record::store::StoreReader,
+    evidence: &ColdOutsideTaint,
+) -> ResolvedOutsideTaint {
+    if evidence
+        .subagent
+        .as_ref()
+        .is_some_and(|history| history.hot_tainted)
+    {
+        return ResolvedOutsideTaint {
+            tainted: true,
+            clean_cold_runs: std::collections::HashSet::new(),
+        };
+    }
+
+    let mut all_cold_flags = Vec::new();
+    if let Some(history) = &evidence.subagent {
+        for id in &history.cold_flags {
+            if !all_cold_flags.contains(id) {
+                all_cold_flags.push(*id);
+            }
+        }
+    }
+    for id in &evidence.cold_deliveries {
+        if !all_cold_flags.contains(id) {
+            all_cold_flags.push(*id);
+        }
+    }
+
+    let mut clean_cold_runs = std::collections::HashSet::new();
+    if !all_cold_flags.is_empty() {
+        let Ok(batch) = reader.runs_by_ids(&all_cold_flags).await else {
+            return ResolvedOutsideTaint {
+                tainted: true,
+                clean_cold_runs,
+            };
+        };
+        let mut flags = std::collections::HashMap::new();
+        for snapshot in batch.runs {
+            flags.insert(snapshot.run.id, snapshot.run.external_taint);
+        }
+        if all_cold_flags
+            .iter()
+            .any(|id| flags.get(id).copied().flatten() != Some(false))
+        {
+            return ResolvedOutsideTaint {
+                tainted: true,
+                clean_cold_runs,
+            };
+        }
+        clean_cold_runs.extend(all_cold_flags.iter().copied());
+    }
+
+    if let Some(history) = &evidence.subagent
+        && subagent_prior_turns_tainted(reader, history).await
+    {
+        return ResolvedOutsideTaint {
+            tainted: true,
+            clean_cold_runs: std::collections::HashSet::new(),
+        };
+    }
+
+    ResolvedOutsideTaint {
+        tainted: false,
+        clean_cold_runs,
+    }
+}
+
+/// Resolves whether a Subagent's earlier turns are proven clean in the record.
+///
+/// Any prior turn the record no longer returns fails closed; a query failure is
+/// treated the same way.
+async fn subagent_prior_turns_tainted(
     reader: &neha_record::store::StoreReader,
     history: &SubagentHistory,
 ) -> bool {
-    if history.hot_tainted {
-        return true;
-    }
-    let cold = if history.external {
-        crate::run::auto_review::cold_flags_external_tainted(reader, &history.cold_flags).await
-    } else {
-        crate::run::auto_review::cold_flags_tainted(reader, &history.cold_flags).await
-    };
-    if cold {
-        return true;
-    }
     let query = neha_record::store::read::SubagentQuery {
         chat: Some(history.chat),
         bot: Some(history.bot),
@@ -601,12 +730,12 @@ pub async fn subagent_history_tainted(
     let mut returned = std::collections::HashSet::new();
     for prior in batch.runs.iter().filter(|prior| prior.seq < history.before) {
         returned.insert(prior.id);
-        let durable = if history.external {
-            prior.external_taint
-        } else {
-            prior.tainted
-        };
-        let flag = history.known.get(&prior.id).copied().flatten().or(durable);
+        let flag = history
+            .known
+            .get(&prior.id)
+            .copied()
+            .flatten()
+            .or(prior.external_taint);
         if flag != Some(false) {
             return true;
         }

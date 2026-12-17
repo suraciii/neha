@@ -135,7 +135,6 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
     "CREATE TABLE IF NOT EXISTS events (space_id UUID NOT NULL, seq BIGINT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL, version BIGINT NOT NULL, at BIGINT NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL, PRIMARY KEY(space_id, seq))",
-    "CREATE INDEX IF NOT EXISTS events_command ON events(space_id, command)",
     "CREATE TABLE IF NOT EXISTS commands (space_id UUID NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, first_seq BIGINT NOT NULL, last_seq BIGINT NOT NULL, result TEXT, PRIMARY KEY(space_id, command_id))",
     "CREATE TABLE IF NOT EXISTS accounts (space_id UUID NOT NULL, id TEXT NOT NULL, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_admin BIGINT NOT NULL, created_at BIGINT NOT NULL, role TEXT NOT NULL DEFAULT 'member', PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(space_id, lower(display_name))",
@@ -307,6 +306,22 @@ const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_st
 
 const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(space_id, standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
 
+const V46_APPROVALS_RUN_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_approvals_run ON proj_approvals(space_id, run_id)";
+
+const V46_RUNS_CHAT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_chat_thread_seq ON proj_runs(space_id, chat_id, thread_id, seq DESC) WHERE subagent IS NULL";
+
+const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_parent ON proj_runs(space_id, subagent_parent) WHERE subagent IS NOT NULL";
+
+#[cfg(test)]
+const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_text_trgm ON proj_messages USING gin (space_id, text_folded gin_trgm_ops)";
+
+#[cfg(test)]
+const V46_FILES_NAME_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_files_name_trgm ON proj_files USING gin (space_id, name_folded gin_trgm_ops)";
+
+#[cfg(test)]
+const V46_FILE_SCOPES_NAME_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_file_scopes_name_trgm ON proj_file_scopes USING gin (space_id, name_folded gin_trgm_ops)";
+
 const V37_EVENT_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(space_id, kind, seq)";
 
@@ -367,6 +382,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V38_ACTIVE_SUBAGENT_INDEX,
         V38_STANDING_ACTIVE_INDEX,
         V38_STANDING_QUIET_INDEX,
+        V46_APPROVALS_RUN_INDEX,
+        V46_RUNS_CHAT_THREAD_INDEX,
+        V46_RUNS_SUBAGENT_PARENT_INDEX,
     ] {
         push(statement);
     }
@@ -564,6 +582,354 @@ pub async fn acquire_init_lock(connection: &mut PgConnection) -> Result<(), Sche
     Ok(())
 }
 
+/// Session-level advisory lock key serializing `migrate-schema` and all
+/// post-commit `CREATE/DROP INDEX CONCURRENTLY` work on one schema.
+pub const CONCURRENT_INDEX_SESSION_LOCK_KEY: i64 = 734_220_002;
+
+/// Handle for a held session-level PostgreSQL advisory lock.
+#[derive(Debug, Clone)]
+pub struct SchemaSessionLock {
+    key: i64,
+    schema: String,
+}
+
+async fn current_schema_name(connection: &mut PgConnection) -> Result<String, SchemaError> {
+    let schema: Option<String> = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    schema
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| SchemaError::Database("PostgreSQL current_schema() is empty".to_owned()))
+}
+
+/// Acquires a session-level PostgreSQL advisory lock sharing the exact same
+/// 1-arg (`public`) / 2-arg (non-`public`) keyspace as the corresponding
+/// transaction-scoped lock so autocommit `CREATE/DROP INDEX CONCURRENTLY`
+/// phases remain mutually exclusive with both N and N-1 binaries.
+pub async fn acquire_schema_session_lock(
+    connection: &mut PgConnection,
+    key: i64,
+) -> Result<SchemaSessionLock, SchemaError> {
+    let schema = current_schema_name(connection).await?;
+    if schema == "public" {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    } else {
+        let key_i32 = i32::try_from(key).map_err(|_| {
+            SchemaError::Database(format!("advisory lock key {key} exceeds integer range"))
+        })?;
+        sqlx::query("SELECT pg_advisory_lock($1, hashtext($2))")
+            .bind(key_i32)
+            .bind(&schema)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(SchemaSessionLock { key, schema })
+}
+
+/// Releases a session-level PostgreSQL advisory lock acquired by
+/// [`acquire_schema_session_lock`].
+pub async fn release_schema_session_lock(
+    connection: &mut PgConnection,
+    lock: SchemaSessionLock,
+) -> Result<(), SchemaError> {
+    let unlocked: bool = if lock.schema == "public" {
+        sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+            .bind(lock.key)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?
+    } else {
+        let key_i32 = i32::try_from(lock.key).map_err(|_| {
+            SchemaError::Database(format!(
+                "advisory lock key {} exceeds integer range",
+                lock.key
+            ))
+        })?;
+        sqlx::query_scalar("SELECT pg_advisory_unlock($1, hashtext($2))")
+            .bind(key_i32)
+            .bind(&lock.schema)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?
+    };
+    if !unlocked {
+        return Err(SchemaError::Database(format!(
+            "PostgreSQL advisory lock {} for schema {} was not held on unlock",
+            lock.key, lock.schema
+        )));
+    }
+    Ok(())
+}
+
+/// Resolved schemas of `pg_trgm` and `btree_gin` (which may live in `public`
+/// or a DBA-managed schema such as `extensions`).
+#[derive(Debug, Clone)]
+struct SearchExtensionSchemas {
+    pg_trgm: String,
+    btree_gin: String,
+}
+
+async fn read_search_extensions(
+    connection: &mut PgConnection,
+) -> Result<(Option<String>, Option<String>), SchemaError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT e.extname, n.nspname \
+         FROM pg_catalog.pg_extension e \
+         JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace \
+         WHERE e.extname IN ('pg_trgm', 'btree_gin')",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let mut pg_trgm = None;
+    let mut btree_gin = None;
+    for (name, schema) in rows {
+        match name.as_str() {
+            "pg_trgm" => pg_trgm = Some(schema),
+            "btree_gin" => btree_gin = Some(schema),
+            _ => {}
+        }
+    }
+    Ok((pg_trgm, btree_gin))
+}
+
+async fn ensure_search_extensions_in_tx(
+    connection: &mut PgConnection,
+) -> Result<SearchExtensionSchemas, SchemaError> {
+    let (pg_trgm, btree_gin) = read_search_extensions(connection).await?;
+    if let (Some(pg_trgm), Some(btree_gin)) = (pg_trgm, btree_gin) {
+        return Ok(SearchExtensionSchemas { pg_trgm, btree_gin });
+    }
+    // Serialize database-wide `CREATE EXTENSION` calls across parallel test
+    // schemas and concurrent Pod startups so PostgreSQL's `pg_extension`
+    // unique catalog index never races.
+    sqlx::query("SELECT pg_advisory_xact_lock(734_220_008)")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    let (pg_trgm, btree_gin) = read_search_extensions(connection).await?;
+    if pg_trgm.is_none() {
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    if btree_gin.is_none() {
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    let (pg_trgm, btree_gin) = read_search_extensions(connection).await?;
+    Ok(SearchExtensionSchemas {
+        pg_trgm: pg_trgm.ok_or_else(|| {
+            SchemaError::Database("pg_trgm extension not present after install".to_owned())
+        })?,
+        btree_gin: btree_gin.ok_or_else(|| {
+            SchemaError::Database("btree_gin extension not present after install".to_owned())
+        })?,
+    })
+}
+
+fn trgm_index_ddl(
+    concurrently: bool,
+    index_name: &str,
+    table: &str,
+    column: &str,
+    ext: &SearchExtensionSchemas,
+) -> String {
+    let mode = if concurrently { "CONCURRENTLY " } else { "" };
+    let btree_gin = quote_pg_identifier(&ext.btree_gin);
+    let pg_trgm = quote_pg_identifier(&ext.pg_trgm);
+    format!(
+        "CREATE INDEX {mode}IF NOT EXISTS {index_name} ON {table} \
+         USING gin (space_id {btree_gin}.uuid_ops, {column} {pg_trgm}.gin_trgm_ops)"
+    )
+}
+
+const CONCURRENT_SPACE_INDEX_NAMES: [&str; 6] = [
+    "proj_approvals_run",
+    "proj_runs_chat_thread_seq",
+    "proj_runs_subagent_parent",
+    "proj_messages_text_trgm",
+    "proj_files_name_trgm",
+    "proj_file_scopes_name_trgm",
+];
+
+async fn all_concurrent_space_indexes_valid(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    let valid_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND i.indisvalid",
+    )
+    .bind(&CONCURRENT_SPACE_INDEX_NAMES[..])
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_count == CONCURRENT_SPACE_INDEX_NAMES.len() as i64)
+}
+
+async fn ensure_concurrent_index(
+    connection: &mut PgConnection,
+    quoted_schema: &str,
+    index_name: &str,
+    table: &str,
+    required_columns: &[&str],
+    create_sql: &str,
+) -> Result<(), SchemaError> {
+    if !table_exists(connection, table).await? {
+        return Ok(());
+    }
+    if existing_column_count(connection, table, required_columns).await? != required_columns.len() {
+        return Ok(());
+    }
+    let valid: Option<bool> = sqlx::query_scalar(
+        "SELECT i.indisvalid \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND c.relname = $1",
+    )
+    .bind(index_name)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    match valid {
+        Some(true) => return Ok(()),
+        Some(false) => {
+            let quoted = quote_pg_identifier(index_name);
+            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.{quoted}");
+            sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+        None => {}
+    }
+    sqlx::query(sqlx::AssertSqlSafe(create_sql.to_owned()))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Ensures additive Space indexes (3 portable B-tree indexes + 3 composite
+/// `(space_id, *_folded)` `pg_trgm` GIN indexes) non-blockingly using
+/// `CREATE INDEX CONCURRENTLY`. Must run outside a transaction on an autocommit
+/// connection while holding [`CONCURRENT_INDEX_SESSION_LOCK_KEY`].
+pub async fn ensure_concurrent_space_indexes(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let schema = current_schema_name(connection).await?;
+    let quoted_schema = quote_pg_identifier(&schema);
+    let ext = match read_search_extensions(connection).await? {
+        (Some(pg_trgm), Some(btree_gin)) => SearchExtensionSchemas { pg_trgm, btree_gin },
+        _ => {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            let resolved = match ensure_search_extensions_in_tx(&mut tx).await {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err);
+                }
+            };
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            resolved
+        }
+    };
+    let approvals_run_sql = V46_APPROVALS_RUN_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    let runs_chat_thread_sql = V46_RUNS_CHAT_THREAD_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    let runs_subagent_parent_sql = V46_RUNS_SUBAGENT_PARENT_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_approvals_run",
+        "proj_approvals",
+        &["space_id", "run_id"],
+        &approvals_run_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_runs_chat_thread_seq",
+        "proj_runs",
+        &["space_id", "chat_id", "thread_id", "seq", "subagent"],
+        &runs_chat_thread_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "proj_runs_subagent_parent",
+        "proj_runs",
+        &["space_id", "subagent_parent", "subagent"],
+        &runs_subagent_parent_sql,
+    )
+    .await?;
+    for (index_name, table, col) in [
+        ("proj_messages_text_trgm", "proj_messages", "text_folded"),
+        ("proj_files_name_trgm", "proj_files", "name_folded"),
+        (
+            "proj_file_scopes_name_trgm",
+            "proj_file_scopes",
+            "name_folded",
+        ),
+    ] {
+        let ddl = trgm_index_ddl(true, index_name, table, col, &ext);
+        ensure_concurrent_index(
+            connection,
+            &quoted_schema,
+            index_name,
+            table,
+            &["space_id", col],
+            &ddl,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Drops retired Space indexes non-blockingly using `DROP INDEX CONCURRENTLY`
+/// scoped explicitly to `current_schema()` so `search_path` fallthrough never
+/// drops an index in `public` or another schema.
+pub async fn drop_retired_concurrent_space_indexes(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let schema = current_schema_name(connection).await?;
+    let quoted_schema = quote_pg_identifier(&schema);
+    let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.events_command");
+    sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
 /// Returns whether the active PostgreSQL schema has no tables or views yet.
 pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     sqlx::query_scalar(
@@ -583,10 +949,26 @@ pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, Sche
 pub async fn install_fresh_space_tables_in_tx(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
+    let ext = ensure_search_extensions_in_tx(connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    for (index_name, table, col) in [
+        ("proj_messages_text_trgm", "proj_messages", "text_folded"),
+        ("proj_files_name_trgm", "proj_files", "name_folded"),
+        (
+            "proj_file_scopes_name_trgm",
+            "proj_file_scopes",
+            "name_folded",
+        ),
+    ] {
+        let ddl = trgm_index_ddl(false, index_name, table, col, &ext);
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 
@@ -751,6 +1133,7 @@ pub(super) async fn initialize_connection(
                 .commit()
                 .await
                 .map_err(crate::schema::schema_database)?;
+            ensure_concurrent_space_indexes_locked(connection).await?;
             return Ok(());
         }
     }
@@ -759,7 +1142,27 @@ pub(super) async fn initialize_connection(
         .commit()
         .await
         .map_err(crate::schema::schema_database)?;
+    ensure_concurrent_space_indexes_locked(connection).await?;
     Ok(())
+}
+
+/// Ensures the additive concurrent Space indexes exist and are valid, taking
+/// the shared [`CONCURRENT_INDEX_SESSION_LOCK_KEY`] only when at least one
+/// index is missing or `indisvalid = false`.
+pub async fn ensure_concurrent_space_indexes_locked(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    if all_concurrent_space_indexes_valid(connection).await? {
+        return Ok(());
+    }
+    let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
+    let result = ensure_concurrent_space_indexes(connection).await;
+    let unlock = release_schema_session_lock(connection, lock).await;
+    match (result, unlock) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), _) => Err(err),
+        (Ok(()), Err(err)) => Err(err),
+    }
 }
 
 async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
@@ -2036,7 +2439,11 @@ pub mod test_support {
             ),
         };
         let (name, body) = body.split_once(" ON ")?;
-        let (table, rest) = body.split_once('(')?;
+        let (table_and_method, rest) = body.split_once('(')?;
+        let table = table_and_method
+            .split_whitespace()
+            .next()
+            .unwrap_or(table_and_method);
         let mut depth = 0;
         let mut close = None;
         for (index, character) in rest.char_indices() {
@@ -2214,6 +2621,8 @@ mod tests {
         V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
         V38_STANDING_QUIET_INDEX, V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX,
         V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA, V45_SCHEMA,
+        V46_APPROVALS_RUN_INDEX, V46_FILE_SCOPES_NAME_TRGM_INDEX, V46_FILES_NAME_TRGM_INDEX,
+        V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX, V46_RUNS_SUBAGENT_PARENT_INDEX,
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
@@ -2517,6 +2926,12 @@ mod tests {
             V38_ACTIVE_SUBAGENT_INDEX,
             V38_STANDING_ACTIVE_INDEX,
             V38_STANDING_QUIET_INDEX,
+            V46_APPROVALS_RUN_INDEX,
+            V46_RUNS_CHAT_THREAD_INDEX,
+            V46_RUNS_SUBAGENT_PARENT_INDEX,
+            V46_MESSAGES_TEXT_TRGM_INDEX,
+            V46_FILES_NAME_TRGM_INDEX,
+            V46_FILE_SCOPES_NAME_TRGM_INDEX,
         ]);
         let postgres_space_indexes = postgres_indexes(&pg_index_statements);
         for index in postgres_space_indexes.values().filter(|index| index.unique) {
@@ -2595,7 +3010,7 @@ mod tests {
         // Every shared index has the same name, columns, and partial predicate;
         // expression indexes and version-local indexes are explicit exceptions.
         const SPACE_INDEX_RENAMES: [(&str, &str); 1] = [("accounts_name", "accounts_name_lower")];
-        const SPACE_PG_ONLY_INDEXES: [(&str, &str); 2] = [
+        const SPACE_PG_ONLY_INDEXES: [(&str, &str); 5] = [
             (
                 "account_identities_subject",
                 "SQLite enforces the pair through its table-level UNIQUE constraint",
@@ -2603,6 +3018,18 @@ mod tests {
             (
                 "space_entities_entity_c",
                 "the COLLATE \"C\" prefix index has no SQLite equivalent",
+            ),
+            (
+                "proj_messages_text_trgm",
+                "SQLite uses proj_messages_fts trigram FTS5 instead of pg_trgm GIN",
+            ),
+            (
+                "proj_files_name_trgm",
+                "PostgreSQL pg_trgm composite GIN search index has no SQLite equivalent",
+            ),
+            (
+                "proj_file_scopes_name_trgm",
+                "PostgreSQL pg_trgm composite GIN search index has no SQLite equivalent",
             ),
         ];
         const SPACE_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
@@ -3627,6 +4054,9 @@ mod tests {
         let mut tx = conn.begin().await.unwrap();
         super::initialize_convergence(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
+        super::ensure_concurrent_space_indexes(&mut conn)
+            .await
+            .unwrap();
         conn.close().await.unwrap();
         let converged_admin = crate::postgres::test_admin_pool(&url, &converged_schema)
             .await

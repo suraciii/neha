@@ -51,6 +51,82 @@ pub use handle::raw_store;
 pub use handle::{Store, StoreDbPath};
 pub use sql_error::{SqlError, sql_error};
 
+/// Radix used to split non-negative 64-bit integers in SQLite `SUM(...)`
+/// queries so sums exceeding `i64::MAX` never raise SQLite integer-overflow
+/// errors and avoid `TOTAL()`'s `f64` precision loss.
+const SQLITE_SUM_RADIX: u128 = 1_000_000_000;
+
+/// Appends a dialect-safe saturating non-negative integer `SUM` column (or
+/// `(hi, lo)` pair on SQLite) to `q`.
+pub(crate) fn push_saturating_sum<'a>(
+    q: &mut crate::db::Sql<'a>,
+    dialect: crate::db::Dialect,
+    expr: &'static str,
+    pg_alias: &'static str,
+    hi_alias: &'static str,
+    lo_alias: &'static str,
+) {
+    match dialect {
+        crate::db::Dialect::Sqlite => {
+            let _ = pg_alias;
+            q.push(", COALESCE(SUM((")
+                .push(expr)
+                .push(") / 1000000000), 0) AS ")
+                .push(hi_alias)
+                .push(", COALESCE(SUM((")
+                .push(expr)
+                .push(") % 1000000000), 0) AS ")
+                .push(lo_alias);
+        }
+        #[cfg(feature = "postgres")]
+        crate::db::Dialect::Postgres => {
+            let _ = (hi_alias, lo_alias);
+            q.push(", CAST(COALESCE(SUM(")
+                .push(expr)
+                .push("), 0) AS TEXT) AS ")
+                .push(pg_alias);
+        }
+    }
+}
+
+/// Decodes a sum column written by [`push_saturating_sum`] into a saturating `u64`.
+pub(crate) fn read_saturating_sum(
+    row: &crate::db::DbRow,
+    dialect: crate::db::Dialect,
+    pg_alias: &str,
+    hi_alias: &str,
+    lo_alias: &str,
+) -> Result<u64, SqlError> {
+    match dialect {
+        crate::db::Dialect::Sqlite => {
+            let _ = pg_alias;
+            let hi = row.get_i64(hi_alias)?;
+            let lo = row.get_i64(lo_alias)?;
+            if hi < 0 || lo < 0 {
+                return Err(SqlError::Corrupt(format!(
+                    "negative split sum in sqlite aggregation ({hi_alias}={hi}, {lo_alias}={lo})"
+                )));
+            }
+            let total = (hi as u128)
+                .saturating_mul(SQLITE_SUM_RADIX)
+                .saturating_add(lo as u128);
+            Ok(u64::try_from(total).unwrap_or(u64::MAX))
+        }
+        #[cfg(feature = "postgres")]
+        crate::db::Dialect::Postgres => {
+            let _ = (hi_alias, lo_alias);
+            let text = row.get_str(pg_alias)?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(SqlError::Corrupt(format!(
+                    "invalid numeric sum in postgres aggregation ({pg_alias}={trimmed})"
+                )));
+            }
+            Ok(trimmed.parse::<u64>().unwrap_or(u64::MAX))
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static FAIL_LEGACY_MARKER: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,

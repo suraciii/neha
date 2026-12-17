@@ -2850,72 +2850,78 @@ impl RedactingRuntime<'_> {
     /// actually bound; anything but the same `Allow` means the action would
     /// reach a machine or directory the User never approved. An answered
     /// card's action is skipped: `approved_ssh_settings_changed` covers it.
-    fn direct_ssh_decision_holds(&self, target: Id, runtime: &RunRuntime) -> Result<(), String> {
+    async fn direct_ssh_decision_holds(
+        &self,
+        target: Id,
+        runtime: &RunRuntime,
+    ) -> Result<(), String> {
         let RunRuntime::Ssh(ssh) = runtime else {
             return Ok(());
         };
         // Fail closed: an unreadable state or a missing Run must stop the
-        // action, never read as "the decision still holds".
-        let state = self
-            .state
-            .read()
-            .map_err(|_| "the Space state is locked".to_owned())?;
-        // Only an SSH Computer carries settings a decision can be re-judged
-        // against; every other Computer's fence answers for it.
-        if !state
-            .computers
-            .get(&target)
-            .is_some_and(|view| view.kind == "ssh")
-        {
-            return Ok(());
-        }
-        let Some(run) = state.runs.get(&self.run) else {
-            return Err("the run is gone".to_owned());
-        };
-        let Some(action) = run
-            .actions
-            .iter()
-            .rev()
-            .find(|view| !view.finished && view.computer.unwrap_or(self.computer) == target)
-        else {
-            return Ok(());
-        };
-        // An answered card recorded the settings the User saw, and
-        // `approved_ssh_settings_changed` compares them with this runtime.
-        if state
-            .approvals
-            .iter()
-            .any(|approval| approval.run == self.run && approval.action == action.id)
-        {
-            return Ok(());
-        }
+        // action, never read as "the decision still holds". Release the read
+        // lock before querying cold taint evidence from the projection.
+        let call =
+            {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                // Only an SSH Computer carries settings a decision can be re-judged
+                // against; every other Computer's fence answers for it.
+                if !state
+                    .computers
+                    .get(&target)
+                    .is_some_and(|view| view.kind == "ssh")
+                {
+                    return Ok(());
+                }
+                let Some(run) = state.runs.get(&self.run) else {
+                    return Err("the run is gone".to_owned());
+                };
+                let Some(action) = run.actions.iter().rev().find(|view| {
+                    !view.finished && view.computer.unwrap_or(self.computer) == target
+                }) else {
+                    return Ok(());
+                };
+                // An answered card recorded the settings the User saw, and
+                // `approved_ssh_settings_changed` compares them with this runtime.
+                if state
+                    .approvals
+                    .iter()
+                    .any(|approval| approval.run == self.run && approval.action == action.id)
+                {
+                    return Ok(());
+                }
+                // The policy resolves the target from the call's `computer`. The
+                // recorded arguments may omit it (a Home action) or name it by a name
+                // an owner can move, so the rebuilt call names the action's own id.
+                let mut arguments = action.arguments.clone();
+                if neha_loop::tools::offers_computer_parameter(&action.tool)
+                    && let Some(object) = arguments.as_object_mut()
+                {
+                    object.insert("computer".to_owned(), json!(target.to_string()));
+                }
+                neha_loop::RecordedCall {
+                    call: String::new(),
+                    tool: action.tool.clone(),
+                    server: action.server,
+                    tool_name: None,
+                    arguments,
+                    refused: None,
+                }
+            };
         let Some(log) = self.log.as_ref() else {
             return Err("the SSH Computer's settings could not be checked".to_owned());
         };
-        // The policy resolves the target from the call's `computer`. The
-        // recorded arguments may omit it (a Home action) or name it by a name
-        // an owner can move, so the rebuilt call names the action's own id.
-        let mut arguments = action.arguments.clone();
-        if neha_loop::tools::offers_computer_parameter(&action.tool)
-            && let Some(object) = arguments.as_object_mut()
-        {
-            object.insert("computer".to_owned(), json!(target.to_string()));
-        }
-        let call = neha_loop::RecordedCall {
-            call: String::new(),
-            tool: action.tool.clone(),
-            server: action.server,
-            tool_name: None,
-            arguments,
-            refused: None,
-        };
         let bound = ssh.target();
         match neha_bot::run::journal::bound_ssh_decision_holds(
-            &state,
             log,
             &call,
             (&bound.config, ssh.base()),
-        ) {
+        )
+        .await
+        {
             Ok(true) => Ok(()),
             Ok(false) => Err(DIRECT_SSH_DECISION_CHANGED.to_owned()),
             Err(_) => Err("the SSH Computer's settings could not be checked".to_owned()),
@@ -3055,7 +3061,7 @@ impl RedactingRuntime<'_> {
         // A call the policy allowed without a card has no digest to compare:
         // the decision itself is the answer, so ask the same policy again with
         // the settings this runtime bound before anything reaches the host.
-        if let Err(reason) = self.direct_ssh_decision_holds(target, &runtime) {
+        if let Err(reason) = self.direct_ssh_decision_holds(target, &runtime).await {
             return neha_computer::ActionResult::failed(reason);
         }
         // The Home runtime keeps the SSH snapshot the Run began with. An owner
@@ -4349,7 +4355,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     // A script a rule allowed without a card is re-decided
                     // against the runtime that would run it, as a direct
                     // action is, before any byte of it is delivered.
-                    if let Err(reason) = self.direct_ssh_decision_holds(target, &runtime) {
+                    if let Err(reason) = self.direct_ssh_decision_holds(target, &runtime).await {
                         return Ok(ActionResult::failed(reason));
                     }
                     // A script reaches the host as one delivered action, so a
@@ -5156,12 +5162,14 @@ mod tests {
         assert!(
             runtime
                 .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", false))
+                .await
                 .is_ok(),
             "the rule still allows the write in the directory it names"
         );
         assert_eq!(
             runtime
                 .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/b", false))
+                .await
                 .expect_err("a write outside the rule's directory needs a card"),
             DIRECT_SSH_DECISION_CHANGED,
             "the bound snapshot no longer reaches the directory the rule covers"
@@ -5269,12 +5277,14 @@ mod tests {
         assert!(
             runtime
                 .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", false))
+                .await
                 .is_ok(),
             "the rule allows the command on the writable snapshot"
         );
         assert_eq!(
             runtime
                 .direct_ssh_decision_holds(panel.target, &bound(&panel, "/srv/a", true))
+                .await
                 .expect_err("a read-only snapshot refuses the command"),
             DIRECT_SSH_DECISION_CHANGED,
             "the read-only setting is part of the snapshot the decision is judged against"

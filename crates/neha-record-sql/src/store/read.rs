@@ -303,20 +303,6 @@ impl FromDbRow for PageRow {
     }
 }
 
-impl FromDbRow for RunUsageRow {
-    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
-        Ok(Self {
-            bot_id: row.get_str("bot_id")?,
-            started_at: row.get_i64("started_at")?,
-            uncached_input: row.get_i64("uncached_input")?,
-            cache_read: row.get_i64("cache_read")?,
-            cache_write: row.get_i64("cache_write")?,
-            output: row.get_i64("output")?,
-            reasoning: row.get_i64("reasoning")?,
-        })
-    }
-}
-
 impl FromDbRow for StandingHistoryRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
         Ok(Self {

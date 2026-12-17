@@ -1095,6 +1095,12 @@ pub enum ReadRequest {
         before: Option<Seq>,
         limit: usize,
     },
+    FileBySha256 {
+        chat: Id,
+        sha256: String,
+        name: String,
+        media_type: String,
+    },
     Tasks {
         groups: Vec<Id>,
         ready_only: bool,
@@ -1970,16 +1976,6 @@ pub struct SubagentReadRow {
     pub taint_code: Option<i64>,
 }
 
-pub struct RunUsageRow {
-    pub bot_id: String,
-    pub started_at: i64,
-    pub uncached_input: i64,
-    pub cache_read: i64,
-    pub cache_write: i64,
-    pub output: i64,
-    pub reasoning: i64,
-}
-
 pub fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -2389,40 +2385,6 @@ pub fn page_summary(page: PageView, account: Id) -> PageSummary {
         shared: page.owner != account,
         updated: page.updated,
     }
-}
-
-pub fn bot_usages(
-    rows: Vec<RunUsageRow>,
-    now: Timestamp,
-) -> Result<HashMap<Id, BotUsage>, StoreError> {
-    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
-    let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
-    let mut usages: HashMap<Id, BotUsage> = HashMap::new();
-    for row in rows {
-        let bot = id(row.bot_id)?;
-        let started = timestamp(row.started_at)?;
-        let usage = Usage {
-            uncached_input: bytes(row.uncached_input)?,
-            cache_read: bytes(row.cache_read)?,
-            cache_write: bytes(row.cache_write)?,
-            output: bytes(row.output)?,
-            reasoning: bytes(row.reasoning)?,
-        };
-        let aggregate = usages.entry(bot).or_default();
-        aggregate.since = Some(aggregate.since.map_or(started, |since| since.min(started)));
-        // `Usage` addition saturates. Folding rows in Rust avoids SQLite's
-        // integer-overflow error and PostgreSQL NUMERIC-to-BIGINT overflow.
-        aggregate.total += usage;
-        let started = started.as_microseconds();
-        if started <= now.as_microseconds() && started >= thirty_days {
-            aggregate.last_30_days += usage;
-            if started >= seven_days {
-                aggregate.last_7_days += usage;
-            }
-        }
-    }
-    Ok(usages)
 }
 
 /// The Standing Work firing columns needed to rebuild its public history view.

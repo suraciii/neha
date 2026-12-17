@@ -16,6 +16,7 @@ use neha::tool::{
     MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, SENSITIVE_ARGUMENT_KEY_EXACT,
     SENSITIVE_ARGUMENT_KEY_PARTS, SENSITIVE_ARGUMENT_KEY_SUFFIXES,
 };
+use neha::usage::Usage;
 
 #[cfg(feature = "postgres")]
 use crate::db::DbVal;
@@ -25,8 +26,8 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, RunScope, TaskRow, ThreadRow,
 };
 use neha_record::state::{
-    ApprovalView, CompactionView, FileView, HistoryCollection, LastMessagePreview, MessageView,
-    PageRecord, QuestionView, RunView, StandingWorkFireView, ThreadView,
+    ApprovalView, BotUsage, CompactionView, FileView, HistoryCollection, LastMessagePreview,
+    MessageView, PageRecord, QuestionView, RunView, StandingWorkFireView, ThreadView,
 };
 
 use super::preload::{
@@ -44,20 +45,20 @@ use super::read::{
     ProjectionRecentRun, PushMessage, PushNotificationRequest, PushNotifications, PushRun,
     QUESTION_COLUMNS, QuestionReadRow, QueuePlaceQuery, RUN_COLUMNS, ReadRequest, ReadResponse,
     RunActionTool, RunIdentityRow, RunListQuery, RunReadRequest, RunReadRow, RunSnapshot,
-    RunSnapshotBatch, RunStatusCounts, RunUsageRow, StandingBaselineCandidateRow,
-    StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
-    SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
-    ThreadActivity, ThreadActivityRequest, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun,
-    bot_usages, optional_id, ordered_events, push_bot_name_from_row, read_limit,
-    run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
-    standing_baseline_from_rows, total, truncate_preview_text,
+    RunSnapshotBatch, RunStatusCounts, StandingBaselineCandidateRow, StandingBaselineRequest,
+    StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch, SubagentQuery,
+    SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS, ThreadActivity,
+    ThreadActivityRequest, WakeupHydration, WakeupHydrationRequest, WakeupQuietRun, optional_id,
+    ordered_events, push_bot_name_from_row, read_limit, run_status_count_from_row, scalar,
+    search_like_pattern, sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows, total,
+    truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
 use super::sql_error::SqlError as StoreError;
 use super::{
     ApprovalRouting, EventPage, PageRouting, RawEvent, RawEventPage, Routing, RoutingIds,
-    RunRouting, TaskRouting,
+    RunRouting, TaskRouting, push_saturating_sum, read_saturating_sum,
 };
 
 /// The internal error of one preload read before it becomes a [`PreloadError`].
@@ -386,6 +387,35 @@ pub async fn read_projection_snapshot(
             files.reverse();
             Ok(ReadResponse::Files(files))
         }
+        ReadRequest::FileBySha256 {
+            chat,
+            sha256,
+            name,
+            media_type,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(FILE_COLUMNS)
+                .push(" FROM proj_files")
+                .indexed_by("proj_files_sha256")
+                .push(" WHERE ")
+                .where_space()
+                .push("sha256 = ")
+                .bind(sha256)
+                .push(" AND chat_id = ")
+                .bind(chat)
+                .push(" AND name = ")
+                .bind(name)
+                .push(" AND media_type = ")
+                .bind(media_type)
+                .push(" ORDER BY seq ASC LIMIT 1");
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| FileRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::File(view))
+        }
         ReadRequest::Tasks {
             groups,
             ready_only,
@@ -496,28 +526,9 @@ pub async fn read_projection_snapshot(
         ReadRequest::Subagents(query) => {
             Ok(ReadResponse::Subagents(read_subagents(exec, query).await?))
         }
-        ReadRequest::BotUsages { bot, now } => {
-            let mut q = exec.sql();
-            q.push(
-                "SELECT bot_id, started_at, usage_uncached_input AS uncached_input, \
-                 usage_cache_read AS cache_read, usage_cache_write AS cache_write, \
-                 usage_output AS output, usage_reasoning AS reasoning \
-                 FROM proj_runs WHERE ",
-            )
-            .where_space()
-            .push("started_at IS NOT NULL");
-            if let Some(bot) = bot {
-                q.push(" AND bot_id = ").bind(bot);
-            }
-            q.push(" ORDER BY bot_id, started_at");
-            let rows = exec
-                .fetch_all(q)
-                .await?
-                .iter()
-                .map(RunUsageRow::from_db_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ReadResponse::BotUsages(bot_usages(rows, now)?))
-        }
+        ReadRequest::BotUsages { bot, now } => Ok(ReadResponse::BotUsages(
+            read_bot_usages(exec, bot, now).await?,
+        )),
         ReadRequest::File { file } => {
             let mut q = exec.sql();
             q.push("SELECT ")
@@ -3738,4 +3749,155 @@ async fn read_conversation_window(
         .map(MessageRow::into_view)
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)
+}
+
+/// Aggregates Run token usage totals per Bot directly in SQL across all time,
+/// the trailing 30 days, and the trailing 7 days using dialect-safe saturating
+/// integer sums.
+async fn read_bot_usages(
+    exec: &mut DbExec<'_>,
+    bot: Option<Id>,
+    now: Timestamp,
+) -> Result<HashMap<Id, BotUsage>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    const TOTAL_SUMS: [(&str, &str, &str, &str); 5] = [
+        ("usage_uncached_input", "t_ui", "t_ui_hi", "t_ui_lo"),
+        ("usage_cache_read", "t_cr", "t_cr_hi", "t_cr_lo"),
+        ("usage_cache_write", "t_cw", "t_cw_hi", "t_cw_lo"),
+        ("usage_output", "t_out", "t_out_hi", "t_out_lo"),
+        ("usage_reasoning", "t_rsn", "t_rsn_hi", "t_rsn_lo"),
+    ];
+    const MONTH_SUMS: [(&str, &str, &str, &str); 5] = [
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_uncached_input ELSE 0 END",
+            "m_ui",
+            "m_ui_hi",
+            "m_ui_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_read ELSE 0 END",
+            "m_cr",
+            "m_cr_hi",
+            "m_cr_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_cache_write ELSE 0 END",
+            "m_cw",
+            "m_cw_hi",
+            "m_cw_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_output ELSE 0 END",
+            "m_out",
+            "m_out_hi",
+            "m_out_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_30 THEN usage_reasoning ELSE 0 END",
+            "m_rsn",
+            "m_rsn_hi",
+            "m_rsn_lo",
+        ),
+    ];
+    const WEEK_SUMS: [(&str, &str, &str, &str); 5] = [
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_uncached_input ELSE 0 END",
+            "w_ui",
+            "w_ui_hi",
+            "w_ui_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_read ELSE 0 END",
+            "w_cr",
+            "w_cr_hi",
+            "w_cr_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_cache_write ELSE 0 END",
+            "w_cw",
+            "w_cw_hi",
+            "w_cw_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_output ELSE 0 END",
+            "w_out",
+            "w_out_hi",
+            "w_out_lo",
+        ),
+        (
+            "CASE WHEN started_at <= bounds.now_at AND started_at >= bounds.cut_7 THEN usage_reasoning ELSE 0 END",
+            "w_rsn",
+            "w_rsn_hi",
+            "w_rsn_lo",
+        ),
+    ];
+
+    let now_micros = now.as_microseconds();
+    let thirty_days = now_micros.saturating_sub(30 * DAY_MICROS);
+    let seven_days = now_micros.saturating_sub(7 * DAY_MICROS);
+    let dialect = exec.dialect();
+    let mut q = exec.sql();
+    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
+        .bind(now_micros)
+        .push(" AS BIGINT), CAST(")
+        .bind(thirty_days)
+        .push(" AS BIGINT), CAST(")
+        .bind(seven_days)
+        .push(
+            " AS BIGINT)) SELECT bot_id, MIN(started_at) AS min_started, MAX(started_at) AS max_started, \
+             CAST(COALESCE(MAX(CASE WHEN usage_uncached_input < 0 OR usage_cache_read < 0 OR usage_cache_write < 0 \
+             OR usage_output < 0 OR usage_reasoning < 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS has_negative",
+        );
+    for &(expr, pg, hi, lo) in TOTAL_SUMS
+        .iter()
+        .chain(MONTH_SUMS.iter())
+        .chain(WEEK_SUMS.iter())
+    {
+        push_saturating_sum(&mut q, dialect, expr, pg, hi, lo);
+    }
+    q.push(" FROM proj_runs CROSS JOIN bounds WHERE ")
+        .where_space()
+        .push("started_at IS NOT NULL");
+    if let Some(bot) = bot {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    q.push(" GROUP BY bot_id");
+
+    let decode_usage = |row: &crate::db::DbRow,
+                        specs: &[(&str, &str, &str, &str); 5]|
+     -> Result<Usage, StoreError> {
+        Ok(Usage {
+            uncached_input: read_saturating_sum(row, dialect, specs[0].1, specs[0].2, specs[0].3)?,
+            cache_read: read_saturating_sum(row, dialect, specs[1].1, specs[1].2, specs[1].3)?,
+            cache_write: read_saturating_sum(row, dialect, specs[2].1, specs[2].2, specs[2].3)?,
+            output: read_saturating_sum(row, dialect, specs[3].1, specs[3].2, specs[3].3)?,
+            reasoning: read_saturating_sum(row, dialect, specs[4].1, specs[4].2, specs[4].3)?,
+        })
+    };
+
+    let mut usages = HashMap::new();
+    for row in exec.fetch_all(q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("invalid bot_id in proj_runs"))?;
+        if row.get_i64("has_negative")? != 0 {
+            return Err(corrupt("negative usage count in proj_runs"));
+        }
+        let min_started = Timestamp::from_microseconds(row.get_i64("min_started")?)
+            .ok_or_else(|| corrupt("invalid min started_at in proj_runs"))?;
+        let _max_started = Timestamp::from_microseconds(row.get_i64("max_started")?)
+            .ok_or_else(|| corrupt("invalid max started_at in proj_runs"))?;
+        usages.insert(
+            bot_id,
+            BotUsage {
+                total: decode_usage(&row, &TOTAL_SUMS)?,
+                last_30_days: decode_usage(&row, &MONTH_SUMS)?,
+                last_7_days: decode_usage(&row, &WEEK_SUMS)?,
+                since: Some(min_started),
+                ..BotUsage::default()
+            },
+        );
+    }
+    Ok(usages)
 }

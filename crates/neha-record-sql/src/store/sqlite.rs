@@ -35,7 +35,8 @@ use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
 use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
 use super::rows::{
-    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+    BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
+    UsageRecordRow,
 };
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
@@ -2208,6 +2209,22 @@ impl RecordBackend for SqliteStore {
             (async move {
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 billing::run_costs(&mut read.exec(), &runs).await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::bot_usage_costs(&mut read.exec(), acting_user, bot, now_micros).await
             })
             .await
             .map_err(StoreError::from)

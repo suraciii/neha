@@ -122,14 +122,13 @@ pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_
 /// A database at version 1 already has them; a new database runs them too.
 /// The retired `tokens` table is no longer created for fresh databases; real
 /// historical databases carrying it drop it in schema 39.
-pub const VERSION_ONE_STATEMENTS: [&str; 6] = [
+pub const VERSION_ONE_STATEMENTS: [&str; 5] = [
     "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
     "CREATE TABLE events (\
         seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, \
         version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, \
         acting TEXT, command TEXT, data TEXT NOT NULL)",
-    "CREATE INDEX events_command ON events(command)",
     "CREATE TABLE commands (\
         command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, \
         first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT)",
@@ -621,6 +620,16 @@ pub const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_run
 
 /// Supports quiet Standing Work occurrence lookups without scanning normal Runs.
 pub const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
+
+/// Supports hot Approval hydration by Run id without scanning `proj_approvals`.
+pub const V46_APPROVALS_RUN_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_approvals_run ON proj_approvals(run_id)";
+
+/// Supports Thread status refresh without scanning all Runs in a Group.
+pub const V46_RUNS_CHAT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_chat_thread_seq ON proj_runs(chat_id, thread_id, seq DESC) WHERE subagent IS NULL";
+
+/// Supports Subagent child lookups by parent Run id without scanning `proj_runs`.
+pub const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_parent ON proj_runs(subagent_parent) WHERE subagent IS NOT NULL";
 
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
@@ -1193,6 +1202,40 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    if ["chat_id", "thread_id", "seq", "subagent"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V46_RUNS_CHAT_THREAD_INDEX)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    if ["subagent_parent", "subagent"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V46_RUNS_SUBAGENT_PARENT_INDEX)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    let approvals_present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_approvals'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if approvals_present > 0 {
+        sqlx::query(V46_APPROVALS_RUN_INDEX)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    sqlx::query("DROP INDEX IF EXISTS events_command")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
