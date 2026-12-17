@@ -92,6 +92,8 @@ export interface SshComputerFormProps {
   publicHostsOnly?: boolean;
   /** Leaves the Add page after a save or an explicit Cancel. */
   onClose?: () => void;
+  /** Tells the owning section that a check, test, or save is in flight. */
+  onPendingChange?: (busy: boolean) => void;
 }
 
 /**
@@ -191,6 +193,8 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   const sshUsed = () => props.computers.filter((computer) => computer.kind === "ssh").length;
   const atLimit = () => sshUsed() >= SSH_COMPUTER_LIMIT;
   const pending = () => checking() || testing() || saving();
+  createEffect(() => props.onPendingChange?.(pending()));
+  onCleanup(() => props.onPendingChange?.(false));
   // Bumped whenever an input the probe depends on changes, and once per probe.
   // An answer that arrives for an older generation describes a form that no
   // longer exists, so it is dropped instead of marking the current one tested.

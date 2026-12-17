@@ -9,6 +9,8 @@ import IconButton from "@/shared/ui/IconButton";
 export default function VaultPageHead(props: {
   title: string;
   onBack: () => void;
+  /** Blocks Back while the page's write is pending. */
+  backDisabled?: boolean;
   action?: JSX.Element;
 }) {
   return (
@@ -17,6 +19,7 @@ export default function VaultPageHead(props: {
         icon="chevron-left"
         label={t("settings.back")}
         class="vault-page__back"
+        disabled={props.backDisabled}
         onClick={props.onBack}
       />
       <h2 class="vault-page__title">{props.title}</h2>

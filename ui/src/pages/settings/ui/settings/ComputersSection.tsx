@@ -526,6 +526,7 @@ export default function ComputersSection(
   const botRows = new Map<string, HTMLButtonElement>();
   const optionTriggers = new Map<AddStage, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  const [sshBusy, setSshBusy] = createSignal(false);
   // A policy write shows the new choice at once. A refusal puts the previous
   // value back, so the control never claims a choice the Space did not keep.
   const [policyDraft, setPolicyDraft] = createSignal<{
@@ -920,6 +921,7 @@ export default function ComputersSection(
   }
 
   function closeDetail() {
+    if (headBusy()) return;
     const computer = selectedComputer();
     disarmComputerActions();
     setSelectedComputer(null);
@@ -991,6 +993,7 @@ export default function ComputersSection(
       <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
     </Button>
   );
+  const headBusy = () => props.busy || savingRename() || sshBusy();
   const head = createMemo<SettingsSectionHead | null>(() => {
     if (!props.shown) return null;
     if (addOpen()) {
@@ -998,6 +1001,7 @@ export default function ComputersSection(
         title: addStageTitle(),
         backLabel: t("common.back"),
         onBack: addOrigin() === "add" ? backFromAdd : closeSshStage,
+        backDisabled: headBusy(),
       };
     }
     if (selected()) {
@@ -1005,6 +1009,7 @@ export default function ComputersSection(
         title: t("settings.computers.detail.title"),
         backLabel: t("settings.computers.backToComputers"),
         onBack: closeDetail,
+        backDisabled: headBusy(),
       };
     }
     return props.onHead ? { action: listAddAction() } : null;
@@ -1118,6 +1123,8 @@ export default function ComputersSection(
   // An SSH form closes itself after Save or Cancel; Settings only returns the
   // keyboard to the menu that opened an edit, or to Add for a new Computer.
   function closeSshStage() {
+    if (headBusy()) return;
+    setSshBusy(false);
     const target = editReturnTo;
     editReturnTo = null;
     setAddOpen(false);
@@ -2964,6 +2971,7 @@ export default function ComputersSection(
               state={props.state}
               computers={props.computers}
               busy={props.busy}
+              onPendingChange={setSshBusy}
               onProbe={props.onProbeSsh}
               publicHostsOnly={props.publicHostsOnly === true}
               onCreate={props.onCreateSsh}

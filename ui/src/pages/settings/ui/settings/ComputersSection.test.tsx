@@ -1939,6 +1939,24 @@ describe("ComputersSection SSH Computers", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.updated"));
   });
 
+  it("keeps the detail page open when its write is pending and Back is pressed", () => {
+    const heads: Array<{ title?: string; backDisabled?: boolean; onBack?: () => void } | null> = [];
+    const view = renderSection({
+      computers: [sshComputer()],
+      busy: true,
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    openDetail(view, "Build");
+    flush();
+    const head = heads.at(-1);
+    expect(head?.backDisabled).toBe(true);
+    head?.onBack?.();
+    flush();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
   it("gives the SSH edit page a head whose Back returns to its detail page", () => {
     const heads: Array<{ title?: string; backLabel?: string; onBack?: () => void } | null> = [];
     const view = renderSection({

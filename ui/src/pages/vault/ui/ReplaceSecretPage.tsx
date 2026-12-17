@@ -91,7 +91,11 @@ export default function ReplaceSecretPage(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead title={t("vault.replace.title")} onBack={props.onBack} />
+        <VaultPageHead
+          backDisabled={props.busy}
+          title={t("vault.replace.title")}
+          onBack={props.onBack}
+        />
       </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-replace>

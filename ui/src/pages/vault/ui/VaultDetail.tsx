@@ -46,7 +46,7 @@ export default function VaultDetail(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead title={typeName()} onBack={props.onBack} />
+        <VaultPageHead backDisabled={props.busy} title={typeName()} onBack={props.onBack} />
       </Show>
       <div class="vault-page__body vault-detail">
         <div class="vault-detail__intro">

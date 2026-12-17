@@ -40,6 +40,8 @@ export interface VaultHead {
   action?: JSX.Element;
   // What the head's Back does; the Settings list is the default.
   onBack?: () => void;
+  /** Blocks Back while this Vault page's write is pending. */
+  backDisabled?: boolean;
 }
 
 export interface VaultPageProps {
@@ -112,6 +114,7 @@ export default function VaultPage(props: VaultPageProps) {
   const showHead = () => props.onHead === undefined;
 
   function openList() {
+    if (workspace.busy()) return;
     workspace.clearError();
     setView({ kind: "list" });
   }
@@ -213,12 +216,13 @@ export default function VaultPage(props: VaultPageProps) {
         const typeName = entry
           ? (vaultTemplateLabel(effectiveTemplate(entry)) ?? t("vault.template.custom"))
           : t("vault.title");
-        return { title: typeName, onBack: openList };
+        return { title: typeName, onBack: openList, backDisabled: workspace.busy() };
       }
       case "create":
         return {
           title: vaultCreateTitle(current.template),
           onBack: openList,
+          backDisabled: workspace.busy(),
         };
       case "edit": {
         const entry = entryOf(current.id);
@@ -228,13 +232,17 @@ export default function VaultPage(props: VaultPageProps) {
               ? (vaultTemplateLabel(effectiveTemplate(entry)) ?? t("vault.template.custom"))
               : t("vault.edit.title"),
           }),
-          onBack: () => setView({ kind: "detail", id: current.id }),
+          onBack: () => {
+            if (!workspace.busy()) setView({ kind: "detail", id: current.id });
+          },
+          backDisabled: workspace.busy(),
         };
       }
       case "replace":
         return {
           title: t("vault.replace.title"),
           onBack: () => setView({ kind: "detail", id: current.id }),
+          backDisabled: workspace.busy(),
         };
     }
   }

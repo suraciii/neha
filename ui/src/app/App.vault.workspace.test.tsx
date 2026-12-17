@@ -1216,6 +1216,31 @@ describe("App Vault workspace", () => {
     expect(history.length).toBe(stack);
   });
 
+  it("blocks the Settings head Back while a Vault write is pending", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const release = space.holdCommand("vault_update");
+    try {
+      const view = await openVault();
+      await waitFor(() => expect(rows(view)).toHaveLength(1));
+      openEntry(view, "Prod bastion");
+      await waitFor(() => expect(detail(view)).toBeTruthy());
+      flush(() => fireEvent.click(detailAction(view, "Edit")));
+      await waitFor(() => expect(pageBody(view, "edit")).toBeTruthy());
+      typed(pageBody(view, "edit"), "vault_edit_label", "Pending rename");
+      submitPage(view);
+      const back = view.baseElement.querySelector<HTMLButtonElement>(".settings__back");
+      await waitFor(() => expect(back?.disabled).toBe(true));
+      flush(() => fireEvent.click(back as HTMLButtonElement));
+      await Promise.resolve();
+      expect(pageBody(view, "edit")).toBeTruthy();
+      expect(view.baseElement.querySelector(".dialog.settings")).toBeTruthy();
+    } finally {
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+  });
+
   it("steps back through the entry page on Escape before closing Settings", async () => {
     space.vaultEntries = [{ ...sshEntry }];
     const view = await openVault();

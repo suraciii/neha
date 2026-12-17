@@ -296,7 +296,11 @@ export default function CreateCredentialPage(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead title={vaultCreateTitle(template())} onBack={props.onBack} />
+        <VaultPageHead
+          backDisabled={props.busy}
+          title={vaultCreateTitle(template())}
+          onBack={props.onBack}
+        />
       </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-create>
