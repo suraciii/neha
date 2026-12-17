@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, createUniqueId } from "solid-js";
+import { createEffect, createSignal, onSettled } from "solid-js";
 
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -48,20 +48,36 @@ export interface PasswordInputProps {
 export default function PasswordInput(props: PasswordInputProps) {
   const [visible, setVisible] = createSignal(false);
   const toggleLabel = () => (visible() ? props.hideLabel : props.showLabel);
-  // One stable id belongs to the field, whether the caller named it or not, so
-  // the toggle always names a real control. A Field around it coordinates its
-  // label to this id.
-  const generatedId = createUniqueId();
-  const inputId = () => props.id ?? generatedId;
+  // The toggle names the input's real id. A Field around this control owns
+  // that id (its `forId`, a registered id, or its generated one), so reading
+  // the mounted input keeps the label, input, and toggle on the same id.
+  const [controlId, setControlId] = createSignal<string | undefined>();
+  const toggleControls = () => props.id ?? controlId();
+  let inputEl: HTMLInputElement | undefined;
+  const syncControlId = () => {
+    setControlId(inputEl?.id || undefined);
+  };
+  onSettled(() => {
+    syncControlId();
+  });
+  createEffect(
+    () => props.id,
+    () => {
+      syncControlId();
+    },
+  );
 
   return (
     <div class={["password-input", props.class ?? ""].filter(Boolean).join(" ")}>
       <Input
-        ref={props.ref}
+        ref={(element) => {
+          inputEl = element;
+          props.ref?.(element);
+        }}
         size={props.size}
         class="password-input__field"
         type={visible() ? "text" : "password"}
-        id={inputId()}
+        id={props.id}
         name={props.name}
         value={props.value}
         placeholder={props.placeholder}
@@ -94,7 +110,7 @@ export default function PasswordInput(props: PasswordInputProps) {
         class="password-input__toggle"
         aria-label={toggleLabel()}
         title={toggleLabel()}
-        aria-controls={inputId()}
+        aria-controls={toggleControls()}
         disabled={props.disabled}
         onClick={() => setVisible((shown) => !shown)}
       >

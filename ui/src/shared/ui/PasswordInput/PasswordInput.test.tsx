@@ -98,4 +98,19 @@ describe("PasswordInput", () => {
     expect(toggle.getAttribute("aria-controls")).toBe(field.id);
     expect(field.getAttribute("aria-describedby")).toBe(hint.id);
   });
+
+  it("adopts a Field's explicit forId so the label, input, and toggle agree", () => {
+    const view = render(() => (
+      <Field forId="space-secret" label="Space secret">
+        <PasswordInput showLabel="Show password" hideLabel="Hide password" />
+      </Field>
+    ));
+    const field = view.container.querySelector<HTMLInputElement>(".password-input .input");
+    const label = view.container.querySelector<HTMLLabelElement>(".field__label");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
+    if (!field || !label || !toggle) throw new Error("no password field");
+    expect(field.id).toBe("space-secret");
+    expect(label.getAttribute("for")).toBe("space-secret");
+    expect(toggle.getAttribute("aria-controls")).toBe("space-secret");
+  });
 });

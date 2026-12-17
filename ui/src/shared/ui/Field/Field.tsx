@@ -23,7 +23,7 @@ interface FieldContextValue {
   describedBy: () => string | undefined;
   invalid: () => boolean;
   /** A control announces the id it chose; the returned cleanup withdraws it. */
-  registerId: (id: string | undefined) => (() => void) | undefined;
+  registerId: (owner: symbol, id: string | undefined) => (() => void) | undefined;
 }
 
 const FieldContext = createContext<FieldContextValue | null>(null);
@@ -47,9 +47,13 @@ function useControlId(
   explicitId: () => string | undefined,
   generated: string,
 ): () => string {
+  // One stable owner per control instance: re-registering the same id is a
+  // no-op, so a control whose id reads the field's registered id settles
+  // instead of echoing itself through the field signal.
+  const owner = Symbol("field control");
   createEffect(
     () => explicitId(),
-    (id) => field?.registerId(id),
+    (id) => field?.registerId(owner, id),
   );
   return () => explicitId() ?? field?.controlId() ?? generated;
 }
@@ -270,10 +274,11 @@ export function Field(props: {
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
   const invalid = () => Boolean(props.error);
-  const registerId = (id: string | undefined): (() => void) | undefined => {
+  const registerId = (owner: symbol, id: string | undefined): (() => void) | undefined => {
     if (id === undefined) return undefined;
-    const owner = Symbol("field control");
-    setRegistered({ owner, id });
+    setRegistered((current) =>
+      current?.owner === owner && current.id === id ? current : { owner, id },
+    );
     return () => {
       setRegistered((current) => (current?.owner === owner ? null : current));
     };
