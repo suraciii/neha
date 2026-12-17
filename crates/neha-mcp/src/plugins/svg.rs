@@ -677,7 +677,8 @@ fn decode_entities(raw: &str) -> Check<String> {
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            _ if let Some(digits) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) => {
+            _ if name.starts_with("#x") || name.starts_with("#X") => {
+                let digits = &name[2..];
                 if digits.is_empty()
                     || digits.len() > 8
                     || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -687,7 +688,8 @@ fn decode_entities(raw: &str) -> Check<String> {
                 let code = u32::from_str_radix(digits, 16).map_err(|_| Invalid)?;
                 numeric_character(code)?
             }
-            _ if let Some(digits) = name.strip_prefix('#') => {
+            _ if name.starts_with('#') => {
+                let digits = &name[1..];
                 if digits.is_empty()
                     || digits.len() > 10
                     || !digits.bytes().all(|byte| byte.is_ascii_digit())
