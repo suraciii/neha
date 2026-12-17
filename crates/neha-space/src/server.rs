@@ -1728,8 +1728,8 @@ pub mod test_support {
     }
 
     /// Returns the Web Push VAPID public key for one Space.
-    pub fn push_key_for_test(server: &SpaceServer) -> Option<String> {
-        server.push.status().map(|status| status.key)
+    pub async fn push_key_for_test(server: &SpaceServer) -> Option<String> {
+        server.push.status().await.map(|status| status.key)
     }
 
     /// Registers one Web Push subscription directly on a [`SpaceServer`].

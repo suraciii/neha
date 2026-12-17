@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -176,6 +176,12 @@ pub(super) struct Connection {
     last_used: Mutex<Instant>,
     /// How many actions hold this connection right now.
     in_use: AtomicUsize,
+    /// How many detached timeout cleanups are still sending `TERM`/`KILL` on
+    /// this connection before its transport may disconnect.
+    cleanup_tasks: AtomicUsize,
+    /// Whether this connection must disconnect its transport once the last
+    /// detached timeout cleanup finishes.
+    disconnect_pending: AtomicBool,
     slots: Arc<Semaphore>,
 }
 
@@ -239,31 +245,98 @@ pub(super) struct SshEvictor {
     connection: Arc<Connection>,
 }
 
+/// Guard held by one detached timeout cleanup task so the connection's
+/// transport disconnects only after the last concurrent cleanup finishes.
+pub(super) struct DeferredDisconnect {
+    connection: Arc<Connection>,
+}
+
+impl Drop for DeferredDisconnect {
+    fn drop(&mut self) {
+        if self.connection.cleanup_tasks.fetch_sub(1, Ordering::SeqCst) == 1
+            && self
+                .connection
+                .disconnect_pending
+                .swap(false, Ordering::SeqCst)
+        {
+            spawn_disconnect(Arc::clone(&self.connection));
+        }
+    }
+}
+
 impl SshEvictor {
-    pub(super) fn disconnect(&self) {
-        // Wake every action waiting for a channel slot: this connection will
-        // not open another one. Closing the slots does not wait for any action.
-        self.connection.slots.close();
-        let removed = self.pool.upgrade().and_then(|pool| {
-            let mut state = pool.lock_state();
-            if !state
-                .connections
-                .get(&self.computer)
-                .is_some_and(|connection| Arc::ptr_eq(connection, &self.connection))
-            {
-                return None;
+    /// Removes this connection from the pool cache and then closes its channel
+    /// slots without disconnecting the SSH transport yet.
+    ///
+    /// Removing the cache entry *before* closing `slots` ensures a concurrent
+    /// `SshPool::cached` check can never observe closed slots on a detached
+    /// connection and prematurely call `spawn_disconnect` before detached
+    /// `TERM`/`KILL` cleanup finishes. Returns whether this caller took
+    /// ownership of disconnecting the transport (either because it removed the
+    /// cached entry or because the pool is already gone).
+    pub(super) fn evict_from_pool(&self) -> bool {
+        let owned = match self.pool.upgrade() {
+            Some(pool) => {
+                let mut state = pool.lock_state();
+                if !state
+                    .connections
+                    .get(&self.computer)
+                    .is_some_and(|connection| Arc::ptr_eq(connection, &self.connection))
+                {
+                    false
+                } else {
+                    // A cached connection is never reported Unreachable, so its
+                    // status returns to Ready with its entry.
+                    state.statuses.remove(&self.computer);
+                    state.connections.remove(&self.computer);
+                    true
+                }
             }
-            // A cached connection is never reported Unreachable, so its
-            // status returns to Ready with its entry.
-            state.statuses.remove(&self.computer);
-            state.connections.remove(&self.computer)
-        });
-        if let Some(connection) = removed {
-            spawn_disconnect(connection);
-        } else if self.pool.strong_count() == 0 {
             // The pool is gone, so closing this last reference is all that
             // remains. An entry removed earlier was already closed by whoever
             // removed it.
+            None => true,
+        };
+        // Wake every action waiting for a channel slot: this connection will
+        // not open another one. Closing the slots does not wait for any action.
+        self.connection.slots.close();
+        owned
+    }
+
+    /// Evicts this connection synchronously from the pool and returns a guard
+    /// that disconnects the underlying SSH transport once every concurrent
+    /// detached timeout cleanup on the connection has finished.
+    pub(super) fn begin_deferred_disconnect(&self) -> DeferredDisconnect {
+        self.connection.cleanup_tasks.fetch_add(1, Ordering::SeqCst);
+        if self.evict_from_pool() {
+            self.connection
+                .disconnect_pending
+                .store(true, Ordering::SeqCst);
+        }
+        DeferredDisconnect {
+            connection: Arc::clone(&self.connection),
+        }
+    }
+
+    pub(super) fn disconnect(&self) {
+        if !self.evict_from_pool() {
+            return;
+        }
+        if self.connection.cleanup_tasks.load(Ordering::SeqCst) == 0 {
+            spawn_disconnect(Arc::clone(&self.connection));
+            return;
+        }
+        self.connection
+            .disconnect_pending
+            .store(true, Ordering::SeqCst);
+        // Re-check after setting the flag so a concurrent cleanup that just
+        // decremented `cleanup_tasks` to zero cannot miss the pending disconnect.
+        if self.connection.cleanup_tasks.load(Ordering::SeqCst) == 0
+            && self
+                .connection
+                .disconnect_pending
+                .swap(false, Ordering::SeqCst)
+        {
             spawn_disconnect(Arc::clone(&self.connection));
         }
     }
@@ -829,6 +902,8 @@ impl SshPool {
                     created: now,
                     last_used: Mutex::new(now),
                     in_use: AtomicUsize::new(0),
+                    cleanup_tasks: AtomicUsize::new(0),
+                    disconnect_pending: AtomicBool::new(false),
                     slots: Arc::new(Semaphore::new(MAX_CHANNELS)),
                 });
                 let replaced = state

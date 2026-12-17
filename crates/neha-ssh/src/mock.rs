@@ -101,6 +101,10 @@ pub mod test_support {
         /// Closes the command's channel as soon as `TERM` arrives, like a host
         /// whose process exits on `TERM` and reports its channel closed.
         pub exit_on_term: bool,
+        /// Reports `ExitStatus(0)` on `TERM` without ever closing the channel
+        /// (even on `KILL`), simulating a transport that blackholes after the
+        /// process reported an exit.
+        pub exit_without_close_on_term: bool,
         /// Drops the whole transport as soon as `TERM` arrives, so a timeout
         /// cleanup cannot receive a clean channel close.
         pub disconnect_on_term: bool,
@@ -634,6 +638,10 @@ pub mod test_support {
                 session.disconnect(Disconnect::ByApplication, "", "")?;
                 return Ok(());
             }
+            if matches!(signal, Sig::TERM) && self.hooks.exit_without_close_on_term {
+                session.exit_status_request(channel, 0)?;
+                return Ok(());
+            }
             if matches!(signal, Sig::TERM) && self.hooks.exit_on_term {
                 if let Some(command_id) = self.command_ids.remove(&channel) {
                     self.commands.cancel(command_id);
@@ -644,6 +652,9 @@ pub mod test_support {
             // A real host may close on TERM; keeping the channel alive proves
             // the client still escalates to KILL after the grace period.
             if matches!(signal, Sig::KILL) {
+                if self.hooks.exit_without_close_on_term {
+                    return Ok(());
+                }
                 if let Some(command_id) = self.command_ids.remove(&channel) {
                     self.commands.cancel(command_id);
                 }
