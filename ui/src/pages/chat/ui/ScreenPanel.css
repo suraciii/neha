@@ -11,7 +11,7 @@
     min-width: 0;
     min-height: 0;
     margin: 0 16px 12px;
-    border-radius: 16px;
+    border-radius: var(--r-card-phone);
     background: var(--raised);
     /* The elevation carries its own hairline ring and soft lift, so the screen
        sits on the Chat like a framed picture rather than a boxed-in panel. */
@@ -714,7 +714,7 @@
     position: relative;
     flex: none;
     min-width: 44px;
-    height: 44px;
+    height: var(--h-ctl-lg);
     padding: 0 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-sm);
@@ -850,7 +850,7 @@
 
   .screen__keypad .screen__key {
     min-width: 40px;
-    height: 36px;
+    height: var(--h-ctl-md);
     padding: 0 8px;
   }
 
@@ -881,8 +881,8 @@
   }
 
   .screen--room .screen__back {
-    width: 44px;
-    height: 44px;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
   }
 
   .screen--room .screen__control:not(.screen__control--readonly),
@@ -943,18 +943,18 @@
   }
 
   .screen--room .screen__tool {
-    width: 44px;
-    height: 44px;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
   }
 
   .screen--room .screen__fit {
     min-width: 56px;
-    height: 44px;
+    height: var(--h-ctl-lg);
     font-size: var(--text-md);
   }
 
   .screen--room .screen__mode {
-    height: 44px;
+    height: var(--h-ctl-lg);
   }
 
   .screen--room .screen__mode-btn {
@@ -966,13 +966,13 @@
    right. */
 
   .screen--expanded .screen__tool {
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
   }
 
   .screen--expanded .screen__fit {
     min-width: 52px;
-    height: 32px;
+    height: var(--h-ctl-sm);
     font-size: var(--text-sm);
   }
 
@@ -981,7 +981,7 @@
   }
 
   .screen--expanded .screen__mode {
-    height: 32px;
+    height: var(--h-ctl-sm);
   }
 
   .screen--expanded .screen__mode-btn {
@@ -1118,15 +1118,16 @@
 
   @media (max-width: 900px) {
     .screen {
-      border-radius: 12px;
+      border-radius: var(--r-lg);
     }
 
     .screen__mode {
-      height: 40px;
+      height: var(--h-ctl-md);
     }
 
-    .screen__mode-btn {
-      width: 40px;
+    .screen__mode-btn,
+    .screen--expanded .screen__mode-btn {
+      width: var(--h-ctl-md);
     }
   }
 
@@ -1167,13 +1168,13 @@
     }
 
     .screen--room .screen__tool {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
 
     .screen--room .screen__fit {
       min-width: 44px;
-      height: 40px;
+      height: var(--h-ctl-md);
       padding: 0 6px;
       font-size: var(--text-sm);
     }
@@ -1183,7 +1184,7 @@
     }
 
     .screen--room .screen__mode {
-      height: 40px;
+      height: var(--h-ctl-md);
     }
 
     /* The narrowest phone tightens the room's top bar and drops the redundant

@@ -52,8 +52,8 @@
   @media (max-width: 900px) {
     /* A phone's header controls keep the 40px touch floor. */
     .help-popover__trigger {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
   }
 }

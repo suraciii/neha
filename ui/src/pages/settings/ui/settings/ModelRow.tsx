@@ -145,7 +145,8 @@ export default function ModelRow(props: {
             hint={t("settings.providers.removeModel.hint")}
             tone="neutral"
             disabled={props.busy}
-            actionClass="btn btn--ghost btn--ghost-danger btn--sm"
+            actionVariant="ghost-danger"
+            actionSize="sm"
             onArm={() => setConfirmingRemove(true)}
             onCancel={() => setConfirmingRemove(false)}
             onConfirm={async () => {

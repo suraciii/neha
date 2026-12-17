@@ -4,7 +4,7 @@ import { t } from "@/shared/i18n";
 import { plainPreview } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import FilterChip from "@/shared/ui/FilterChip";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 
 type DirectoryFilter = "all" | "mine" | "waiting" | "draft";
 
@@ -82,15 +82,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
     >
       <header class="group-threads__head">
         <Show when={props.onBack}>
-          <button
-            class="icon-btn group-threads__back"
-            type="button"
-            aria-label={t("group.directory.back")}
-            title={t("group.directory.back")}
+          <IconButton
+            icon="chevron-left"
+            label={t("group.directory.back")}
+            class="group-threads__back"
             onClick={() => props.onBack?.()}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
         </Show>
         <h2>{t("group.directory.title")}</h2>
         <span class="group-threads__count">{props.group.name}</span>

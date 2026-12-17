@@ -124,7 +124,7 @@
     }
 
     .automations-page__actions .btn {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
   }
 }

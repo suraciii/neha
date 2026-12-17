@@ -457,7 +457,6 @@ function matchesViewport(query: string): boolean {
   if (query === THEME_MEDIA_QUERY) return systemTheme === "dark";
   if (query.includes("max-width: 900px")) return viewWidth <= 900;
   if (query.includes("min-width: 1280px")) return viewWidth >= 1280;
-  if (query.includes("min-width: 1340px")) return viewWidth >= 1340;
   return false;
 }
 

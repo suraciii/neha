@@ -14,6 +14,7 @@ import { botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -225,29 +226,27 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
         />
       </label>
       <Show when={!solo()}>
-        <label class="check group-sheet__choice">
-          <input
-            type="checkbox"
-            checked={isPublic()}
-            onChange={(event) => setIsPublic(event.currentTarget.checked)}
-          />
+        <Checkbox
+          class="group-sheet__choice"
+          checked={isPublic()}
+          onChange={(checked) => setIsPublic(checked)}
+        >
           <span>{t("group.new.public")}</span>
-        </label>
+        </Checkbox>
       </Show>
       <Show when={!solo() && otherUsers().length > 0}>
         <fieldset class="group-sheet__members">
           <legend class="group-sheet__legend">{t("group.new.users")}</legend>
           <For each={otherUsers()}>
             {(user) => (
-              <label class="check group-sheet__choice">
-                <input
-                  type="checkbox"
-                  checked={users().includes(user.id)}
-                  onChange={() => toggle(user.id, users(), setUsers)}
-                />
+              <Checkbox
+                class="group-sheet__choice"
+                checked={users().includes(user.id)}
+                onChange={() => toggle(user.id, users(), setUsers)}
+              >
                 <Avatar name={user.display_name} small />
                 <span>{user.display_name}</span>
-              </label>
+              </Checkbox>
             )}
           </For>
         </fieldset>
@@ -256,15 +255,14 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
         <legend class="group-sheet__legend">{t("group.new.bots")}</legend>
         <For each={props.bots}>
           {(bot) => (
-            <label class="check group-sheet__choice">
-              <input
-                type="checkbox"
-                checked={bots().includes(bot.id)}
-                onChange={() => toggle(bot.id, bots(), setBots)}
-              />
+            <Checkbox
+              class="group-sheet__choice"
+              checked={bots().includes(bot.id)}
+              onChange={() => toggle(bot.id, bots(), setBots)}
+            >
               <BotAvatar name={bot.name} picture={bot.picture} />
               <span>{bot.name}</span>
-            </label>
+            </Checkbox>
           )}
         </For>
       </fieldset>

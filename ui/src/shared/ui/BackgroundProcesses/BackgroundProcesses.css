@@ -333,17 +333,17 @@
     .process-dialog-open,
     .process-cancel,
     .process-confirm-stop {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
 
     .process-copy {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
 
     .process-copy--icon {
-      width: 40px;
-      min-width: 40px;
-      min-height: 40px;
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
     }
   }
 

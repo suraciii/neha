@@ -19,6 +19,7 @@ import {
   vaultShownValues,
   vaultTemplateLabel,
 } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./VaultTab.css";
@@ -383,9 +384,9 @@ export default function VaultTab(props: VaultTabProps) {
         <p class="bot-vault__stale" role="status">
           <Icon name="alert" size="sm" />
           <span>{t("vault.error.read")}</span>
-          <button class="link-btn" type="button" onClick={() => void reread(true)}>
+          <Button variant="link" onClick={() => void reread(true)}>
             {t("common.retry")}
-          </button>
+          </Button>
         </p>
       </Show>
 
@@ -399,13 +400,9 @@ export default function VaultTab(props: VaultTabProps) {
         <div class="side-empty" role="alert">
           <p class="side-empty__title">{t("vault.error.title")}</p>
           <p class="side-empty__text">{t("vault.error.text")}</p>
-          <button
-            class="btn btn--quiet btn--sm side-empty__retry"
-            type="button"
-            onClick={() => void load()}
-          >
+          <Button size="sm" class="side-empty__retry" onClick={() => void load()}>
             {t("common.retry")}
-          </button>
+          </Button>
         </div>
       </Show>
 
@@ -455,11 +452,10 @@ export default function VaultTab(props: VaultTabProps) {
                   </For>
                 </select>
               </label>
-              <button
-                class="btn btn--quiet"
+              <Button
                 type="submit"
                 disabled={selectedEntry() === undefined || writing() !== null}
-                aria-label={
+                ariaLabel={
                   selectedEntry() === undefined
                     ? undefined
                     : t("vault.panel.grant.label", {
@@ -469,7 +465,7 @@ export default function VaultTab(props: VaultTabProps) {
                 }
               >
                 {writing() === selected() ? t("common.working") : t("vault.panel.grant.action")}
-              </button>
+              </Button>
             </form>
             <Show when={grantError()}>
               {(message) => (

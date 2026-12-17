@@ -296,7 +296,7 @@
     overflow-wrap: anywhere;
   }
 
-  .provider-catalog__picked .link-btn {
+  .provider-catalog__picked .btn--link {
     margin-inline-start: auto;
   }
 
@@ -316,7 +316,7 @@
     gap: var(--sp-3);
   }
 
-  .provider-preview__tools .link-btn:disabled {
+  .provider-preview__tools .btn--link:disabled {
     color: var(--ink-4);
     cursor: default;
   }

@@ -29,7 +29,7 @@ export default function AccountPasskeys(props: {
   const [renameDraft, setRenameDraft] = createSignal("");
   const renameTriggers = new Map<string, HTMLButtonElement>();
   let renameInput: HTMLInputElement | undefined;
-  let renameForm: HTMLFieldSetElement | undefined;
+  let renameForm: HTMLElement | undefined;
   let composing = false;
   let loadRequest = 0;
   onCleanup(() => {
@@ -342,67 +342,63 @@ export default function AccountPasskeys(props: {
                       </Show>
                     </div>
                     <Show when={renaming() === key.id}>
-                      <fieldset
+                      {/* biome-ignore lint/a11y/useSemanticElements: the row editor is a plain group; a fieldset would ship its browser frame because the shared sheet has no fieldset reset. */}
+                      <div
                         ref={(element) => {
                           renameForm = element;
                         }}
-                        style={{ margin: 0, padding: 0, border: 0, "min-width": 0, width: "100%" }}
+                        class="row__editor"
+                        role="group"
                         aria-label={t("settings.account.passkeys.rename")}
                         onKeyDown={onRenameEditorKey}
                       >
-                        <div class="row__editor">
-                          <label class="field">
-                            <span class="field__label">
-                              {t("settings.account.passkeys.nameLabel")}
-                            </span>
-                            <input
-                              ref={(element) => {
-                                renameInput = element;
-                                if (element?.isConnected) focusRenameInput();
-                              }}
-                              class="input"
-                              name="passkey_rename"
-                              type="text"
-                              autocomplete="off"
-                              placeholder={t("settings.account.passkeys.namePlaceholder")}
-                              disabled={busy()}
-                              value={renameDraft()}
-                              onInput={(event) => setRenameDraft(event.currentTarget.value)}
-                              onCompositionStart={() => {
-                                composing = true;
-                              }}
-                              onCompositionEnd={() => {
-                                composing = false;
-                              }}
-                              onKeyDown={(event) => {
-                                if (event.key === "Enter" && renameComposing(event)) {
-                                  event.stopPropagation();
-                                  return;
-                                }
-                                if (event.key !== "Enter") return;
-                                event.preventDefault();
-                                void rename(key.id);
-                              }}
-                            />
-                          </label>
-                          <div class="panel__foot panel__foot--end">
-                            <Button
-                              variant="quiet"
-                              disabled={busy()}
-                              onClick={() => cancelRename()}
-                            >
-                              {t("common.cancel")}
-                            </Button>
-                            <Button
-                              variant="primary"
-                              disabled={busy()}
-                              onClick={() => void rename(key.id)}
-                            >
-                              {t("settings.account.passkeys.rename.save")}
-                            </Button>
-                          </div>
+                        <label class="field">
+                          <span class="field__label">
+                            {t("settings.account.passkeys.nameLabel")}
+                          </span>
+                          <input
+                            ref={(element) => {
+                              renameInput = element;
+                              if (element?.isConnected) focusRenameInput();
+                            }}
+                            class="input"
+                            name="passkey_rename"
+                            type="text"
+                            autocomplete="off"
+                            placeholder={t("settings.account.passkeys.namePlaceholder")}
+                            disabled={busy()}
+                            value={renameDraft()}
+                            onInput={(event) => setRenameDraft(event.currentTarget.value)}
+                            onCompositionStart={() => {
+                              composing = true;
+                            }}
+                            onCompositionEnd={() => {
+                              composing = false;
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && renameComposing(event)) {
+                                event.stopPropagation();
+                                return;
+                              }
+                              if (event.key !== "Enter") return;
+                              event.preventDefault();
+                              void rename(key.id);
+                            }}
+                          />
+                        </label>
+                        <div class="panel__foot panel__foot--end">
+                          <Button variant="quiet" disabled={busy()} onClick={() => cancelRename()}>
+                            {t("common.cancel")}
+                          </Button>
+                          <Button
+                            variant="primary"
+                            disabled={busy()}
+                            onClick={() => void rename(key.id)}
+                          >
+                            {t("settings.account.passkeys.rename.save")}
+                          </Button>
                         </div>
-                      </fieldset>
+                      </div>
                     </Show>
                   </div>
                 )}

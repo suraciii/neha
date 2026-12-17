@@ -182,7 +182,7 @@
       padding: 0 16px;
       overflow: hidden;
       border: 1px solid var(--line);
-      border-radius: 999px;
+      border-radius: var(--r-pill);
       background: var(--raised);
       font-size: var(--text-title);
       text-overflow: ellipsis;
@@ -190,8 +190,8 @@
     }
 
     .dialog__close {
-      width: 44px;
-      height: 44px;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
       border: 1px solid var(--line);
       border-radius: 50%;
       background: var(--raised);

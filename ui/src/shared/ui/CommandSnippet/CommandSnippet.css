@@ -41,7 +41,7 @@
 
   .command-snippet__copy {
     flex: none;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
   }
 
   .command-snippet__status {

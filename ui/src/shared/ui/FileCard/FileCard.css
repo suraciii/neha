@@ -48,8 +48,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 36px;
-    height: 36px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     overflow: hidden;
     border-radius: var(--r-md);
     background: var(--sunken);
@@ -118,8 +118,8 @@
     /* A phone raises the preview control to the 40px touch floor. */
     .file-card-row__icon,
     .file-card-row__preview {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
   }
 }

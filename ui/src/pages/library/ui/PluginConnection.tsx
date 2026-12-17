@@ -581,7 +581,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         confirmLabel={t("plugins.connection.oauth.clear")}
                         hint={t("plugins.connection.oauth.clearHint")}
                         disabled={props.busy}
-                        actionClass="btn btn--quiet btn--sm"
+                        actionSize="sm"
                         onArm={() => setClearArmed(true)}
                         onCancel={() => setClearArmed(false)}
                         onConfirm={async () => {

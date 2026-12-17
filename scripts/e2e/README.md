@@ -31,6 +31,51 @@ fallback for a machine without Playwright browsers and the quick local check.
 `NEHA_SMOKE_CHROMIUM` points Playwright at an already installed Chromium when
 the managed download is unavailable.
 
+## Visual acceptance matrix
+
+`visual.mjs` is the PR 6 visual acceptance matrix. Like the release smoke, it
+starts the real `neha serve` binary with a disposable `NEHA_HOME` and an
+in-process OpenAI-compatible mock, then drives `ui/dist` through Playwright. It
+registers the Owner, connects the mock Provider, creates a Bot, starts a held
+Chat Run, and visits the key surfaces in every combination of light/dark and
+desktop (`1440x900`) / phone (`390x800`):
+
+| Surface | What it proves |
+| --- | --- |
+| Chat | ChatHeader identity, Bot avatar, working state, Stop, Composer, and a held Run reply |
+| Search | Command Palette opens, queries, highlights matches, and shows the bottom Kbd hints on desktop |
+| Settings | Settings opens on its first screen (Preferences pane on desktop, section list on a phone) |
+| Vault | Vault renders the flat list with a credential added through the Settings → Vault form |
+| Plugins | Plugins DialogShell shows the Discover directory (expanded on desktop, the full-height phone sheet on a phone) |
+| Boards | A Board and Task are created; lane layout stays consistent with the Board's own container |
+| Docked Thread | The Task Thread docks beside the lanes at 1440px and at the 1340px dock boundary above a 900px window |
+
+Every screenshot records checks in `proof.json`: no `pageerror`, no document
+horizontal overflow, each key container inside the viewport and not wider than
+itself, the expected theme (`data-theme` and `color-scheme`), the exact viewport,
+and the surface's key elements and text. Screenshots, `proof.json`, and
+`run.log` are written under `--out`, which must be outside the repository; the
+script refuses a path inside the checkout. The script is repeatable: each run
+uses a new temporary `NEHA_HOME` and loopback port, cleans its processes and
+temporary directory, and rewrites the evidence directory's `screenshots/`.
+
+```bash
+pnpm --dir ui run build
+node scripts/e2e/visual.mjs \
+  --binary /data/repos/neha/target/debug/neha \
+  --ui ui/dist \
+  --out /data/workspaces/neha-project-context/evidence/2026-12-17-frontend-ui-systematization-pr6
+```
+
+Options: `--binary` (`NEHA_VISUAL_BINARY`, fallback `NEHA_SMOKE_BINARY`),
+`--ui` (`NEHA_VISUAL_UI`), `--out` (`NEHA_VISUAL_OUT`, required), `--chromium`
+(`NEHA_VISUAL_CHROMIUM`, fallback `NEHA_SMOKE_CHROMIUM`), and `--keep` to keep
+the disposable `NEHA_HOME` for debugging. The mock only returns text replies;
+the tool-call, hover-menu, restart, and backup/restore paths stay in
+`smoke.mjs`. The phone surface intentionally hides the Search keyboard-hint
+footer below 560px (`SearchDialog.css`); the matrix records that as
+`search.footer-visibility` and still checks the result highlight and Kbd nodes.
+
 ## Computer Use screen/MCP smoke
 
 `smoke-screen.mjs` is the offline, container-free smoke for the Computer Use

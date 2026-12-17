@@ -22,7 +22,7 @@ export interface PageHeaderProps {
   backLabel?: string;
   backClass?: string;
   backRef?: (element: HTMLButtonElement) => void;
-  backDataAttr?: string;
+  backDataAttr?: `data-${string}`;
   onBack?: () => void;
   class?: string;
   actions?: JSX.Element;

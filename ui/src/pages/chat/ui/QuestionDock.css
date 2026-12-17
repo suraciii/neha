@@ -19,7 +19,7 @@
     flex: none;
     justify-content: flex-start;
     width: 100%;
-    min-height: 52px;
+    min-height: var(--h-head-page);
     padding: 10px 16px;
     border-radius: 0;
     color: var(--ink);
@@ -104,7 +104,7 @@
     }
 
     .question-dock__head {
-      min-height: 48px;
+      min-height: calc(var(--h-head-page) - var(--sp-1));
       padding-inline: var(--sp-3);
     }
 

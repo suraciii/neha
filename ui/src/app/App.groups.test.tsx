@@ -715,7 +715,7 @@ describe("App Groups", () => {
     if (!sheet) throw new Error("no Group members sheet");
     // Threads is a page-level quiet action, not a control wedged into the head.
     expect(sheet.querySelector(".dialog__head .btn")).toBeNull();
-    expect(sheet.querySelector(".group-members__links .link-btn")?.textContent).toBe("Threads");
+    expect(sheet.querySelector(".group-members__links .btn--link")?.textContent).toBe("Threads");
     const users = sheet.querySelector("#group-members-users")?.closest(".group-members__section");
     if (!users) throw new Error("no User members section");
     flush(() =>
@@ -1883,7 +1883,7 @@ describe("App Groups", () => {
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
     expect(push).toHaveBeenCalledTimes(1);
     const members = groupSheet();
-    const threads = members.querySelector<HTMLButtonElement>(".group-members__links .link-btn");
+    const threads = members.querySelector<HTMLButtonElement>(".group-members__links .btn--link");
     if (!threads) throw new Error("no Threads control in Members");
     flush(() => fireEvent.click(threads));
     await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());

@@ -41,9 +41,12 @@ import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
+import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchControl from "@/shared/ui/Switch";
 import type { MemorySave } from "../model/botPage";
@@ -1065,7 +1068,8 @@ export default function BotPanel(props: BotPanelProps) {
               <ActionMenu
                 label={t("bot.settings.more")}
                 items={moreItems()}
-                actionClass="icon-btn icon-btn--circle icon-btn--outline"
+                actionShape="circle"
+                actionVariant="outline"
               />
             </div>
           </Show>
@@ -1125,6 +1129,7 @@ export default function BotPanel(props: BotPanelProps) {
                       <input
                         class="bot-settings__name"
                         name="bot_name"
+                        type="text"
                         aria-label={t("bot.section.name")}
                         aria-invalid={draft().name.trim() === "" ? "true" : undefined}
                         maxlength={64}
@@ -1551,17 +1556,16 @@ export default function BotPanel(props: BotPanelProps) {
                             >
                               <For each={ACCESS_CHOICES}>
                                 {(choice) => (
-                                  <label class="radio bot-access__choice">
-                                    <input
-                                      type="radio"
-                                      name="bot_access"
-                                      value={choice.value}
-                                      checked={draft().access.kind === choice.value}
-                                      disabled={props.busy}
-                                      onChange={() => setAccess(choice.value)}
-                                    />
+                                  <Radio
+                                    class="bot-access__choice"
+                                    name="bot_access"
+                                    value={choice.value}
+                                    checked={draft().access.kind === choice.value}
+                                    disabled={props.busy}
+                                    onChange={() => setAccess(choice.value)}
+                                  >
                                     <span class="bot-access__label">{t(choice.label)}</span>
-                                  </label>
+                                  </Radio>
                                 )}
                               </For>
                             </div>
@@ -1576,16 +1580,14 @@ export default function BotPanel(props: BotPanelProps) {
                                 <div class="rows">
                                   <For each={nameable()}>
                                     {(user) => (
-                                      <label class="check">
-                                        <input
-                                          type="checkbox"
-                                          name={`access_user_${user.id}`}
-                                          checked={namedUsers().includes(user.id)}
-                                          disabled={props.busy}
-                                          onChange={() => toggleNamed(user.id)}
-                                        />
+                                      <Checkbox
+                                        name={`access_user_${user.id}`}
+                                        checked={namedUsers().includes(user.id)}
+                                        disabled={props.busy}
+                                        onChange={() => toggleNamed(user.id)}
+                                      >
                                         <span>{user.display_name}</span>
-                                      </label>
+                                      </Checkbox>
                                     )}
                                   </For>
                                 </div>
@@ -1593,9 +1595,8 @@ export default function BotPanel(props: BotPanelProps) {
                             </div>
                           </Show>
                           <div class="bot-section__foot">
-                            <button
-                              class="btn btn--primary"
-                              type="button"
+                            <Button
+                              variant="primary"
                               disabled={
                                 props.busy ||
                                 !accessChanged() ||
@@ -1604,7 +1605,7 @@ export default function BotPanel(props: BotPanelProps) {
                               onClick={() => void saveAccess()}
                             >
                               {props.busy ? t("bot.access.saving") : t("bot.access.save")}
-                            </button>
+                            </Button>
                           </div>
                           {/* W96: opening a Bot on a Local Computer to other
                               Users carries the machine risk, and the record
@@ -1682,9 +1683,9 @@ export default function BotPanel(props: BotPanelProps) {
                             </Show>
                           </Row>
                         </div>
-                        <button class="link-btn" type="button" onClick={props.onManagePlugins}>
+                        <Button variant="link" onClick={props.onManagePlugins}>
                           {t("plugins.managePlugins")}
-                        </button>
+                        </Button>
                       </Show>
                     </section>
                     {/* The Vault is read when the page opens, so a page the

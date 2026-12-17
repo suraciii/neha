@@ -311,7 +311,11 @@ function renderRow(row: TableRow, align: Table["align"], header: boolean): JSX.E
 
 function renderCell(cell: TableCell, align: AlignType, header: boolean) {
   const className =
-    align === "center" || align === "right" ? `md-cell md-cell--${align}` : "md-cell";
+    align === "center"
+      ? "md-cell md-cell--center"
+      : align === "right"
+        ? "md-cell md-cell--right"
+        : "md-cell";
   return (
     <Switch>
       <Match when={header}>

@@ -1,5 +1,6 @@
 import { t } from "@/shared/i18n";
 import { rollNextD20 } from "@/shared/lib/d20";
+import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { botColourLabel } from "../../palette";
@@ -9,9 +10,8 @@ export default function DiceControls(props: AvatarControlsProps<DicePicture>) {
   return (
     <div class="bpe__controls">
       <div class="bpe__roll">
-        <button
-          class="btn btn--quiet bpe__roll-button"
-          type="button"
+        <Button
+          class="bpe__roll-button"
           disabled={props.disabled}
           onClick={() =>
             props.onChange(
@@ -25,7 +25,7 @@ export default function DiceControls(props: AvatarControlsProps<DicePicture>) {
           }
         >
           {t("bots.new.roll")}
-        </button>
+        </Button>
       </div>
       <ColourPicker
         colour={props.picture.colour}

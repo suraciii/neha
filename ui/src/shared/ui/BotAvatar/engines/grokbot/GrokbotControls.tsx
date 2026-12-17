@@ -2,6 +2,7 @@ import { For } from "solid-js";
 
 import type { GrokbotGaze, GrokbotShape } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { botColourLabel } from "../../palette";
@@ -94,9 +95,9 @@ export default function GrokbotControls(props: AvatarControlsProps<GrokbotPictur
           </div>
         </fieldset>
 
-        <button
-          class="btn btn--quiet btn--sm bpe__shuffle-button"
-          type="button"
+        <Button
+          size="sm"
+          class="bpe__shuffle-button"
           disabled={props.disabled}
           onClick={() => {
             const next = nextGrokbotLook(props.picture);
@@ -111,7 +112,7 @@ export default function GrokbotControls(props: AvatarControlsProps<GrokbotPictur
           }}
         >
           {t("bot.picture.grokbot.shuffle")}
-        </button>
+        </Button>
       </div>
 
       <ColourPicker

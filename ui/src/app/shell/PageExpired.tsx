@@ -5,6 +5,7 @@ import { createSignal, Show } from "solid-js";
 import BootMark from "@/app/shell/BootMark";
 import { t } from "@/shared/i18n";
 import { reloadToCurrentShell } from "@/shared/lib/pwa";
+import Button from "@/shared/ui/Button";
 
 export default function PageExpired() {
   const [busy, setBusy] = createSignal(false);
@@ -30,14 +31,9 @@ export default function PageExpired() {
           {t("outdated.failed")}
         </p>
       </Show>
-      <button
-        class="btn btn--primary"
-        type="button"
-        disabled={busy()}
-        onClick={() => void reload()}
-      >
+      <Button variant="primary" disabled={busy()} onClick={() => void reload()}>
         {busy() ? t("outdated.reloading") : t("outdated.reload")}
-      </button>
+      </Button>
       <p class="offline__text">{t("outdated.note")}</p>
     </div>
   );

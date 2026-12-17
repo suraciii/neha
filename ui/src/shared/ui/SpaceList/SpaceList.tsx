@@ -141,6 +141,7 @@ export default function SpaceList(props: SpaceListProps) {
             <form class="spacelist__rename" onSubmit={(event) => save(entry, event)}>
               <input
                 class="input spacelist__rename-input"
+                type="text"
                 aria-label={t("spaces.rename.label")}
                 value={draft()}
                 ref={renameInput}

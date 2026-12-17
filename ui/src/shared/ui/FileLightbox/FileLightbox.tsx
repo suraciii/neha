@@ -79,8 +79,8 @@ export default function FileLightbox(props: FileLightboxProps) {
               <Show
                 when={desktopFiles()}
                 fallback={
-                  <a
-                    class="btn btn--quiet file-lightbox__download"
+                  <Button
+                    class="file-lightbox__download"
                     href={`/api/files/${encodeURIComponent(id())}`}
                     download={props.name}
                   >
@@ -88,7 +88,7 @@ export default function FileLightbox(props: FileLightboxProps) {
                     <span class="file-lightbox__download-name">
                       {t("chat.file.download", { name: props.name })}
                     </span>
-                  </a>
+                  </Button>
                 }
               >
                 <Show when={revealed()}>

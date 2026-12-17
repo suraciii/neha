@@ -2417,7 +2417,8 @@ export default function ComputersSection(
           ariaLabel={rowActionLabel(removalLabel(removal), displayName(computer))}
           confirmLabel={removalConfirm(removal, computer)}
           hint={removalHint(removal, computer)}
-          actionClass="btn btn--ghost-danger computers-detail__remove-trigger"
+          actionVariant="ghost-danger"
+          actionClass="computers-detail__remove-trigger"
           disabled={props.busy}
           fallback={() => addTrigger ?? null}
           onArm={() => {

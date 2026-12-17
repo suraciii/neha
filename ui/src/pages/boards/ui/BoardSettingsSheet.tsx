@@ -215,7 +215,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         hint={t("boards.grants.removeConfirm", { name })}
         disabled={busy()}
         working={busy()}
-        actionClass="btn btn--quiet board-settings__remove"
+        actionClass="board-settings__remove"
         onArm={() => setRevokeArmed(key)}
         onCancel={() => setRevokeArmed((current) => (current === key ? null : current))}
         onConfirm={() => revoke(principal)}

@@ -337,7 +337,7 @@
     display: none;
   }
 
-  @media (min-width: 1281px) {
+  @media (width > 1280px) {
     .chat--canvas {
       flex-direction: row;
     }
@@ -500,7 +500,7 @@
     align-items: flex-start;
     gap: 2px;
     min-width: 0;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding: 6px 4px;
     border-radius: var(--r-sm);
     color: var(--ink-2);
@@ -527,7 +527,7 @@
 
   .chat__agent-stop {
     flex: none;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding: 0 8px;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-sm);
@@ -909,7 +909,7 @@
     margin: 0;
   }
 
-  @media (min-width: 901px) {
+  @media (width > 900px) {
     .chat__head--quiet .chat__name {
       gap: var(--sp-2);
       min-height: var(--h-ctl-md);
@@ -987,7 +987,7 @@
     inset-block: 6px;
     inset-inline-start: -14px;
     width: 3px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--ink-3);
     content: "";
   }
@@ -1275,7 +1275,7 @@
     margin-inline-start: auto;
     padding: 0 2px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     opacity: 0;
     pointer-events: none;
@@ -1299,7 +1299,7 @@
     align-items: center;
     min-height: 24px;
     padding: 0 8px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     color: var(--ink-4);
     font-size: var(--text-sm);
     white-space: nowrap;
@@ -1406,6 +1406,20 @@
     white-space: nowrap;
   }
 
+  @media (max-width: 900px) {
+    /* The compact phone action menu replaces the copy and Run buttons; if a
+       phone ever draws them directly, they keep the 40px touch floor too. */
+    .chat__copy {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .chat__run-action {
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+    }
+  }
+
   .chat__message-menu[aria-expanded="true"],
   .chat__message-menu:hover,
   .chat__copy:hover:not(:disabled),
@@ -1446,7 +1460,7 @@
     }
 
     .chat__turn-action {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       padding-inline: 10px;
     }
   }
@@ -1516,7 +1530,7 @@
     align-items: center;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     margin: 0;
     padding: 0;
     border: 0;
@@ -1669,7 +1683,7 @@
     gap: var(--gap-detail);
     min-height: var(--h-composer);
     padding: var(--sp-1);
-    border-radius: calc(var(--h-composer) / 2);
+    border-radius: var(--r-pill);
     background: var(--raised);
     box-shadow: var(--elev-composer);
     transition:
@@ -1803,8 +1817,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     margin-bottom: 2px;
     border-radius: 50%;
     color: var(--ink);
@@ -1830,9 +1844,9 @@
 
   .btn.composer__send {
     flex: none;
-    width: 36px;
-    height: 36px;
-    min-height: 36px;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    min-height: var(--h-ctl-md);
     border: 0;
     border-radius: 50%;
     padding: 0;
@@ -1869,7 +1883,7 @@
     margin: 0 var(--gap-detail) var(--gap-cluster);
     padding: 2px 4px 2px 12px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-3);
     font-size: var(--text-sm);
@@ -1904,7 +1918,7 @@
     align-items: center;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding: 6px 10px;
     border-radius: var(--r-sm);
     color: var(--ink);
@@ -1942,7 +1956,7 @@
     margin: 0 var(--gap-detail) var(--gap-cluster);
     padding: 3px 4px 3px 10px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -2057,7 +2071,7 @@
       height: var(--h-ctl-lg);
       padding: 0;
       border: 1px solid var(--line);
-      border-radius: 999px;
+      border-radius: var(--r-pill);
       background: var(--raised);
     }
 
@@ -2105,7 +2119,7 @@
       min-width: 0;
       min-height: var(--h-ctl-lg);
       padding: 0 14px 0 6px;
-      border-radius: 999px;
+      border-radius: var(--r-pill);
     }
 
     .chat__titles h1 {
@@ -2183,7 +2197,7 @@
      keep the 40px touch target on the fallback surfaces. */
     .screen {
       margin: 0 var(--chat-gutter) var(--chat-gap);
-      border-radius: 16px;
+      border-radius: var(--r-card-phone);
     }
 
     .screen.screen--room {
@@ -2206,20 +2220,20 @@
 
     .screen__close {
       display: grid;
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
       padding: 0;
       place-items: center;
     }
 
     .screen__retry {
-      min-width: 40px;
-      min-height: 40px;
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
       font-size: var(--text-sm);
     }
 
     .screen__action {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
 
     /* The narrow reading column now follows the page gutter; the stream and
@@ -2298,15 +2312,15 @@
 
     .composer__attach,
     .composer__mention {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
       margin: 0;
     }
 
     .btn.composer__send {
-      width: 40px;
-      height: 40px;
-      min-height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
       padding: 1px;
       background-clip: content-box;
     }
@@ -2316,8 +2330,8 @@
     }
 
     .attachment__remove {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
 
     /* A touch screen has no hover: the author-line bar stays visible and keeps
@@ -2331,22 +2345,22 @@
     }
 
     .chat__turn-action {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       padding: 0 10px;
     }
 
     /* The compaction mark is a control: a phone gives it a finger's height. */
     .chat__compacted {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
 
     .composer__reply {
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
     }
 
     .composer__reply .attachment__remove {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
   }
 
@@ -2374,13 +2388,13 @@
     }
 
     .chat__name {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       gap: 6px;
       padding: 0 12px 0 5px;
     }
 
     .chat__name--static {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       gap: 6px;
       padding: 0 12px 0 5px;
     }
@@ -2429,7 +2443,7 @@
       height: 18px;
       padding: 0 5px;
       place-items: center;
-      border-radius: 999px;
+      border-radius: var(--r-pill);
       background: var(--ink);
       color: var(--attention-ink);
       font-size: var(--text-sm);
@@ -2666,7 +2680,7 @@
   .chat__composer-stub .btn {
     display: flex;
     width: 100%;
-    min-height: 44px;
+    min-height: var(--h-composer);
     justify-content: flex-start;
     gap: var(--sp-2);
     padding: 0 14px;
@@ -2757,7 +2771,7 @@
   .chat--thread-wide .thread-view {
     position: absolute;
     inset: 0 0 0 auto;
-    z-index: 4;
+    z-index: 2;
     width: calc(100% - clamp(54px, 6%, 76px));
     min-width: 0;
     max-width: none;
@@ -2797,7 +2811,7 @@
   .chat__thread-peek {
     position: absolute;
     inset: 0 auto 0 0;
-    z-index: 3;
+    z-index: 1;
     width: clamp(54px, 6%, 76px);
     padding: 0;
     border: 0;
@@ -2873,10 +2887,10 @@
     }
 
     .chat__reply {
-      width: 40px;
-      min-width: 40px;
-      height: 40px;
-      min-height: 40px;
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
     }
 
     .group-threads__filters {

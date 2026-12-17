@@ -13,6 +13,8 @@ import "./IconButton.css";
 export interface IconButtonProps {
   icon: IconName;
   label: string;
+  /** Optional shorter tooltip when the accessible label is more descriptive. */
+  title?: string;
   size?: "sm" | "md" | "lg";
   shape?: "square" | "circle";
   variant?: "ghost" | "outline" | "primary" | "soft";
@@ -112,7 +114,7 @@ export default function IconButton(props: IconButtonProps) {
           class={iconButtonClass(props)}
           type={props.type ?? "button"}
           aria-label={props.label}
-          title={props.label}
+          title={props.title ?? props.label}
           aria-pressed={pressed()}
           aria-expanded={expanded()}
           aria-haspopup={props.ariaHasPopup}
@@ -137,7 +139,7 @@ export default function IconButton(props: IconButtonProps) {
         target={props.target}
         rel={props.rel}
         aria-label={props.label}
-        title={props.label}
+        title={props.title ?? props.label}
         aria-pressed={pressed()}
         aria-expanded={expanded()}
         aria-haspopup={props.ariaHasPopup}

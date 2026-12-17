@@ -460,7 +460,7 @@
     max-width: 100%;
     margin-top: 18px;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--r-lg);
   }
 
   .package-detail > .facts {
@@ -479,7 +479,7 @@
   .package-detail__technical summary {
     display: flex;
     align-items: center;
-    min-height: 44px;
+    min-height: var(--h-ctl-lg);
     cursor: pointer;
     font-size: var(--text-md);
     font-weight: 500;

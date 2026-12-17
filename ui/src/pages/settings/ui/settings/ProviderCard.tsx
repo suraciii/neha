@@ -526,7 +526,8 @@ export default function ProviderCard(props: {
             confirmLabel={t("settings.providers.remove.confirm")}
             hint={t("settings.providers.remove.hint")}
             disabled={props.busy}
-            actionClass="btn btn--ghost btn--ghost-danger btn--sm"
+            actionVariant="ghost-danger"
+            actionSize="sm"
             onArm={() => props.onArmRemove(props.provider.id)}
             onCancel={props.onCancelRemove}
             onConfirm={async () => {
@@ -678,9 +679,8 @@ export default function ProviderCard(props: {
                 </Show>
                 <Show when={props.maintain !== false && custom() && result().suggested_base_url}>
                   {(suggested) => (
-                    <button
-                      class="link-btn"
-                      type="button"
+                    <Button
+                      variant="link"
                       onClick={() => {
                         // Initialize the edit form from the saved Provider only
                         // when closed; when already editing, keep unsaved name,
@@ -691,7 +691,7 @@ export default function ProviderCard(props: {
                       }}
                     >
                       {t("settings.providers.test.useSuggested", { url: suggested() })}
-                    </button>
+                    </Button>
                   )}
                 </Show>
               </div>
@@ -738,22 +738,20 @@ export default function ProviderCard(props: {
             />
             <Show when={canMaintainModels()}>
               <span class="provider-card__batch">
-                <button
-                  class="link-btn"
-                  type="button"
+                <Button
+                  variant="link"
                   disabled={props.busy || saving() || enabledCount() === total()}
                   onClick={() => void enableAll()}
                 >
                   {t("settings.providers.enableAll")}
-                </button>
-                <button
-                  class="link-btn"
-                  type="button"
+                </Button>
+                <Button
+                  variant="link"
                   disabled={props.busy || saving() || !props.holdsDefault || !anyOtherEnabled()}
                   onClick={() => void keepOnlyDefault()}
                 >
                   {t("settings.providers.keepDefault")}
-                </button>
+                </Button>
               </span>
             </Show>
           </div>

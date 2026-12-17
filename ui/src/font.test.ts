@@ -89,4 +89,21 @@ describe("the interface font wiring", () => {
     const worker = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
     expect(worker).toContain('"/fonts/Inter-latin.woff2"');
   });
+
+  it("declares the bundled Geist Mono face, serves it first, and precaches it", () => {
+    // The code face is bundled for commands, URLs, and machine data. The face,
+    // the mono stack's first family, and the service worker's precache list
+    // must agree, or the browser silently falls back to a system monospace.
+    const styles = readFileSync(
+      resolve(process.cwd(), "src", "shared", "styles", "tokens.css"),
+      "utf8",
+    );
+    expect(styles).toMatch(
+      /@font-face\s*\{\s*font-family:\s*"Geist Mono";\s*src:\s*url\("\/fonts\/GeistMono-latin\.woff2"\)\s*format\("woff2"\);/,
+    );
+    const stack = styles.match(/--font-mono:\s*([^;]+);/)?.[1] ?? "";
+    expect(stack.trim().split(/\s*,\s*/)[0]).toBe('"Geist Mono"');
+    const worker = readFileSync(resolve(process.cwd(), "public", "sw.js"), "utf8");
+    expect(worker).toContain('"/fonts/GeistMono-latin.woff2"');
+  });
 });

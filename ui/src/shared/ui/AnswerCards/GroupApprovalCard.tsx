@@ -5,6 +5,7 @@ import { knownCautions } from "@/shared/lib/approvals";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 
@@ -115,22 +116,20 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
       </Show>
       <Show when={props.canAnswer && outcome() === null}>
         <div class="approval__actions">
-          <button
-            class="btn btn--primary"
-            type="button"
+          <Button
+            variant="primary"
             disabled={props.pending}
             onClick={() => props.onDecide?.(props.approval, true)}
           >
             {t("chat.approval.allowOnce")}
-          </button>
-          <button
-            class="btn btn--danger"
-            type="button"
+          </Button>
+          <Button
+            variant="danger"
             disabled={props.pending}
             onClick={() => props.onDecide?.(props.approval, false)}
           >
             {t("chat.approval.deny")}
-          </button>
+          </Button>
         </div>
       </Show>
       <Show when={total() > 1 && outcome() === null}>
@@ -138,22 +137,12 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
           <span class="approval__stack-place" role="status">
             {t("approval.stack.position", { position: place(), total: total() })}
           </span>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={place() <= 1}
-            onClick={() => props.onNavigate?.(place() - 2)}
-          >
+          <Button disabled={place() <= 1} onClick={() => props.onNavigate?.(place() - 2)}>
             {t("approval.stack.previous")}
-          </button>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={place() >= total()}
-            onClick={() => props.onNavigate?.(place())}
-          >
+          </Button>
+          <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
             {t("approval.stack.next")}
-          </button>
+          </Button>
         </div>
       </Show>
     </article>
