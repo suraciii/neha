@@ -1902,6 +1902,9 @@ pub struct SubagentRun {
     pub steps: u32,
     pub plan: u32,
     pub tainted: Option<bool>,
+    /// Whether the child read content outside its Computer; a row written
+    /// before the field existed keeps `None`, which fails closed to external.
+    pub external_taint: Option<bool>,
 }
 
 /// One consistent Subagent history read.
@@ -1963,7 +1966,8 @@ pub struct SubagentReadRow {
     pub error: Option<String>,
     pub step_count: i64,
     pub plan_count: i64,
-    pub tainted: Option<i64>,
+    /// The raw projection code; decode with `state::taint::decode_projection`.
+    pub taint_code: Option<i64>,
 }
 
 pub struct RunUsageRow {
@@ -2262,6 +2266,7 @@ impl RunRow {
             output: bytes(self.usage_output)?,
             reasoning: bytes(self.usage_reasoning)?,
         };
+        let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         Ok(RunView {
             cwd_configured: false,
             id: id(self.run_id)?,
@@ -2310,7 +2315,8 @@ impl RunRow {
             once_read_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
-            tainted: self.tainted.map(boolean).transpose()?,
+            tainted,
+            external_taint,
             steps: json::<Vec<StepDto>>(&self.steps_json)?
                 .into_iter()
                 .map(StepView::from)
@@ -2476,6 +2482,7 @@ pub struct MessageCursorReadRow {
 
 impl SubagentReadRow {
     pub fn into_run(self) -> Result<SubagentRun, StoreError> {
+        let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         Ok(SubagentRun {
             id: id(self.run_id)?,
             subagent: id(self.subagent)?,
@@ -2491,7 +2498,8 @@ impl SubagentReadRow {
             error: self.error,
             steps: count(self.step_count)?,
             plan: count(self.plan_count)?,
-            tainted: self.tainted.map(boolean).transpose()?,
+            tainted,
+            external_taint,
         })
     }
 }

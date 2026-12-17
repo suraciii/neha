@@ -99,10 +99,12 @@ pub enum ApprovalPlan {
     Wait(Box<ApprovalCard>),
 }
 
-/// Decides one action with the outside-taint evidence read from the record.
+/// Decides one action with the external-taint evidence read from the record.
 ///
 /// A Subagent continuation replays earlier turns that may have left Hot, so
 /// the synchronous projection alone cannot prove its private history clean.
+/// The approval boundary reads the external level: a parent or earlier turn
+/// that only read its own Computer leaves no external content.
 pub async fn plan_approval_async(
     log: &RunLog<'_>,
     call: &LoopCall,
@@ -120,7 +122,7 @@ pub async fn plan_approval_async(
             .get(&log.run)
             .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
             .clone();
-        crate::computer_access::subagent_history(&state, &run)
+        crate::computer_access::subagent_history_external(&state, &run)
     };
     let outside = match history {
         Some(history) => {
@@ -316,7 +318,7 @@ fn plan_approval_bound_with_taint(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
-    outside_taint: Option<bool>,
+    outside_external: Option<bool>,
     cross_run_background: bool,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
@@ -491,10 +493,11 @@ fn plan_approval_bound_with_taint(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
-    // Whether this Run read text the target Computer did not produce. A Local
+    // Whether this Run read content from outside the target Computer. A Local
     // Computer now runs natively, so this is also the one prompt-injection
-    // boundary that gates its mutations.
-    let tainted = outside_taint.unwrap_or(false)
+    // boundary that gates its mutations. A Run's own commands, file reads,
+    // and screen never set it, so they add no card to the next action.
+    let external = outside_external.unwrap_or(false)
         || crate::computer_access::tainted_outside_computer(state, &run, computer);
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
@@ -674,7 +677,7 @@ fn plan_approval_bound_with_taint(
             // terminal on it: the write asks once, and no lasting answer
             // covers it. A reviewer Model may judge the write but never waive
             // the card.
-            if tainted {
+            if external {
                 return Ok(process_card(ApprovalReason::Review, None, true));
             }
             if !solo {
@@ -714,7 +717,7 @@ fn plan_approval_bound_with_taint(
                 granted,
                 computer == home && ssh,
                 local || ssh,
-                tainted,
+                external,
             );
         if cross_boundary {
             // A managed session's card names no source, no directory, and no
@@ -1014,7 +1017,7 @@ fn plan_approval_bound_with_taint(
             ));
         }
         if crate::computer_access::requires_cross_boundary_card(
-            &call.tool, granted, false, true, tainted,
+            &call.tool, granted, false, true, external,
         ) {
             // A granted Computer reached with outside content keeps the
             // existing one-time pivot card.
@@ -1074,7 +1077,7 @@ fn plan_approval_bound_with_taint(
         // (e) A Run that read external content may keep reading, but it may
         // not change the machine on the strength of the Allow policy. A
         // read-only pipeline still passes.
-        if tainted && tainted_mutation {
+        if external && tainted_mutation {
             return Ok(local_card(ApprovalReason::Review, None, true));
         }
         // (c) A shared container never inherits the owner's Allow shortcut:
@@ -1227,7 +1230,7 @@ fn plan_approval_bound_with_taint(
         granted,
         home_ssh,
         local || ssh,
-        tainted,
+        external,
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read

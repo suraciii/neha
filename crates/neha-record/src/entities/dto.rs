@@ -670,6 +670,9 @@ pub struct ActiveRunDto {
     /// before the field existed keeps `None`, which a reader treats as tainted.
     #[serde(default)]
     pub tainted: Option<bool>,
+    /// Whether the Run read content from outside its Computer.
+    #[serde(default)]
+    pub external_taint: Option<bool>,
     #[serde(default)]
     pub waiting: Option<crate::state::RunWaitView>,
     #[serde(default)]
@@ -757,6 +760,7 @@ impl From<&RunView> for ActiveRunDto {
             access: source.access.as_ref().map(AccessDto::from),
             plan: source.plan.clone(),
             tainted: source.tainted,
+            external_taint: source.external_taint,
             waiting: source.waiting.clone(),
             run_observation: None,
             run_decision: None,

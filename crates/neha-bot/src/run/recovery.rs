@@ -1876,6 +1876,7 @@ mod tests {
             result: None,
             delivered: false,
             tainted: None,
+            external_taint: None,
             seq: seq(1),
             started: Some(seq(2)),
             started_at: Some(Timestamp::UNIX_EPOCH),

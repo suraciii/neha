@@ -316,7 +316,7 @@ pub(crate) async fn finish_quiet_run(
     // runs, and a recorded Action rebuilds that from the record. The record
     // read happens after the lock is released, so no read guard crosses the
     // await.
-    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let taint = neha_bot::run::auto_review::run_taint(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -330,7 +330,8 @@ pub(crate) async fn finish_quiet_run(
         meter: None,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
         trusted_mcp: TrustedMcp::default(),
-        tainted,
+        tainted: taint.tainted,
+        external_taint: taint.external,
         instruction: InstructionState::default(),
     };
     let arguments = json!({"command": command});
@@ -538,7 +539,7 @@ async fn finish_quiet_terminal(
 ) -> Result<Finished, ApiError> {
     // The recorded Actions rebuild the taint this quiet check already read;
     // the end persists it so a child delivery cannot launder it.
-    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let taint = neha_bot::run::auto_review::run_taint(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -555,7 +556,8 @@ async fn finish_quiet_terminal(
         None,
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
-        Some(tainted),
+        Some(taint.tainted),
+        Some(taint.external),
         false,
     );
     let appended = crate::commit::append(
@@ -579,7 +581,7 @@ async fn finish_quiet_cancelled(
 ) -> Result<Finished, ApiError> {
     // The recorded Actions rebuild the taint this quiet check already read;
     // the end persists it so a child delivery cannot launder it.
-    let tainted = neha_bot::run::auto_review::run_tainted(store, state, pending.run).await;
+    let taint = neha_bot::run::auto_review::run_taint(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -592,7 +594,8 @@ async fn finish_quiet_cancelled(
         None,
         neha::usage::Usage::default(),
         Some(error.to_owned()),
-        Some(tainted),
+        Some(taint.tainted),
+        Some(taint.external),
         false,
     );
     let appended = crate::commit::append(
@@ -884,7 +887,7 @@ pub(crate) async fn finish_run_with(
                         succeeded: false,
                     };
                     return Box::pin(finish_completion(
-                        store, state, &pending, outcome, runs, None,
+                        store, state, &pending, outcome, runs, None, None,
                     ))
                     .await
                     .map_err(ApiError::from);
@@ -900,7 +903,7 @@ pub(crate) async fn finish_run_with(
                     succeeded: false,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None,
+                    store, state, &pending, outcome, runs, None, None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -942,7 +945,7 @@ pub(crate) async fn finish_run_with(
                     succeeded: false,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None,
+                    store, state, &pending, outcome, runs, None, None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -958,7 +961,7 @@ pub(crate) async fn finish_run_with(
                     succeeded: false,
                 };
                 return Box::pin(finish_completion(
-                    store, state, &pending, outcome, runs, None,
+                    store, state, &pending, outcome, runs, None, None,
                 ))
                 .await
                 .map_err(ApiError::from);
@@ -999,7 +1002,7 @@ pub(crate) async fn finish_run_with(
                         succeeded: false,
                     };
                     return Box::pin(finish_completion(
-                        store, state, &pending, outcome, runs, None,
+                        store, state, &pending, outcome, runs, None, None,
                     ))
                     .await
                     .map_err(ApiError::from);

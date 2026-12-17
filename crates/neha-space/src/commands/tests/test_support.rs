@@ -512,6 +512,7 @@ pub(super) fn vault_recorder<'a>(
         ),
         trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
+        external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
     }
 }

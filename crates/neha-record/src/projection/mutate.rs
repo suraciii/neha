@@ -540,7 +540,9 @@ fn run_row(
         input: run.input.clone(),
         result: run.result.clone(),
         delivered: i64::from(run.delivered),
-        tainted: run.tainted.map(i64::from),
+        // Both taint levels share the one historical integer column so the
+        // change needs no schema migration; see the codec in `state::taint`.
+        taint_code: crate::state::taint::encode_projection(run.tainted, run.external_taint),
     })
 }
 

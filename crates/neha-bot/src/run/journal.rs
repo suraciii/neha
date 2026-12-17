@@ -104,6 +104,7 @@ pub fn finish_run(
     usage: neha::usage::Usage,
     error: Option<String>,
     tainted: Option<bool>,
+    external_taint: Option<bool>,
     subagents_pending: bool,
 ) -> EventDraft {
     let data = RunFinished {
@@ -113,6 +114,10 @@ pub fn finish_run(
         usage: Some(usage),
         error,
         tainted,
+        // Every Run this version ends records its external level explicitly.
+        // A caller with no better answer passes `None`, which is stored as
+        // external so a later reader fails closed instead of guessing clean.
+        external_taint: Some(external_taint.unwrap_or(true)),
         subagents_pending,
     };
     EventDraft::new(
@@ -1197,6 +1202,9 @@ pub struct ActionIdentity {
     /// Whether the call read a Library Page, which taints the Run once it
     /// succeeds. A Thread read, and a failed or refused read, stays clean.
     reads_page: bool,
+    /// The `from_computer` argument a `transfer_file` call named, so finishing
+    /// the copy can tell whether its source was outside this Computer.
+    transfer_from_named: Option<String>,
 }
 
 /// Records the steps and actions of one run.
@@ -1225,18 +1233,25 @@ pub struct RunRecorder<'a> {
     /// The meter for this Run's Model calls, when billing is available. Auto
     /// review prices its own Model through it.
     pub meter: Option<std::sync::Arc<neha_record::billing::RunUsageMeter>>,
-    /// Whether the Run already read text it did not write.
+    /// Whether the Run already read text it did not write (the aggregate
+    /// level).
     ///
-    /// A Run is tainted by external untrusted text only: an MCP server's tool
-    /// answer, shell output, a file read, a skill's script, a screen or app
-    /// snapshot, a successful `space_read_context` Library Page read, or a
-    /// tainted Subagent delivery or detail read. Space-internal Messages,
-    /// Group history, Canvas, and a Task Thread read are a trusted circle and
-    /// never set it. A resumed Run rebuilds this flag from its recorded
-    /// Actions, deliveries, and detail reads, so a restart cannot launder a
-    /// tainted Run. Silent compaction Note flush is skipped once this is true,
-    /// so untrusted text cannot persist into L0 memory without review.
+    /// It covers a shell, file, process, skill script, screen or app snapshot,
+    /// or Home Computer MCP answer, an MCP server's tool answer, a successful
+    /// `space_read_context` Library Page read, or a tainted Subagent delivery
+    /// or detail read. Space-internal Messages, Group history, Canvas, and a
+    /// Task Thread read are a trusted circle and never set it. A resumed Run
+    /// rebuilds this flag from its recorded Actions, deliveries, and detail
+    /// reads, so a restart cannot launder a tainted Run. Silent compaction
+    /// Note flush and durable Space writes respect it; Local mutations and
+    /// Computer MCP gates read [`Self::external_taint`] instead.
     pub tainted: bool,
+    /// Whether the Run already read content from outside its Computer: a
+    /// Space MCP answer, an open-web read, a Library Page, another Computer,
+    /// a Watcher or ProcessEvent input, or a Subagent that read one. This is
+    /// the narrower level the Local mutation and Computer MCP gates read; it
+    /// is persisted on `RunFinished.external_taint`.
+    pub external_taint: bool,
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
     pub instruction: InstructionState,
@@ -1692,6 +1707,7 @@ async fn approve_computer_mcp(
         ask_rule,
         trusted,
         read_only,
+        external,
     ) = {
         let state = recorder
             .log
@@ -1782,6 +1798,12 @@ async fn approve_computer_mcp(
         );
         let approval_mode = state.approval_mode(recorder.log.acting);
         let may_skip = approval::minimal_prompts_may_skip(&state, &run);
+        // The external level, not the aggregate one: reading this machine's
+        // own shell, files, or screen never makes a later Computer MCP call
+        // ask, while content from outside the Computer (or another Computer)
+        // keeps the human review boundary.
+        let external = recorder.external_taint
+            || crate::computer_access::tainted_outside_computer(&state, &run, source.computer);
         (
             view.clone(),
             run.chat,
@@ -1793,16 +1815,18 @@ async fn approve_computer_mcp(
             ask_rule,
             trusted,
             read_only,
+            external,
         )
     };
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let mode_skips = never_ask && may_skip;
-    // A tainted Run may keep reading, but a non-read-only MCP call asks a
-    // human first even under a lasting Allow rule or the owner's Allow policy,
-    // exactly as a tainted Local shell or file write does: injected text must
-    // not change the machine on the strength of a stored answer. The same
-    // holds for a Hosted Computer's container.
-    let tainted_block = recorder.tainted && !read_only && ask_rule.is_none();
+    // An externally tainted Run may keep reading, but a non-read-only MCP call
+    // asks a human first even under a lasting Allow rule or the owner's Allow
+    // policy, exactly as an externally tainted Local shell or file write does:
+    // injected text must not change the machine on the strength of a stored
+    // answer. Reading this machine's own output does not set that level. The
+    // same holds for a Hosted Computer's container.
+    let tainted_block = external && !read_only && ask_rule.is_none();
     let (reason, rule, lasting_scope) = if let Some(rule) = ask_rule {
         (ApprovalReason::Rule, Some(rule), None)
     } else if computer.kind == "local"
@@ -2205,7 +2229,7 @@ impl Recorder for RunRecorder<'_> {
             // A claim the record cannot walk proves no right to read.
             (Some(_), None) => Some(std::collections::HashSet::new()),
         };
-        let (deliveries, tainted): (Vec<neha_loop::Delivery>, bool) = {
+        let (deliveries, tainted, external): (Vec<neha_loop::Delivery>, bool, bool) = {
             let state = self
                 .log
                 .state()
@@ -2222,6 +2246,9 @@ impl Recorder for RunRecorder<'_> {
             // whose durable flag is `Some(false)` is known clean: a missing
             // flag (a record written before it existed) fails closed.
             let tainted = children.iter().any(|child| child.tainted != Some(false));
+            let external = children
+                .iter()
+                .any(|child| child.external_taint != Some(false));
             let deliveries = children
                 .into_iter()
                 .map(|run| neha_loop::Delivery {
@@ -2229,7 +2256,7 @@ impl Recorder for RunRecorder<'_> {
                     text: super::prompt::delivery_text(&run),
                 })
                 .collect();
-            (deliveries, tainted)
+            (deliveries, tainted, external)
         };
         // Reading a tainted child's answer taints the Run, so its next durable
         // write is reviewed. The reply keeps the delivered child ids, and each
@@ -2237,6 +2264,9 @@ impl Recorder for RunRecorder<'_> {
         // taint from the record.
         if tainted {
             self.tainted = true;
+        }
+        if external {
+            self.external_taint = true;
         }
         Ok(deliveries)
     }
@@ -2956,6 +2986,14 @@ impl Recorder for RunRecorder<'_> {
             action,
             ActionIdentity {
                 reads_page: crate::run::auto_review::reads_library_page(&tool, &arguments),
+                transfer_from_named: (tool == neha_loop::tools::TRANSFER_FILE)
+                    .then(|| {
+                        arguments
+                            .get("from_computer")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .flatten(),
                 tool: tool.clone(),
                 server,
                 computer: dispatched.computer,
@@ -3004,11 +3042,16 @@ impl Recorder for RunRecorder<'_> {
         };
         // The identity is the one this action started with, so two calls to
         // one tool and a call whose server went away still name one action.
-        let (tool, server, reads_page) = match self.identities.get(&action) {
-            Some(identity) => (identity.tool.clone(), identity.server, identity.reads_page),
+        let (tool, server, reads_page, transfer_from_named) = match self.identities.get(&action) {
+            Some(identity) => (
+                identity.tool.clone(),
+                identity.server,
+                identity.reads_page,
+                identity.transfer_from_named.clone(),
+            ),
             None => match self.mcp.mcp_tool(&tool) {
-                Some(found) => (found.tool.clone(), Some(found.server), false),
-                None => (tool, None, false),
+                Some(found) => (found.tool.clone(), Some(found.server), false, None),
+                None => (tool, None, false, None),
             },
         };
         // A result the Run did not write may carry untrusted text from now on;
@@ -3018,32 +3061,51 @@ impl Recorder for RunRecorder<'_> {
         // A Computer MCP answer is the machine's own only when it ran on the
         // Run's Home Computer. Read the Run's Home from the record (a missing
         // state or Home fails closed in `action_taints`).
-        let (source_computer, home) = self.log.state().read().map_or((None, None), |state| {
-            let run = state.runs.get(&self.log.run);
-            let source = self
-                .identities
-                .get(&action)
-                .and_then(|identity| identity.computer)
-                .or_else(|| {
-                    run.and_then(|run| {
-                        run.actions
-                            .iter()
-                            .find(|recorded| recorded.id == action)
-                            .and_then(|recorded| recorded.computer)
-                    })
+        let (source_computer, home, transfer_outside) =
+            self.log
+                .state()
+                .read()
+                .map_or((None, None, false), |state| {
+                    let run = state.runs.get(&self.log.run);
+                    let source = self
+                        .identities
+                        .get(&action)
+                        .and_then(|identity| identity.computer)
+                        .or_else(|| {
+                            run.and_then(|run| {
+                                run.actions
+                                    .iter()
+                                    .find(|recorded| recorded.id == action)
+                                    .and_then(|recorded| recorded.computer)
+                            })
+                        });
+                    let home = run.and_then(|run| {
+                        state
+                            .bots
+                            .get(&run.bot)
+                            .map(|bot| crate::computer_access::home_computer(run, bot))
+                    });
+                    let transfer_outside = tool == neha_loop::tools::TRANSFER_FILE
+                        && neha_record::state::taint::transfer_source_outside(
+                            &state,
+                            action,
+                            transfer_from_named.as_deref(),
+                            home,
+                        );
+                    (source, home, transfer_outside)
                 });
-            let home = run.and_then(|run| {
-                state
-                    .bots
-                    .get(&run.bot)
-                    .map(|bot| crate::computer_access::home_computer(run, bot))
-            });
-            (source, home)
-        });
+        let reads_external = reads_page && status == RecordedActionStatus::Succeeded;
         if crate::run::auto_review::action_taints(&tool, server, source_computer, home)
-            || (reads_page && status == RecordedActionStatus::Succeeded)
+            || reads_external
+            || transfer_outside
         {
             self.tainted = true;
+        }
+        if crate::run::auto_review::external_read_taints(&tool, server, source_computer, home)
+            || reads_external
+            || transfer_outside
+        {
+            self.external_taint = true;
         }
         // The Server answered this Run once; its read-only tools need no
         // second Auto review. Only that path loads the recorded set, so a
@@ -5088,6 +5150,11 @@ impl RunRecorder<'_> {
                 .collect::<Vec<_>>();
             if select_subagent_record(&runs).is_some_and(|child| child.tainted != Some(false)) {
                 self.tainted = true;
+            }
+            if select_subagent_record(&runs)
+                .is_some_and(|child| child.external_taint != Some(false))
+            {
+                self.external_taint = true;
             }
         }
         Ok(ToolOutput::full(subagent_catalog_answer(&batch.runs, one)))

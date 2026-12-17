@@ -416,6 +416,7 @@ pub fn hydrate_hot_state_checked(
                     actions: Vec::new(),
                     plan: dto.plan,
                     tainted: dto.tainted,
+                    external_taint: dto.external_taint,
                     waiting: dto.waiting,
                 };
                 if !view.quiet && view.subagent.is_none() {

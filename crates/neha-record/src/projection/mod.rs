@@ -660,7 +660,13 @@ pub struct RunRow {
     pub input: Option<String>,
     pub result: Option<String>,
     pub delivered: i64,
-    pub tainted: Option<i64>,
+    /// The raw projection code carrying both taint levels.
+    ///
+    /// Read it only through [`crate::state::taint::decode_projection`]; every
+    /// other consumer works with the decoded `tainted` and `external_taint`
+    /// on [`crate::state::RunView`]. The SQL column name stays `tainted`.
+    #[serde(rename = "tainted")]
+    pub taint_code: Option<i64>,
 }
 projection_row!(
     RunRow,

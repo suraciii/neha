@@ -96,7 +96,7 @@ impl FromDbRow for SubagentReadRow {
             error: row.get_opt_str("error")?,
             step_count: row.get_int("step_count")?,
             plan_count: row.get_int("plan_count")?,
-            tainted: row.get_opt_int("tainted")?,
+            taint_code: row.get_opt_int("tainted")?,
         })
     }
 }
@@ -251,7 +251,7 @@ impl FromDbRow for RunRow {
             input: row.get_opt_str("input")?,
             result: row.get_opt_str("result")?,
             delivered: row.get_int("delivered")?,
-            tainted: row.get_opt_int("tainted")?,
+            taint_code: row.get_opt_int("tainted")?,
         })
     }
 }

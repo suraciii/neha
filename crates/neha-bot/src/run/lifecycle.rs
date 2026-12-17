@@ -383,6 +383,13 @@ pub async fn fail_queued_run(
         return Ok(());
     }
     let usage = neha::usage::Usage::default();
+    // The external level is recorded explicitly; a cold or missing answer
+    // fails closed to external.
+    let external_taint = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
+        .unwrap_or(true);
     // A quiet Watcher check and a Subagent post nothing: their failure is the
     // Run's end and data for the parent, not a User-facing Message.
     let (reply, text) = if run.quiet || run.subagent.is_some() {
@@ -401,6 +408,7 @@ pub async fn fail_queued_run(
         usage,
         Some(reason.to_owned()),
         run.tainted,
+        Some(external_taint),
         false,
     )
     .acting(run.acting);
@@ -454,6 +462,11 @@ pub async fn fail_denied_run(
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
         }
+        let external_taint = state
+            .read()
+            .ok()
+            .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
+            .unwrap_or(true);
         let drafts = vec![crate::run::finish_run(
             run.bot,
             run.acting,
@@ -463,6 +476,7 @@ pub async fn fail_denied_run(
             neha::usage::Usage::default(),
             Some(error.to_owned()),
             run.tainted,
+            Some(external_taint),
             false,
         )];
         let appended = BotError::append(
@@ -571,6 +585,11 @@ pub async fn fail_run_locked(
     }
     // A failed Board Task Run leaves no child lane running: the Task fails in
     // the same transaction, and a Subagent that kept working would be an
+    let external_taint = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
+        .unwrap_or(true);
     drafts.push(crate::run::finish_run(
         run.bot,
         run.acting,
@@ -580,6 +599,7 @@ pub async fn fail_run_locked(
         usage,
         Some(error.to_owned()),
         run.tainted,
+        Some(external_taint),
         false,
     ));
     let appended = BotError::append(

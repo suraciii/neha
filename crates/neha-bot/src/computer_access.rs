@@ -332,7 +332,9 @@ pub fn resolve_named_computer(
 /// on another Computer, is content the target Computer never produced. A Run
 /// that acts only on the target Computer is not tainted by its own reads: a
 /// User who asks the Bot to tidy files on their laptop must not answer a card
-/// for every command.
+/// for every command. A Space MCP answer is external; a Computer MCP answer
+/// belongs to the machine it ran on, so only one on another Computer (or an
+/// unnamed source) is outside. An open-web read is external wherever it ran.
 ///
 /// The one-time pivot also reads the unified taint sources that reach no
 /// Computer Action: a Watcher trigger, a Subagent delivery the Run consumed,
@@ -366,7 +368,7 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
             && let Some(parent) = state.runs.get(&parent_id)
             && parent.id != view.id
             && parent.subagent.is_none()
-            && (crate::run::auto_review::parent_hot_taint(state, parent_id).0
+            && (crate::run::auto_review::parent_hot_external_taint(state, parent_id).0
                 || tainted_outside_computer(state, parent, target))
         {
             return true;
@@ -378,7 +380,7 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
                 && prior.bot == view.bot
                 && prior.acting == view.acting
                 && prior.seq < view.seq
-                && prior.tainted != Some(false)
+                && prior.external_taint != Some(false)
         }) {
             return true;
         }
@@ -406,6 +408,10 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
             && action.status == neha::record::ActionStatus::Succeeded
             && crate::run::auto_review::reads_library_page(&action.tool, &action.arguments)
         {
+            return true;
+        }
+        // An open-web read carries content from outside every Computer.
+        if action.finished && crate::run::auto_review::is_external_web_tool(&action.tool) {
             return true;
         }
         if !is_computer_action_tool(&action.tool) {
@@ -464,7 +470,7 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
             state
                 .runs
                 .get(child)
-                .is_none_or(|child| child.tainted != Some(false))
+                .is_none_or(|child| child.external_taint != Some(false))
         });
         // A detail read carries the child's durable flag. A plain list and a
         // definite refusal carry no external text, so they stay clean.
@@ -478,7 +484,9 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
                 && state
                     .subagent_answers
                     .get(&(run.id, reply.step, call.call.clone()))
-                    .and_then(|answer| crate::run::auto_review::subagent_detail_taint(answer))
+                    .and_then(|answer| {
+                        crate::run::auto_review::subagent_detail_external_taint(answer)
+                    })
                     == Some(true)
         });
         delivered || read
@@ -496,18 +504,37 @@ pub struct SubagentHistory {
     known: std::collections::HashMap<Id, Option<bool>>,
     hot_tainted: bool,
     cold_flags: Vec<Id>,
+    /// Whether this history reads the external flag instead of the aggregate.
+    external: bool,
 }
 
 /// Captures the identity and Hot evidence of a Subagent's parent Run and
 /// earlier turns without cloning the whole State.
 pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
+    subagent_history_axis(state, run, false)
+}
+
+/// Captures the identity and Hot evidence of a Subagent's parent Run and
+/// earlier turns at the external level.
+///
+/// The approval boundary asks this question: a parent that only read its own
+/// machine left no external content, while a parent that read outside taints
+/// its child before the child's next Local mutation.
+pub fn subagent_history_external(state: &State, run: &RunView) -> Option<SubagentHistory> {
+    subagent_history_axis(state, run, true)
+}
+
+fn subagent_history_axis(state: &State, run: &RunView, external: bool) -> Option<SubagentHistory> {
     let subagent = run.subagent?;
     let mut known = std::collections::HashMap::new();
     let mut hot_tainted = false;
     let mut cold_flags = Vec::new();
     if let Some(parent_id) = run.subagent_parent {
-        let (parent_tainted, parent_cold) =
-            crate::run::auto_review::parent_hot_taint(state, parent_id);
+        let (parent_tainted, parent_cold) = if external {
+            crate::run::auto_review::parent_hot_external_taint(state, parent_id)
+        } else {
+            crate::run::auto_review::parent_hot_taint(state, parent_id)
+        };
         hot_tainted |= parent_tainted;
         cold_flags.extend(parent_cold);
     }
@@ -519,8 +546,13 @@ pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory>
             && other.acting == run.acting
             && other.seq < run.seq
     }) {
-        known.insert(prior.id, prior.tainted);
-        hot_tainted |= prior.tainted != Some(false);
+        let flag = if external {
+            prior.external_taint
+        } else {
+            prior.tainted
+        };
+        known.insert(prior.id, flag);
+        hot_tainted |= flag != Some(false);
     }
     Some(SubagentHistory {
         chat: run.chat,
@@ -531,6 +563,7 @@ pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory>
         known,
         hot_tainted,
         cold_flags,
+        external,
     })
 }
 
@@ -545,7 +578,12 @@ pub async fn subagent_history_tainted(
     if history.hot_tainted {
         return true;
     }
-    if crate::run::auto_review::cold_flags_tainted(reader, &history.cold_flags).await {
+    let cold = if history.external {
+        crate::run::auto_review::cold_flags_external_tainted(reader, &history.cold_flags).await
+    } else {
+        crate::run::auto_review::cold_flags_tainted(reader, &history.cold_flags).await
+    };
+    if cold {
         return true;
     }
     let query = neha_record::store::read::SubagentQuery {
@@ -563,12 +601,12 @@ pub async fn subagent_history_tainted(
     let mut returned = std::collections::HashSet::new();
     for prior in batch.runs.iter().filter(|prior| prior.seq < history.before) {
         returned.insert(prior.id);
-        let flag = history
-            .known
-            .get(&prior.id)
-            .copied()
-            .flatten()
-            .or(prior.tainted);
+        let durable = if history.external {
+            prior.external_taint
+        } else {
+            prior.tainted
+        };
+        let flag = history.known.get(&prior.id).copied().flatten().or(durable);
         if flag != Some(false) {
             return true;
         }

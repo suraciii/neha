@@ -2793,6 +2793,13 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
+    // A new end records its external level explicitly; a cold or missing
+    // answer fails closed to external.
+    let external_taint = state
+        .read()
+        .ok()
+        .and_then(|state| neha_bot::run::auto_review::known_run_external_tainted(&state, run))
+        .unwrap_or(true);
     let drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
@@ -2806,6 +2813,7 @@ async fn fail_interrupted(
             usage,
             Some(error.clone()),
             run.tainted,
+            Some(external_taint),
             false,
         ),
     ];
