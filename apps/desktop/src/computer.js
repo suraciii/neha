@@ -84,8 +84,9 @@ function computerController(key) {
       watcher: undefined,
       // An explicit page retry, which replaces the login watcher while it runs.
       retrying: false,
-      // The Space refused the saved pairing token: only an explicit reconnect
-      // may pair again, and nothing may restart the daemon on its own.
+      // The Space refused the saved pairing token: only an explicit Add or
+      // Local Space connect may pair again, and nothing may restart the daemon
+      // on its own.
       credentialRejected: false,
       // The last redacted failure the page was told about, kept for a page that
       // opens after the event.
@@ -705,7 +706,7 @@ function daemonStartFailure(error) {
  * it is the only field the page does not see.
  *
  * `rePair` asks for a fresh ticket even when a pairing is saved. Only the page's
- * explicit reconnect passes it: a saved token can have been rotated or revoked,
+ * explicit repair passes it: a saved token can have been rotated or revoked,
  * and reusing it would fail the same way forever. The Space reuses the Computer
  * the new ticket names.
  *
@@ -1196,23 +1197,27 @@ function emitComputerState(controller, phase, message = null) {
   });
 }
 
-/** The words one refused pairing token shows on the Local Space page. */
-const CREDENTIAL_REJECTED_MESSAGE =
-  "This computer's pairing to the Local Space was rejected. Reconnect this computer.";
+/** The words one refused pairing token shows on a Space page. */
+function credentialRejectedMessage(key) {
+  if (key === selection.LOCAL_KEY) {
+    return "The Local Space refused this computer's pairing. Connect this computer again to repair it.";
+  }
+  return "The Space refused this computer's pairing. Remove this computer from the Space, then add it again.";
+}
 
 /**
  * Stops treating this machine as startable after the Space refused its token.
  *
  * The daemon reports the refusal; the shell neither pairs again nor restarts
- * the daemon on its own. Only the page's explicit reconnect repairs it, which
- * is what makes a rotated or revoked credential recoverable.
+ * the daemon on its own. Only the page's explicit Add or Local Space connect
+ * repairs it, which is what makes a rotated or revoked credential recoverable.
  */
 function noteCredentialRejected(controller) {
   if (controller.credentialRejected) return;
   controller.credentialRejected = true;
   cancelControllerRestart(controller);
-  ctx.log("the Space rejected this computer's saved pairing; waiting for an explicit reconnect");
-  ctx.emitComputerState(controller, "failed", CREDENTIAL_REJECTED_MESSAGE);
+  ctx.log("the Space rejected this computer's saved pairing; waiting for an explicit repair");
+  ctx.emitComputerState(controller, "failed", credentialRejectedMessage(controller.key));
   ctx.refreshSpaceLists?.();
 }
 
@@ -1250,9 +1255,6 @@ async function connectLocalComputer(key) {
   if (origin === null) return { ok: false, message: "that Space has no address" };
   const state = ctx.pairingState(controller);
   if (state.error) return { ok: false, message: "this computer's saved pairings are unreadable" };
-  if (state.paired) {
-    return { ok: false, message: "this computer is already paired with that Space" };
-  }
   if (controller.connect || controller.pairingRequest) {
     return { ok: false, message: "this computer is already connecting to a Space" };
   }
@@ -1283,6 +1285,21 @@ async function connectLocalComputer(key) {
     request.cancelled = true;
     if (controller.pairingRequest === request) controller.pairingRequest = null;
     return { ok: false, cancelled: true };
+  }
+  // An explicit Add is also the repair path after this Space dropped the
+  // machine (Remove here or on another client): a saved pairing record is not
+  // consent to keep using a token the Space no longer accepts. Stop the old
+  // daemon and any waiting automatic restart before a fresh pairing replaces
+  // the record. Automatic startup only reuses saved pairings and never runs
+  // this path.
+  cancelControllerRestart(controller);
+  if (ctx.controllerDaemonLive(controller)) {
+    await ctx.stopController(controller, { force: true });
+    request.generation = controller.generation;
+    if (!ctx.requestIsLive(request)) {
+      if (controller.pairingRequest === request) controller.pairingRequest = null;
+      return { ok: false, cancelled: true };
+    }
   }
   try {
     const started = await ctx.beginLocalComputerPairing(controller, origin, request);
@@ -1464,6 +1481,7 @@ async function finishLocalComputerPairing(session, computer) {
     marked = true;
     ctx.refreshSpaceLists?.();
     if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+    controller.credentialRejected = false;
     controller.phase = "starting";
     controller.status = "Offline";
     ctx.installMenu();

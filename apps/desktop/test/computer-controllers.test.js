@@ -410,8 +410,8 @@ test("a paired remote Space stops retrying after the Space rejects its credentia
     ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
   );
   assert.ok(failed, "the page learns why it stopped");
-  assert.match(failed[1].message, /reconnect/i);
-  assert.match(controllerState(main, ACME, "lastFailure"), /reconnect/i);
+  assert.match(failed[1].message, /Remove this computer.*add it again/i);
+  assert.match(controllerState(main, ACME, "lastFailure"), /Remove this computer.*add it again/i);
 
   // The rejection is terminal: a close, a driver restart, or the keep-alive
   // loop must not bring the daemon back.
@@ -428,6 +428,71 @@ test("a paired remote Space stops retrying after the Space rejects its credentia
     [ACME],
     "the pairing stays for the user's explicit repair",
   );
+});
+
+test("an explicit Add replaces a pairing record the Space has dropped", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const repaired = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a9f";
+  const fetches = [];
+  const main = loadControllerMain(t, {
+    childProcess: { spawn: spawned.spawn },
+    dialogResponse: 1,
+    fetch: async (url, options) => {
+      fetches.push({ url, body: options?.body ? JSON.parse(options.body) : null });
+      if (url.endsWith("/api/computers/pair")) {
+        return new Response(JSON.stringify({
+          device: Buffer.alloc(16, 9).toString("base64url"),
+          code: "ABCD2345",
+          expires_in: 60,
+          interval: 1,
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        state: "approved",
+        computer: repaired,
+      }), { status: 200 });
+    },
+  });
+  const acme = seedSpace(main, ACME);
+  const workspace = path.join(main.home, "workspaces", "acme");
+  pair(main.home, ACME, "p-acme", workspace);
+  vm.runInContext("installDriver = () => {};", main.context);
+  registerIpc(main);
+
+  // The saved pairing was refused by the Space (for example after a Remove
+  // from another client), so its daemon stopped and waits for an explicit Add.
+  vm.runInContext("startSavedComputerControllers()", main.context);
+  await until(() => spawned.calls.length === 1, "the saved pairing started");
+  await publishConnectFailure(spawned.children[0], "credential");
+  assert.equal(controllerState(main, ACME, "credentialRejected"), true);
+  spawned.children[0].emit("close", 0, null);
+  await flush();
+
+  const result = await main.ipc.get("desktop:local-computer-connect")({
+    sender: acme.webContents,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.code, "ABCD2345");
+  assert.equal(main.dialogs.length, 1, "the repair still needs the native consent dialog");
+  assert.ok(
+    fetches.some((item) => item.url === `${ACME}/api/computers/pair`),
+    "a saved pairing record does not block an explicit repair",
+  );
+
+  await until(() => {
+    const file = path.join(main.home, "computer", "computer.json");
+    return fs.existsSync(file) && read(file).spaces.some((space) => space.computer === repaired);
+  }, "the fresh pairing replaced the saved record");
+  const saved = read(path.join(main.home, "computer", "computer.json"));
+  assert.equal(saved.spaces.length, 1);
+  assert.equal(saved.spaces[0].computer, repaired);
+  await until(() => spawned.calls.length === 2, "the repaired pairing starts its daemon");
+  await until(
+    () => controllerState(main, ACME, "credentialRejected") === false,
+    "the repaired pairing clears the refused credential state",
+  );
+  assert.equal(vm.runInContext("model.remotes[0]?.localComputer", main.context), true);
 });
 
 test("the crash backoff is exponential and bounded", (t) => {
@@ -1266,7 +1331,7 @@ test("a retry after a silent spawn restarts the live daemon", async (t) => {
   assert.equal(vm.runInContext("__pairs ?? 0", main.context), 0);
 });
 
-test("a rejected credential waits for the User to reconnect", async (t) => {
+test("a rejected credential waits for the User to repair the pairing", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
   const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
@@ -1292,7 +1357,7 @@ test("a rejected credential waits for the User to reconnect", async (t) => {
     ([event, payload]) => event === "desktop:local-computer-state" && payload.phase === "failed",
   );
   assert.ok(failed, "the page hears the rejection");
-  assert.match(failed[1].message, /reconnect/i);
+  assert.match(failed[1].message, /Connect this computer again/i);
 
   // Neither a driver restart nor the daemon's close may revive it.
   vm.runInContext(`computerController("local").restartRequested = true;`, main.context);
@@ -1311,9 +1376,13 @@ test("a rejected credential waits for the User to reconnect", async (t) => {
   });
   assert.equal(cached.paired, true);
   assert.equal(cached.online, false);
-  assert.match(cached.message, /reconnect/i, "a page that opens later still reads the reason");
+  assert.match(
+    cached.message,
+    /Connect this computer again/i,
+    "a page that opens later still reads the reason",
+  );
 
-  // Only the explicit reconnect replaces the rejected pairing.
+  // Only the explicit Local Space connect repairs the rejected pairing.
   const retried = await main.ipc.get("desktop:local-computer-retry")({
     sender: local.webContents,
   });

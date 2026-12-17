@@ -1448,7 +1448,7 @@ describe("ComputersSection confirmations", () => {
     const [computers, setComputers] = createSignal<Computer[]>([machine]);
     const props = defaults();
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
-    openDetail(view, "Default Computer");
+    openDetail(view, "This machine");
     await waitFor(() =>
       expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Online"),
     );
@@ -2341,16 +2341,20 @@ describe("ComputersSection pages", () => {
 
   it("offers Rename for a Local Space's own machine through the Server", async () => {
     desktopPage.local = true;
-    const onRename = vi.fn(async () => true);
-    const view = renderSection({
-      computers: [
-        {
-          ...makeComputer({ kind: "local", name: "This computer", space: true }),
-          paired: true,
-        } as Computer,
-      ],
-      onRename,
+    const [computers, setComputers] = createSignal<Computer[]>([
+      {
+        ...makeComputer({ kind: "local", name: "This computer", space: true }),
+        paired: true,
+      } as Computer,
+    ]);
+    const onRename = vi.fn(async (computer: string, name: string) => {
+      setComputers((current) =>
+        current.map((known) => (known.id === computer ? { ...known, name } : known)),
+      );
+      return true;
     });
+    const props = defaults({ onRename });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
     openDetail(view, "Default Computer");
     rowMenu(view, "Default Computer");
     expect(menuItem(view, "Rename Default Computer")).toBeTruthy();
@@ -2361,6 +2365,9 @@ describe("ComputersSection pages", () => {
     flush(() => fireEvent.input(input, { target: { value: "Studio" } }));
     press(view.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onRename).toHaveBeenCalledWith("c1", "Studio"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Studio"),
+    );
   });
 
   it("returns to the list when the open Computer leaves the read", async () => {

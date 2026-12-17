@@ -36,6 +36,10 @@ describe("Computer identities", () => {
     expect(computerDisplayName(home, [home])).toBe("Default Computer");
     const replacement = { ...home, id: "new" };
     expect(computerDisplayName(replacement, [replacement])).toBe("Default Computer");
+    const renamed = { ...home, id: "renamed", name: "Ada's Laptop" };
+    expect(computerDisplayName(renamed, [renamed])).toBe("Ada's Laptop");
+    const hosted = { ...home, id: "hosted", kind: "hosted", name: "Work" };
+    expect(computerDisplayName(hosted, [hosted])).toBe("Default Computer");
     const unnamed = { ...first, id: "unnamed", name: "   " };
     expect(computerDisplayName(unnamed, [unnamed])).toBe("Computer");
     expect(Object.keys(localStorage).some((key) => key.startsWith("neha.computerAlias."))).toBe(

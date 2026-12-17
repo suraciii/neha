@@ -543,9 +543,6 @@ export default function ComputersSection(
   // own and the first-time Connect action stays hidden.
   const [pairedHere, setPairedHere] = createSignal(false);
   const [connectFailed, setConnectFailed] = createSignal(false);
-  // The shell's own words for why the last attempt failed; kept for the log
-  // and page state, but never shown: internal diagnostics stay out of the UI.
-  const [, setConnectReason] = createSignal<string | null>(null);
   // One Computer opens its grant picker at a time: the owner chooses a Bot,
   // then grants it. The picker closes on success and stays retryable on a
   // refused write.
@@ -736,7 +733,6 @@ export default function ComputersSection(
           setConnected(status.paired && status.online);
           if (!status.online && typeof status.message === "string" && status.message !== "") {
             setConnectFailed(true);
-            setConnectReason(status.message);
           }
         })
         .catch(() => {});
@@ -758,7 +754,6 @@ export default function ComputersSection(
           setPairedHere(true);
           setConnected(true);
           setConnectFailed(false);
-          setConnectReason(null);
           props.onNote("settings.computers.connect.done");
           // The Space's own record decides Online from here on; wait for its
           // refreshed answer so the card never claims a connection it cannot
@@ -778,14 +773,10 @@ export default function ComputersSection(
           // available as soon as they ask for one.
           setConnected(false);
           setConnectFailed(false);
-          setConnectReason(null);
           setConnecting(false);
         } else {
           setConnected(false);
           setConnectFailed(true);
-          setConnectReason(
-            typeof state.message === "string" && state.message !== "" ? state.message : null,
-          );
           setConnecting(false);
           // The attempt may have written a pairing before the daemon failed;
           // read whether one now exists so the first-time Connect action does
@@ -808,7 +799,6 @@ export default function ComputersSection(
     if (!pairing || connecting() || thisComputerOnline()) return;
     props.onNote(null);
     setConnectFailed(false);
-    setConnectReason(null);
     setConnected(false);
     setConnecting(true);
     try {
@@ -823,7 +813,6 @@ export default function ComputersSection(
         }
         if (!result.ok) {
           setConnectFailed(true);
-          setConnectReason(result.message ?? null);
           setConnecting(false);
         }
         return;
@@ -852,7 +841,6 @@ export default function ComputersSection(
       }
     } catch {
       setConnectFailed(true);
-      setConnectReason(null);
       setConnecting(false);
     }
   }
@@ -1221,7 +1209,6 @@ export default function ComputersSection(
         setPairedHere(false);
         setPairedId(null);
         setConnectFailed(false);
-        setConnectReason(null);
         setConnecting(false);
       }
       props.onNote("settings.computers.remove.done");

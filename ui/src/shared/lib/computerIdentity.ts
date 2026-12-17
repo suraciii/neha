@@ -43,10 +43,13 @@ export function distinctName<T extends { id: string }>(
 }
 
 function recordName(computer: Computer): string {
-  // A default Local record is literally named "This computer" even when
-  // viewed from another machine. Only the desktop bridge can make that claim.
-  if (computer.space) return t("computer.space");
-  return computer.name.trim() || t("computer.panel.title");
+  const name = computer.name.trim();
+  // The Hosted Space Computer has no name of its own; a Local Space machine
+  // keeps the localized factory default until its owner renames it. Once
+  // renamed, every surface shows the name the Space recorded.
+  if (computer.space && computer.kind === "hosted") return t("computer.space");
+  if (computer.space && name === "This computer") return t("computer.space");
+  return name || t("computer.panel.title");
 }
 
 export function computerDisplayName(computer: Computer, computers: readonly Computer[]): string {

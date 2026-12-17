@@ -1874,7 +1874,6 @@ const app = {
   "settings.computers.connect.confirming": "Connecting this computer…",
   "settings.computers.connect.done": "This computer is connected",
   "settings.computers.connect.failed": "This computer cannot be reached.",
-  "settings.computers.connect.reason": "Reason: {reason}",
   "settings.computers.connect.working": "Connecting…",
   "settings.computers.create.action": "Create Hosted Computer",
   "settings.computers.create.done": "Hosted Computer created",

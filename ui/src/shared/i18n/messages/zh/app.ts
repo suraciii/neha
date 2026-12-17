@@ -1812,7 +1812,6 @@ const app: Record<AppKey, string> = {
   "settings.computers.connect.confirming": "正在连接这台电脑…",
   "settings.computers.connect.done": "这台电脑已连接",
   "settings.computers.connect.failed": "连不上这台电脑。",
-  "settings.computers.connect.reason": "原因：{reason}",
   "settings.computers.connect.working": "连接中…",
   "settings.computers.create.action": "创建托管电脑",
   "settings.computers.create.done": "托管电脑已创建",
