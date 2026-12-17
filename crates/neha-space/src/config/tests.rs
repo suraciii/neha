@@ -2721,3 +2721,43 @@ fn compute_pool_helpers_delegate_to_the_canonical_contract() {
         neha::compute_pool::COMPUTE_POOL_MAX_LEN
     );
 }
+
+#[test]
+fn event_retention_policy_validates_env_and_defaults_to_seven_days() {
+    let unset = super::event_retention_policy_from_lookup(|_| None).unwrap();
+    assert_eq!(unset.retention_days, super::DEFAULT_EVENT_RETENTION_DAYS);
+    assert!(unset.is_active());
+
+    let empty = super::event_retention_policy_from_lookup(|name| {
+        (name == "NEHA_EVENT_RETENTION_DAYS").then(|| std::ffi::OsString::from("   "))
+    })
+    .unwrap();
+    assert_eq!(empty.retention_days, super::DEFAULT_EVENT_RETENTION_DAYS);
+    assert!(empty.is_active());
+
+    let disabled = super::event_retention_policy_from_lookup(|name| {
+        (name == "NEHA_EVENT_RETENTION_DAYS").then(|| std::ffi::OsString::from("0"))
+    })
+    .unwrap();
+    assert_eq!(disabled.retention_days, 0);
+    assert!(!disabled.is_active());
+
+    let max = super::event_retention_policy_from_lookup(|name| {
+        (name == "NEHA_EVENT_RETENTION_DAYS")
+            .then(|| std::ffi::OsString::from(super::MAX_EVENT_RETENTION_DAYS.to_string()))
+    })
+    .unwrap();
+    assert_eq!(max.retention_days, super::MAX_EVENT_RETENTION_DAYS);
+    assert!(max.is_active());
+
+    for invalid in ["-1", "abc", "3651", "99999"] {
+        let error = super::event_retention_policy_from_lookup(|name| {
+            (name == "NEHA_EVENT_RETENTION_DAYS").then(|| std::ffi::OsString::from(invalid))
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("NEHA_EVENT_RETENTION_DAYS"),
+            "{invalid}: {error}"
+        );
+    }
+}

@@ -123,8 +123,46 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
 }
 
 pub use neha_record::config::{
-    DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS, MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
+    COMMAND_TTL_DAYS, DEFAULT_EVENT_RETENTION_DAYS, DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
+    EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy, MAX_EVENT_RETENTION_DAYS,
+    MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
 };
+
+/// Reads the `events` retention policy from `NEHA_EVENT_RETENTION_DAYS`.
+///
+/// Unset or empty defaults to [`DEFAULT_EVENT_RETENTION_DAYS`] (7 days). `0`
+/// disables background `events` pruning while leaving 7-day `commands` receipt
+/// TTL active. Malformed or out-of-range values refuse startup.
+pub fn event_retention_policy_from_env() -> Result<EventRetentionPolicy, ConfigError> {
+    event_retention_policy_from_lookup(|name| std::env::var_os(name))
+}
+
+pub(crate) fn event_retention_policy_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<EventRetentionPolicy, ConfigError> {
+    let retention_days = match utf8_env(&mut lookup, "NEHA_EVENT_RETENTION_DAYS")? {
+        None => DEFAULT_EVENT_RETENTION_DAYS,
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                DEFAULT_EVENT_RETENTION_DAYS
+            } else {
+                let days = trimmed.parse::<u32>().map_err(|_| {
+                    ConfigError::Invalid(format!(
+                        "NEHA_EVENT_RETENTION_DAYS must be an integer from 0 through {MAX_EVENT_RETENTION_DAYS} days"
+                    ))
+                })?;
+                if days > MAX_EVENT_RETENTION_DAYS {
+                    return Err(ConfigError::Invalid(format!(
+                        "NEHA_EVENT_RETENTION_DAYS must be an integer from 0 through {MAX_EVENT_RETENTION_DAYS} days"
+                    )));
+                }
+                days
+            }
+        }
+    };
+    Ok(EventRetentionPolicy { retention_days })
+}
 
 /// Reads the Workspace archive policy from the process environment.
 ///
@@ -806,6 +844,12 @@ impl Config {
     /// are deployment settings, not `config.toml` sections.
     pub fn workspace_archive_policy() -> Result<WorkspaceArchivePolicy, ConfigError> {
         workspace_archive_policy_from_env()
+    }
+
+    /// Reads the deployment's bounded `events` retention policy from
+    /// `NEHA_EVENT_RETENTION_DAYS`.
+    pub fn event_retention_policy() -> Result<EventRetentionPolicy, ConfigError> {
+        event_retention_policy_from_env()
     }
 
     /// Reads `<home>/config.toml`; deployment storage values override its

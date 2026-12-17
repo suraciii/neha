@@ -1703,6 +1703,7 @@ mod tests {
             "missing-v44",
             "missing-v45",
             "missing-v46",
+            "missing-v48",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1730,7 +1731,8 @@ mod tests {
                         .unwrap();
                 }
                 "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45" => {
-                    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -1752,7 +1754,8 @@ mod tests {
                     }
                 }
                 "missing-v46" => {
-                    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -1761,6 +1764,21 @@ mod tests {
                         .await
                         .unwrap();
                     sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v48" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP INDEX IF EXISTS commands_created_at")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -2588,6 +2606,8 @@ mod tests {
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
+            "DROP INDEX IF EXISTS commands_created_at".to_owned(),
+            "ALTER TABLE commands DROP COLUMN created_at".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)

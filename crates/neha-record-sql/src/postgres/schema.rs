@@ -143,7 +143,7 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS neha_schema (version BIGINT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (space_id UUID NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(space_id, key))",
     "CREATE TABLE IF NOT EXISTS events (space_id UUID NOT NULL, seq BIGINT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL, version BIGINT NOT NULL, at BIGINT NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL, PRIMARY KEY(space_id, seq))",
-    "CREATE TABLE IF NOT EXISTS commands (space_id UUID NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, first_seq BIGINT NOT NULL, last_seq BIGINT NOT NULL, result TEXT, PRIMARY KEY(space_id, command_id))",
+    "CREATE TABLE IF NOT EXISTS commands (space_id UUID NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL, first_seq BIGINT NOT NULL, last_seq BIGINT NOT NULL, result TEXT, created_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(space_id, command_id))",
     "CREATE TABLE IF NOT EXISTS accounts (space_id UUID NOT NULL, id TEXT NOT NULL, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_admin BIGINT NOT NULL, created_at BIGINT NOT NULL, role TEXT NOT NULL DEFAULT 'member', PRIMARY KEY(space_id, id))",
     "CREATE UNIQUE INDEX IF NOT EXISTS accounts_name ON accounts(space_id, lower(display_name))",
     "CREATE TABLE IF NOT EXISTS computer_codes (space_id UUID NOT NULL, device_id TEXT NOT NULL, code_hash BYTEA NOT NULL, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, machine TEXT NOT NULL, workspace TEXT NOT NULL, owner TEXT, computer TEXT, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, tries BIGINT NOT NULL, source TEXT NOT NULL DEFAULT '', PRIMARY KEY(space_id, device_id))",
@@ -323,6 +323,9 @@ const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_ru
 
 const V47_EVENTS_AT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_at ON events(space_id, at)";
 
+const V48_COMMANDS_CREATED_AT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS commands_created_at ON commands(space_id, created_at)";
+
 #[cfg(test)]
 const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_text_trgm ON proj_messages USING gin (space_id, text_folded gin_trgm_ops)";
 
@@ -396,6 +399,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX,
         V47_EVENTS_AT_INDEX,
+        V48_COMMANDS_CREATED_AT_INDEX,
     ] {
         push(statement);
     }
@@ -764,11 +768,12 @@ fn trgm_index_ddl(
     )
 }
 
-const CONCURRENT_SPACE_INDEX_NAMES: [&str; 7] = [
+const CONCURRENT_SPACE_INDEX_NAMES: [&str; 8] = [
     "proj_approvals_run",
     "proj_runs_chat_thread_seq",
     "proj_runs_subagent_parent",
     "events_at",
+    "commands_created_at",
     "proj_messages_text_trgm",
     "proj_files_name_trgm",
     "proj_file_scopes_name_trgm",
@@ -837,7 +842,7 @@ async fn ensure_concurrent_index(
     Ok(())
 }
 
-/// Ensures additive Space indexes (3 portable B-tree indexes + 3 composite
+/// Ensures additive Space indexes (5 portable B-tree indexes + 3 composite
 /// `(space_id, *_folded)` `pg_trgm` GIN indexes) non-blockingly using
 /// `CREATE INDEX CONCURRENTLY`. Must run outside a transaction on an autocommit
 /// connection while holding [`CONCURRENT_INDEX_SESSION_LOCK_KEY`].
@@ -880,6 +885,10 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
+    let commands_created_at_sql = V48_COMMANDS_CREATED_AT_INDEX.replace(
+        "CREATE INDEX IF NOT EXISTS ",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
+    );
     ensure_concurrent_index(
         connection,
         &quoted_schema,
@@ -914,6 +923,15 @@ pub async fn ensure_concurrent_space_indexes(
         "events",
         &["space_id", "at"],
         &events_at_sql,
+    )
+    .await?;
+    ensure_concurrent_index(
+        connection,
+        &quoted_schema,
+        "commands_created_at",
+        "commands",
+        &["space_id", "created_at"],
+        &commands_created_at_sql,
     )
     .await?;
     for (index_name, table, col) in [
@@ -1031,9 +1049,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v44_tables_present(connection).await?
         || !v45_tables_present(connection).await?
         || !v46_schema_present(connection).await?
+        || !v48_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, or 48 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1054,6 +1073,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
+    ensure_v48_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1069,6 +1089,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
+    ensure_v48_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1093,6 +1114,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
     ensure_v45_schema(connection).await?;
+    ensure_v48_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -1459,6 +1481,23 @@ pub(super) async fn ensure_v45_schema(connection: &mut PgConnection) -> Result<(
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    Ok(())
+}
+
+/// Adds `commands.created_at BIGINT NOT NULL DEFAULT 0` in place during
+/// expand/upgrade (metadata-only on PostgreSQL 11+, non-blocking). The
+/// `commands_created_at` index is built non-blockingly outside the transaction
+/// by [`ensure_concurrent_space_indexes`].
+pub(super) async fn ensure_v48_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "commands").await? {
+        return Ok(());
+    }
+    sqlx::query(
+        "ALTER TABLE commands ADD COLUMN IF NOT EXISTS created_at BIGINT NOT NULL DEFAULT 0",
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -2345,6 +2384,33 @@ pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, S
         .map_err(crate::schema::schema_database)
 }
 
+/// Checks whether the schema 48 `commands.created_at` column keeps its
+/// `BIGINT NOT NULL DEFAULT 0` contract.
+pub async fn v48_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       JOIN pg_catalog.pg_attrdef d \
+                         ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+                       WHERE n.nspname = current_schema() \
+                         AND c.relname = 'commands' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'created_at' \
+                         AND a.attnum > 0 \
+                         AND NOT a.attisdropped \
+                         AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint' \
+                         AND a.attnotnull \
+                         AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) IN ('0', '0::bigint') \
+                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)
+}
+
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -2826,6 +2892,7 @@ mod tests {
             .unwrap();
 
         assert_v46_cluster_compute_pool_contract(&runtime, &admin).await;
+        assert_v48_commands_created_at_contract(&runtime, &admin).await;
         assert_legacy_run_end_taint_upgrade(&runtime, &admin).await;
         assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
         assert_v45_archive_table_column_contract(&runtime, &admin).await;
@@ -3060,6 +3127,7 @@ mod tests {
             V46_RUNS_CHAT_THREAD_INDEX,
             V46_RUNS_SUBAGENT_PARENT_INDEX,
             super::V47_EVENTS_AT_INDEX,
+            super::V48_COMMANDS_CREATED_AT_INDEX,
             V46_MESSAGES_TEXT_TRGM_INDEX,
             V46_FILES_NAME_TRGM_INDEX,
             V46_FILE_SCOPES_NAME_TRGM_INDEX,
@@ -3445,6 +3513,66 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         super::ensure_cluster_schema(&mut connection).await.unwrap();
         assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        drop(connection);
+        crate::postgres::verify_schema_versions(runtime)
+            .await
+            .unwrap();
+    }
+
+    async fn assert_v48_commands_created_at_contract(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(super::v48_schema_present(&mut connection).await.unwrap());
+        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at DROP DEFAULT")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v48_schema_present(&mut connection).await.unwrap(),
+            "commands.created_at without DEFAULT 0 must fail the v48 probe"
+        );
+        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at SET DEFAULT 0")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(super::v48_schema_present(&mut connection).await.unwrap());
+        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at DROP NOT NULL")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v48_schema_present(&mut connection).await.unwrap(),
+            "nullable commands.created_at must fail the v48 probe"
+        );
+        sqlx::query("ALTER TABLE commands ALTER COLUMN created_at SET NOT NULL")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX IF EXISTS commands_created_at")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v48_schema_present(&mut connection).await.unwrap(),
+            "missing commands.created_at must fail the v48 probe"
+        );
+        drop(connection);
+        let error = crate::postgres::verify_schema_versions(runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_v48_schema(&mut connection).await.unwrap();
+        assert!(super::v48_schema_present(&mut connection).await.unwrap());
+        super::ensure_concurrent_space_indexes(&mut connection)
+            .await
+            .unwrap();
         drop(connection);
         crate::postgres::verify_schema_versions(runtime)
             .await

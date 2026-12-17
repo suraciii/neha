@@ -302,6 +302,29 @@ impl Store {
         Ok(())
     }
 
+    /// Advances `meta.floor_seq` (when eligible) and prunes historical `events`
+    /// rows in bounded 5,000-row transactions.
+    pub async fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> Result<neha_record::store::PruneEventsReport, StoreError> {
+        self.backend
+            .prune_events(retention_days, min_keep_events, now)
+            .await
+    }
+
+    /// Prunes settled `commands` idempotency receipts older than `ttl_days` in
+    /// bounded 5,000-row transactions.
+    pub async fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> Result<u64, StoreError> {
+        self.backend.prune_expired_commands(ttl_days, now).await
+    }
+
     /// Makes the next append whose fingerprint starts with `prefix` fail,
     /// once, before the record transaction starts.
     #[cfg(any(test, feature = "test-support"))]
@@ -1042,6 +1065,22 @@ impl RecordBackend for Store {
         from_seq: Seq,
     ) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         self.backend.catch_up_projections(state, from_seq)
+    }
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<neha_record::store::PruneEventsReport, StoreError>> {
+        self.backend
+            .prune_events(retention_days, min_keep_events, now)
+    }
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        self.backend.prune_expired_commands(ttl_days, now)
     }
     fn replay<'a>(
         &'a self,

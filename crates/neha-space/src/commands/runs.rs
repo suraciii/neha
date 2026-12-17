@@ -299,9 +299,12 @@ pub(crate) async fn run_stop(
                 ),
             )
             .await?;
+            if appended.existing {
+                return crate::commands::recorded_outcome(context.store, command_id).await;
+            }
             context.runs.release_first_use_for_run(run);
             Ok(Outcome {
-                committed: appended.events.last().map(|event| event.seq),
+                committed: Some(appended.last_seq),
                 result,
                 queued: vec![target.bot],
                 events: appended.events,
@@ -401,6 +404,9 @@ async fn settle_bound_task(
         None,
     )
     .await?;
+    if appended.existing {
+        return crate::commands::recorded_outcome(context.store, command_id).await;
+    }
     for child in appended
         .events
         .iter()
@@ -410,7 +416,7 @@ async fn settle_bound_task(
         context.runs.release_first_use_for_run(child);
     }
     Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
+        committed: Some(appended.last_seq),
         result,
         queued: vec![bot],
         events: appended.events,

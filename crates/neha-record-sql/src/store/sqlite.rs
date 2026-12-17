@@ -21,8 +21,9 @@ use crate::db::{DbExec, DbRead};
 use crate::projection::ProjectionMetadata;
 use crate::schema;
 use neha_record::commit::CommitPlan;
-use neha_record::config::WorkspaceArchivePolicy;
+use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::state::{State, WakeupState};
+use neha_record::store::PruneEventsReport;
 
 #[cfg(feature = "postgres")]
 use super::RawEventPage;
@@ -1991,6 +1992,120 @@ impl RecordBackend for SqliteStore {
             })
             .await
             .map_err(StoreError::from)
+        })
+    }
+
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<PruneEventsReport, StoreError>> {
+        Box::pin(async move {
+            if retention_days == 0 {
+                let mut read = DbRead::acquire_sqlite(&self.reader)
+                    .await
+                    .map_err(sql_error)?;
+                let floor_seq = auxiliary::read_floor_seq(&mut read.exec())
+                    .await
+                    .map_err(StoreError::from)?;
+                return Ok(PruneEventsReport {
+                    floor_seq,
+                    deleted_events: 0,
+                });
+            }
+            let target_floor = self
+                .writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        auxiliary::advance_event_prune_floor(
+                            &mut exec,
+                            retention_days,
+                            min_keep_events,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)?;
+            if target_floor == Seq::ZERO {
+                return Ok(PruneEventsReport {
+                    floor_seq: Seq::ZERO,
+                    deleted_events: 0,
+                });
+            }
+            let target = target_floor.as_i64();
+            let mut deleted_events = 0_u64;
+            loop {
+                let batch_deleted = self
+                    .writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            let mut q = exec.sql();
+                            q.push(
+                                "DELETE FROM events \
+                                 WHERE seq IN ( \
+                                   SELECT seq FROM events WHERE seq <= ",
+                            )
+                            .bind(target)
+                            .push(" ORDER BY seq ASC LIMIT ")
+                            .bind(RETENTION_DELETE_BATCH_SIZE)
+                            .push(")");
+                            exec.execute(q).await.map_err(SqlError::from)
+                        })
+                    })
+                    .await
+                    .map_err(StoreError::from)?;
+                deleted_events = deleted_events.saturating_add(batch_deleted);
+                if batch_deleted < RETENTION_DELETE_BATCH_SIZE as u64 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            Ok(PruneEventsReport {
+                floor_seq: target_floor,
+                deleted_events,
+            })
+        })
+    }
+
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            if ttl_days == 0 {
+                return Ok(0);
+            }
+            let ttl_us = i64::from(ttl_days).saturating_mul(86_400_000_000);
+            let cutoff_us = now.as_microseconds().saturating_sub(ttl_us);
+            let mut deleted_total = 0_u64;
+            loop {
+                let batch_deleted = self
+                    .writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            let floor_seq = auxiliary::read_floor_seq(&mut exec).await?;
+                            auxiliary::prune_expired_commands_batch(
+                                &mut exec,
+                                cutoff_us,
+                                floor_seq,
+                                RETENTION_DELETE_BATCH_SIZE,
+                            )
+                            .await
+                        })
+                    })
+                    .await
+                    .map_err(StoreError::from)?;
+                deleted_total = deleted_total.saturating_add(batch_deleted);
+                if batch_deleted < RETENTION_DELETE_BATCH_SIZE as u64 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            Ok(deleted_total)
         })
     }
 

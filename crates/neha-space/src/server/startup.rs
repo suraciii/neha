@@ -731,6 +731,8 @@ impl SpaceServer {
         // Worker Supervisor whose PVCs it can release, would silently do
         // nothing; refuse the start instead and let the Operator fix it.
         let archive_policy = Config::workspace_archive_policy().map_err(ServerError::Config)?;
+        let event_retention_policy =
+            Config::event_retention_policy().map_err(ServerError::Config)?;
         let archive_always_on = workers.supervisor().is_some_and(|config| config.always_on);
         validate_workspace_archive_start(archive_policy, &storage, workers.supervisor().is_some())
             .map_err(ServerError::Config)?;
@@ -1081,6 +1083,7 @@ impl SpaceServer {
             model,
             stopping,
             tool_timeout,
+            event_retention_policy,
             pairs: Mutex::new(PairLimiter::default()),
             pair_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),

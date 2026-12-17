@@ -38,3 +38,46 @@ impl WorkspaceArchivePolicy {
         self.enabled && self.idle_days > 0
     }
 }
+
+/// Default `events` retention window in days (`NEHA_EVENT_RETENTION_DAYS`).
+pub const DEFAULT_EVENT_RETENTION_DAYS: u32 = 7;
+
+/// Largest accepted `events` retention window in days.
+pub const MAX_EVENT_RETENTION_DAYS: u32 = 3_650;
+
+/// Minimum tail of recent `events` retained regardless of event age.
+pub const EVENT_RETENTION_MIN_EVENTS: i64 = 20_000;
+
+/// Retention TTL (in days) for settled idempotency receipts in `commands`.
+pub const COMMAND_TTL_DAYS: u32 = 7;
+
+/// Maximum rows deleted per bounded maintenance transaction.
+pub const RETENTION_DELETE_BATCH_SIZE: i64 = 5_000;
+
+/// Controls bounded background pruning of historical `events` rows.
+///
+/// When active (`retention_days > 0`), the retention task keeps the wider of
+/// `retention_days` and [`EVENT_RETENTION_MIN_EVENTS`] events behind `last_seq`
+/// (and never prunes past `projection_seq`). Setting `retention_days = 0`
+/// disables `events` pruning while leaving 7-day `commands` receipt TTL active.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EventRetentionPolicy {
+    /// Age threshold in days (`0` disables `events` pruning).
+    pub retention_days: u32,
+}
+
+impl Default for EventRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            retention_days: DEFAULT_EVENT_RETENTION_DAYS,
+        }
+    }
+}
+
+impl EventRetentionPolicy {
+    /// Returns whether background `events` retention pruning is enabled.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        self.retention_days > 0
+    }
+}

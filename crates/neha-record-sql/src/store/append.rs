@@ -6,7 +6,7 @@
 //! writes, entity updates, and projection writes never diverge across backends.
 
 use neha::id::Id;
-use neha::record::{Event, EventDraft};
+use neha::record::EventDraft;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
@@ -15,7 +15,7 @@ use crate::db::DbExec;
 use super::sql_error::SqlError as StoreError;
 use super::{
     AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, VaultValueWrite,
-    append_rules, auxiliary, billing, rows,
+    append_rules, auxiliary, billing,
 };
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
@@ -46,20 +46,20 @@ pub async fn append_in_tx(
 
     let mut existing_q = exec.sql();
     existing_q
-        .push("SELECT fingerprint, first_seq, last_seq, result FROM commands WHERE ")
+        .push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
         .where_space()
         .push("command_id = ")
         .bind(request.command);
     if let Some(row) = exec.fetch_optional(existing_q).await? {
         let fingerprint = row.get_str("fingerprint")?;
-        let first = row.get_i64("first_seq")?;
         let last = row.get_i64("last_seq")?;
+        let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
         let stored = row.get_opt_str("result")?;
         let result = append_rules::replay_result(&request, &fingerprint, stored.as_deref())?;
-        let events = load_range(exec, first, last).await?;
         return Ok(PlannedAppend {
             result: AppendResult {
-                events,
+                events: Vec::new(),
+                last_seq,
                 existing: true,
                 result,
             },
@@ -123,6 +123,7 @@ pub async fn append_in_tx(
         .col("first_seq", first_seq)
         .col("last_seq", last_seq.as_i64())
         .col("result", stored_result)
+        .col("created_at", at.as_microseconds())
         .finish();
     exec.execute(cmd_insert).await?;
 
@@ -138,7 +139,12 @@ pub async fn append_in_tx(
             .bind(confirmation.command);
         let updated = exec.execute(confirm_q).await?;
         if updated != 1 {
-            return Err(corrupt("the command to confirm is not recorded"));
+            tracing::warn!(
+                target: "neha::store",
+                event = "command.confirmation.missing",
+                command_id = %confirmation.command,
+                "skipping confirmation for missing or TTL-expired command receipt"
+            );
         }
     }
 
@@ -230,6 +236,7 @@ pub async fn append_in_tx(
     Ok(PlannedAppend {
         result: AppendResult {
             events,
+            last_seq,
             existing: false,
             result: request.result,
         },
@@ -261,31 +268,4 @@ async fn insert_event(
         .finish();
     exec.execute(q).await?;
     Ok(())
-}
-
-/// Loads all decodable events in the inclusive `[first, last]` sequence range.
-pub async fn load_range(
-    exec: &mut DbExec<'_>,
-    first: i64,
-    last: i64,
-) -> Result<Vec<Event>, StoreError> {
-    let mut q = exec.sql();
-    q.push(
-        "SELECT seq, kind, class, version, at, author, acting, command, data \
-         FROM events WHERE ",
-    )
-    .where_space()
-    .push("seq BETWEEN ")
-    .bind(first)
-    .push(" AND ")
-    .bind(last)
-    .push(" ORDER BY seq");
-    let rows = exec.fetch_all(q).await?;
-    let mut events = Vec::with_capacity(rows.len());
-    for row in &rows {
-        if let Some(event) = rows::event_from_row(row)? {
-            events.push(event);
-        }
-    }
-    Ok(events)
 }

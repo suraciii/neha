@@ -101,8 +101,8 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 46 / Host 16 baseline. A 46/46
-        // fixture is its fresh baseline; 45/45 with preserved v37..v46 objects
+        // The old binary is the pinned Space 47 / Host 16 baseline. A 47/47
+        // fixture is its fresh baseline; 46/46 with preserved v37..v47 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -112,16 +112,13 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 (schema 46) baseline predates the schema 47 `events_at`
-        // index and the two batched `SECURITY DEFINER` event-delete guards;
-        // only the expand step may add them while the old binary keeps serving.
-        sqlx::query("DROP INDEX IF EXISTS events_at")
+        // The Space N-1 (schema 47) baseline predates schema 48 `commands.created_at`
+        // and its `commands_created_at` index; only the expand step may add them
+        // while the old binary keeps serving.
+        sqlx::query("DROP INDEX IF EXISTS commands_created_at")
             .execute(&admin)
             .await?;
-        sqlx::query("DROP FUNCTION IF EXISTS neha_purge_space_events_batch(UUID, INT)")
-            .execute(&admin)
-            .await?;
-        sqlx::query("DROP FUNCTION IF EXISTS neha_prune_space_events(UUID, BIGINT, INT)")
+        sqlx::query("ALTER TABLE commands DROP COLUMN IF EXISTS created_at")
             .execute(&admin)
             .await?;
 
@@ -316,33 +313,21 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v47_objects_present(&self) -> Result<bool> {
+    async fn v48_objects_present(&self) -> Result<bool> {
+        let mut conn = self.admin.acquire().await?;
+        let column = neha_space::postgres::v48_schema_present(&mut conn).await?;
         let index: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 \
              FROM pg_catalog.pg_index i \
              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = current_schema() \
-               AND c.relname = 'events_at' \
+               AND c.relname = 'commands_created_at' \
                AND i.indisvalid)",
         )
-        .fetch_one(&self.admin)
+        .fetch_one(&mut *conn)
         .await?;
-        let batch_purge: Option<bool> = sqlx::query_scalar(
-            "SELECT p.prosecdef FROM pg_catalog.pg_proc p \
-             WHERE p.oid = pg_catalog.to_regprocedure( \
-                 pg_catalog.quote_ident(current_schema()) || '.neha_purge_space_events_batch(uuid,integer)')",
-        )
-        .fetch_optional(&self.admin)
-        .await?;
-        let prune: Option<bool> = sqlx::query_scalar(
-            "SELECT p.prosecdef FROM pg_catalog.pg_proc p \
-             WHERE p.oid = pg_catalog.to_regprocedure( \
-                 pg_catalog.quote_ident(current_schema()) || '.neha_prune_space_events(uuid,bigint,integer)')",
-        )
-        .fetch_optional(&self.admin)
-        .await?;
-        Ok(index && batch_purge == Some(true) && prune == Some(true))
+        Ok(column && index)
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -369,8 +354,8 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v47_objects_present().await?,
-        "the N-1 fixture must predate schema 47 events_at and batch event-delete guards"
+        !rollout.v48_objects_present().await?,
+        "the N-1 fixture must predate schema 48 commands.created_at and commands_created_at"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -404,8 +389,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v47_objects_present().await?,
-        "expand must add schema 47 events_at and batch SECURITY DEFINER event-delete guards"
+        rollout.v48_objects_present().await?,
+        "expand must add schema 48 commands.created_at and commands_created_at"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")

@@ -5,6 +5,7 @@
 //! and domain failures, and maps to the domain error at the trait boundary.
 
 use neha::id::Id;
+use neha::seq::Seq;
 use neha_record::store_error::StoreError;
 use thiserror::Error;
 
@@ -20,6 +21,14 @@ pub enum SqlError {
     /// A command identifier was reused with different parameters.
     #[error("command {0} was reused with different parameters")]
     IdempotencyConflict(Id),
+    /// A reader requested events starting before the pruned `floor_seq`.
+    #[error("event cursor {cursor:?} was pruned (floor_seq={floor_seq:?})")]
+    CursorExpired {
+        /// The caller's requested cursor.
+        cursor: Seq,
+        /// The Space's current durable `floor_seq`.
+        floor_seq: Seq,
+    },
     /// The record holds an authority event this version does not know.
     #[error("this version must understand the recorded event kind {kind}")]
     UpgradeRequired {
@@ -73,6 +82,9 @@ impl From<StoreError> for SqlError {
             StoreError::Database(message) => Self::Database(sqlx::Error::Protocol(message)),
             StoreError::Home(message) => Self::Home(message),
             StoreError::IdempotencyConflict(id) => Self::IdempotencyConflict(id),
+            StoreError::CursorExpired { cursor, floor_seq } => {
+                Self::CursorExpired { cursor, floor_seq }
+            }
             StoreError::UpgradeRequired { kind } => Self::UpgradeRequired { kind },
             StoreError::Corrupt(message) => Self::Corrupt(message),
             StoreError::WriterGone => Self::WriterGone,
@@ -95,6 +107,9 @@ impl From<SqlError> for StoreError {
             SqlError::Database(error) => Self::Database(error.to_string()),
             SqlError::Home(message) => Self::Home(message),
             SqlError::IdempotencyConflict(id) => Self::IdempotencyConflict(id),
+            SqlError::CursorExpired { cursor, floor_seq } => {
+                Self::CursorExpired { cursor, floor_seq }
+            }
             SqlError::UpgradeRequired { kind } => Self::UpgradeRequired { kind },
             SqlError::Corrupt(message) => Self::Corrupt(message),
             SqlError::WriterGone => Self::WriterGone,

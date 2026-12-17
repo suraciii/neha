@@ -1966,8 +1966,8 @@ async fn upgrades_a_version_forty_five_database_to_the_current_schema() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v45 boundary advances the reader gate"
+        45,
+        "a v45 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM computer_workspace_archives")
         .fetch_one(&mut connection)
@@ -2970,4 +2970,51 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
         (1..=SCHEMA_VERSION).contains(&parsed),
         "{label} parsed to {parsed}, outside 1..={SCHEMA_VERSION}"
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_seven_database_with_commands_created_at() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query("DROP INDEX IF EXISTS commands_created_at")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 47")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '47' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v47 boundary advances the reader gate"
+    );
+    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('commands')")
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+    assert!(cols.iter().any(|c| c == "created_at"), "{cols:?}");
+    let idx: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'commands_created_at'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(idx, 1);
 }

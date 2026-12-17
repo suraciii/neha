@@ -12,7 +12,7 @@ use neha_space::postgres::schema::{
     finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
     release_schema_session_lock, table_exists, v37_tables_present, v38_tables_present,
     v40_tables_present, v42_tables_present, v44_tables_present, v45_tables_present,
-    v46_schema_present,
+    v46_schema_present, v48_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -367,6 +367,7 @@ async fn verify_contract_objects_present(
         || !v44_tables_present(connection).await?
         || !v45_tables_present(connection).await?
         || !v46_schema_present(connection).await?
+        || !v48_schema_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
@@ -375,7 +376,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }

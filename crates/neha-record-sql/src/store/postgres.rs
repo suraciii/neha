@@ -29,13 +29,17 @@ use crate::postgres::lease::SpaceLease;
 use crate::postgres::space_semaphore;
 use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
-use crate::schema::{BACKGROUND_PROCESSES_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION};
+use crate::schema::{
+    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+};
 use neha_record::commit::CommitPlan;
-use neha_record::config::WorkspaceArchivePolicy;
+use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::ownership::OwnershipGuard;
 #[cfg(test)]
 use neha_record::state::wakeup::event_affects_wakeup;
 use neha_record::state::{State, WakeupState};
+use neha_record::store::PruneEventsReport;
 
 use super::archive::WorkspaceArchiveRow;
 use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
@@ -119,6 +123,40 @@ impl WorkspaceArchivesReady {
     }
 }
 
+/// One-way mixed-version gate for bounded `events` retention pruning (`>= 47`).
+#[derive(Debug, Default)]
+struct EventRetentionReady(AtomicBool);
+
+impl EventRetentionReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.0.store(true, Ordering::Release);
+        }
+        self.is_open()
+    }
+}
+
+/// One-way mixed-version gate for `commands` 7-day TTL pruning (`>= 48`).
+#[derive(Debug, Default)]
+struct CommandTtlReady(AtomicBool);
+
+impl CommandTtlReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.0.store(true, Ordering::Release);
+        }
+        self.is_open()
+    }
+}
+
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -145,6 +183,10 @@ pub struct PostgresStore {
     background_processes_ready: BackgroundProcessesReady,
     /// Latches the mixed-version Workspace archive gate open for this Pod.
     workspace_archives_ready: WorkspaceArchivesReady,
+    /// Latches the mixed-version `events` retention gate open (`>= 47`).
+    event_retention_ready: EventRetentionReady,
+    /// Latches the mixed-version `commands` TTL gate open (`>= 48`).
+    command_ttl_ready: CommandTtlReady,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -333,6 +375,8 @@ impl PostgresStore {
                 closed: AtomicBool::new(false),
                 background_processes_ready: BackgroundProcessesReady::default(),
                 workspace_archives_ready: WorkspaceArchivesReady::default(),
+                event_retention_ready: EventRetentionReady::default(),
+                command_ttl_ready: CommandTtlReady::default(),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -533,6 +577,140 @@ impl PostgresStore {
                 .unwrap_or(u32::MAX),
             enabled: self.workspace_archive_enabled.load(Ordering::Acquire),
         }
+    }
+
+    /// Reads the schema 47 event-retention gate from the pool without taking
+    /// the Space semaphore.
+    async fn event_retention_gate(&self) -> Result<bool, SqlError> {
+        if self.event_retention_ready.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(self.event_retention_ready.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= EVENT_RETENTION_SCHEMA_VERSION),
+        ))
+    }
+
+    /// Reads the schema 48 command-TTL gate from the pool without taking the
+    /// Space semaphore.
+    async fn command_ttl_gate(&self) -> Result<bool, SqlError> {
+        if self.command_ttl_ready.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(self.command_ttl_ready.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= COMMAND_TTL_SCHEMA_VERSION),
+        ))
+    }
+
+    async fn prune_events_inner(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: Timestamp,
+    ) -> Result<PruneEventsReport, SqlError> {
+        if retention_days == 0 || !self.event_retention_gate().await? {
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+            tx.commit().await?;
+            return Ok(PruneEventsReport {
+                floor_seq,
+                deleted_events: 0,
+            });
+        }
+        let target_floor = {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let floor = auxiliary::advance_event_prune_floor(
+                &mut tx.exec(),
+                retention_days,
+                min_keep_events,
+                now,
+            )
+            .await?;
+            tx.commit().await?;
+            floor
+        };
+        if target_floor == Seq::ZERO {
+            return Ok(PruneEventsReport {
+                floor_seq: Seq::ZERO,
+                deleted_events: 0,
+            });
+        }
+        let batch_limit =
+            i32::try_from(RETENTION_DELETE_BATCH_SIZE).expect("retention batch fits in i32");
+        let space_uuid = *self.space_id.as_uuid();
+        let target = target_floor.as_i64();
+        let mut deleted_events = 0_u64;
+        loop {
+            let deleted: i64 = {
+                let _write = self.write_lock.lock().await;
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                let deleted: i64 = sqlx::query_scalar("SELECT neha_prune_space_events($1, $2, $3)")
+                    .bind(space_uuid)
+                    .bind(target)
+                    .bind(batch_limit)
+                    .fetch_one(tx.conn_mut())
+                    .await?;
+                tx.commit().await?;
+                deleted
+            };
+            deleted_events =
+                deleted_events.saturating_add(u64::try_from(deleted.max(0)).unwrap_or(0));
+            if deleted < RETENTION_DELETE_BATCH_SIZE {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(PruneEventsReport {
+            floor_seq: target_floor,
+            deleted_events,
+        })
+    }
+
+    async fn prune_expired_commands_inner(
+        &self,
+        ttl_days: u32,
+        now: Timestamp,
+    ) -> Result<u64, SqlError> {
+        if ttl_days == 0 || !self.command_ttl_gate().await? {
+            return Ok(0);
+        }
+        let ttl_us = i64::from(ttl_days).saturating_mul(86_400_000_000);
+        let cutoff_us = now.as_microseconds().saturating_sub(ttl_us);
+        let mut deleted_total = 0_u64;
+        loop {
+            let batch_deleted = {
+                let _write = self.write_lock.lock().await;
+                let (mut tx, _) = self.begin_fenced_write().await?;
+                let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
+                let deleted = auxiliary::prune_expired_commands_batch(
+                    &mut tx.exec(),
+                    cutoff_us,
+                    floor_seq,
+                    RETENTION_DELETE_BATCH_SIZE,
+                )
+                .await?;
+                tx.commit().await?;
+                deleted
+            };
+            deleted_total = deleted_total.saturating_add(batch_deleted);
+            if batch_deleted < RETENTION_DELETE_BATCH_SIZE as u64 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(deleted_total)
     }
 
     /// Reads the schema 45 archive-baseline gate from the pool without taking
@@ -2925,6 +3103,31 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn prune_events(
+        &self,
+        retention_days: u32,
+        min_keep_events: i64,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<PruneEventsReport, StoreError>> {
+        Box::pin(async move {
+            self.prune_events_inner(retention_days, min_keep_events, now)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn prune_expired_commands(
+        &self,
+        ttl_days: u32,
+        now: Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.prune_expired_commands_inner(ttl_days, now)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn replay<'a>(
         &'a self,
         projection: &'a mut dyn Projection,
@@ -3894,71 +4097,152 @@ pub async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, SqlEr
         .map(|(state, _)| state)
 }
 
-/// Removes every persistent row for one cold Space.
-pub async fn purge(pool: &PgPool, space_id: Id) -> Result<(), SqlError> {
-    let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
-    let space_uuid = *space_id.as_uuid();
-    let lease = sqlx::query("SELECT owner_pod_id FROM space_leases WHERE space_id = $1 FOR UPDATE")
-        .bind(space_uuid)
-        .fetch_optional(tx.conn_mut())
-        .await?;
-    if let Some(row) = lease {
-        let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
-        if let Some(owner) = owner {
-            let live: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-                 FROM cluster_nodes WHERE pod_id = $1",
-            )))
-            .bind(owner)
-            .fetch_optional(tx.conn_mut())
-            .await?;
-            if live.unwrap_or(false) {
-                return Err(SqlError::AlreadyOwned);
-            }
-        }
-    }
-    sqlx::query(
-        "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
-         ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
-         draining = true, heartbeat_at = NULL, \
-         fencing_token = space_leases.fencing_token + 1",
+const PURGE_BATCH_SIZE: i64 = RETENTION_DELETE_BATCH_SIZE;
+const PURGE_BATCH_SIZE_I32: i32 = RETENTION_DELETE_BATCH_SIZE as i32;
+
+/// Small control/metadata tables removed in the final fenced purge transaction
+/// once every bulk data table has been drained.
+const PURGE_FINAL_CONTROL_TABLES: [&str; 5] = [
+    "meta",
+    "space_cursors",
+    "space_master_keys",
+    "space_next_wakeups",
+    "space_worker_cleanups",
+];
+
+async fn assert_purge_tombstone(
+    tx: &mut ScopedPgTx,
+    space_uuid: uuid::Uuid,
+    purge_token: i64,
+) -> Result<(), SqlError> {
+    let still_tombstoned: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM space_leases \
+         WHERE space_id = $1 AND owner_pod_id IS NULL \
+           AND draining = true AND fencing_token = $2 \
+         FOR SHARE",
     )
     .bind(space_uuid)
-    .execute(tx.conn_mut())
+    .bind(purge_token)
+    .fetch_optional(tx.conn_mut())
     .await?;
-    for table in purge_tables() {
-        // The event log is cleared through the owner-owned guard so the runtime
-        // role never holds DELETE on `events`; that function also re-checks the
-        // Space scope and the draining lease set just above.
-        if table == "events" {
-            continue;
+    if still_tombstoned.is_none() {
+        return Err(SqlError::AlreadyOwned);
+    }
+    Ok(())
+}
+
+/// Removes every persistent row for one cold Space in bounded 5,000-row
+/// transactions behind a committed `draining = true` fencing tombstone.
+///
+/// The `space_leases` fencing tombstone survives the purge so late fenced
+/// writes from an expired owner can never resurrect rows; if the purge crashes
+/// mid-way, retrying resumes cleanly and drains all remaining rows.
+pub async fn purge(pool: &PgPool, space_id: Id) -> Result<(), SqlError> {
+    let space_uuid = *space_id.as_uuid();
+
+    // TX 1: verify no live owner, commit the draining fencing tombstone, and
+    // snapshot any retired Space tables present in the active schema.
+    let (purge_token, existing_retired) = {
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+        let lease =
+            sqlx::query("SELECT owner_pod_id FROM space_leases WHERE space_id = $1 FOR UPDATE")
+                .bind(space_uuid)
+                .fetch_optional(tx.conn_mut())
+                .await?;
+        if let Some(row) = lease {
+            let owner: Option<uuid::Uuid> = row.try_get("owner_pod_id")?;
+            if let Some(owner) = owner {
+                let live: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                     FROM cluster_nodes WHERE pod_id = $1",
+                )))
+                .bind(owner)
+                .fetch_optional(tx.conn_mut())
+                .await?;
+                if live.unwrap_or(false) {
+                    return Err(SqlError::AlreadyOwned);
+                }
+            }
         }
+        let purge_token: i64 = sqlx::query_scalar(
+            "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
+             ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
+             draining = true, heartbeat_at = NULL, \
+             fencing_token = space_leases.fencing_token + 1 \
+             RETURNING fencing_token",
+        )
+        .bind(space_uuid)
+        .fetch_one(tx.conn_mut())
+        .await?;
+        let existing_retired =
+            crate::postgres::existing_tables(tx.conn_mut(), &crate::postgres::RETIRED_SPACE_TABLES)
+                .await
+                .map_err(|error| SqlError::Corrupt(error.to_string()))?;
+        tx.commit().await?;
+        (purge_token, existing_retired)
+    };
+
+    // Phase 2: drain `events` in bounded batches via the SECURITY DEFINER guard.
+    loop {
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+        assert_purge_tombstone(&mut tx, space_uuid, purge_token).await?;
+        let deleted: i64 = sqlx::query_scalar("SELECT neha_purge_space_events_batch($1, $2)")
+            .bind(space_uuid)
+            .bind(PURGE_BATCH_SIZE_I32)
+            .fetch_one(tx.conn_mut())
+            .await?;
+        tx.commit().await?;
+        if deleted < PURGE_BATCH_SIZE {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    // Phase 3: drain all bulk Space tables and any existing retired tables in
+    // bounded ctid batches, re-verifying the fencing tombstone per batch.
+    let bulk_tables = purge_tables()
+        .filter(|table| *table != "events" && !PURGE_FINAL_CONTROL_TABLES.contains(table))
+        .chain(
+            crate::postgres::RETIRED_SPACE_TABLES
+                .iter()
+                .copied()
+                .filter(|table| existing_retired.iter().any(|name| name == table)),
+        );
+    for table in bulk_tables {
+        let delete_sql = format!(
+            "DELETE FROM {table} \
+             WHERE space_id = $1 AND ctid IN ( \
+               SELECT ctid FROM {table} WHERE space_id = $1 LIMIT $2 \
+             )"
+        );
+        loop {
+            let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+            assert_purge_tombstone(&mut tx, space_uuid, purge_token).await?;
+            let deleted = sqlx::query(sqlx::AssertSqlSafe(delete_sql.as_str()))
+                .bind(space_uuid)
+                .bind(PURGE_BATCH_SIZE)
+                .execute(tx.conn_mut())
+                .await?
+                .rows_affected();
+            tx.commit().await?;
+            if deleted < PURGE_BATCH_SIZE as u64 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    // Phase 4: remove the small control/metadata rows in one final fenced
+    // transaction while leaving `space_leases` intact as the fencing tombstone.
+    let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+    assert_purge_tombstone(&mut tx, space_uuid, purge_token).await?;
+    for table in PURGE_FINAL_CONTROL_TABLES {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE space_id = $1"
         )))
         .bind(space_uuid)
         .execute(tx.conn_mut())
         .await?;
-    }
-    sqlx::query("SELECT neha_purge_space_events($1)")
-        .bind(space_uuid)
-        .execute(tx.conn_mut())
-        .await?;
-    // Clear any retired Space tables in `current_schema()` if purging during an
-    // expanded rollout before `--contract` drops them.
-    let existing_retired =
-        crate::postgres::existing_tables(tx.conn_mut(), &crate::postgres::RETIRED_SPACE_TABLES)
-            .await
-            .map_err(|error| SqlError::Corrupt(error.to_string()))?;
-    for table in crate::postgres::RETIRED_SPACE_TABLES {
-        if existing_retired.iter().any(|name| name == table) {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DELETE FROM {table} WHERE space_id = $1"
-            )))
-            .bind(space_uuid)
-            .execute(tx.conn_mut())
-            .await?;
-        }
     }
     tx.commit().await?;
     Ok(())

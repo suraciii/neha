@@ -180,6 +180,8 @@ pub struct SpaceServer {
     /// ends and the last handle to the server can drop.
     stopping: broadcast::Sender<()>,
     pub(crate) tool_timeout: Duration,
+    /// Bounded `events` retention policy validated at Space startup.
+    pub(crate) event_retention_policy: crate::config::EventRetentionPolicy,
     /// Local-ticket and device-code starts, counted per source address.
     pub(crate) pairs: Mutex<PairLimiter>,
     /// Pairing polls, counted per source address at polling pace.
@@ -1599,6 +1601,8 @@ pub mod test_support {
     pub enum CatchUpError {
         /// The record could not be read.
         Store,
+        /// The requested cursor fell behind the pruned `floor_seq`.
+        CursorExpired,
         /// The page did not fit one frame.
         Oversized(neha::seq::Seq),
         /// The socket closed.
@@ -2233,6 +2237,7 @@ pub mod test_support {
             .await
             .map_err(|error| match error {
                 StreamError::Store => CatchUpError::Store,
+                StreamError::CursorExpired(_) => CatchUpError::CursorExpired,
                 StreamError::Oversized(cursor) => CatchUpError::Oversized(cursor),
                 StreamError::Closed | StreamError::SessionGone => CatchUpError::Closed,
             })

@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 47;
+pub const SCHEMA_VERSION: i64 = 48;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -37,10 +37,19 @@ pub const COMPUTE_POOLS_SPACE_SCHEMA_VERSION: i64 = 46;
 /// pruned event stream (`floor_seq > 0`) during a rolling upgrade.
 pub const EVENT_RETENTION_SCHEMA_VERSION: i64 = 47;
 
+/// Space schema version that introduced `commands.created_at` and its
+/// `commands_created_at` index for bounded command-receipt TTL pruning.
+///
+/// Command receipt TTL cleanup is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`], so an N-1 schema 47 pod never has fresh `created_at = 0`
+/// receipts swept prematurely during a rolling upgrade.
+pub const COMMAND_TTL_SCHEMA_VERSION: i64 = 48;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(COMMAND_TTL_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -126,8 +126,23 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
     let reader = server.store.reader();
     loop {
         let before = *cursor;
-        let Ok(page) = reader.events_from(before, 256).await else {
-            return;
+        let page = match reader.events_from(before, 256).await {
+            Ok(page) => page,
+            Err(crate::store::StoreError::CursorExpired { floor_seq, .. }) => {
+                if floor_seq <= before {
+                    return;
+                }
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.cursor_expired",
+                    cursor = before.as_i64(),
+                    floor_seq = floor_seq.as_i64(),
+                    "channel outbound follower cursor fell behind pruned events floor; advancing to floor_seq"
+                );
+                *cursor = floor_seq;
+                continue;
+            }
+            Err(_) => return,
         };
         if !page.events.is_empty() {
             process_batch(server, page.events, cursor).await;
