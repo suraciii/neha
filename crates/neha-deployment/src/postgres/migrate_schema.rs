@@ -5,9 +5,11 @@ use std::fmt;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha_space::postgres::PostgresError;
 use neha_space::postgres::schema::{
-    OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, column_exists, configured_runtime_role,
-    event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
-    preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
+    CONCURRENT_INDEX_SESSION_LOCK_KEY, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
+    acquire_schema_session_lock, column_exists, configured_runtime_role,
+    drop_retired_concurrent_space_indexes, ensure_concurrent_space_indexes, event_guard_finalized,
+    expand_space_in_tx, finalize_event_delete_guard, preserve_finalized_event_delete_guard,
+    quote_pg_identifier, release_schema_session_lock, table_exists, v37_tables_present,
     v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
     v45_tables_present, v46_schema_present,
 };
@@ -143,30 +145,54 @@ pub async fn migrate_schema(
         .connect(&url)
         .await?;
     let mut connection = pool.acquire().await?;
-    let initialized = table_exists(&mut connection, "neha_schema").await?
-        && table_exists(&mut connection, "host_schema").await?;
-    if !initialized {
-        super::schema::initialize_connection(&mut connection).await?;
-    }
-    let mut transaction = connection.begin().await?;
-    // Keep the legacy 1-arg advisory lock on `public` so mixed N/N-1 rollout
-    // jobs remain mutually exclusive; scope non-public schemas by name so
-    // isolated test schemas run concurrently.
-    sqlx::query(
-        "DO $$ BEGIN \
-           IF current_schema() = 'public' THEN \
-             PERFORM pg_advisory_xact_lock(734_220_002); \
-           ELSE \
-             PERFORM pg_advisory_xact_lock(734_220_002, hashtext(COALESCE(current_schema(), ''))); \
-           END IF; \
-         END $$",
-    )
-    .execute(&mut *transaction)
-    .await?;
+    run_migrate_schema_on_connection(&mut connection, phase).await
+}
 
-    let report = apply(&mut transaction, phase).await?;
-    transaction.commit().await?;
-    Ok(report)
+/// Runs one explicit expand-or-contract rollout on `connection` under the
+/// session-level advisory lock `734_220_002`, keeping transactional DDL inside
+/// one transaction and running `CREATE/DROP INDEX CONCURRENTLY` after commit.
+pub(crate) async fn run_migrate_schema_on_connection(
+    connection: &mut PgConnection,
+    phase: SchemaMigration,
+) -> Result<SchemaMigrationReport, PostgresError> {
+    let initialized = table_exists(connection, "neha_schema").await?
+        && table_exists(connection, "host_schema").await?;
+    if !initialized {
+        super::schema::initialize_connection(connection).await?;
+    }
+    // Keep the legacy 1-arg advisory lock on `public` (and 2-arg on non-public
+    // schemas) using session-level `pg_advisory_lock(734_220_002)` so mixed
+    // N/N-1 rollout jobs and startup concurrent-index repairs remain mutually
+    // exclusive across BOTH the transactional DDL phase and the autocommit
+    // CONCURRENTLY index phase.
+    let lock = acquire_schema_session_lock(connection, CONCURRENT_INDEX_SESSION_LOCK_KEY).await?;
+    let outcome = async {
+        let mut transaction = connection.begin().await?;
+        let report = match apply(&mut transaction, phase).await {
+            Ok(report) => report,
+            Err(err) => {
+                let _ = transaction.rollback().await;
+                return Err(err);
+            }
+        };
+        transaction.commit().await?;
+        match phase {
+            SchemaMigration::Expand => {
+                ensure_concurrent_space_indexes(connection).await?;
+            }
+            SchemaMigration::Contract => {
+                drop_retired_concurrent_space_indexes(connection).await?;
+            }
+        }
+        Ok::<SchemaMigrationReport, PostgresError>(report)
+    }
+    .await;
+    let unlock = release_schema_session_lock(connection, lock).await;
+    match (outcome, unlock) {
+        (Ok(report), Ok(())) => Ok(report),
+        (Err(err), _) => Err(err),
+        (Ok(_), Err(err)) => Err(err.into()),
+    }
 }
 
 async fn apply(
@@ -2082,6 +2108,260 @@ mod tests {
         .await
         .unwrap();
         assert!(!guard, "refused contract created the event-delete guard");
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_migrate_schema_builds_concurrent_indexes_recovers_invalid_and_drops_retired()
+    {
+        let Some(url) = test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL concurrent-index migrate-schema test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_CONCURRENT_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "postgres_migrate_schema_builds_concurrent_indexes_recovers_invalid_and_drops_retired",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "concurrent-index migrate-schema child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let space = neha::id::Id::new();
+        let run_id = neha::id::Id::new().to_string();
+
+        // 1. Drop one GIN index and create a genuine `indisvalid = false`
+        // `proj_approvals_run` index by triggering a deterministic unique
+        // violation during `CREATE UNIQUE INDEX CONCURRENTLY`.
+        sqlx::query("DROP INDEX IF EXISTS proj_messages_text_trgm")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DROP INDEX IF EXISTS proj_approvals_run")
+            .execute(&admin)
+            .await
+            .unwrap();
+        for approval_id in [neha::id::Id::new(), neha::id::Id::new()] {
+            sqlx::query(
+                "INSERT INTO proj_approvals \
+                 (space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, \
+                  summary, reason, expired, seq, handoff, card_json) \
+                 VALUES ($1, $2, $3, 'ch', 'b', 'a', 'shell', '', 'policy', 0, 1, 0, '{}')",
+            )
+            .bind(*space.as_uuid())
+            .bind(approval_id.to_string())
+            .bind(&run_id)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+        let invalid_err = sqlx::query(
+            "CREATE UNIQUE INDEX CONCURRENTLY proj_approvals_run \
+             ON proj_approvals(space_id, run_id)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            invalid_err.as_database_error().unwrap().code().as_deref(),
+            Some("23505"),
+            "expected deterministic duplicate-key failure leaving an INVALID index: {invalid_err}"
+        );
+        let before_valid: bool = sqlx::query_scalar(
+            "SELECT i.indisvalid \
+             FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indexrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'proj_approvals_run'",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert!(
+            !before_valid,
+            "failed CONCURRENTLY build must leave proj_approvals_run indisvalid = false"
+        );
+        // Recreate retired legacy `events_command` to prove Contract drops it concurrently.
+        sqlx::query("CREATE INDEX IF NOT EXISTS events_command ON events(space_id, command)")
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        // 2. Run full Expand on an autocommit connection: recovers INVALID
+        // index, builds missing GIN index, and releases session advisory lock.
+        let mut conn = admin.acquire().await.unwrap();
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
+            .await
+            .unwrap();
+        for index in [
+            "proj_approvals_run",
+            "proj_runs_chat_thread_seq",
+            "proj_runs_subagent_parent",
+            "proj_messages_text_trgm",
+            "proj_files_name_trgm",
+            "proj_file_scopes_name_trgm",
+        ] {
+            let valid: Option<bool> = sqlx::query_scalar(
+                "SELECT i.indisvalid \
+                 FROM pg_index i \
+                 JOIN pg_class c ON c.oid = i.indexrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() AND c.relname = $1",
+            )
+            .bind(index)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                valid,
+                Some(true),
+                "{index} must exist and be indisvalid = true after migrate-schema expand"
+            );
+        }
+        // Verify session advisory lock `734_220_002` was cleanly released by
+        // trying to acquire it from a separate connection.
+        let mut peer = admin.acquire().await.unwrap();
+        let locked_by_peer: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
+                .bind(734_220_002_i32)
+                .fetch_one(&mut *peer)
+                .await
+                .unwrap();
+        assert!(
+            locked_by_peer,
+            "session advisory lock 734_220_002 must be released after expand"
+        );
+        sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
+            .bind(734_220_002_i32)
+            .execute(&mut *peer)
+            .await
+            .unwrap();
+        drop(peer);
+
+        // 3. Run full Contract on an autocommit connection: drops retired
+        // `events_command` concurrently and releases session advisory lock.
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        let retired_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes \
+             WHERE schemaname = current_schema() AND indexname = 'events_command')",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            !retired_exists,
+            "retired events_command index must be dropped concurrently"
+        );
+        let mut peer = admin.acquire().await.unwrap();
+        let locked_after_contract: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
+                .bind(734_220_002_i32)
+                .fetch_one(&mut *peer)
+                .await
+                .unwrap();
+        assert!(
+            locked_after_contract,
+            "session advisory lock 734_220_002 must be released after contract"
+        );
+        sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
+            .bind(734_220_002_i32)
+            .execute(&mut *peer)
+            .await
+            .unwrap();
+        drop(peer);
+
+        // 4. Verify `DROP INDEX CONCURRENTLY` is schema-qualified and does not
+        // fall through `search_path` to drop a decoy `events_command` in a
+        // later schema on `search_path`.
+        let decoy_schema = format!("neha_decoy_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {decoy_schema};\n\
+             CREATE TABLE {decoy_schema}.events (space_id UUID NOT NULL, command TEXT);\n\
+             CREATE INDEX events_command ON {decoy_schema}.events(space_id, command);\n"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO {schema}, {decoy_schema}, public"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap();
+        let decoy_preserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes \
+             WHERE schemaname = $1 AND indexname = 'events_command')",
+        )
+        .bind(&decoy_schema)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            decoy_preserved,
+            "contracting a schema without events_command must not fall through search_path to drop another schema's index"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO {schema}, public;\nDROP SCHEMA {decoy_schema} CASCADE;\n"
+        )))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        // 5. Verify session advisory lock `734_220_002` is still released when
+        // `apply()` returns an error (explicit rollback before unlock).
+        sqlx::query("UPDATE neha_schema SET version = $1")
+            .bind(SCHEMA_VERSION - 3)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let failed = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failed, PostgresError::Config(_))
+                && failed.to_string().contains("contract requires"),
+            "expected TooOld Config error: {failed}"
+        );
+        let mut peer = admin.acquire().await.unwrap();
+        let locked_after_error: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock($1, hashtext(current_schema()))")
+                .bind(734_220_002_i32)
+                .fetch_one(&mut *peer)
+                .await
+                .unwrap();
+        assert!(
+            locked_after_error,
+            "session advisory lock 734_220_002 must be released after apply() error"
+        );
+        sqlx::query("SELECT pg_advisory_unlock($1, hashtext(current_schema()))")
+            .bind(734_220_002_i32)
+            .execute(&mut *peer)
+            .await
+            .unwrap();
+        drop(peer);
+        drop(conn);
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();

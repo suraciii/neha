@@ -20,7 +20,8 @@ use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 use archive::WorkspaceArchiveRow;
 use background::BackgroundProcessRow;
 use rows::{
-    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+    BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
+    UsageRecordRow,
 };
 
 pub mod append_rules;
@@ -1379,6 +1380,12 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>>;
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>>;
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>>;
     fn set_quota_policy(
         &self,
@@ -1677,6 +1684,24 @@ impl StoreReader {
             .files()
     }
 
+    /// Reads the earliest File in one Conversation matching `(sha256, name, media_type)`.
+    pub async fn file_by_sha256(
+        &self,
+        chat: Id,
+        sha256: String,
+        name: String,
+        media_type: String,
+    ) -> Result<Option<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::FileBySha256 {
+                chat,
+                sha256,
+                name,
+                media_type,
+            })
+            .await?
+            .file()
+    }
     /// Reads the Tasks of the named Groups in one projection snapshot.
     pub async fn tasks_for_groups(
         &self,
@@ -2646,6 +2671,14 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>> {
         (**self).run_costs(runs)
+    }
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
+        (**self).bot_usage_costs(acting_user, bot, now_micros)
     }
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>> {
         (**self).quota_policy()

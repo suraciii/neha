@@ -1446,6 +1446,14 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_chat_thread_seq")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_parent")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     for column in [
         "standing_manual",
         "standing_generation",

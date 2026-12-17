@@ -43,7 +43,8 @@ use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
 use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
 use super::read::{ReadRequest, ReadResponse};
 use super::rows::{
-    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+    BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
+    UsageRecordRow,
 };
 use super::sql_error::SqlError;
 
@@ -2912,6 +2913,25 @@ impl RecordBackend for PostgresStore {
             (async move {
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let totals = billing::run_costs(&mut tx.exec(), &runs).await?;
+                tx.commit().await?;
+                Ok(totals)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
+        })
+    }
+
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
+        Box::pin(async move {
+            (async move {
+                let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+                let totals =
+                    billing::bot_usage_costs(&mut tx.exec(), acting_user, bot, now_micros).await?;
                 tx.commit().await?;
                 Ok(totals)
             })

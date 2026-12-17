@@ -2192,6 +2192,246 @@ mod approval {
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(card.auto_review);
     }
+
+    #[tokio::test]
+    async fn evicted_consumed_deliveries_and_parent_resolve_taint_from_projection() {
+        let panel = panel(false).await;
+        write_path_rule(&panel, panel.computer, RuleEffect::Allow, "/srv");
+        let ssh_config = panel
+            .space
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&panel.computer)
+            .unwrap()
+            .ssh
+            .clone()
+            .expect("SSH computer config");
+
+        let append_terminal_run = |run_id: Id, subagent: Option<Id>, tainted: bool| {
+            let space = &panel.space;
+            let chat = panel.bot.chat;
+            let bot = panel.bot.id;
+            let acting = panel.acting;
+            let message = Id::new();
+            async move {
+                let mut queued = json!({
+                    "run": run_id,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                    "settles_command": false,
+                });
+                if let Some(sub) = subagent {
+                    queued["origin"] = json!("subagent");
+                    queued["subagent"] = json!(sub);
+                    queued["subagent_title"] = json!("Child");
+                }
+                let drafts = vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        queued,
+                    )
+                    .acting(acting),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                        }),
+                    )
+                    .acting(acting),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                            "tainted": tainted,
+                            "external_taint": tainted,
+                        }),
+                    )
+                    .acting(acting),
+                ];
+                space
+                    .record(
+                        Id::new(),
+                        &format!("taint-child:{run_id}"),
+                        drafts,
+                        json!({}),
+                    )
+                    .await;
+                // Evict the terminal Run from Hot state so only `proj_runs` holds its durable flag.
+                space.state.write().unwrap().runs.remove(&run_id);
+            }
+        };
+
+        let clean_child = Id::new();
+        let tainted_child = Id::new();
+        let evicted_clean_parent = Id::new();
+        let evicted_tainted_parent = Id::new();
+        append_terminal_run(clean_child, Some(Id::new()), false).await;
+        append_terminal_run(tainted_child, Some(Id::new()), true).await;
+        append_terminal_run(evicted_clean_parent, None, false).await;
+        append_terminal_run(evicted_tainted_parent, None, true).await;
+
+        let write_call = call("write_file", json!({"path": "notes.txt", "content": "ok"}));
+
+        // 1. Evicted CLEAN consumed delivery: sync Hot-only scan fails closed,
+        // while async approval + bound SSH recheck resolve `tainted == Some(false)`
+        // from `proj_runs` and keep the lasting Allow rule active.
+        panel.space.state.write().unwrap().replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: vec![clean_child],
+            }],
+        );
+        {
+            let state = panel.space.state.read().unwrap();
+            assert!(
+                neha_bot::computer_access::tainted_outside_computer(
+                    &state,
+                    &panel.run,
+                    panel.computer
+                ),
+                "synchronous Hot-only scan stays fail-closed without projection access"
+            );
+        }
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "evicted clean child delivery must not false-positive as tainted"
+        );
+        let log = panel.log();
+        assert!(
+            neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "bound SSH recheck must also resolve evicted clean child delivery"
+        );
+
+        // 2. Evicted TAINTED consumed delivery: both async approval and bound
+        // SSH recheck fail closed and require CrossComputerPivot.
+        panel
+            .space
+            .state
+            .write()
+            .unwrap()
+            .replies
+            .get_mut(&panel.run.id)
+            .unwrap()[0]
+            .consumed_deliveries = vec![tainted_child];
+        let card = wait_card(
+            panel
+                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        let log = panel.log();
+        assert!(
+            !neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "evicted tainted child delivery must revoke direct SSH allow"
+        );
+
+        // 3a. Evicted CLEAN parent of a Subagent: sync Hot-only scan fails
+        // closed (cannot prove an evicted parent clean without projection),
+        // while async approval and bound SSH recheck resolve `tainted == Some(false)`.
+        {
+            let mut state = panel.space.state.write().unwrap();
+            state.replies.remove(&panel.run.id);
+            let run = state.runs.get_mut(&panel.run.id).unwrap();
+            run.subagent = Some(Id::new());
+            run.subagent_parent = Some(evicted_clean_parent);
+        }
+        {
+            let state = panel.space.state.read().unwrap();
+            let current = state.runs.get(&panel.run.id).unwrap();
+            assert!(
+                neha_bot::computer_access::tainted_outside_computer(
+                    &state,
+                    current,
+                    panel.computer
+                ),
+                "synchronous Hot-only scan must fail closed when subagent_parent left Hot"
+            );
+        }
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "evicted clean parent must not false-positive once projection proves it clean"
+        );
+        let log = panel.log();
+        assert!(
+            neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "bound SSH recheck must allow evicted clean parent"
+        );
+
+        // 3b. Evicted TAINTED parent of a Subagent: both sync and async fail
+        // closed, never laundering an evicted tainted parent.
+        {
+            let mut state = panel.space.state.write().unwrap();
+            let run = state.runs.get_mut(&panel.run.id).unwrap();
+            run.subagent_parent = Some(evicted_tainted_parent);
+        }
+        let card = wait_card(
+            panel
+                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        let log = panel.log();
+        assert!(
+            !neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "evicted tainted parent must fail closed on bound SSH recheck"
+        );
+    }
 }
 
 mod resolution {

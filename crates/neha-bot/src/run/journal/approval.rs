@@ -99,20 +99,16 @@ pub enum ApprovalPlan {
     Wait(Box<ApprovalCard>),
 }
 
-/// Decides one action with the external-taint evidence read from the record.
+/// Reads any cold external-taint evidence (Subagent history or evicted consumed
+/// deliveries) for `log.run` outside the State lock.
 ///
-/// A Subagent continuation replays earlier turns that may have left Hot, so
-/// the synchronous projection alone cannot prove its private history clean.
-/// The approval boundary reads the external level: a parent or earlier turn
-/// that only read its own Computer leaves no external content.
-pub async fn plan_approval_async(
+/// The approval boundary reads the external level: a parent, earlier turn, or
+/// consumed child delivery that only read its own Computer leaves no external
+/// content.
+async fn resolve_run_outside_taint(
     log: &RunLog<'_>,
-    call: &LoopCall,
-) -> Result<ApprovalPlan, LoopError> {
-    // Read only the continuation identity and Hot flags, then release the lock
-    // for the record query. The plan itself is built from a fresh State below
-    // so a drain or rule written during the query is not lost.
-    let history = {
+) -> Result<Option<crate::computer_access::ResolvedOutsideTaint>, LoopError> {
+    let evidence = {
         let state = log
             .state()
             .read()
@@ -122,14 +118,29 @@ pub async fn plan_approval_async(
             .get(&log.run)
             .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
             .clone();
-        crate::computer_access::subagent_history_external(&state, &run)
+        crate::computer_access::cold_outside_taint(&state, &run)
     };
-    let outside = match history {
-        Some(history) => {
-            crate::computer_access::subagent_history_tainted(&log.store().reader(), &history).await
-        }
-        None => false,
-    };
+    match evidence {
+        Some(evidence) => Ok(Some(
+            crate::computer_access::resolve_outside_taint(&log.store().reader(), &evidence).await,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Decides one action with the outside-taint evidence read from the record.
+///
+/// A Subagent continuation replays earlier turns that may have left Hot, and a
+/// Run's consumed deliveries may have been evicted from Hot, so the synchronous
+/// projection alone cannot resolve cold taint evidence.
+pub async fn plan_approval_async(
+    log: &RunLog<'_>,
+    call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    // Read only the cold evidence keys under the State lock, then release it
+    // for the record query. The plan itself is built from a fresh State below
+    // so a drain or rule written during the query is not lost.
+    let outside = resolve_run_outside_taint(log).await?;
     // A `process_write` into a background session another Run started is a
     // cross-Run reach: the row's anchor names the Run that started it, while a
     // wake Run's own anchor is the same Message. Read that evidence outside
@@ -150,7 +161,7 @@ pub async fn plan_approval_async(
             log,
             call,
             None,
-            Some(outside),
+            outside.as_ref(),
             cross_run_background,
         )?
     };
@@ -198,6 +209,22 @@ pub fn plan_approval_bound(
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     plan_approval_bound_with_taint(state, log, call, bound, None, false)
+}
+
+/// Asynchronous counterpart to [`plan_approval_bound`] that resolves cold
+/// Subagent history and evicted consumed deliveries from the projection before
+/// evaluating the approval policy against a fresh State snapshot.
+pub async fn plan_approval_bound_async(
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: Option<(&SshComputerConfig, &str)>,
+) -> Result<ApprovalPlan, LoopError> {
+    let outside = resolve_run_outside_taint(log).await?;
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    plan_approval_bound_with_taint(&state, log, call, bound, outside.as_ref(), false)
 }
 
 /// Whether a `process_write` targets a background session another Run started.
@@ -318,7 +345,7 @@ fn plan_approval_bound_with_taint(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
-    outside_external: Option<bool>,
+    outside_external: Option<&crate::computer_access::ResolvedOutsideTaint>,
     cross_run_background: bool,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
@@ -497,8 +524,12 @@ fn plan_approval_bound_with_taint(
     // Computer now runs natively, so this is also the one prompt-injection
     // boundary that gates its mutations. A Run's own commands, file reads,
     // and screen never set it, so they add no card to the next action.
-    let external = outside_external.unwrap_or(false)
-        || crate::computer_access::tainted_outside_computer(state, &run, computer);
+    let external = crate::computer_access::tainted_outside_computer_with_cold(
+        state,
+        &run,
+        computer,
+        outside_external,
+    );
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
     // process-write gate below uses it too: a background process outlives the

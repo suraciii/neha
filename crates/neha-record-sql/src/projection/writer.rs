@@ -743,7 +743,9 @@ async fn refresh_thread_status(
     // SubagentDelivery has no subagent identity and stays visible.
     let mut select = exec.sql();
     select
-        .push("SELECT status FROM proj_runs WHERE ")
+        .push("SELECT status FROM proj_runs")
+        .indexed_by("proj_runs_chat_thread_seq")
+        .push(" WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(chat)

@@ -2979,6 +2979,17 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
     Ok(Some(run))
 }
 
+/// Enqueues a delivery Run for one finished Subagent through the real
+/// production delivery path.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn enqueue_delivery_for_test(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+) -> Result<(), BotError> {
+    enqueue_delivery(deps, bot, child).await
+}
+
 async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
@@ -3015,13 +3026,41 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         BotDeliveryDecision::Continue { parent } => Some(parent),
         BotDeliveryDecision::Ordinary => {
             let context = delivery_context(deps, bot, &current, true).await?;
+            let task = {
+                let state = deps
+                    .plane
+                    .state
+                    .read()
+                    .map_err(|_| BotError::internal("state lock"))?;
+                state
+                    .task_for_thread(current.chat, state.run_thread(&current))
+                    .cloned()
+            };
+            let resolved_chain = match task {
+                Some(task) => Some(
+                    neha_record::state::task_chain::resolve(
+                        &deps.plane.store.reader(),
+                        &deps.plane.state,
+                        &task,
+                    )
+                    .await
+                    .map_err(BotError::from_store_error)?,
+                ),
+                None => None,
+            };
             let needs = {
                 let state = deps
                     .plane
                     .state
                     .read()
                     .map_err(|_| BotError::internal("state lock"))?;
-                delivery_needed(&state, bot, &current, &context.active_runs)
+                delivery_needed(
+                    &state,
+                    bot,
+                    &current,
+                    &context.active_runs,
+                    resolved_chain.as_ref(),
+                )
             };
             if !needs {
                 // A Run that already reads the Thread consumes it; a stopped
@@ -3167,6 +3206,7 @@ fn delivery_needed(
     bot: Id,
     child: &RunView,
     active_runs: &[Id],
+    resolved_chain: Option<&neha_record::state::task_chain::TaskChain>,
 ) -> bool {
     if child.delivered {
         return false;
@@ -3182,7 +3222,12 @@ fn delivery_needed(
     // Task swallow ordinary work, or an ordinary Run starve the claim.
     let (chain, claim_child) = match state.task_for_thread(child.chat, state.run_thread(child)) {
         Some(task) => {
-            let chain = state.task_chain(task);
+            let chain = resolved_chain
+                .filter(|chain| {
+                    chain.task.task == task.task && chain.task.active_run == task.active_run
+                })
+                .cloned()
+                .unwrap_or_else(|| state.task_chain(task));
             let claim_child = child
                 .subagent_parent
                 .is_some_and(|parent| chain.is_claim(parent))
@@ -4180,21 +4225,21 @@ mod tests {
         state.runs.insert(child.id, child.clone());
         state.runs.insert(user.id, user.clone());
         assert!(
-            !super::delivery_needed(&state, bot, &child, &[user.id]),
+            !super::delivery_needed(&state, bot, &child, &[user.id], None),
             "a queued User Run reads the child when it starts"
         );
         user.status = RunStatus::Cancelled;
         state.runs.insert(user.id, user.clone());
         assert!(
-            super::delivery_needed(&state, bot, &child, &[user.id]),
+            super::delivery_needed(&state, bot, &child, &[user.id], None),
             "a cancelled queued Run must not suppress the fallback delivery"
         );
         let mut delivered = child.clone();
         delivered.delivered = true;
-        assert!(!super::delivery_needed(&state, bot, &delivered, &[]));
+        assert!(!super::delivery_needed(&state, bot, &delivered, &[], None));
         let mut cancelled = child;
         cancelled.status = RunStatus::Cancelled;
-        assert!(!super::delivery_needed(&state, bot, &cancelled, &[]));
+        assert!(!super::delivery_needed(&state, bot, &cancelled, &[], None));
     }
     #[tokio::test]
     async fn an_old_guard_does_not_release_a_new_claim() {
@@ -4457,7 +4502,7 @@ mod delivery_guard_tests {
         state.runs.insert(child.id, child.clone());
         state.runs.insert(working.id, working.clone());
         assert!(
-            !delivery_needed(&state, bot, &child, &[working.id]),
+            !delivery_needed(&state, bot, &child, &[working.id], None),
             "a working main Run consumes the result at its next step"
         );
 
@@ -4470,7 +4515,7 @@ mod delivery_guard_tests {
         queued.origin = RunOrigin::SubagentDelivery;
         state.runs.insert(queued.id, queued.clone());
         assert!(
-            !delivery_needed(&state, bot, &child, &[queued.id]),
+            !delivery_needed(&state, bot, &child, &[queued.id], None),
             "one queued delivery Run owns the scope"
         );
 
@@ -4481,11 +4526,11 @@ mod delivery_guard_tests {
         user.acting = child.acting;
         state.runs.insert(user.id, user.clone());
         state.runs.remove(&queued.id);
-        assert!(!delivery_needed(&state, bot, &child, &[user.id]));
+        assert!(!delivery_needed(&state, bot, &child, &[user.id], None));
         user.status = RunStatus::Cancelled;
         state.runs.insert(user.id, user.clone());
         assert!(
-            delivery_needed(&state, bot, &child, &[user.id]),
+            delivery_needed(&state, bot, &child, &[user.id], None),
             "a cancelled queued Run must not starve the fallback delivery"
         );
     }

@@ -569,6 +569,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                     .commit()
                     .await
                     .map_err(|error| SchemaError::Database(error.to_string()))?;
+                space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
                 return Ok(());
             }
         }
@@ -585,6 +586,7 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
         .commit()
         .await
         .map_err(|error| SchemaError::Database(error.to_string()))?;
+    space_schema::ensure_concurrent_space_indexes_locked(connection).await?;
     Ok(())
 }
 
@@ -827,6 +829,9 @@ mod tests {
         let mut tx = conn.begin().await.unwrap();
         initialize_convergence(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
+        super::space_schema::ensure_concurrent_space_indexes(&mut conn)
+            .await
+            .unwrap();
         conn.close().await.unwrap();
         let converged_admin = test_admin_pool(&url, &converged_schema).await.unwrap();
 

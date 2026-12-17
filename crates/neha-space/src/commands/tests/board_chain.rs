@@ -1271,3 +1271,90 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
         "a deleted Board must not accept a deferred Subagent delivery"
     );
 }
+
+#[tokio::test]
+async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordinary_child() {
+    let (mut scope, first, second, _working, _delivered) = second_delivery().await;
+    scope.space.plane.runs.stop();
+    assert!(scope.evicted(scope.parent) && scope.evicted(first));
+
+    // Park `second` in `Waiting` so it neither works nor queues as an active
+    // non-waiting delivery, then queue a claim delivery pointing back to the
+    // evicted `scope.parent`, plus an ordinary finished Subagent spawned by a
+    // finished User Run in the same Thread. Without `task_chain::resolve`,
+    // Hot-only `state.task_chain(task)` stops at evicted `first`, misses
+    // `scope.parent`, misclassifies `claim_delivery` as ordinary, and
+    // suppresses `ordinary_child`'s delivery.
+    let (wait_req, claim_delivery, user_run, ordinary_child, ordinary_subagent) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.asks_the_person(second, wait_req),
+                scope.queued(
+                    claim_delivery,
+                    "subagent_delivery",
+                    Some(scope.parent),
+                    None,
+                ),
+                scope.queued(user_run, "user", None, None),
+                scope.started(user_run, None),
+                scope.finished(user_run, RunStatus::Succeeded),
+                scope.queued(
+                    ordinary_child,
+                    "subagent",
+                    Some(user_run),
+                    Some((ordinary_subagent, "Ordinary")),
+                ),
+                scope.started(ordinary_child, Some(ordinary_subagent)),
+                scope.finished(ordinary_child, RunStatus::Succeeded),
+            ],
+            "evicted-claim-vs-ordinary",
+        )
+        .await;
+
+    // Confirm Hot-only `task_chain` indeed misses the evicted opening Run.
+    {
+        let state = scope.space.plane.state.read().unwrap();
+        let task = &state.tasks[&scope.task];
+        let hot_chain = state.task_chain(task);
+        assert!(
+            !hot_chain.is_complete() && !hot_chain.is_claim(scope.parent),
+            "Hot-only chain must be missing evicted parent to exercise cold resolution"
+        );
+    }
+
+    let ordinary_view = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .run_by_id(ordinary_child)
+        .await
+        .unwrap()
+        .expect("ordinary finished child is in proj_runs");
+    neha_bot::run::enqueue_delivery_for_test(scope.space.deps(), scope.bot, &ordinary_view)
+        .await
+        .unwrap();
+
+    let queued_ordinary_deliveries: Vec<Id> = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .filter(|run| {
+            run.origin == neha::record::RunOrigin::SubagentDelivery
+                && run.subagent_parent.is_none()
+                && run.chat == scope.group
+        })
+        .map(|run| run.id)
+        .collect();
+    assert_eq!(
+        queued_ordinary_deliveries.len(),
+        1,
+        "a queued claim delivery whose predecessor left Hot must not suppress an ordinary child"
+    );
+}

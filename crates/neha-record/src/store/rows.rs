@@ -154,3 +154,17 @@ pub struct RunCostTotals {
     /// Provider scope of the Run's calls, when recorded.
     pub provider_scope: Option<ProviderScope>,
 }
+
+/// Caller-scoped aggregated ledger cost summary for one Bot across all time,
+/// the trailing 30 days, and the trailing 7 days.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BotCostTotals {
+    /// Total recorded call costs in micro-USD.
+    pub total_cost_micro_usd: u64,
+    /// Trailing 7-day call costs in micro-USD.
+    pub last_7_days_cost_micro_usd: u64,
+    /// Trailing 30-day call costs in micro-USD.
+    pub last_30_days_cost_micro_usd: u64,
+    /// Total recorded cache savings in micro-USD.
+    pub cache_savings_micro_usd: u64,
+}

@@ -456,7 +456,7 @@ impl Fixture {
         }
     }
 
-    async fn run_query_plans(&self) -> (String, String, String) {
+    async fn run_query_plans(&self) -> (String, String, String, String, String, String, String) {
         match self {
             Self::Sqlite { home, .. } => {
                 let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -498,10 +498,52 @@ impl Fixture {
                        AND acting_id = 'acting' AND subagent IS NOT NULL ORDER BY seq DESC",
                 )
                 .await;
-                (history, subagent, thread)
+                let approvals_run = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT approval_id FROM proj_approvals \
+                     WHERE run_id = 'run'",
+                )
+                .await;
+                let chat_thread = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     INDEXED BY proj_runs_chat_thread_seq \
+                     WHERE chat_id = 'chat' AND thread_id = 'thread' AND subagent IS NULL \
+                     ORDER BY seq DESC LIMIT 1",
+                )
+                .await;
+                let subagent_parent = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     WHERE subagent_parent = 'parent' AND subagent IS NOT NULL",
+                )
+                .await;
+                let file_sha256 = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT file_id FROM proj_files \
+                     INDEXED BY proj_files_sha256 \
+                     WHERE sha256 = 'abc' AND chat_id = 'chat' AND name = 'a.txt' \
+                       AND media_type = 'text/plain' ORDER BY seq ASC LIMIT 1",
+                )
+                .await;
+                (
+                    history,
+                    subagent,
+                    thread,
+                    approvals_run,
+                    chat_thread,
+                    subagent_parent,
+                    file_sha256,
+                )
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres { _pool, space, .. } => {
+            Self::Postgres {
+                _pool,
+                space,
+                url,
+                schema,
+                ..
+            } => {
                 let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
                     .await
                     .unwrap();
@@ -562,7 +604,100 @@ impl Fixture {
                     vec!["chat".to_owned(), "bot".to_owned(), "acting".to_owned()],
                 )
                 .await;
-                (history, subagent, thread)
+                let approvals_run = plan(
+                    tx.conn_mut(),
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT approval_id FROM proj_approvals \
+                     WHERE space_id = $1 AND run_id = $2",
+                    vec!["run".to_owned()],
+                )
+                .await;
+                let chat_thread = plan(
+                    tx.conn_mut(),
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+                       AND subagent IS NULL ORDER BY seq DESC LIMIT 1",
+                    vec!["chat".to_owned(), "thread".to_owned()],
+                )
+                .await;
+                drop(tx);
+                // Seed realistic Subagent parent and File sha256 cardinality in
+                // a rolled-back admin transaction and ANALYZE so PostgreSQL's
+                // real cost model chooses `proj_runs_subagent_parent` over
+                // `proj_runs_subagent_thread` and `proj_files_sha256` over
+                // `proj_files_chat_seq`.
+                let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+                let mut atx = admin.begin().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO proj_runs \
+                     (space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
+                      message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
+                      usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                      usage_reasoning, steps_json, actions_json, plan_json, subagent, \
+                      subagent_parent) \
+                     SELECT $1, 'synth-sub-' || i, 'chat-' || (i % 5), NULL, 'bot', 'acting', \
+                            'cmd', 'msg', 'subagent', 0, 'succeeded', 100000 + i, 0, 0, \
+                            0, 0, 0, 0, 0, '[]', '[]', '[]', 'sub-' || i, 'parent-' || i \
+                     FROM generate_series(1, 300) AS i",
+                )
+                .bind(*space.as_uuid())
+                .execute(&mut *atx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO proj_files \
+                     (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
+                      size, author, at, seq) \
+                     SELECT $1, 'synth-file-' || i, 'chat', 'a.txt', 'a.txt', 'text/plain', \
+                            'sha-' || i, 10, '{\"user\":\"u\"}', i, 100000 + i \
+                     FROM generate_series(1, 300) AS i",
+                )
+                .bind(*space.as_uuid())
+                .execute(&mut *atx)
+                .await
+                .unwrap();
+                sqlx::query("ANALYZE proj_runs, proj_files")
+                    .execute(&mut *atx)
+                    .await
+                    .unwrap();
+                sqlx::query("SET LOCAL enable_seqscan = off")
+                    .execute(&mut *atx)
+                    .await
+                    .unwrap();
+                let subagent_parent = plan(
+                    &mut atx,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND subagent_parent = $2 AND subagent IS NOT NULL",
+                    vec!["parent-42".to_owned()],
+                )
+                .await;
+                let file_sha256 = plan(
+                    &mut atx,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                     WHERE space_id = $1 AND sha256 = $2 AND chat_id = $3 \
+                       AND name = $4 AND media_type = $5 ORDER BY seq ASC LIMIT 1",
+                    vec![
+                        "sha-42".to_owned(),
+                        "chat".to_owned(),
+                        "a.txt".to_owned(),
+                        "text/plain".to_owned(),
+                    ],
+                )
+                .await;
+                atx.rollback().await.unwrap();
+                admin.close().await;
+                (
+                    history,
+                    subagent,
+                    thread,
+                    approvals_run,
+                    chat_thread,
+                    subagent_parent,
+                    file_sha256,
+                )
             }
         }
     }
@@ -3066,25 +3201,135 @@ async fn sqlite_projection_search_contract() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_projection_search_like_without_trgm_contract() {
-    let Some(fixture) = Fixture::postgres().await else {
+async fn postgres_projection_search_trgm_contract() {
+    let Some(fixture) = Fixture::postgres_isolated().await else {
         return;
     };
-    let Fixture::Postgres { _pool, .. } = &fixture else {
+    let Fixture::Postgres {
+        _pool,
+        space,
+        url,
+        schema,
+        ..
+    } = &fixture
+    else {
         unreachable!("the PostgreSQL fixture owns this assertion")
     };
-    let has_trgm: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')")
-            .fetch_one(&**_pool)
-            .await
-            .unwrap();
-    assert!(
-        !has_trgm,
-        "the LIKE-only contract expects a database without pg_trgm"
+    let installed: Vec<String> = sqlx::query_scalar(
+        "SELECT extname FROM pg_extension WHERE extname IN ('pg_trgm', 'btree_gin') ORDER BY extname",
+    )
+    .fetch_all(&**_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        installed,
+        vec!["btree_gin".to_owned(), "pg_trgm".to_owned()],
+        "PostgreSQL search contract expects btree_gin and pg_trgm extensions"
     );
     search_contract(&fixture).await;
+    {
+        // Seed 3000 rows per search table inside a rolled-back admin transaction
+        // and ANALYZE so PostgreSQL's real cost model chooses the GIN trigram
+        // indexes with `~~` pushed into `Index Cond`.
+        let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+        let mut tx = admin.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO proj_messages \
+             (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted) \
+             SELECT $1, 'synth-msg-' || i, 'chat', '{\"user\":\"u\"}', \
+                    'sample entry ' || i || ' alpha beta gamma', \
+                    'sample entry ' || i || ' alpha beta gamma', i, 100000 + i, \
+                    '[]', '[]', 0, 0 \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_files \
+             (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
+              size, author, at, seq) \
+             SELECT $1, 'synth-file-' || i, 'chat', 'archive-' || i || '.txt', \
+                    'archive-' || i || '.txt', 'text/plain', 'sha-' || i, 10, \
+                    '{\"user\":\"u\"}', i, 100000 + i \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_file_scopes \
+             (space_id, chat_id, file_id, name, name_folded, media_type, sha256, \
+              size, author, at, seq) \
+             SELECT $1, 'chat', 'synth-scope-' || i, 'archive-' || i || '.txt', \
+                    'archive-' || i || '.txt', 'text/plain', 'sha-' || i, 10, \
+                    '{\"user\":\"u\"}', i, 100000 + i \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        // Flush GIN fastupdate pending lists so PostgreSQL's real cost model
+        // prices the GIN tree rather than a pending-list linear scan.
+        for gin_index in [
+            "proj_messages_text_trgm",
+            "proj_files_name_trgm",
+            "proj_file_scopes_name_trgm",
+        ] {
+            sqlx::query("SELECT gin_clean_pending_list($1::regclass)")
+                .bind(gin_index)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("ANALYZE proj_messages, proj_files, proj_file_scopes")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for (index, sql) in [
+            (
+                "proj_messages_text_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT message_id FROM proj_messages \
+                 WHERE space_id = $1 AND text_folded LIKE '%needle%' ESCAPE '\\'",
+            ),
+            (
+                "proj_files_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                 WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
+            ),
+            (
+                "proj_file_scopes_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_file_scopes \
+                 WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
+            ),
+        ] {
+            let plan: String = sqlx::query(sql)
+                .bind(*space.as_uuid())
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                plan.contains(index) && plan.contains("~~"),
+                "expected PostgreSQL search plan to use {index} with trigram Index Cond:\n{plan}"
+            );
+        }
+        tx.rollback().await.unwrap();
+        admin.close().await;
+    }
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
-    fixture.shutdown().await;
+    fixture.shutdown_and_drop_schema().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3722,7 +3967,15 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
         .await;
     assert_eq!(repeated["status"], json!("cancelled"));
     assert!(repeated.get("runs").is_none());
-    let (history_plan, subagent_plan, thread_plan) = fixture.run_query_plans().await;
+    let (
+        history_plan,
+        subagent_plan,
+        thread_plan,
+        approvals_run_plan,
+        chat_thread_plan,
+        subagent_parent_plan,
+        file_sha256_plan,
+    ) = fixture.run_query_plans().await;
     assert!(history_plan.contains("proj_runs_history"), "{history_plan}");
     assert!(
         subagent_plan.contains("proj_runs_subagent_history"),
@@ -3731,6 +3984,22 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     assert!(
         thread_plan.contains("proj_runs_subagent_thread"),
         "{thread_plan}"
+    );
+    assert!(
+        approvals_run_plan.contains("proj_approvals_run"),
+        "{approvals_run_plan}"
+    );
+    assert!(
+        chat_thread_plan.contains("proj_runs_chat_thread_seq"),
+        "{chat_thread_plan}"
+    );
+    assert!(
+        subagent_parent_plan.contains("proj_runs_subagent_parent"),
+        "{subagent_parent_plan}"
+    );
+    assert!(
+        file_sha256_plan.contains("proj_files_sha256"),
+        "{file_sha256_plan}"
     );
     let group_message = Id::new();
     let removed_run = Id::new();
@@ -4408,6 +4677,232 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
     fixture.set_run_usage(twenty, i64::MAX).await;
     let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
     assert_eq!(aggregate.total.uncached_input, u64::MAX);
+    fixture.set_run_usage(old, -1).await;
+    assert!(
+        matches!(
+            fixture.reader().bot_usage(base.bot, now).await,
+            Err(neha_record::store::StoreError::Corrupt(_))
+        ),
+        "negative usage counts must surface as StoreError::Corrupt"
+    );
+    fixture.set_run_usage(old, 1).await;
+
+    // Billing `bot_usage_costs` SQL aggregation: window cutoffs, acting-user
+    // isolation, bot_filter, unpriced counts, and saturating `i64::MAX` sum.
+    let store = fixture.running().test_fields().store.clone();
+    let other_bot = Id::new();
+    let make_usage_row = |id_key: &str,
+                          acting_user: Id,
+                          bot_id: Id,
+                          created_at: i64,
+                          cost: u64,
+                          savings: u64,
+                          status: neha::usage::PricingStatus| {
+        neha_record::store::rows::UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: id_key.to_owned(),
+            created_at,
+            month_key: "2026-04".to_owned(),
+            day_key: "2026-04-01".to_owned(),
+            acting_user_id: acting_user,
+            bot_id: Some(bot_id),
+            bot_name: Some("Bot".to_owned()),
+            run_id: None,
+            call_kind: neha::usage::UsageCallKind::Chat,
+            provider_scope: neha::usage::ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Test".to_owned(),
+            model_name: "test-model".to_owned(),
+            usage: neha::usage::Usage::default(),
+            cost_micro_usd: cost,
+            cache_savings_micro_usd: savings,
+            pricing_status: status,
+            deployment_synced: false,
+        }
+    };
+    let now_us = now.as_microseconds();
+    for row in [
+        make_usage_row(
+            "cost-old",
+            base.owner.account.id,
+            base.bot,
+            now_us - 31 * DAY,
+            100,
+            10,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-20d",
+            base.owner.account.id,
+            base.bot,
+            now_us - 20 * DAY,
+            200,
+            20,
+            neha::usage::PricingStatus::Unpriced,
+        ),
+        make_usage_row(
+            "cost-1d",
+            base.owner.account.id,
+            base.bot,
+            now_us - DAY,
+            400,
+            40,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-future",
+            base.owner.account.id,
+            base.bot,
+            now_us + DAY,
+            800,
+            80,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-other-user",
+            base.member.account.id,
+            base.bot,
+            now_us - DAY,
+            9_000,
+            900,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-other-bot",
+            base.owner.account.id,
+            other_bot,
+            now_us - DAY,
+            555,
+            55,
+            neha::usage::PricingStatus::Priced,
+        ),
+    ] {
+        store.record_usage(&row).await.unwrap();
+    }
+    let all_costs = store
+        .bot_usage_costs(base.owner.account.id, None, now_us)
+        .await
+        .unwrap();
+    assert_eq!(all_costs.len(), 2);
+    let primary = all_costs[&base.bot];
+    assert_eq!(primary.total_cost_micro_usd, 1_500);
+    assert_eq!(primary.last_30_days_cost_micro_usd, 600);
+    assert_eq!(primary.last_7_days_cost_micro_usd, 400);
+    assert_eq!(primary.cache_savings_micro_usd, 150);
+    let filtered_costs = store
+        .bot_usage_costs(base.owner.account.id, Some(base.bot), now_us)
+        .await
+        .unwrap();
+    assert_eq!(filtered_costs.len(), 1);
+    assert_eq!(filtered_costs[&base.bot], primary);
+    // Overflow saturation: two `i64::MAX` rows saturate cleanly to `u64::MAX`.
+    for key in ["cost-sat-1", "cost-sat-2"] {
+        store
+            .record_usage(&make_usage_row(
+                key,
+                base.owner.account.id,
+                other_bot,
+                now_us - DAY,
+                i64::MAX as u64,
+                i64::MAX as u64,
+                neha::usage::PricingStatus::Priced,
+            ))
+            .await
+            .unwrap();
+    }
+    let saturated = store
+        .bot_usage_costs(base.owner.account.id, Some(other_bot), now_us)
+        .await
+        .unwrap();
+    assert_eq!(saturated[&other_bot].total_cost_micro_usd, u64::MAX);
+    assert_eq!(saturated[&other_bot].last_7_days_cost_micro_usd, u64::MAX);
+    assert_eq!(saturated[&other_bot].cache_savings_micro_usd, u64::MAX);
+
+    // Indexed `file_by_sha256` lookup returns the earliest matching File in the
+    // target Chat and ignores other Chats, names, or media types.
+    let (file_first, file_second, file_other_chat) = (Id::new(), Id::new(), Id::new());
+    let digest = "f".repeat(64);
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_first,
+                        "chat": base.chat,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_second,
+                        "chat": base.chat,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_other_chat,
+                        "chat": base.group,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+            ],
+            None,
+        )
+        .await;
+    let found = fixture
+        .reader()
+        .file_by_sha256(
+            base.chat,
+            digest.clone(),
+            "spec.txt".to_owned(),
+            "text/plain".to_owned(),
+        )
+        .await
+        .unwrap()
+        .expect("matching File row");
+    assert_eq!(found.id, file_first);
+    assert!(
+        fixture
+            .reader()
+            .file_by_sha256(
+                base.chat,
+                digest.clone(),
+                "other.txt".to_owned(),
+                "text/plain".to_owned(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .reader()
+            .file_by_sha256(
+                base.chat,
+                digest,
+                "spec.txt".to_owned(),
+                "application/octet-stream".to_owned(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let plugin = Id::new();
     let installed = fixture

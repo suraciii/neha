@@ -256,14 +256,13 @@ pub fn draining_refusal(
 /// dispatch asks it again with the snapshot of the runtime that will run the
 /// action; `Ok(false)` means the decision that allowed the call no longer
 /// allows it on the machine the runtime would reach.
-pub fn bound_ssh_decision_holds(
-    state: &State,
+pub async fn bound_ssh_decision_holds(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: (&neha::record::SshComputerConfig, &str),
 ) -> Result<bool, LoopError> {
     Ok(matches!(
-        approval::plan_approval_bound(state, log, call, Some(bound))?,
+        approval::plan_approval_bound_async(log, call, Some(bound)).await?,
         ApprovalPlan::Allow(_)
     ))
 }
@@ -1696,6 +1695,31 @@ async fn approve_computer_mcp(
         mcp: Some(identity),
         computer: Some(source.computer),
     };
+    // Resolve cold external-taint evidence (evicted Subagent parent/turns or
+    // consumed deliveries) outside the State lock before checking the boundary.
+    let cold_outside = {
+        let evidence = {
+            let state = recorder
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state
+                .runs
+                .get(&recorder.log.run)
+                .and_then(|run| crate::computer_access::cold_outside_taint(&state, run))
+        };
+        match evidence {
+            Some(evidence) => Some(
+                crate::computer_access::resolve_outside_taint(
+                    &recorder.log.store().reader(),
+                    &evidence,
+                )
+                .await,
+            ),
+            None => None,
+        }
+    };
     let (
         computer,
         chat,
@@ -1803,7 +1827,12 @@ async fn approve_computer_mcp(
         // ask, while content from outside the Computer (or another Computer)
         // keeps the human review boundary.
         let external = recorder.external_taint
-            || crate::computer_access::tainted_outside_computer(&state, &run, source.computer);
+            || crate::computer_access::tainted_outside_computer_with_cold(
+                &state,
+                &run,
+                source.computer,
+                cold_outside.as_ref(),
+            );
         (
             view.clone(),
             run.chat,

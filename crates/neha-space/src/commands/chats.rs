@@ -932,11 +932,9 @@ pub(crate) async fn record_prepared_file(
     // bytes, name, and type in the same Chat are the same File.
     let recorded = store
         .reader()
-        .files_after(chat, Seq::ZERO)
+        .file_by_sha256(chat, sha256.clone(), name.clone(), media_type.clone())
         .await
-        .map_err(store_error)?
-        .into_iter()
-        .find(|view| view.sha256 == sha256 && view.name == name && view.media_type == media_type);
+        .map_err(store_error)?;
     if let Some(recorded) = recorded {
         return Ok(Outcome {
             committed: None,
