@@ -1475,7 +1475,7 @@ describe("RunDetailsView", () => {
     expect(text("a2")).toBe("屏幕操作·点击 → 输入 → 按键");
     expect(text("a2")).not.toContain("click");
     expect(text("a3")).toBe("屏幕操作·检查设置页面");
-    expect(text("a4")).toBe("列出计算机·3 台计算机");
+    expect(text("a4")).toBe("列出电脑·3 台计算机");
     expect(text("a5")).toBe("读取文件·notes.txt·12 项");
     expect(text("a6")).toBe("读取文件·notes.txt·2 个 Bot");
     expect(text("a7")).toBe("终端命令·config.toml · exit 2");
