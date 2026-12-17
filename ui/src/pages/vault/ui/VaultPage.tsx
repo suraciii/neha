@@ -241,7 +241,9 @@ export default function VaultPage(props: VaultPageProps) {
       case "replace":
         return {
           title: t("vault.replace.title"),
-          onBack: () => setView({ kind: "detail", id: current.id }),
+          onBack: () => {
+            if (!workspace.busy()) setView({ kind: "detail", id: current.id });
+          },
           backDisabled: workspace.busy(),
         };
     }

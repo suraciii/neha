@@ -1962,6 +1962,31 @@ describe("ComputersSection SSH Computers", () => {
     expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
   });
 
+  it("keeps a pending add step on screen when Escape is pressed", () => {
+    const view = renderSection({ computers: [], busy: true });
+    openAdd(view);
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+    // The chooser's layer stays registered instead of falling through to
+    // Settings while the add is pending.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+  });
+
+  it("gives the SSH edit page its own Escape layer above the detail page", () => {
+    const view = renderSection({ computers: [sshComputer()] });
+    openDetail(view, "Build");
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit connection Build"));
+    flush();
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    // One Escape closes only the edit page and leaves the detail page open.
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
   it("gives the SSH edit page a head whose Back returns to its detail page", () => {
     const heads: Array<{ title?: string; backLabel?: string; onBack?: () => void } | null> = [];
     const view = renderSection({
