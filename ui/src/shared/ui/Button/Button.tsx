@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 
 // One text button for the whole client: primary, quiet, soft (low-noise tinted
 // fill for list/directory actions), danger, and ghost, on the 4px height grid.
@@ -58,8 +59,35 @@ function dataAttrs(props: ButtonProps): Record<string, string | boolean | undefi
 }
 
 export default function Button(props: ButtonProps) {
-  if (props.href !== undefined) {
-    return (
+  return (
+    <Show
+      when={props.href !== undefined}
+      fallback={
+        <button
+          {...dataAttrs(props)}
+          ref={(element) => props.ref?.(element)}
+          class={buttonClass(props)}
+          type={props.type ?? "button"}
+          form={props.form}
+          disabled={props.disabled}
+          hidden={props.hidden}
+          aria-label={props.ariaLabel}
+          aria-pressed={
+            props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+          }
+          aria-expanded={
+            props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+          }
+          aria-controls={props.ariaControls}
+          aria-describedby={props.ariaDescribedBy}
+          aria-busy={props.ariaBusy ? "true" : undefined}
+          title={props.title}
+          onClick={props.onClick}
+        >
+          {props.children}
+        </button>
+      }
+    >
       <a
         {...dataAttrs(props)}
         class={buttonClass(props)}
@@ -71,31 +99,6 @@ export default function Button(props: ButtonProps) {
       >
         {props.children}
       </a>
-    );
-  }
-  return (
-    <button
-      {...dataAttrs(props)}
-      ref={(element) => props.ref?.(element)}
-      class={buttonClass(props)}
-      type={props.type ?? "button"}
-      form={props.form}
-      disabled={props.disabled}
-      hidden={props.hidden}
-      aria-label={props.ariaLabel}
-      aria-pressed={
-        props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
-      }
-      aria-expanded={
-        props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
-      }
-      aria-controls={props.ariaControls}
-      aria-describedby={props.ariaDescribedBy}
-      aria-busy={props.ariaBusy ? "true" : undefined}
-      title={props.title}
-      onClick={props.onClick}
-    >
-      {props.children}
-    </button>
+    </Show>
   );
 }

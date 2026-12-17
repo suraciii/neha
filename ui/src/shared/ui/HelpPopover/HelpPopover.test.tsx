@@ -38,6 +38,8 @@ describe("HelpPopover", () => {
 
     const panel = dialog();
     expect(panel).not.toBeNull();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(panel?.getAttribute("id")).toBe(button.getAttribute("aria-controls"));
     expect(panel?.getAttribute("aria-label")).toBe("Provider 帮助");
     expect(panel?.getAttribute("aria-modal")).toBeNull();
     expect(panel?.textContent).toContain("Provider 帮助");
@@ -73,22 +75,34 @@ describe("HelpPopover", () => {
     if (!close) throw new Error("no close button");
     await waitFor(() => expect(document.activeElement).toBe(close));
 
-    flush(() => fireEvent.keyDown(close, { key: "Tab" }));
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    flush(() => {
+      close.dispatchEvent(tab);
+    });
 
+    expect(tab.defaultPrevented).toBe(true);
     expect(dialog()).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
-  it("closes when a pointer goes down outside it", () => {
+  it("closes when a pointer goes down outside it without taking the keyboard back", async () => {
     const view = setup();
     const button = trigger(view);
     flush(() => fireEvent.click(button));
     expect(dialog()).not.toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector(".help-popover")?.contains(document.activeElement)).toBe(true),
+    );
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
 
-    flush(() => fireEvent.pointerDown(document.body));
+    flush(() => fireEvent.pointerDown(outside));
 
     expect(dialog()).toBeNull();
     expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
   });
 
   it("uses the caller's translated close label", () => {

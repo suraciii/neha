@@ -1470,4 +1470,83 @@ describe("the stylesheet invariants", () => {
       );
     }
   });
+
+  it("keeps the room action, Bot picture edit, and launcher clear on the phone touch floor", () => {
+    // These controls sit outside the shared primitives, so their own selectors
+    // carry the phone floor: their base token declarations resolve through the
+    // phone token table, and no later phone rule may shrink them again.
+    const tokens = customProps(":root");
+    const phoneTokens = { ...tokens };
+    for (const entry of flat) {
+      if (!entry.media.some((m) => /\(max-width:\s*(?:900|560|360)px\)/.test(m))) continue;
+      if (!entry.selectors.includes(":root")) continue;
+      for (const decl of entry.declarations) {
+        if (decl.prop.startsWith("--")) phoneTokens[decl.prop] = decl.value;
+      }
+    }
+    const parsePx = (value: string): number | null => {
+      const match = resolved(value, phoneTokens).match(/^(\d*\.?\d+)px$/);
+      return match ? Number(match[1]) : null;
+    };
+    const targets: {
+      name: string;
+      classes: string[];
+      properties: RegExp;
+      required: string[];
+    }[] = [
+      {
+        name: ".bot-settings__edit-picture",
+        classes: ["bot-settings__edit-picture"],
+        properties: /^(?:min-|max-)?(?:width|height)$/,
+        required: ["width", "height"],
+      },
+      {
+        name: ".screen__action",
+        classes: ["screen__action"],
+        properties: /^(?:min-|max-)?height$/,
+        required: ["min-height"],
+      },
+      {
+        name: ".desktop__clear",
+        classes: ["desktop__clear"],
+        properties: /^(?:min-|max-)?(?:width|height)$/,
+        required: ["width", "height"],
+      },
+    ];
+    for (const target of targets) {
+      const declarations: { where: string; prop: string; px: number }[] = [];
+      for (const entry of flat) {
+        if (
+          !entry.selectors.some((selector) =>
+            target.classes.some((name) => targetsClass(selector, name)),
+          )
+        ) {
+          continue;
+        }
+        for (const decl of entry.declarations) {
+          if (!target.properties.test(decl.prop)) continue;
+          const px = parsePx(decl.value);
+          if (px !== null) {
+            declarations.push({
+              where: `${entry.path} (${entry.layer ?? "none"})`,
+              prop: decl.prop,
+              px,
+            });
+          }
+        }
+      }
+      for (const prop of target.required) {
+        expect(
+          declarations.some((decl) => decl.prop === prop),
+          `${target.name} declares a phone ${prop}`,
+        ).toBe(true);
+      }
+      for (const { where, prop, px } of declarations) {
+        expect(
+          px,
+          `${target.name} ${prop} in ${where} meets the 40px touch floor`,
+        ).toBeGreaterThanOrEqual(40);
+      }
+    }
+  });
 });

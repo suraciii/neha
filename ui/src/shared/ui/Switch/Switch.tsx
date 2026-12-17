@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 
 export interface SwitchProps {
   checked: boolean;
@@ -15,8 +16,30 @@ export interface SwitchProps {
 
 export default function Switch(props: SwitchProps) {
   const classes = () => ["switch", props.class ?? ""].filter(Boolean).join(" ");
-  if (props.embedded) {
-    return (
+  return (
+    <Show
+      when={props.embedded}
+      fallback={
+        <label class={classes()}>
+          <input
+            class="switch__input"
+            type="checkbox"
+            role="switch"
+            aria-checked={props.checked ? "true" : "false"}
+            id={props.id}
+            name={props.name}
+            checked={props.checked}
+            disabled={props.disabled}
+            aria-label={props.ariaLabel}
+            onChange={(event) => props.onChange(event.currentTarget.checked)}
+          />
+          <span class="switch__track" aria-hidden="true">
+            <span class="switch__thumb" />
+          </span>
+          {props.children}
+        </label>
+      }
+    >
       <span class={classes()}>
         <input
           class="switch__input"
@@ -35,26 +58,6 @@ export default function Switch(props: SwitchProps) {
         </span>
         {props.children}
       </span>
-    );
-  }
-  return (
-    <label class={classes()}>
-      <input
-        class="switch__input"
-        type="checkbox"
-        role="switch"
-        aria-checked={props.checked ? "true" : "false"}
-        id={props.id}
-        name={props.name}
-        checked={props.checked}
-        disabled={props.disabled}
-        aria-label={props.ariaLabel}
-        onChange={(event) => props.onChange(event.currentTarget.checked)}
-      />
-      <span class="switch__track" aria-hidden="true">
-        <span class="switch__thumb" />
-      </span>
-      {props.children}
-    </label>
+    </Show>
   );
 }

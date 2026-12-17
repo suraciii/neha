@@ -486,7 +486,10 @@ test("native update prompts follow the effective language", async (t) => {
   vm.runInContext("desktopUpdater = __unsupported;", main.context);
   await vm.runInContext("checkForUpdateFromMenu()", main.context);
   const unsupported = main.dialogs.at(-1);
-  assert.deepEqual(plain(unsupported.buttons), ["查看发布页", "取消"]);
+  assert.deepEqual(plain(unsupported.buttons), ["取消", "查看发布页"]);
+  assert.equal(unsupported.noLink, true);
+  assert.equal(unsupported.defaultId, 0);
+  assert.equal(unsupported.cancelId, 0);
   assert.equal(unsupported.message, "这是开发版，无法使用自动更新。");
   assert.equal(unsupported.detail, "Neha 的正式版本发布在 GitHub 上。");
 
@@ -495,6 +498,22 @@ test("native update prompts follow the effective language", async (t) => {
   await vm.runInContext("checkForUpdateFromMenu()", main.context);
   assert.equal(main.dialogs.at(-1).message, "Neha 已是最新版本。");
   assert.deepEqual(plain(main.dialogs.at(-1).buttons), ["好"]);
+  assert.equal(main.dialogs.at(-1).noLink, true);
+
+  main.context.__available = {
+    check: async () => ({ ok: true, status: "available" }),
+    getState: () => ({ availableVersion: "2026.12.0-beta.1" }),
+    download: async () => ({ ok: true }),
+    dismiss: () => {},
+  };
+  vm.runInContext("desktopUpdater = __available;", main.context);
+  main.setDialogResponse(0);
+  await vm.runInContext("checkForUpdateFromMenu()", main.context);
+  const available = main.dialogs.at(-1);
+  assert.deepEqual(plain(available.buttons), ["暂不更新", "下载更新"]);
+  assert.equal(available.noLink, true);
+  assert.equal(available.cancelId, 0);
+  assert.equal(available.defaultId, 1);
 
   main.context.__install = {
     install: async () => ({ ok: false, confirmationRequired: true }),
@@ -505,6 +524,7 @@ test("native update prompts follow the effective language", async (t) => {
   await vm.runInContext("installUpdateFromMenu()", main.context);
   const confirm = main.dialogs.at(-1);
   assert.deepEqual(plain(confirm.buttons), ["取消", "重启并更新"]);
+  assert.equal(confirm.noLink, true);
   assert.equal(confirm.message, "重启 Neha 以安装 v2026.12.0-beta.1？");
   assert.equal(confirm.detail, "本地 Space 和本地计算机将临时停止。");
 });

@@ -177,9 +177,20 @@ test("an archive rename failure still reaches the Space chooser", async (t) => {
   assert.equal(chooser, true);
   assert.ok(main.dialogs.some((dialog) =>
     dialog.type === "warning" &&
-    dialog.message.includes(space) &&
-    dialog.message.includes("permission denied"),
+    dialog.message ===
+      "Old local data could not be archived. Neha will continue, but the Local Computer may need to be paired again." &&
+    dialog.noLink === true &&
+    dialog.buttons.length === 1,
   ));
+  assert.equal(
+    main.dialogs.some((dialog) => dialog.message.includes(space) || dialog.message.includes("permission denied")),
+    false,
+    "the dialog never shows the local path or the raw error",
+  );
+  assert.ok(
+    main.logLines.some((line) => line.includes(space) && line.includes("permission denied")),
+    "the log still records the path and the underlying error",
+  );
   assert.equal(
     fs.readFileSync(path.join(space, "db", "neha.sqlite3"), "utf8"),
     "old record",
@@ -871,13 +882,55 @@ test("a Beta offered by the shell has a menu download and a manual prompt", asyn
   assert.equal(downloads, 1);
 
   // A manual check must offer the download instead of saying nothing.
-  main.setDialogResponse(1);
+  main.setDialogResponse(0);
   await vm.runInContext("checkForUpdateFromMenu()", main.context);
   const dialog = main.dialogs.at(-1);
-  assert.equal(dialog.buttons[0], "Download Update");
+  assert.equal(dialog.buttons[0], "Not now");
+  assert.equal(dialog.buttons[1], "Download Update");
+  assert.equal(dialog.cancelId, 0);
+  assert.equal(dialog.defaultId, 1);
+  assert.equal(dialog.noLink, true);
   assert.match(dialog.message, /Beta/);
   assert.match(dialog.detail, /neha deployment backup/);
   assert.equal(dismissed, 1);
+});
+
+test("native update failures log the cause and show calm copy", async (t) => {
+  const main = loadMain(t);
+  const secret = "EACCES: permission denied, open '/home/ada/.config/neha/update.yml'";
+  main.context.__failingUpdater = {
+    check: async () => ({ ok: false, error: secret }),
+    openReleaseNotes: async () => {
+      throw new Error(secret);
+    },
+    install: async () => ({ ok: false, error: secret }),
+    download: async () => ({ ok: false, error: secret }),
+  };
+  vm.runInContext("desktopUpdater = __failingUpdater", main.context);
+
+  await vm.runInContext("checkForUpdateFromMenu()", main.context);
+  assert.equal(main.errors.at(-1).title, "Neha update failed");
+  assert.equal(main.errors.at(-1).message, "The update could not be completed. Try again.");
+
+  await vm.runInContext("openReleaseNotesFromMenu()", main.context);
+  assert.equal(main.errors.at(-1).title, "Release notes could not be opened");
+  assert.equal(main.errors.at(-1).message, "Release notes could not be opened. Try again.");
+
+  await vm.runInContext("installUpdateFromMenu()", main.context);
+  assert.equal(main.errors.at(-1).title, "Neha update failed");
+
+  await vm.runInContext("downloadUpdateFromMenu()", main.context);
+  assert.equal(main.errors.at(-1).title, "Neha update failed");
+
+  assert.equal(
+    main.errors.some((error) => error.message.includes("EACCES") || error.message.includes("/home/ada")),
+    false,
+    "no native dialog shows the log path or the raw error",
+  );
+  assert.ok(
+    main.logLines.some((line) => line.includes("EACCES") && line.includes("update.yml")),
+    "the log keeps the underlying failure",
+  );
 });
 
 function closeMainWindow({ platform, quitOnClose, quitting = false, capture = false }) {

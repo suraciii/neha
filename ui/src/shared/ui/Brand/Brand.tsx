@@ -1,3 +1,5 @@
+import { Show } from "solid-js";
+
 interface BrandProps {
   compact?: boolean;
   /** Shows only the wordmark when a larger hero mark already sits on the stage. */
@@ -6,15 +8,15 @@ interface BrandProps {
   href?: string;
 }
 
-export default function Brand(props: BrandProps) {
-  const contents = (
+function BrandContents(props: BrandProps) {
+  return (
     <>
-      {!props.wordmarkOnly && (
+      <Show when={!props.wordmarkOnly}>
         <span class="brand__mark" aria-hidden="true">
           <img src="/icons/neha-mark.png" alt="" width="30" height="30" decoding="async" />
         </span>
-      )}
-      {!props.compact && (
+      </Show>
+      <Show when={!props.compact}>
         <span class="brand__word" aria-hidden="true">
           <svg viewBox="0 0 242 80" aria-hidden="true">
             <g
@@ -31,17 +33,27 @@ export default function Brand(props: BrandProps) {
             </g>
           </svg>
         </span>
-      )}
+      </Show>
     </>
   );
-  const className = `brand ${props.compact ? "brand--compact" : ""}`;
-  return props.href ? (
-    <a class={className} href={props.href} aria-label="Neha">
-      {contents}
-    </a>
-  ) : (
-    <span class={className} role="img" aria-label="Neha">
-      {contents}
-    </span>
+}
+
+export default function Brand(props: BrandProps) {
+  const className = () => `brand ${props.compact ? "brand--compact" : ""}`;
+  return (
+    <Show
+      when={props.href}
+      fallback={
+        <span class={className()} role="img" aria-label="Neha">
+          <BrandContents compact={props.compact} wordmarkOnly={props.wordmarkOnly} />
+        </span>
+      }
+    >
+      {(href) => (
+        <a class={className()} href={href()} aria-label="Neha">
+          <BrandContents compact={props.compact} wordmarkOnly={props.wordmarkOnly} />
+        </a>
+      )}
+    </Show>
   );
 }

@@ -44,6 +44,7 @@ import {
   groupViewRequest,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
+import type { ModelPickerHandle } from "./BotModelPicker";
 import { COMPUTER_PANEL_MEDIA } from "./ComputerPanel";
 import ChatHeader from "./chat/ChatHeader";
 import ChatOverlays from "./chat/ChatOverlays";
@@ -824,14 +825,13 @@ export default function ChatView(props: ChatViewProps) {
     return () => observer.disconnect();
   });
 
+  // The composer's Model value owns the chooser; the onboarding prompt asks
+  // that same control to open. With no mounted, enabled chooser, the Bot's own
+  // settings stay the way to change the Model.
+  const modelPicker: ModelPickerHandle = {};
+
   function switchUnavailableModel() {
-    const trigger = chatSection?.querySelector<HTMLButtonElement>(
-      ".composer__meta .chat-model button",
-    );
-    if (trigger && !trigger.disabled) {
-      trigger.click();
-      return;
-    }
+    if (modelPicker.open?.() === true) return;
     (props.onBotSettings ?? props.onBot)();
   }
 
@@ -1471,6 +1471,7 @@ export default function ChatView(props: ChatViewProps) {
                     identity={identity}
                     status={status}
                     composer={composer}
+                    modelPicker={modelPicker}
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}

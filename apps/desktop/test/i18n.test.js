@@ -106,3 +106,31 @@ test("the Chinese native menus use the same Space term as the rest of the produc
   assert.equal(chinese.menuSpaces, "Space");
   assert.equal(chinese.menuYourSpaces, "你的 Space");
 });
+
+test("native dialog failures use calm user-facing copy and keep older keys", () => {
+  const stringKeys = [
+    "archiveTitle",
+    "archiveMessage",
+    "updateFailedTitle",
+    "updateFailedMessage",
+    "releaseNotesFailedTitle",
+    "releaseNotesFailedMessage",
+    "connectFailedTitle",
+    "connectFailedMessage",
+    "startFailureTitle",
+    "startFailureDefault",
+    "loadFailedTitle",
+    "loadFailedMessage",
+  ];
+  for (const locale of ["en-US", "zh-CN"]) {
+    const copy = messages(locale);
+    for (const key of stringKeys) {
+      assert.equal(typeof copy[key], "string", `${locale} ${key}`);
+      assert.ok(copy[key].length > 0, `${locale} ${key}`);
+      assert.equal(/[!！]/.test(copy[key]), false, `${locale} ${key}`);
+    }
+    // The older keys stay present for callers that still reference them.
+    assert.equal(copy.logsLabel("/tmp/neha-desktop.log"), `${locale === "zh-CN" ? "日志：" : "Logs: "}/tmp/neha-desktop.log`);
+    assert.equal(typeof copy.pairingDidNotStart, "string");
+  }
+});

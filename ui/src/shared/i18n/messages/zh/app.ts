@@ -1684,7 +1684,7 @@ const app: Record<AppKey, string> = {
   "settings.channels.proactive.dormant":
     "主动推送已暂时休眠：在微信发任意消息，即可恢复未来 24 小时的推送。",
   "settings.channels.proactive.firstStep":
-    "已连接！打开微信中的「微信ClawBot」发一句「你好」，即可开始对话并激活 24 小时主动推送。",
+    "已连接。打开微信中的「微信ClawBot」发一句「你好」，即可开始对话并激活 24 小时主动推送。",
   "settings.channels.rescan": "重新扫码",
   "settings.channels.retry": "重试",
   "settings.channels.scan.close": "关闭",

@@ -139,7 +139,7 @@ export default function ScreenDock(props: {
           onMouseDown={keepKeyFocus}
           onClick={() => props.onTapKey(LEFT_KEY, refocus)}
         >
-          ←
+          <Icon name="arrow-left" size="sm" />
         </button>
         <button
           class="screen__key"
@@ -150,7 +150,7 @@ export default function ScreenDock(props: {
           onMouseDown={keepKeyFocus}
           onClick={() => props.onTapKey(UP_KEY, refocus)}
         >
-          ↑
+          <Icon name="arrow-up" size="sm" />
         </button>
         <button
           class="screen__key"
@@ -161,7 +161,7 @@ export default function ScreenDock(props: {
           onMouseDown={keepKeyFocus}
           onClick={() => props.onTapKey(DOWN_KEY, refocus)}
         >
-          ↓
+          <Icon name="arrow-down" size="sm" />
         </button>
         <button
           class="screen__key"
@@ -172,7 +172,7 @@ export default function ScreenDock(props: {
           onMouseDown={keepKeyFocus}
           onClick={() => props.onTapKey(RIGHT_KEY, refocus)}
         >
-          →
+          <Icon name="arrow-right" size="sm" />
         </button>
         <Show when={props.capabilities.text}>
           <button
@@ -291,7 +291,7 @@ export default function ScreenDock(props: {
         onPointerDown={keepKeyFocus}
         onMouseDown={keepKeyFocus}
       >
-        <Icon name="copy" size="sm" />
+        <Icon name="clipboard" size="sm" />
       </button>
     );
   }

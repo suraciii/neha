@@ -169,8 +169,6 @@
     top: 50%;
     width: var(--h-ctl-sm);
     height: var(--h-ctl-sm);
-    max-width: 32px;
-    max-height: 32px;
     transform: translateY(-50%);
   }
 

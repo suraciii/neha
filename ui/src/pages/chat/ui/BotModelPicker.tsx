@@ -3,7 +3,7 @@
 // Space offers grouped by Provider, and the thinking levels of the chosen Model
 // as one segmented row at the foot. Choosing a Model or a level saves at once,
 // so the surface has no Done step; Escape or a press outside closes it.
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { CatalogVendor, Model, Provider, ProviderScope, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
@@ -40,6 +40,13 @@ function scopeLabel(scope: ProviderScope): string {
 // capsule beside the composer.
 export type BotModelPickerVariant = "row" | "pill";
 
+// A handle the Chat view holds on the composer's Model chooser so its own
+// prompt can open the same control. It stays empty while no chooser is
+// mounted or the chooser cannot open.
+export interface ModelPickerHandle {
+  open?: () => boolean;
+}
+
 interface BotModelPickerProps {
   // The Models the Space offers, in the order the catalog lists them.
   models: Model[];
@@ -65,6 +72,8 @@ interface BotModelPickerProps {
   // Picks a level; empty follows the Space's default.
   onThinking: (thinking: string) => void;
   variant?: BotModelPickerVariant;
+  // Filled with this chooser's opener while it is mounted.
+  handle?: ModelPickerHandle;
 }
 
 export default function BotModelPicker(props: BotModelPickerProps) {
@@ -84,18 +93,38 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (restoreFocus) queueMicrotask(() => trigger?.focus());
   }
 
-  function toggle() {
-    if (picking()) {
-      close(true);
-      return;
-    }
-    if (props.busy || props.models.length === 0) return;
+  function openPicker(): boolean {
+    if (picking()) return true;
+    if (props.busy || props.models.length === 0) return false;
     setQuery("");
     setPicking(true);
     // Opening lands on the search field, where a keyboard reader can narrow the
     // list before stepping into it.
     queueMicrotask(() => search?.focus());
+    return true;
   }
+
+  function toggle() {
+    if (picking()) {
+      close(true);
+      return;
+    }
+    openPicker();
+  }
+
+  // The Chat view may hand in a different handle object while the picker is
+  // mounted; register the opener on whichever one is current and release only
+  // the entry this picker wrote.
+  createEffect(
+    () => props.handle,
+    (handle) => {
+      if (handle === undefined) return;
+      handle.open = openPicker;
+      return () => {
+        if (handle.open === openPicker) handle.open = undefined;
+      };
+    },
+  );
 
   // The Models grouped by scope (when more than one scope is available) and
   // Provider, in catalog order. The search narrows a group to the Models whose

@@ -565,6 +565,13 @@ describe("the Deployment root", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".auth__head")).toBeTruthy());
     expect(view.baseElement.querySelector(".host__bar")).toBeNull();
     expect(view.baseElement.querySelectorAll("header")).toHaveLength(1);
+    // A signed-out entry page has no sidebar shell, so its main keeps the
+    // Host column's centring and page padding instead of the console reset.
+    const main = view.baseElement.querySelector("main.console__main");
+    expect(main).toBeTruthy();
+    expect(main?.classList.contains("console__main--chrome")).toBe(false);
+    expect(view.baseElement.querySelector(".console__body--sections")).toBeNull();
+    expect(view.baseElement.querySelector(".console__nav")).toBeNull();
   });
 
   it("reads Authenticator state from Host me on the root Account page", async () => {
@@ -585,6 +592,12 @@ describe("the Deployment root", () => {
     expect(view.baseElement.textContent).toContain("Ada · ada@example.test");
     expect(view.baseElement.textContent).toContain("Operator");
     expect(view.baseElement.textContent).not.toContain("Ada · Owner");
+    // The signed-in Account section runs inside the console's sidebar shell,
+    // which is the only layout allowed to clear the Host column's padding.
+    const main = view.baseElement.querySelector("main.console__main");
+    expect(main?.classList.contains("console__main--chrome")).toBe(true);
+    expect(view.baseElement.querySelector(".console__body--sections")).toBeTruthy();
+    expect(view.baseElement.querySelector(".console__nav")).toBeTruthy();
     // HostAccountPage keeps the real subdomain config and opts into inline
     // management via surface="host-root", without rendering Subdomain links.
     expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();

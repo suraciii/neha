@@ -268,9 +268,12 @@ describe("the theme's palette", () => {
         new RegExp(`name="theme-color" content="(?!${launch}")`),
       );
     }
-    // The desktop shell paints its window before the page does. The window
+    // The desktop shell paints its window before the page does, in the same
+    // launch colours: the OS theme picks the light or dark ground. The window
     // lives in the shell's window module; main.js composes it.
-    expect(readDesktop("src", "windows.js")).toContain(`backgroundColor: "${LIGHT_THEME_COLOR}"`);
+    expect(readDesktop("src", "windows.js")).toContain(
+      `backgroundColor: nativeTheme?.shouldUseDarkColors ? "${DARK_THEME_COLOR}" : "${LIGHT_THEME_COLOR}"`,
+    );
   });
 
   it("draws the screen's picture on the same surface in both themes", () => {

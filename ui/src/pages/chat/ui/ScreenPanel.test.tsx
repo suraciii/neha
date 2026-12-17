@@ -862,6 +862,39 @@ describe("the screen panel's text input", () => {
     expect(view.container.querySelector(".screen__paste")).not.toBeNull();
   });
 
+  it("draws the paste tool and the arrow keys with their own icons", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "mouse");
+    // The footer's paste tool carries a clipboard, not the copy glyph.
+    expect(button(view, "screen__paste").querySelector("svg.icon use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-clipboard",
+    );
+
+    // The phone's extended key row draws arrow keys as arrows, never as the
+    // bare Unicode characters that read as letter lookalikes.
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    if (!view.container.querySelector(".screen__keys")) throw new Error("no key row");
+    for (const [label, name] of [
+      ["Left arrow", "arrow-left"],
+      ["Up arrow", "arrow-up"],
+      ["Down arrow", "arrow-down"],
+      ["Right arrow", "arrow-right"],
+    ] as const) {
+      const key = ariaButton(view, label);
+      expect(key.querySelector("svg.icon use")?.getAttribute("href")).toBe(`/sprite.svg#i-${name}`);
+      expect(key.textContent).toBe("");
+      expect(key.getAttribute("title")).toBe(label);
+    }
+  });
+
   it("opens the key row from the phone keyboard button and sends Esc", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
     live();

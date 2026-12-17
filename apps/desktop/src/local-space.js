@@ -413,14 +413,15 @@ function reportPortConflict(port) {
   void ctx
     .showMessageDialog({
       type: "error",
-      buttons: [copy.portConflictOpenSettings, copy.portConflictDismiss],
-      defaultId: 0,
-      cancelId: 1,
+      buttons: [copy.portConflictDismiss, copy.portConflictOpenSettings],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true,
       message: copy.portConflictMessage(port),
       detail: copy.portConflictDetail,
     })
     .then((answer) => {
-      if (answer.response === 0) ctx.showRemoteAccessSettings();
+      if (answer.response === 1) ctx.showRemoteAccessSettings();
     })
     .catch(() => {});
 }

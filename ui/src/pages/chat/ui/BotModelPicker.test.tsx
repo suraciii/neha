@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
-import BotModelPicker from "./BotModelPicker";
+import BotModelPicker, { type ModelPickerHandle } from "./BotModelPicker";
 
 const vendors: CatalogVendor[] = [
   {
@@ -104,6 +104,7 @@ function renderPicker(
     onThinking?: (thinking: string) => void;
     models?: Model[];
     providers?: Provider[];
+    handle?: () => ModelPickerHandle | undefined;
   } = {},
 ) {
   const [modelId, setModelId] = createSignal(options.model ?? "");
@@ -127,6 +128,7 @@ function renderPicker(
       variant={options.variant}
       onModel={onModel}
       onThinking={onThinking}
+      handle={options.handle?.()}
     />
   ));
   return { ...view, setModelId, setThinking, onModel, onThinking };
@@ -454,5 +456,22 @@ describe("BotModelPicker", () => {
     renderPicker({ models: [first, personal] });
     const surface = open();
     expect(surface.querySelector(".bot-model__scope")).toBeNull();
+  });
+
+  it("registers its opener on the current handle object and releases the old one", () => {
+    const first: ModelPickerHandle = {};
+    const second: ModelPickerHandle = {};
+    const [current, setCurrent] = createSignal<ModelPickerHandle | undefined>(first);
+    renderPicker({ handle: () => current() });
+
+    expect(typeof first.open).toBe("function");
+    expect(second.open).toBeUndefined();
+
+    flush(() => setCurrent(second));
+    expect(first.open).toBeUndefined();
+    expect(typeof second.open).toBe("function");
+
+    flush(() => setCurrent(undefined));
+    expect(second.open).toBeUndefined();
   });
 });

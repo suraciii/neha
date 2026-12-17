@@ -22,6 +22,7 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import "./TaskFormSheet.css";
 
@@ -308,8 +309,8 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             <p class="task-form__empty-title">{t("task.promote.empty")}</p>
             <p class="field__hint">{t("task.promote.emptyHint")}</p>
             <Show when={props.onCreateBoard}>
-              <button
-                class="btn btn--secondary"
+              <Button
+                variant="quiet"
                 type="button"
                 onClick={() => {
                   props.onClose();
@@ -317,7 +318,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
                 }}
               >
                 {t("boards.new")}
-              </button>
+              </Button>
             </Show>
           </div>
         }

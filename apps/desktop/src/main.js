@@ -13,6 +13,7 @@ const {
   Menu,
   net,
   Notification,
+  nativeTheme,
   powerSaveBlocker,
   protocol,
   session,
@@ -198,8 +199,8 @@ const createDesktopLink = require("./desktop-link");
 const createIpc = require("./ipc");
 
 const electron = {
-  app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, session, shell, Tray,
-  WebContentsView,
+  app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, nativeTheme, protocol, session,
+  shell, Tray, WebContentsView,
 };
 const lib = {
   spawn, spawnSync, randomBytes, fs, os, path, readline, pathToFileURL,
@@ -585,13 +586,15 @@ function archiveLegacyData() {
       archive();
     } catch (error) {
       const location = ctx.spaceHome();
-      const message = copy.archiveMessage(location, error.message);
-      ctx.log(message);
+      // The log keeps the path and the underlying error; the dialog shows only
+      // the calm, user-facing explanation.
+      ctx.log(`${copy.archiveTitle}: ${location}: ${error?.message || String(error)}`);
       void dialog.showMessageBox(ctx.mainWindow, {
         type: "warning",
         title: copy.archiveTitle,
-        message,
+        message: copy.archiveMessage,
         buttons: [copy.continueLabel],
+        noLink: true,
       }).catch(() => {});
     }
   }
@@ -1103,14 +1106,15 @@ function desktopUpdateAvailableMenu() {
 }
 
 function showMessageDialog(options) {
+  const dialogOptions = { noLink: true, ...options };
   if (ctx.quitting) {
-    return Promise.resolve({ response: options.cancelId ?? -1, checkboxChecked: false });
+    return Promise.resolve({ response: dialogOptions.cancelId ?? -1, checkboxChecked: false });
   }
   if (ctx.mainWindow && !ctx.mainWindow.isDestroyed()) {
     ctx.showMainWindow();
-    return dialog.showMessageBox(ctx.mainWindow, options);
+    return dialog.showMessageBox(ctx.mainWindow, dialogOptions);
   }
-  return dialog.showMessageBox(options);
+  return dialog.showMessageBox(dialogOptions);
 }
 
 async function checkForUpdateFromMenu() {
@@ -1120,33 +1124,39 @@ async function checkForUpdateFromMenu() {
   if (result.supported === false) {
     const answer = await ctx.showMessageDialog({
       type: "info",
-      buttons: [copy.updateViewReleases, copy.cancel],
-      defaultId: 1,
-      cancelId: 1,
+      buttons: [copy.cancel, copy.updateViewReleases],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
       message: copy.updateUnsupportedMessage(result.reason, result.message),
       detail: copy.updateUnsupportedDetail,
     });
-    if (answer.response === 0) await ctx.openReleaseNotesFromMenu();
+    if (answer.response === 1) await ctx.openReleaseNotesFromMenu();
   } else if (result.ok && result.status === "upToDate") {
     await ctx.showMessageDialog({
       type: "info",
       buttons: [copy.ok],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
       message: copy.updateUpToDate,
     });
   } else if (result.ok && result.status === "available") {
     const state = ctx.desktopUpdater.getState();
     const answer = await ctx.showMessageDialog({
       type: "info",
-      buttons: [copy.updateDownloadNow, copy.updateNotNow],
-      defaultId: 0,
-      cancelId: 1,
+      buttons: [copy.updateNotNow, copy.updateDownloadNow],
+      defaultId: 1,
+      cancelId: 0,
+      noLink: true,
       message: copy.updateBetaAvailable(state.availableVersion),
       detail: copy.updateBetaDetail,
     });
-    if (answer.response === 0) await ctx.downloadUpdateFromMenu();
+    if (answer.response === 1) await ctx.downloadUpdateFromMenu();
     else ctx.desktopUpdater.dismiss();
   } else if (!result.ok && result.error) {
-    dialog.showErrorBox(copy.updateFailedTitle, result.error);
+    ctx.log("the update check failed:", result.error);
+    dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
   }
 }
 
@@ -1155,10 +1165,9 @@ async function openReleaseNotesFromMenu() {
   try {
     await ctx.desktopUpdater.openReleaseNotes();
   } catch (error) {
-    dialog.showErrorBox(
-      desktopMessages(ctx.effectiveLocale()).releaseNotesFailedTitle,
-      error?.message || String(error),
-    );
+    const copy = desktopMessages(ctx.effectiveLocale());
+    ctx.log("could not open the release notes:", error?.message || String(error));
+    dialog.showErrorBox(copy.releaseNotesFailedTitle, copy.releaseNotesFailedMessage);
   }
 }
 
@@ -1167,7 +1176,10 @@ async function installUpdateFromMenu() {
   const copy = desktopMessages(ctx.effectiveLocale());
   const first = await ctx.desktopUpdater.install();
   if (!first.confirmationRequired) {
-    if (!first.ok && first.error) dialog.showErrorBox(copy.updateFailedTitle, first.error);
+    if (!first.ok && first.error) {
+      ctx.log("the update could not start:", first.error);
+      dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+    }
     return;
   }
   ctx.confirmingInstall = true;
@@ -1178,12 +1190,16 @@ async function installUpdateFromMenu() {
       buttons: [copy.cancel, copy.updateRestartAction],
       defaultId: 0,
       cancelId: 0,
+      noLink: true,
       message: copy.updateRestartConfirm(state.availableVersion),
       detail: first.remoteSession ? copy.updateStopDetailRemote : copy.updateStopDetail,
     });
     if (answer.response !== 1) return;
     const result = await ctx.desktopUpdater.install({ confirmed: true });
-    if (!result.ok && result.error) dialog.showErrorBox(copy.updateFailedTitle, result.error);
+    if (!result.ok && result.error) {
+      ctx.log("the update could not be installed:", result.error);
+      dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
+    }
   } finally {
     ctx.confirmingInstall = false;
   }
@@ -1193,7 +1209,9 @@ async function downloadUpdateFromMenu() {
   if (!ctx.desktopUpdater) return;
   const result = await ctx.desktopUpdater.download();
   if (!result.ok && result.error) {
-    dialog.showErrorBox(desktopMessages(ctx.effectiveLocale()).updateFailedTitle, result.error);
+    const copy = desktopMessages(ctx.effectiveLocale());
+    ctx.log("the update could not be downloaded:", result.error);
+    dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
   }
 }
 

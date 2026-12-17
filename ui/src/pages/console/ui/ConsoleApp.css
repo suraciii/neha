@@ -1793,7 +1793,10 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .console__main {
+  /* The sidebar shell supplies the column's outer rhythm; only a page that
+     renders without the console navigation keeps the Host's centred measure
+     and page padding. */
+  .console__main--chrome {
     width: 100%;
     margin: 0;
     padding: 0;

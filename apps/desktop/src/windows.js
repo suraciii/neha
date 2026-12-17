@@ -19,15 +19,85 @@ const { messages: desktopMessages, validLocale } = require("./i18n");
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createWindows({ ctx, electron, lib }) {
-  const { BrowserWindow, WebContentsView, app, protocol, session, shell } = electron;
+  const { BrowserWindow, WebContentsView, app, nativeTheme, protocol, session, shell } = electron;
   const { URL, hidesOnClose, logs, parseSpaceTitle, path, process, selection, send, spaceKey } = lib;
+
+  const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
+
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  // A failed load must leave a readable surface rather than a blank window. The
+  // page carries only calm, localized copy and no URL or protocol diagnostic.
+  function loadErrorPage(copy, dark) {
+    const lang = ctx.effectiveLocale() === "zh-CN" ? "zh-CN" : "en-US";
+    const title = escapeHtml(copy.loadFailedTitle);
+    const message = escapeHtml(copy.loadFailedMessage);
+    // These values mirror the light and dark ground/ink roles in tokens.css.
+    const ground = dark ? "#0a0a0a" : "#ffffff";
+    const ink = dark ? "#f5f5f5" : "#0a0a0a";
+    const muted = dark ? "#a3a3a3" : "#525252";
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+  <style>
+    :root { color-scheme: ${dark ? "dark" : "light"}; --err-ground: ${ground}; --err-ink: ${ink}; --err-muted: ${muted}; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--err-ground);
+      color: var(--err-ink);
+      font-family: "Inter", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+      line-height: 1.5;
+    }
+    main { max-width: 420px; }
+    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+    p { margin: 0; color: var(--err-muted); font-size: 14px; }
+  </style>
+  </head>
+  <body>
+  <main role="alert">
+    <h1>${title}</h1>
+    <p>${message}</p>
+  </main>
+  </body>
+  </html>`;
+  }
+
+  function showLoadError(contents, failedUrl) {
+    if (!contents || contents.isDestroyed?.()) return;
+    // The fallback page itself must never trigger another fallback.
+    if (String(failedUrl).startsWith("data:")) return;
+    const copy = desktopMessages(ctx.effectiveLocale());
+    const html = loadErrorPage(copy, nativeTheme?.shouldUseDarkColors === true);
+    try {
+      void Promise.resolve(contents.loadURL(`${ERROR_PAGE_URL}${encodeURIComponent(html)}`)).catch(
+        () => {},
+      );
+    } catch {}
+  }
+
 function createWindow() {
   ctx.mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
     minWidth: 720,
     minHeight: 520,
-    backgroundColor: "#ffffff",
+    // Paint the window in the palette the OS currently asks for, so the
+    // first frame before any view attaches does not flash white in dark mode.
+    backgroundColor: nativeTheme?.shouldUseDarkColors ? "#0d0d0d" : "#ffffff",
     // The window paints its own ground until the first view is attached; a
     // window that waited for a page's first paint would never show one.
     show: true,
@@ -342,11 +412,20 @@ function createView(
       if (isMainFrame) ctx.setOnline(entry, false);
     });
   }
+  contents.on("did-fail-load", (_event, code, _text, failedUrl, isMainFrame) => {
+    // An aborted same-document navigation is not a failed page, and a
+    // subframe failure must not replace the page the reader is on.
+    if (!isMainFrame || code === -3) return;
+    showLoadError(contents, failedUrl);
+  });
   return view;
 }
 
 /** Records the origin of the page a Space shows, and settles its saved address. */
 function notePage(entry, url) {
+  // The shell's own load-failure page has no origin in the Space list: it
+  // neither settles the address nor marks the Space online.
+  if (typeof url === "string" && url.startsWith("data:")) return;
   const shownOrigin = selection.originKey(url);
   // The root sign-in page is a page for this Space, but it is not the Space's
   // origin. Keep the saved address, its cookies, and its saved row bound to the

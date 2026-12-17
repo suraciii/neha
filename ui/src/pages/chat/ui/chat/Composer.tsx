@@ -6,6 +6,7 @@ import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { canPostGroup } from "../../model/groupAuthority";
+import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
@@ -40,6 +41,8 @@ type ComposerProps = Pick<
   // The Space's own thinking preference, which a fixed thinking Model resolves
   // against its own levels.
   defaultThinkingPreference?: ThinkingLevel | null;
+  // Lets the Chat view open the composer's Model chooser from its own prompt.
+  modelPicker?: ModelPickerHandle;
 };
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
@@ -243,6 +246,7 @@ export default function Composer(props: ComposerProps) {
                 defaultThinkingPreference={props.defaultThinkingPreference}
                 busy={props.submitting}
                 onModel={value().onModel}
+                modelPicker={props.modelPicker}
               />
             )}
           </Show>

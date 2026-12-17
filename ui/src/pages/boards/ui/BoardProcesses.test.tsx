@@ -9,6 +9,7 @@ import type {
   TaskView,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { declValue, findRules } from "@/test/cssAudit";
 import BoardThread from "./BoardThread";
 import BoardView from "./BoardView";
 
@@ -299,5 +300,29 @@ describe("Board background processes", () => {
     await waitFor(() =>
       expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
     );
+  });
+
+  it("keeps the docked Thread's send action at the end of its composer", async () => {
+    const commands = commandsFor(() => []);
+    const screen = thread(commands);
+    // The head's controls and the composer's send row are separate rows, so a
+    // docked-pane wrap for the head cannot move the send button.
+    expect(screen.container.querySelector(".board-thread__head-actions")).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.container.querySelector(".board-thread__composer-actions")).not.toBeNull(),
+    );
+    expect(screen.container.querySelector(".board-thread__actions")).toBeNull();
+
+    const THREAD_CSS = "pages/boards/ui/BoardThread.css";
+    const PAGE_CSS = "pages/boards/ui/BoardsPage.css";
+    const composer = findRules(".board-thread__composer-actions", { path: THREAD_CSS })[0];
+    expect(composer && declValue(composer, "justify-content")).toBe("flex-end");
+    const dockedHead = findRules(
+      /^\.board-view__detailpane--docked \.board-thread__head-actions$/,
+      { path: PAGE_CSS },
+    )[0];
+    expect(dockedHead && declValue(dockedHead, "justify-content")).toBe("flex-start");
+    // The docked pane never reaches the composer's own row.
+    expect(findRules(/board-thread__composer-actions/, { path: PAGE_CSS })).toEqual([]);
   });
 });

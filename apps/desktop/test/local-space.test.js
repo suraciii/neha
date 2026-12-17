@@ -265,6 +265,7 @@ test("a stderr collision printed before exit shows the dialog only after close",
     settingsOpened += 1;
   };
   vm.runInContext("showRemoteAccessSettings = () => __openSettings();", main.context);
+  main.setDialogResponse(1);
   const starting = vm.runInContext("startSpace()", main.context);
   const outcome = starting.then(
     () => "resolved",
@@ -292,9 +293,13 @@ test("a stderr collision printed before exit shows the dialog only after close",
 
   const dialog = main.dialogs.at(-1);
   assert.equal(dialog.message, "Port 7443 is already in use. Remote Access needs this port.");
-  assert.deepEqual(dialog.buttons, ["Open Remote Access settings", "Not now"]);
+  assert.equal(dialog.buttons[0], "Not now");
+  assert.equal(dialog.buttons[1], "Open Remote Access settings");
+  assert.equal(dialog.noLink, true);
+  assert.equal(dialog.cancelId, 0);
+  assert.equal(dialog.defaultId, 1);
   await flush();
-  assert.equal(settingsOpened, 1, "the first button opens Remote Access settings");
+  assert.equal(settingsOpened, 1, "the action button opens Remote Access settings");
 });
 
 test("a collision printed after exit is classified from the drained stderr", async (t) => {
