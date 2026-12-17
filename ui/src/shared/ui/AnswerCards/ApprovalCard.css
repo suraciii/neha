@@ -63,7 +63,7 @@
     max-width: 100%;
     margin: 6px 0 0;
     padding: 2px 8px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--sunken);
     color: var(--ink-3);
     font-size: var(--text-sm);
@@ -145,7 +145,7 @@
     align-items: center;
     max-width: 100%;
     padding: 3px 9px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--attention-soft);
     color: var(--attention);
     font-size: var(--text-sm);
@@ -240,7 +240,7 @@
   @media (max-width: 900px) {
     /* A waiting card's controls meet the touch floor on a phone. */
     .approval__stack .btn {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
   }
 
@@ -609,8 +609,8 @@
     /* A card's answers meet the touch floor on a phone. */
     .approval__actions .btn,
     .credential__trailing .btn {
-      min-width: 40px;
-      min-height: 40px;
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
     }
   }
 

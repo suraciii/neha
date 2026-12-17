@@ -3,6 +3,7 @@
 import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { reloadToCurrentShell } from "@/shared/lib/pwa";
+import Button from "@/shared/ui/Button";
 
 export default function WorkspaceFailure(props: { busy: boolean; onRetry: () => void }) {
   const [failed, setFailed] = createSignal(false);
@@ -22,17 +23,10 @@ export default function WorkspaceFailure(props: { busy: boolean; onRetry: () => 
         </p>
       </Show>
       <div class="select-chat__actions">
-        <button
-          class="btn btn--primary"
-          type="button"
-          disabled={props.busy}
-          onClick={props.onRetry}
-        >
+        <Button variant="primary" disabled={props.busy} onClick={props.onRetry}>
           {t("boot.retry")}
-        </button>
-        <button class="btn btn--quiet" type="button" onClick={() => void reload()}>
-          {t("workspace.reload")}
-        </button>
+        </Button>
+        <Button onClick={() => void reload()}>{t("workspace.reload")}</Button>
       </div>
     </div>
   );

@@ -1,15 +1,4 @@
 @layer primitives {
-  /* Controls that change their surface on hover ease that change; the same rate
-   carries their press, so no interactive control snaps where another glides. */
-
-  .link-btn {
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
   /* The roster chip and the two desktop entry pages share one Space mark. */
   .spacemark {
     display: grid;
@@ -63,26 +52,6 @@
     align-items: start;
     column-gap: var(--gap-item);
     row-gap: var(--gap-group);
-  }
-
-  .link-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: var(--h-ctl-sm);
-    justify-self: start;
-    padding: 2px 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .link-btn:hover:not(:disabled) {
-    color: var(--ink);
-  }
-
-  .link-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
   }
 
   .chips {
@@ -237,8 +206,8 @@
   .row__remove {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     flex: none;
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -259,8 +228,8 @@
   .row__edit {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     flex: none;
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -291,7 +260,6 @@
 
   /* A press reads the same wherever it lands: every control gives one pixel. */
 
-  .link-btn:active:not(:disabled),
   .row__edit:active:not(:disabled),
   .row__remove:not(:disabled):active {
     transform: translateY(1px);
@@ -399,10 +367,6 @@
   }
 
   @media (max-width: 900px) {
-    .link-btn {
-      min-height: var(--h-ctl-md);
-    }
-
     .page__body {
       /* A phone keeps the measure-capped column so the body and the head share
        their left edge at every width; only the bottom rhythm tightens. */
@@ -424,8 +388,8 @@
 
     .row__edit,
     .row__remove {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
   }
 

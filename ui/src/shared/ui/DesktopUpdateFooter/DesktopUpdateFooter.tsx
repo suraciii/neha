@@ -6,8 +6,10 @@ import {
   desktopUpdaterBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Switch from "@/shared/ui/Switch";
 import "./DesktopUpdateFooter.css";
 
 // The shell update stays on the two trusted desktop pages. A browser, a Space,
@@ -233,13 +235,13 @@ export default function DesktopUpdateFooter() {
             </div>
             <div class="desktop-update__actions">
               <Show when={!current().supported && current().manual}>
-                <button
-                  class="link-btn desktop-update__action"
-                  type="button"
+                <Button
+                  variant="link"
+                  class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
                   {t("desktop.update.viewReleases")}
-                </button>
+                </Button>
               </Show>
               <Show
                 when={
@@ -249,15 +251,11 @@ export default function DesktopUpdateFooter() {
                   (current().supported || !current().manual)
                 }
               >
-                <button
-                  class="link-btn desktop-update__action"
-                  type="button"
-                  onClick={() => void check()}
-                >
+                <Button variant="link" class="desktop-update__action" onClick={() => void check()}>
                   {current().status === "error"
                     ? t("desktop.update.retry")
                     : t("desktop.update.check")}
-                </button>
+                </Button>
               </Show>
               <Show when={current().status === "ready"}>
                 <InlineConfirm
@@ -266,34 +264,35 @@ export default function DesktopUpdateFooter() {
                   confirmLabel={t("desktop.update.restart")}
                   hint={`${t("desktop.update.confirm", { version: current().availableVersion ?? "" })}${remoteSession() ? ` ${t("desktop.update.confirmRemote")}` : ""}`}
                   tone="neutral"
-                  actionClass="link-btn desktop-update__action"
+                  actionVariant="link"
+                  actionClass="desktop-update__action"
                   onArm={() => void restart()}
                   onCancel={() => setArmed(false)}
                   onConfirm={confirmInstall}
                 />
-                <button
-                  class="link-btn desktop-update__action"
-                  type="button"
+                <Button
+                  variant="link"
+                  class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
                   {t("desktop.update.releaseNotes")}
-                </button>
+                </Button>
               </Show>
               <Show when={current().status === "available"}>
-                <button
-                  class="link-btn desktop-update__action"
-                  type="button"
+                <Button
+                  variant="link"
+                  class="desktop-update__action"
                   onClick={() => void download()}
                 >
                   {t("desktop.update.download", { version: current().availableVersion ?? "" })}
-                </button>
-                <button
-                  class="link-btn desktop-update__action"
-                  type="button"
+                </Button>
+                <Button
+                  variant="link"
+                  class="desktop-update__action"
                   onClick={() => void releaseNotes()}
                 >
                   {t("desktop.update.releaseNotes")}
-                </button>
+                </Button>
               </Show>
             </div>
           </div>
@@ -310,22 +309,13 @@ export default function DesktopUpdateFooter() {
                   onClick={() => setShowBetaHelp((shown) => !shown)}
                 />
               </Show>
-              <label class="switch">
-                <input
-                  id={betaSwitchId}
-                  class="switch__input"
-                  type="checkbox"
-                  role="switch"
-                  aria-describedby={betaHintId}
-                  aria-checked={current().receiveBeta ? "true" : "false"}
-                  checked={current().receiveBeta}
-                  disabled={current().status === "downloading" || current().status === "installing"}
-                  onChange={(event) => void preferBeta(event.currentTarget.checked)}
-                />
-                <span class="switch__track" aria-hidden="true">
-                  <span class="switch__thumb" />
-                </span>
-              </label>
+              <Switch
+                id={betaSwitchId}
+                checked={current().receiveBeta}
+                disabled={current().status === "downloading" || current().status === "installing"}
+                ariaDescribedBy={betaHintId}
+                onChange={(checked) => void preferBeta(checked)}
+              />
             </div>
             <p
               ref={betaHint}

@@ -1,5 +1,6 @@
 import BootMark from "@/app/shell/BootMark";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 
 // `local` is the last deployment mode this client learned. When it is a Local
 // Space, the next move is on the computer the reader runs: wake it and start
@@ -14,9 +15,7 @@ export default function Offline(props: { onRetry: () => void; local?: boolean })
       <p class="offline__text">
         {props.local ? t("boot.offline.local.text") : t("boot.offline.text")}
       </p>
-      <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
-        {t("boot.retry")}
-      </button>
+      <Button onClick={props.onRetry}>{t("boot.retry")}</Button>
     </div>
   );
 }

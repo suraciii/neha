@@ -687,7 +687,7 @@ export default function InvitationsSection(
                         <InlineConfirm
                           armed={armedRevoke() === known().id}
                           label={t("settings.people.invite.revoke")}
-                          actionClass="btn btn--ghost"
+                          actionVariant="ghost"
                           ariaLabel={t("settings.people.revoke.named", {
                             name: nameOf(known()),
                           })}
@@ -753,7 +753,7 @@ export default function InvitationsSection(
                         <InlineConfirm
                           armed={armedRevoke() === invitation.id}
                           label={t("settings.people.revoke")}
-                          actionClass="btn btn--ghost"
+                          actionVariant="ghost"
                           ariaLabel={t("settings.people.revoke.named", { name: name() })}
                           confirmLabel={t("settings.people.revoke.armed")}
                           hint={

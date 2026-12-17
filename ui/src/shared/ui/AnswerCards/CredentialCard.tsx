@@ -13,8 +13,10 @@ import {
   vaultValidationErrors,
 } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 
@@ -352,16 +354,14 @@ export function CredentialDialog(props: CredentialDialogProps) {
           )}
         </Show>
         <Show when={!replacing() && !ephemeralOnly()}>
-          <label class="check">
-            <input
-              type="checkbox"
-              name="vault_save"
-              checked={saveToVault()}
-              disabled={props.pending}
-              onChange={(event) => setSaveToVault(event.currentTarget.checked)}
-            />
+          <Checkbox
+            name="vault_save"
+            checked={saveToVault()}
+            disabled={props.pending}
+            onChange={(checked) => setSaveToVault(checked)}
+          >
             <span>{t("chat.credential.save")}</span>
-          </label>
+          </Checkbox>
         </Show>
         <p class="credential__warning">
           {!ephemeralOnly() && (replacing() || saveToVault())
@@ -376,15 +376,14 @@ export function CredentialDialog(props: CredentialDialogProps) {
             {(entry) => {
               const preview = () => vaultEntryPreview(entry);
               return (
-                <label class="radio credential__entry-option">
-                  <input
-                    type="radio"
-                    name="vault_entry"
-                    value={entry.entry}
-                    checked={selected() === entry.entry}
-                    disabled={props.pending}
-                    onChange={() => setChosen(entry.entry)}
-                  />
+                <Radio
+                  class="credential__entry-option"
+                  name="vault_entry"
+                  value={entry.entry}
+                  checked={selected() === entry.entry}
+                  disabled={props.pending}
+                  onChange={() => setChosen(entry.entry)}
+                >
                   <span class="credential__entry-text">
                     <span class="credential__entry-label">{entry.label}</span>
                     <span class="credential__entry-meta">
@@ -401,33 +400,31 @@ export function CredentialDialog(props: CredentialDialogProps) {
                       </Show>
                     </span>
                   </span>
-                </label>
+                </Radio>
               );
             }}
           </For>
         </fieldset>
         <fieldset class="credential__entries">
           <legend class="field__label">{t("chat.credential.grant.duration")}</legend>
-          <label class="radio">
-            <input
-              type="radio"
-              name="vault_grant"
-              checked={!persistent()}
-              disabled={props.pending}
-              onChange={() => setPersistent(false)}
-            />
+          <Radio
+            name="vault_grant"
+            value="once"
+            checked={!persistent()}
+            disabled={props.pending}
+            onChange={() => setPersistent(false)}
+          >
             <span>{t("chat.credential.grant.once")}</span>
-          </label>
-          <label class="radio">
-            <input
-              type="radio"
-              name="vault_grant"
-              checked={persistent()}
-              disabled={props.pending}
-              onChange={() => setPersistent(true)}
-            />
+          </Radio>
+          <Radio
+            name="vault_grant"
+            value="persistent"
+            checked={persistent()}
+            disabled={props.pending}
+            onChange={() => setPersistent(true)}
+          >
             <span>{t("chat.credential.grant.persistent", { name: props.botName })}</span>
-          </label>
+          </Radio>
         </fieldset>
         <p class="credential__warning">{t("chat.credential.reuse")}</p>
       </Show>

@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageTask, taskTitle } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import Button from "@/shared/ui/Button";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./TaskCard.css";
 
@@ -121,19 +122,15 @@ export default function TaskCard(props: TaskCardProps) {
       <Show when={manageable() || reopenable()}>
         <div class="task-card__actions">
           <Show when={manageable()}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={busy()}
-              onClick={() => props.onEdit(props.task)}
-            >
+            <Button disabled={busy()} onClick={() => props.onEdit(props.task)}>
               {t("task.edit")}
-            </button>
+            </Button>
           </Show>
           <Show when={cancellable()}>
             <InlineConfirm
               armed={armedCancel()}
-              actionClass="btn btn--danger task-card__cancel"
+              actionVariant="danger"
+              actionClass="task-card__cancel"
               label={t("task.cancel")}
               confirmLabel={t("task.cancel")}
               hint={t("approval.caution.notUndoable")}
@@ -146,14 +143,9 @@ export default function TaskCard(props: TaskCardProps) {
             />
           </Show>
           <Show when={reopenable()}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={busy()}
-              onClick={() => void change("task_reopen")}
-            >
+            <Button disabled={busy()} onClick={() => void change("task_reopen")}>
               {t("task.reopen")}
-            </button>
+            </Button>
           </Show>
         </div>
       </Show>

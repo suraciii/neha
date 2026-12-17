@@ -94,7 +94,7 @@
   }
 
   .terminal-approval__input {
-    height: 44px;
+    height: var(--h-ctl-lg);
     font-family: var(--font-mono);
     font-size: 18px;
     letter-spacing: 0.12em;

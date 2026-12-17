@@ -9,17 +9,88 @@ import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
 
 const all = readAllSheets();
 
+// The viewport contract: every width query is one of these five boundaries.
+// `@container` queries are component-local measurements (a dialog's own width
+// or a lane's own column), not viewport breakpoints, and stay out of this set.
+const CONTRACT_BREAKPOINTS = [360, 560, 900, 1080, 1280];
+
+// Every width boundary a media query names, across fixed min/max-width
+// features and CSS Level 4 range syntax in either operand order (including a
+// chained range). A width feature the parser does not understand is reported
+// instead of skipped, so a new syntax cannot bypass the contract.
+function mediaWidthFeatures(params: string): { values: number[]; unparsed: string[] } {
+  const values: number[] = [];
+  const unparsed: string[] = [];
+  for (const match of params.matchAll(/\(([^()]*)\)/g)) {
+    const feature = (match[1] ?? "").trim();
+    if (!/width/i.test(feature)) continue;
+    const patterns = [
+      /^(?:min-|max-)width\s*:\s*(\d+(?:\.\d+)?)px$/,
+      /^width\s*(?:<=|>=|<|>)\s*(\d+(?:\.\d+)?)px$/,
+      /^(\d+(?:\.\d+)?)px\s*(?:<=|>=|<|>)\s*width$/,
+      /^(\d+(?:\.\d+)?)px\s*(?:<=|>=|<|>)\s*width\s*(?:<=|>=|<|>)\s*(\d+(?:\.\d+)?)px$/,
+    ];
+    let parsed = false;
+    for (const pattern of patterns) {
+      const found = feature.match(pattern);
+      if (found === null) continue;
+      for (const value of found.slice(1)) {
+        if (value !== undefined) values.push(Number(value));
+      }
+      parsed = true;
+      break;
+    }
+    if (!parsed) unparsed.push(feature);
+  }
+  return { values, unparsed };
+}
+
 describe("the static style audit", () => {
   it("keeps only the contract breakpoints", () => {
     const found = new Set<number>();
-    for (const { root } of all) {
+    const unparsed: string[] = [];
+    for (const { path, root } of all) {
       root.walkAtRules("media", (atRule) => {
-        for (const match of atRule.params.matchAll(/\(max-width: (\d+)px\)/g)) {
-          found.add(Number(match[1]));
+        const scan = mediaWidthFeatures(atRule.params);
+        for (const value of scan.values) found.add(value);
+        for (const feature of scan.unparsed)
+          unparsed.push(`${path}: @media ${atRule.params} (${feature})`);
+      });
+    }
+    expect(unparsed).toEqual([]);
+    expect([...found].sort((left, right) => left - right)).toEqual(CONTRACT_BREAKPOINTS);
+  });
+
+  it("reads min-width, max-width, and CSS range syntax in either operand order", () => {
+    const scan = mediaWidthFeatures(
+      "(max-width: 900px) and (min-width: 560px) and (width >= 1080px) and (360px < width) and (width <= 1280px) and (min-width: 1340px)",
+    );
+    expect(scan.unparsed).toEqual([]);
+    expect([...new Set(scan.values)].sort((left, right) => left - right)).toEqual([
+      360, 560, 900, 1080, 1280, 1340,
+    ]);
+    expect(mediaWidthFeatures("(width > 40em)").unparsed).toEqual(["width > 40em"]);
+    expect(new Set(mediaWidthFeatures("(max-width: 900px)").values)).toEqual(new Set([900]));
+  });
+
+  it("keeps component container queries on their local thresholds", () => {
+    // Container queries measure a component's own inline size, not the
+    // viewport, so they deliberately sit outside the viewport contract. They
+    // are still scanned for syntax and pinned to the two local thresholds the
+    // cards and lanes use (a 440px card, an 880px lane column).
+    const found = new Set<number>();
+    const unparsed: string[] = [];
+    for (const { path, root } of all) {
+      root.walkAtRules("container", (atRule) => {
+        const scan = mediaWidthFeatures(atRule.params);
+        for (const value of scan.values) found.add(value);
+        for (const feature of scan.unparsed) {
+          unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
         }
       });
     }
-    expect([...found].sort((left, right) => left - right)).toEqual([360, 560, 900, 1080, 1280]);
+    expect(unparsed).toEqual([]);
+    expect([...found].sort((left, right) => left - right)).toEqual([440, 880]);
   });
 
   it("leaves no uppercase kickers", () => {
@@ -53,6 +124,9 @@ describe("the static style audit", () => {
   });
 
   it("co-locates the shared primitives in their component sheets", () => {
+    // Reuse the already parsed sheets: calling findRules() without a sheet
+    // set re-reads and re-parses the whole tree for each check below.
+    const sheets = all;
     const moved: [string, string][] = [
       ["Icon/Icon.css", ".icon"],
       ["Field/Field.css", ".field"],
@@ -84,11 +158,11 @@ describe("the static style audit", () => {
     ];
     for (const [file, selector] of moved) {
       expect(
-        findRules(selector, { path: `shared/ui/${file}` }).length,
+        findRules(selector, { path: `shared/ui/${file}` }, sheets).length,
         `${file} defines ${selector}`,
       ).toBeGreaterThan(0);
       expect(
-        findRules(selector, { path: "shared/styles/primitives.css" }),
+        findRules(selector, { path: "shared/styles/primitives.css" }, sheets),
         `${selector} still lives in primitives.css`,
       ).toEqual([]);
     }

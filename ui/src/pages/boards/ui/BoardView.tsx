@@ -132,7 +132,7 @@ export default function BoardView(props: BoardViewProps) {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const narrow = createNarrowViewport();
   const requestQueue = createHistoryDialog({ isMobile: narrow, key: "BoardRequests" });
-  const wideViewport = createMediaQuery("(min-width: 1340px)");
+  const wideViewport = createMediaQuery("(min-width: 1280px)");
   let boardGeneration = 0;
   let taskGeneration = 0;
   let moreTrigger: HTMLButtonElement | undefined;

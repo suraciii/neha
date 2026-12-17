@@ -11,9 +11,12 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { pageContentUrl } from "@/shared/lib/pageUrl";
 import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
+import Radio from "@/shared/ui/Radio";
 import "./PageViewer.css";
 
 interface PageViewerProps {
@@ -315,35 +318,38 @@ export default function PageViewer(props: PageViewerProps) {
         actions={
           <Show when={owner() && !renaming()}>
             <div class="page-viewer__actions">
-              <button
-                class="btn btn--ghost btn--sm page-viewer__action"
-                type="button"
-                aria-label={t("page.rename")}
+              <Button
+                variant="ghost"
+                size="sm"
+                class="page-viewer__action"
+                ariaLabel={t("page.rename")}
                 onClick={beginRename}
               >
                 <Icon name="edit" size="sm" />
                 <span class="page-viewer__action-label">{t("page.rename")}</span>
-              </button>
+              </Button>
               <Show when={!props.soloLocal}>
-                <button
-                  class="btn btn--ghost btn--sm page-viewer__action"
-                  type="button"
-                  aria-label={t("page.share")}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="page-viewer__action"
+                  ariaLabel={t("page.share")}
                   onClick={beginShare}
                 >
                   <Icon name="share" size="sm" />
                   <span class="page-viewer__action-label">{t("page.share")}</span>
-                </button>
+                </Button>
               </Show>
-              <button
-                class="btn btn--ghost btn--ghost-danger btn--sm page-viewer__action"
-                type="button"
-                aria-label={t("page.delete")}
+              <Button
+                variant="ghost-danger"
+                size="sm"
+                class="page-viewer__action"
+                ariaLabel={t("page.delete")}
                 onClick={beginDelete}
               >
                 <Icon name="trash" size="sm" />
                 <span class="page-viewer__action-label">{t("page.delete")}</span>
-              </button>
+              </Button>
             </div>
           </Show>
         }
@@ -379,26 +385,22 @@ export default function PageViewer(props: PageViewerProps) {
               class="input page-viewer__title-input"
               ref={titleInput}
               name="page_title"
+              type="text"
               aria-label={t("page.rename.label")}
               value={titleDraft()}
               disabled={savingRename()}
               onInput={(event) => setTitleDraft(event.currentTarget.value)}
             />
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={savingRename()}
-              onClick={cancelRename}
-            >
+            <Button disabled={savingRename()} onClick={cancelRename}>
               {t("common.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
+            </Button>
+            <Button
+              variant="primary"
               type="submit"
               disabled={savingRename() || titleDraft().trim() === ""}
             >
               {savingRename() ? t("common.working") : t("common.save")}
-            </button>
+            </Button>
           </form>
         </Show>
       </PageHeader>
@@ -456,59 +458,55 @@ export default function PageViewer(props: PageViewerProps) {
             <div class="page-share__body">
               <div class="page-share__choices">
                 <Show when={boardOfPage() !== null || shareKind() === "board"}>
-                  <label class="radio page-share__choice">
-                    <input
-                      type="radio"
-                      name="page_access"
-                      value="board"
-                      checked={shareKind() === "board"}
-                      disabled={savingShare()}
-                      onChange={() => setShareKind("board")}
-                    />
+                  <Radio
+                    name="page_access"
+                    value="board"
+                    class="page-share__choice"
+                    checked={shareKind() === "board"}
+                    disabled={savingShare()}
+                    onChange={() => setShareKind("board")}
+                  >
                     <span class="page-share__label">{t("page.share.board")}</span>
                     <span class="page-share__hint">
                       {boardOfPage() === null
                         ? t("page.share.board.hint")
                         : t("page.share.board.hintNamed", { name: boardOfPage()?.name ?? "" })}
                     </span>
-                  </label>
+                  </Radio>
                 </Show>
-                <label class="radio page-share__choice">
-                  <input
-                    type="radio"
-                    name="page_access"
-                    value="owner_only"
-                    checked={shareKind() === "owner_only"}
-                    disabled={savingShare()}
-                    onChange={() => setShareKind("owner_only")}
-                  />
+                <Radio
+                  name="page_access"
+                  value="owner_only"
+                  class="page-share__choice"
+                  checked={shareKind() === "owner_only"}
+                  disabled={savingShare()}
+                  onChange={() => setShareKind("owner_only")}
+                >
                   <span class="page-share__label">{t("page.share.owner_only")}</span>
                   <span class="page-share__hint">{t("page.share.owner_only.hint")}</span>
-                </label>
-                <label class="radio page-share__choice">
-                  <input
-                    type="radio"
-                    name="page_access"
-                    value="people"
-                    checked={shareKind() === "people"}
-                    disabled={savingShare()}
-                    onChange={() => setShareKind("people")}
-                  />
+                </Radio>
+                <Radio
+                  name="page_access"
+                  value="people"
+                  class="page-share__choice"
+                  checked={shareKind() === "people"}
+                  disabled={savingShare()}
+                  onChange={() => setShareKind("people")}
+                >
                   <span class="page-share__label">{t("page.share.people")}</span>
                   <span class="page-share__hint">{t("page.share.people.hint")}</span>
-                </label>
-                <label class="radio page-share__choice">
-                  <input
-                    type="radio"
-                    name="page_access"
-                    value="space"
-                    checked={shareKind() === "space"}
-                    disabled={savingShare()}
-                    onChange={() => setShareKind("space")}
-                  />
+                </Radio>
+                <Radio
+                  name="page_access"
+                  value="space"
+                  class="page-share__choice"
+                  checked={shareKind() === "space"}
+                  disabled={savingShare()}
+                  onChange={() => setShareKind("space")}
+                >
                   <span class="page-share__label">{t("page.share.space")}</span>
                   <span class="page-share__hint">{t("page.share.space.hint")}</span>
-                </label>
+                </Radio>
               </div>
               <Show when={shareKind() === "people"}>
                 <Show
@@ -519,16 +517,14 @@ export default function PageViewer(props: PageViewerProps) {
                     <span class="field__label">{t("page.share.people.pick")}</span>
                     <For each={people()}>
                       {(user) => (
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name={`page_person_${user.id}`}
-                            checked={shareUsers().includes(user.id)}
-                            disabled={savingShare()}
-                            onChange={() => togglePerson(user.id)}
-                          />
+                        <Checkbox
+                          name={`page_person_${user.id}`}
+                          checked={shareUsers().includes(user.id)}
+                          disabled={savingShare()}
+                          onChange={() => togglePerson(user.id)}
+                        >
                           <span>{user.display_name}</span>
-                        </label>
+                        </Checkbox>
                       )}
                     </For>
                   </div>

@@ -3,7 +3,7 @@ import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "sol
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { computerCanControl } from "../../model/computer";
 import {
   loadScreenPanel,
@@ -79,29 +79,27 @@ function ChunkFallback(props: {
     >
       <header class="screen__head">
         <Show when={props.mobile}>
-          <button
-            class="icon-btn page__back screen__back"
-            type="button"
-            ref={close}
+          <IconButton
+            icon="chevron-left"
+            label={t("screen.back")}
+            class="page__back screen__back"
+            ref={(element) => {
+              close = element;
+            }}
             onClick={props.onClose}
-            aria-label={t("screen.back")}
-            title={t("screen.back")}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
         </Show>
         <h2 class="screen__title">{title()}</h2>
         <Show when={!props.mobile}>
-          <button
-            class="icon-btn screen__close"
-            type="button"
-            ref={close}
+          <IconButton
+            icon="x"
+            label={t("screen.close")}
+            class="screen__close"
+            ref={(element) => {
+              close = element;
+            }}
             onClick={props.onClose}
-            aria-label={t("screen.close")}
-            title={t("screen.close")}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          />
         </Show>
       </header>
       <div class={props.failed ? "screen__viewport screen__viewport--failed" : "screen__viewport"}>

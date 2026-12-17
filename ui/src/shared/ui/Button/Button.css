@@ -33,13 +33,6 @@
     min-height: var(--h-ctl-lg);
   }
 
-  .btn--icon-only {
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    min-height: var(--h-ctl-sm);
-    padding: 0;
-  }
-
   .btn--quiet {
     border-color: var(--line-strong);
     background: var(--raised);
@@ -144,11 +137,6 @@
     /* Keep primary form actions on the touch floor. */
     .btn {
       min-height: var(--h-ctl-md);
-    }
-
-    .btn--icon-only {
-      min-width: 40px;
-      min-height: 40px;
     }
 
     .btn--sm {

@@ -42,6 +42,7 @@ import {
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
@@ -913,11 +914,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       >
         <Show when={props.hasEarlierMessages && props.onLoadEarlierMessages}>
           <div class="chat__load-earlier">
-            <button
-              class="btn btn--quiet chat__load-earlier-btn"
-              type="button"
+            <Button
+              class="chat__load-earlier-btn"
               disabled={props.loadingEarlierMessages === true}
-              aria-busy={props.loadingEarlierMessages === true ? "true" : undefined}
+              ariaBusy={props.loadingEarlierMessages === true}
               onClick={async () => {
                 if (!props.onLoadEarlierMessages) return;
                 timeline.pauseFollowFoot();
@@ -934,7 +934,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               }}
             >
               {props.loadingEarlierMessages ? t("common.working") : t("chat.loadEarlier")}
-            </button>
+            </Button>
           </div>
         </Show>
         <For each={timeline.rows()}>

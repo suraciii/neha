@@ -33,6 +33,7 @@ import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -756,13 +757,9 @@ export default function Roster(props: RosterProps) {
           >
             <div class="side-empty" role="alert">
               <p class="side-empty__text">{t("roster.readFailed")}</p>
-              <button
-                class="btn btn--quiet btn--sm side-empty__retry"
-                type="button"
-                onClick={props.onRetryWorkspace}
-              >
+              <Button size="sm" class="side-empty__retry" onClick={props.onRetryWorkspace}>
                 {t("boot.retry")}
-              </button>
+              </Button>
             </div>
           </Show>
           <Show when={naming()}>
@@ -798,13 +795,9 @@ export default function Roster(props: RosterProps) {
                         : t("roster.empty.text")}
                     </p>
                     <Show when={props.workspaceFailed || props.readFailed}>
-                      <button
-                        class="btn btn--quiet btn--sm side-empty__retry"
-                        type="button"
-                        onClick={props.onRetryWorkspace}
-                      >
+                      <Button size="sm" class="side-empty__retry" onClick={props.onRetryWorkspace}>
                         {t("boot.retry")}
-                      </button>
+                      </Button>
                     </Show>
                   </div>
                 ) : null

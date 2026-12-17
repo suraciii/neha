@@ -427,7 +427,7 @@
 
   .computer__watch {
     align-self: flex-start;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
   }
 
   /* The platform permissions a Local Computer reports. They use the same quiet
@@ -525,7 +525,7 @@
   }
 
   .computer__more > .disclosure__trigger {
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding-inline: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);

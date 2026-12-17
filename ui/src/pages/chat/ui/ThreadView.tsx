@@ -17,7 +17,8 @@ import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/seq";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
-import Icon from "@/shared/ui/Icon";
+import Button from "@/shared/ui/Button";
+import IconButton from "@/shared/ui/IconButton";
 import { appContextKey } from "../model/appContext";
 import { canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, prependEarlierMessages } from "../model/messages";
@@ -566,27 +567,22 @@ export default function ThreadView(props: ThreadViewProps) {
     <section class="thread-view" aria-label={title()} ref={threadRoot}>
       <header class="thread-view__head">
         <Show when={!props.mobile}>
-          <button
-            class="icon-btn thread-view__layout"
-            type="button"
-            aria-label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
+          <IconButton
+            icon="columns"
+            label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
             title={props.wide ? t("group.thread.beside") : t("group.thread.expand")}
-            aria-pressed={props.wide ? "true" : "false"}
+            ariaPressed={props.wide}
+            class="thread-view__layout"
             onClick={() => props.onToggleWide?.()}
-          >
-            <Icon name="columns" size="sm" />
-          </button>
+          />
         </Show>
         <Show when={props.mobile}>
-          <button
-            class="icon-btn page__back thread-view__back"
-            type="button"
-            aria-label={t("chat.back")}
-            title={t("chat.back")}
+          <IconButton
+            icon="chevron-left"
+            label={t("chat.back")}
+            class="page__back thread-view__back"
             onClick={props.onClose}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
         </Show>
         <h2>{title()}</h2>
         <Show when={summary()}>
@@ -610,24 +606,19 @@ export default function ThreadView(props: ThreadViewProps) {
           />
         </Show>
         <Show when={!props.mobile}>
-          <button
-            class="icon-btn thread-view__close"
-            type="button"
-            aria-label={t("group.thread.close")}
-            title={t("group.thread.close")}
+          <IconButton
+            icon="x"
+            label={t("group.thread.close")}
+            class="thread-view__close"
             onClick={props.onClose}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          />
         </Show>
       </header>
       <Show when={error()}>
         {(said) => (
           <div class="group-threads__empty">
             <p role="alert">{said()}</p>
-            <button class="btn btn--quiet" type="button" onClick={() => void load(props.thread)}>
-              {t("group.threads.retry")}
-            </button>
+            <Button onClick={() => void load(props.thread)}>{t("group.threads.retry")}</Button>
           </div>
         )}
       </Show>
@@ -676,13 +667,7 @@ export default function ThreadView(props: ThreadViewProps) {
                 : t("chat.question.waiting", { name: identity.userNameOf(question.acting) })}
             </p>
             <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => props.onRetryQuestions?.()}
-              >
-                {t("group.threads.retry")}
-              </button>
+              <Button onClick={() => props.onRetryQuestions?.()}>{t("group.threads.retry")}</Button>
             </Show>
           </div>
         )}
@@ -691,9 +676,7 @@ export default function ThreadView(props: ThreadViewProps) {
         <div class="thread-view__question-wait" role="status">
           <p>{t("chat.waiting.question")}</p>
           <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
-            <button class="btn btn--quiet" type="button" onClick={() => props.onRetryQuestions?.()}>
-              {t("group.threads.retry")}
-            </button>
+            <Button onClick={() => props.onRetryQuestions?.()}>{t("group.threads.retry")}</Button>
           </Show>
         </div>
       </Show>

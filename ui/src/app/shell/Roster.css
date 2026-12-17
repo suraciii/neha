@@ -93,7 +93,7 @@
   /* The desktop shell's own Space is one compact icon: the name stays in the
      button's label and tooltip, and the wait count still stands beside it. */
 
-  @media (min-width: 901px) {
+  @media (width > 900px) {
     .roster__head .spacechip--compact {
       position: relative;
       gap: 4px;
@@ -191,7 +191,7 @@
   }
 
   .spacejoin__input {
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
   }
 
   .spacejoin__error {
@@ -281,7 +281,7 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  @media (min-width: 901px) {
+  @media (width > 900px) {
     .roster__row-more {
       top: 4px;
       right: auto;
@@ -390,7 +390,7 @@
     text-align: center;
   }
 
-  @media (min-width: 901px) {
+  @media (width > 900px) {
     .roster__row--primary.is-active .roster__name {
       font-weight: 600;
     }
@@ -826,7 +826,7 @@
     align-items: center;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 44px;
+    min-height: var(--h-ctl-lg);
     padding: 6px 0;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
@@ -897,7 +897,7 @@
   .group-members__role-select {
     width: auto;
     min-width: 108px;
-    height: 40px;
+    height: var(--h-ctl-md);
     font-size: var(--text-sm);
   }
 
@@ -958,13 +958,13 @@
       padding: var(--sp-1) var(--sp-3) var(--sp-2);
     }
     .spacechip {
-      height: 44px;
+      height: var(--h-ctl-lg);
     }
     .spacejoin__input {
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
     }
     .spacejoin__actions .btn {
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
     }
     .app--detail .roster,
     .app--setup .roster,
@@ -977,12 +977,12 @@
     .roster__new,
     .roster__search,
     .roster__account {
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
     }
     .roster__search,
     .roster__new,
     .roster__apps {
-      width: 44px;
+      width: var(--h-ctl-lg);
     }
     .roster__launcher .roster__plugins,
     .roster__launcher .roster__work {
@@ -1155,9 +1155,9 @@
     top: 50%;
     right: 8px;
     display: grid;
-    width: 40px;
-    min-width: 40px;
-    height: 40px;
+    width: var(--h-ctl-md);
+    min-width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
     padding: 0;
     place-items: center;
     margin: 0;
@@ -1175,7 +1175,7 @@
 
   @media (max-width: 900px) {
     .roster__board-requests {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
   }
 }

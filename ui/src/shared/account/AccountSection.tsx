@@ -940,7 +940,8 @@ export default function AccountSection(props: {
               <InlineConfirm
                 armed={armedOthers()}
                 label={t("settings.account.signOut.others")}
-                actionClass="btn btn--ghost btn--sm"
+                actionVariant="ghost"
+                actionSize="sm"
                 confirmLabel={t("settings.account.signOut.others.confirm")}
                 hint={t("settings.account.signOut.others.hint")}
                 disabled={props.busy}

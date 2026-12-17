@@ -23,6 +23,7 @@ import {
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import "./TaskFormSheet.css";
 
@@ -369,16 +370,15 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             <legend class="field__label">{t("task.needs")}</legend>
             <For each={needsTasks()}>
               {(task) => (
-                <label class="check task-form__choice">
-                  <input
-                    type="checkbox"
-                    checked={needs().includes(task.task)}
-                    onChange={() => toggleNeed(task.task)}
-                  />
+                <Checkbox
+                  class="task-form__choice"
+                  checked={needs().includes(task.task)}
+                  onChange={() => toggleNeed(task.task)}
+                >
                   <span>
                     {taskTitle(task, props.mode === "promote" ? promoteTitles() : props.titles)}
                   </span>
-                </label>
+                </Checkbox>
               )}
             </For>
           </fieldset>

@@ -294,7 +294,7 @@
 
   .bot-settings__undo {
     position: relative;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     padding: 0 2px;
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -507,7 +507,7 @@
     align-items: center;
     gap: 6px;
     justify-self: start;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     margin: 12px 0 0 8px;
     padding: 4px 9px;
     border-radius: var(--r-md);
@@ -774,7 +774,7 @@
     justify-content: space-between;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding: 0;
     color: var(--ink-3);
     font: inherit;
@@ -810,7 +810,7 @@
     align-items: center;
     gap: 4px;
     max-width: 100%;
-    min-height: 32px;
+    min-height: var(--h-ctl-sm);
     padding: 2px 0;
     border-radius: var(--r-sm);
     color: var(--ink-2);
@@ -950,7 +950,7 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 44px;
+    min-height: var(--h-ctl-lg);
     padding: 7px 8px;
     border-radius: var(--r-sm);
     color: var(--ink);
@@ -1259,11 +1259,11 @@
     /* The Library's pin keeps a finger's target; the row's own control spans the
      remaining width. */
     .bot-library__item {
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
     }
     .bot-library__pin {
-      width: 44px;
-      height: 44px;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
     /* A phone shows the settings as the page itself: the same centred head and
      cards, at the viewport's gutter and with finger-sized head controls. */
@@ -1286,12 +1286,12 @@
       font-size: var(--text-lg);
     }
     .bot-panel__back {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
     .bot-panel__head .page__actions .icon-btn {
-      width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
     .bot-panel .page__body {
       width: 100%;
@@ -1361,7 +1361,7 @@
   @media (max-width: 900px) {
     .bot-model__trigger,
     .bot-model__row {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
     }
   }
 }

@@ -1101,9 +1101,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             <Show when={props.onboarding && connectable().length > 0}>
               <div class="provider-catalog__picked">
                 <span class="provider-catalog__picked-name">{t("setup.provider.custom")}</span>
-                <button class="link-btn" type="button" onClick={() => chooseMode("catalog")}>
+                <Button variant="link" onClick={() => chooseMode("catalog")}>
                   {t("setup.provider.back")}
-                </button>
+                </Button>
               </div>
             </Show>
             <div class="field-row">
@@ -1147,9 +1147,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                             vendor: entry().name,
                           })}
                         </p>
-                        <button
-                          class="link-btn"
-                          type="button"
+                        <Button
+                          variant="link"
                           onClick={() => {
                             touchCustom();
                             setMetadataVendor("");
@@ -1157,7 +1156,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           }}
                         >
                           {t("settings.models.quick.change")}
-                        </button>
+                        </Button>
                       </>
                     }
                   >
@@ -1168,9 +1167,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                             vendor: hint().name,
                           })}
                         </p>
-                        <button
-                          class="link-btn"
-                          type="button"
+                        <Button
+                          variant="link"
                           onClick={() => {
                             touchCustom();
                             setMetadataVendor(hint().id);
@@ -1180,7 +1178,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           {t("settings.providers.metadataVendor.use", {
                             vendor: hint().name,
                           })}
-                        </button>
+                        </Button>
                       </>
                     )}
                   </Show>
@@ -1233,9 +1231,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     <span class="provider-catalog__picked-name">
                       {t("settings.models.quick.all")}
                     </span>
-                    <button class="link-btn" type="button" onClick={() => browseVendors(false)}>
+                    <Button variant="link" onClick={() => browseVendors(false)}>
                       {t("setup.provider.back")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
                 <SearchInput
@@ -1263,13 +1261,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           </For>
                         </div>
                         <Show when={!props.onboarding}>
-                          <button
-                            class="link-btn"
-                            type="button"
-                            onClick={() => browseVendors(false)}
-                          >
+                          <Button variant="link" onClick={() => browseVendors(false)}>
                             {t("settings.models.quick.browsePopular")}
-                          </button>
+                          </Button>
                         </Show>
                       </>
                     }
@@ -1281,9 +1275,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       </For>
                     </div>
                     <Show when={connectable().length > popularVendors().length}>
-                      <button class="link-btn" type="button" onClick={() => browseVendors(true)}>
+                      <Button variant="link" onClick={() => browseVendors(true)}>
                         {t("settings.models.quick.browseAll")}
-                      </button>
+                      </Button>
                     </Show>
                   </Show>
                 </Show>
@@ -1308,9 +1302,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             <div class="provider-catalog__picked">
               <ProviderMark name={entry().name} vendor={entry().id} size="sm" />
               <span class="provider-catalog__picked-name">{entry().name}</span>
-              <button class="link-btn" type="button" onClick={changeVendor}>
+              <Button variant="link" onClick={changeVendor}>
                 {t("settings.providers.change")}
-              </button>
+              </Button>
             </div>
           )}
         </Show>
@@ -1322,15 +1316,16 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             <span class="field__label">{t("setup.apiKey")}</span>
             <Show when={mode() === "catalog" && vendorDocUrl()}>
               {(doc) => (
-                <a
-                  class="link-btn provider-key-field__doc"
+                <Button
+                  variant="link"
+                  class="provider-key-field__doc"
                   href={doc()}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
                   <span>{t("setup.apiKey.get")}</span>
                   <Icon name="arrow-up-right" size="sm" />
-                </a>
+                </Button>
               )}
             </Show>
           </div>
@@ -1426,9 +1421,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             <p class="provider-test__line">{providerTestMessage(result())}</p>
             <Show when={result().suggested_base_url}>
               {(suggested) => (
-                <button
-                  class="link-btn"
-                  type="button"
+                <Button
+                  variant="link"
                   onClick={() => {
                     if (mode() === "catalog") {
                       setCatalogAdvanced(true);
@@ -1441,7 +1435,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   }}
                 >
                   {t("settings.providers.test.useSuggested", { url: suggested() })}
-                </button>
+                </Button>
               )}
             </Show>
           </div>
@@ -1478,10 +1472,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       })}
                 </p>
                 <Show when={preview().models.length > 0}>
-                  <button
-                    class="link-btn"
-                    type="button"
-                    aria-expanded={curateOpen() ? "true" : "false"}
+                  <Button
+                    variant="link"
+                    ariaExpanded={curateOpen()}
                     onClick={() => setCurateOpen((open) => !open)}
                   >
                     <Icon name={curateOpen() ? "chevron-up" : "chevron-down"} size="sm" />
@@ -1491,16 +1484,15 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                           total: preview().models.length,
                         })
                       : t("settings.models.preview.curate")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
               <Show when={preview().suggested_base_url}>
                 {(suggested) => (
                   <div class="provider-test provider-test--warn" role="status">
                     <p class="provider-test__line">{t("settings.providers.test.missingV1")}</p>
-                    <button
-                      class="link-btn"
-                      type="button"
+                    <Button
+                      variant="link"
                       onClick={() => {
                         if (mode() === "catalog") {
                           setCatalogAdvanced(true);
@@ -1513,7 +1505,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       }}
                     >
                       {t("settings.providers.test.useSuggested", { url: suggested() })}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </Show>
@@ -1537,30 +1529,27 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <span class="caption" role="status">
                     {t("settings.models.preview.selected", { count: pickedNames().length })}
                   </span>
-                  <button
-                    class="link-btn"
-                    type="button"
+                  <Button
+                    variant="link"
                     disabled={filteredDiscovery().length === 0 || allFilteredPicked()}
                     onClick={selectAllFiltered}
                   >
                     {t("settings.models.preview.selectAll")}
-                  </button>
-                  <button
-                    class="link-btn"
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="link"
                     disabled={onlyDefaultDisabled()}
                     onClick={keepOnlyDefaultModel}
                   >
                     {t("settings.models.preview.keepDefault")}
-                  </button>
-                  <button
-                    class="link-btn"
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="link"
                     disabled={picked().size === 0}
                     onClick={() => setPicked(new Set<string>())}
                   >
                     {t("settings.models.preview.clearAll")}
-                  </button>
+                  </Button>
                 </div>
                 <Show when={hiddenSelectedCount() > 0}>
                   <p class="caption" role="status">
@@ -1610,10 +1599,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
 
       <Show when={mode() === "custom"}>
         <div class="provider-manual">
-          <button
-            class="link-btn"
-            type="button"
-            aria-expanded={manualOpen() ? "true" : "false"}
+          <Button
+            variant="link"
+            ariaExpanded={manualOpen()}
             onClick={() => {
               touchCustom();
               setManualOpen((open) => !open);
@@ -1621,7 +1609,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           >
             <Icon name={manualOpen() ? "chevron-up" : "chevron-down"} size="sm" />
             {t("settings.models.preview.manualToggle")}
-          </button>
+          </Button>
           <Show when={manualOpen()}>
             <label class="field" for="provider-manual-model">
               <span class="field__label">{t("setup.model")}</span>
@@ -1644,10 +1632,9 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </Show>
         </div>
 
-        <button
-          class="link-btn"
-          type="button"
-          aria-expanded={customAdvanced() ? "true" : "false"}
+        <Button
+          variant="link"
+          ariaExpanded={customAdvanced()}
           onClick={() => {
             touchCustom();
             setCustomAdvanced((open) => !open);
@@ -1655,7 +1642,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         >
           <Icon name={customAdvanced() ? "chevron-up" : "chevron-down"} size="sm" />
           {t("setup.advanced")}
-        </button>
+        </Button>
         <Show when={customAdvanced()}>
           {providerNameField()}
           <div class="field">
@@ -1729,15 +1716,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       </Show>
 
       <Show when={mode() === "catalog" && known() !== undefined}>
-        <button
-          class="link-btn"
-          type="button"
-          aria-expanded={catalogAdvanced() ? "true" : "false"}
+        <Button
+          variant="link"
+          ariaExpanded={catalogAdvanced()}
           onClick={() => setCatalogAdvanced((open) => !open)}
         >
           <Icon name={catalogAdvanced() ? "chevron-up" : "chevron-down"} size="sm" />
           {t("setup.advanced")}
-        </button>
+        </Button>
 
         <Show when={catalogAdvanced()}>
           {providerNameField()}

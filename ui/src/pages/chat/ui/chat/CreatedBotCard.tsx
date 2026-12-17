@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./CreatedBotCard.css";
 
@@ -28,14 +29,12 @@ export default function CreatedBotCard(props: {
       <Show when={props.instructionsFailed}>
         <div class="created-bot__setup">
           <span>{t("chat.createdBot.missingInstructions")}</span>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-label={t("chat.createdBot.setInstructionsFor", { name: props.bot.name })}
+          <Button
+            ariaLabel={t("chat.createdBot.setInstructionsFor", { name: props.bot.name })}
             onClick={() => props.onOpen("settings")}
           >
             {t("chat.createdBot.setInstructions")}
-          </button>
+          </Button>
         </div>
       </Show>
     </div>

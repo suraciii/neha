@@ -4,7 +4,7 @@
 
   .bot-recent-runs__row {
     width: 100%;
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     text-align: left;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
@@ -36,7 +36,7 @@
 
   .bot-recent-runs__retry,
   .bot-recent-runs__more {
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
   }
 
   .bot-recent-runs__more {

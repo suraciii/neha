@@ -2,7 +2,9 @@
 // CSS AST rather than a browser: one token table behind every var(), one
 // elevation choice per selector, the type floor, one set of primitive heights,
 // and one declared layer for every top-level rule.
-import type { Declaration } from "postcss";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { AtRule, Declaration, Node as PostcssNode } from "postcss";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -556,22 +558,47 @@ const BADGE_SHELL_OWNERS = new Set([
 
 // Every box-shadow is no shadow, one elevation token, the shared focus ring,
 // or one of the explicitly whitelisted graphic/inset rings below.
-const ELEVATION_SHADOW = /^var\(--elev-[\w-]+\)$/;
+const ELEVATION_SHADOW = /^var\((--elev-[\w-]+)\)$/;
 const FOCUS_RING_SHADOW = /^var\(--focus-ring\)$/;
 
 // Graphic rings that are not surface lift: the Screen picture's own edge
-// highlight and pressed control shadow, plus the avatar and member
-// cutout/selection rings.
-const GRAPHIC_SHADOWS = new Map<string, RegExp>([
-  [
-    ".screen__edge-scroll::after",
-    /^0 0 0 1px color-mix\(in srgb, var\(--screen-ground\) 55%, transparent\)$/,
-  ],
-  [".screen__mode-btn--on", /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/],
-  [".bav__dot", /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/],
-  [".bpe__colour.is-selected", /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/],
-  [".member-pictures--pair > *", /^0 0 0 2px var\(--mp-ground\)$/],
-]);
+// highlight and pressed control shadow, the avatar cutout ring, and the
+// member/colour selection rings. Each entry names the owning sheet, the exact
+// selector, and the one allowed value, so a ring cannot be borrowed by another
+// sheet or grow an extra layer.
+const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp }[] = [
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__edge-scroll::after",
+    value: /^0 0 0 1px color-mix\(in srgb, var\(--screen-ground\) 55%, transparent\)$/,
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__mode-btn--on",
+    value: /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/,
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bav__dot",
+    value: /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/,
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bpe__colour.is-selected",
+    value: /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/,
+  },
+  {
+    path: "shared/ui/MemberPictures/MemberPictures.css",
+    selector: ".member-pictures--pair > *",
+    value: /^0 0 0 2px var\(--mp-ground\)$/,
+  },
+];
+
+// Elevation tokens the token table declares. A shadow may name one of these
+// and nothing else: the guard is about the token table, not the prefix.
+const ELEVATION_TOKENS = new Set(
+  Object.keys(customProps(":root")).filter((name) => name.startsWith("--elev-")),
+);
 
 // Inset shadows are paint inside a picture, never surface lift: the Screen's
 // inner picture edge (resting and held), and the phone keyboard row's inner
@@ -598,35 +625,55 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
 function shadowFindings(entries: FlatRule[]): string[] {
   const findings: string[] = [];
   for (const entry of entries) {
-    const focusVisible = entry.selectors.some((selector) => selector.includes(":focus-visible"));
-    for (const declaration of entry.declarations) {
-      if (declaration.prop !== "box-shadow") continue;
-      const value = declaration.value.replace(/\s+/g, " ").trim();
-      const where = `${entry.path}: ${entry.selectors.join(", ")} box-shadow: ${value}`;
-      if (value === "none") continue;
-      if (focusVisible) {
-        // A keyboard stop draws the shared ring, never an elevation lift and
-        // never an inset picture edge.
-        if (value !== "var(--focus-ring)") findings.push(where);
-        continue;
+    // Every selector arm is judged on its own. A grouped rule such as
+    // `.base, .base:focus-visible { box-shadow: var(--focus-ring) }` paints
+    // the resting `.base` with the ring too, so the focus exemption belongs to
+    // the focus arm only, never to the whole declaration.
+    for (const selector of entry.selectors) {
+      // A keyboard focus stop is the one place the shared ring may stack on a
+      // bordered field; a focus-within field and a pointer-focus elevation are
+      // not focus stops and keep their own surface rules.
+      const focusStop = /:focus-visible|:focus-within/.test(selector);
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "box-shadow") continue;
+        const value = declaration.value.replace(/\s+/g, " ").trim();
+        const where = `${entry.path}: ${selector} box-shadow: ${value}`;
+        if (value === "none") continue;
+        if (focusStop) {
+          // A keyboard stop draws the shared ring, never an elevation lift and
+          // never an inset picture edge.
+          if (value !== "var(--focus-ring)") findings.push(where);
+          continue;
+        }
+        const elevation = value.match(ELEVATION_SHADOW);
+        if (elevation && ELEVATION_TOKENS.has(elevation[1] ?? "")) continue;
+        // The focus ring is for a keyboard focus stop, never a resting surface.
+        if (FOCUS_RING_SHADOW.test(value)) {
+          findings.push(where);
+          continue;
+        }
+        if (
+          GRAPHIC_SHADOWS.some(
+            (allowed) =>
+              entry.path === allowed.path &&
+              selector === allowed.selector &&
+              allowed.value.test(value),
+          )
+        ) {
+          continue;
+        }
+        if (
+          INSET_SHADOWS.some(
+            (allowed) =>
+              entry.path === allowed.path &&
+              selector === allowed.selector &&
+              allowed.value.test(value),
+          )
+        ) {
+          continue;
+        }
+        findings.push(where);
       }
-      if (ELEVATION_SHADOW.test(value) || FOCUS_RING_SHADOW.test(value)) continue;
-      if (
-        entry.selectors.every((selector) => GRAPHIC_SHADOWS.get(selector)?.test(value) ?? false)
-      ) {
-        continue;
-      }
-      if (
-        INSET_SHADOWS.some(
-          (allowed) =>
-            entry.path === allowed.path &&
-            entry.selectors.every((selector) => selector === allowed.selector) &&
-            allowed.value.test(value),
-        )
-      ) {
-        continue;
-      }
-      findings.push(where);
     }
   }
   return findings;
@@ -975,6 +1022,1643 @@ function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
   return findings;
 }
 
+// ---------------------------------------------------------------------------
+// Interactive controls: the raw interactive elements, the classes production
+// TSX puts on them, and the shared control components' own roots. The height
+// and touch-floor guards read the same vocabulary the markup writes, so a new
+// page control cannot quietly invent a pixel height outside the token table.
+// ---------------------------------------------------------------------------
+
+const SRC_ROOT = resolve(process.cwd(), "src");
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Shared primitive roots that a component renders without a literal class
+// prop in TSX (or with a dynamic class template the TSX scan cannot read), so
+// the TSX scan below cannot see them.
+const SHARED_CONTROL_CLASSES = [
+  "btn",
+  "icon-btn",
+  "input",
+  "tab-pill",
+  "segmented__item",
+  "disclosure__trigger",
+  "switch",
+  "check",
+  "radio",
+  "locale-switch",
+  "locale-switch__select",
+  "password-input__toggle",
+  "copy-button",
+  "action-menu__item",
+  "combobox__option",
+  "dialog__close",
+  "page__back",
+  "row__edit",
+  "row__remove",
+  "search-input__clear",
+  "search-input__field",
+  "bpe__colour",
+  "screen__mode-btn",
+  "screen__tool",
+  "screen__fit",
+  "screen__mode",
+  "screen__action",
+  "screen__close",
+  "screen__retry",
+  "screen__back",
+  "screen__key",
+  "model-config__preset",
+  "question__option",
+  "file-card__download",
+  "spacelist__open",
+  "spacelist__action",
+  "spacelist__rename-input",
+];
+
+// Primitive modifiers belong to the same control family: `.input--sm`,
+// `.btn--danger`, and `.icon-btn--circle` are the same control.
+const CONTROL_CLASS_PATTERN =
+  /^(?:btn|icon-btn|input|tab-pill|segmented__item|disclosure__trigger|switch|check|radio|locale-switch|password-input__toggle|copy-button|action-menu__item|combobox__option|dialog__close|page__back|row__(?:edit|remove)|search-input__(?:field|clear))(?:--|$)|^(?:chip--button|switch__input|locale-switch__select)$/;
+
+// A plain `.chip` or `.row` can be a static badge or a list row; the classes
+// that make them interactive are the `--button`/specific role classes above.
+const NON_CONTROL_CLASSES = new Set(["chip", "row"]);
+
+const CONTROL_ELEMENTS = new Set(["button", "a", "summary", "input", "select", "textarea"]);
+const CONTROL_COMPONENTS = new Set([
+  "Button",
+  "IconButton",
+  "CopyButton",
+  "PasswordInput",
+  "SearchInput",
+  "Switch",
+  "Checkbox",
+  "Radio",
+  "SegmentedControl",
+  "Disclosure",
+  "Combobox",
+  "MenuPanel",
+  "MenuItem",
+  "InlineConfirm",
+  "CheckRow",
+  "Tab",
+  "FilterChip",
+  "Input",
+  "Textarea",
+  "Select",
+  "ConfirmDialog",
+  "SubpageFormFoot",
+]);
+
+// A native box whose label or wrapper is the touch target: its own 1px/16px
+// box is paint, not the hit area.
+const VISUAL_INPUT_CLASSES = new Set([
+  "md-task-box",
+  "bot-model__radio",
+  "vault-field__file-input",
+  "board-library__input",
+  "switch__input",
+]);
+
+function productionTsx(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...productionTsx(full));
+    else if (entry.isFile() && entry.name.endsWith(".tsx") && !TEST_FILE.test(entry.name)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+function withoutComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+}
+
+function openTags(source: string, names: Set<string>): { name: string; attrs: string }[] {
+  const found: { name: string; attrs: string }[] = [];
+  const pattern = /<([A-Za-z][\w]*)\b/g;
+  let match = pattern.exec(source);
+  while (match !== null) {
+    const name = match[1] ?? "";
+    if (names.has(name)) {
+      const start = pattern.lastIndex;
+      let index = start;
+      let braces = 0;
+      let quote: string | null = null;
+      for (; index < source.length; index += 1) {
+        const char = source[index] ?? "";
+        if (quote !== null) {
+          if (char === "\\") index += 1;
+          else if (char === quote) quote = null;
+          continue;
+        }
+        if (char === '"' || char === "'" || char === "`") {
+          quote = char;
+          continue;
+        }
+        if (char === "{") braces += 1;
+        else if (char === "}") braces = Math.max(0, braces - 1);
+        else if (char === ">" && braces === 0) break;
+      }
+      found.push({ name, attrs: source.slice(start, index) });
+      pattern.lastIndex = index + 1;
+    }
+    match = pattern.exec(source);
+  }
+  return found;
+}
+
+// Every class-like string a tag's class attribute names, including the literal
+// arms of a ternary or template expression. Dynamic template fragments such as
+// `bot-model__trigger--capsule` become static tokens; runtime-built names (a
+// state suffix) are covered by the known shared roots and patterns.
+function classTokens(attrs: string): string[] {
+  const match = attrs.match(/\bclass\s*=\s*/);
+  if (match === null || match.index === undefined) return [];
+  const start = match.index + match[0].length;
+  const first = attrs[start] ?? "";
+  const tokens = new Set<string>();
+  const add = (text: string, expression: boolean) => {
+    for (const token of text.split(/[\s"'`{}()?+:;=!&|.,$]+/)) {
+      if (!/^[a-zA-Z_][\w-]*$/.test(token)) continue;
+      if (expression && !/[-_]/.test(token)) continue;
+      tokens.add(token);
+    }
+  };
+  if (first === '"' || first === "'") {
+    const end = attrs.indexOf(first, start + 1);
+    if (end > start) add(attrs.slice(start + 1, end), false);
+    return [...tokens];
+  }
+  if (first !== "{") return [];
+  let braces = 0;
+  let quote: string | null = null;
+  let literal = "";
+  for (let index = start; index < attrs.length; index += 1) {
+    const char = attrs[index] ?? "";
+    if (quote !== null) {
+      if (char === "\\") {
+        index += 1;
+      } else if (char === quote) {
+        quote = null;
+        add(literal, true);
+        literal = "";
+      } else {
+        literal += char;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      literal = "";
+      continue;
+    }
+    if (char === "{") braces += 1;
+    else if (char === "}") {
+      braces -= 1;
+      if (braces === 0) break;
+    }
+  }
+  return [...tokens];
+}
+
+const CONTROL_TAGS = new Set([...CONTROL_ELEMENTS, "label", ...CONTROL_COMPONENTS]);
+
+function controlClasses(): Set<string> {
+  const classes = new Set(SHARED_CONTROL_CLASSES);
+  for (const file of productionTsx(SRC_ROOT)) {
+    const source = withoutComments(readFileSync(file, "utf8"));
+    for (const tag of openTags(source, CONTROL_TAGS)) {
+      for (const token of classTokens(tag.attrs)) {
+        if (!NON_CONTROL_CLASSES.has(token)) classes.add(token);
+      }
+    }
+  }
+  return classes;
+}
+
+const CONTROL_CLASSES = controlClasses();
+
+// Text-entry controls: the elements and classes production markup puts on an
+// input, textarea, or select. Used only by the mobile 16px font-size scan.
+const SHARED_TEXT_ENTRY_CLASSES = [
+  "input",
+  "search-input__field",
+  "locale-switch__select",
+  "composer__input",
+];
+
+function textEntryClasses(): Set<string> {
+  const classes = new Set(SHARED_TEXT_ENTRY_CLASSES);
+  const tags = new Set([
+    "input",
+    "select",
+    "textarea",
+    "Input",
+    "Textarea",
+    "Select",
+    "SearchInput",
+    "PasswordInput",
+  ]);
+  for (const file of productionTsx(SRC_ROOT)) {
+    const source = withoutComments(readFileSync(file, "utf8"));
+    for (const tag of openTags(source, tags)) {
+      for (const token of classTokens(tag.attrs)) {
+        if (NON_CONTROL_CLASSES.has(token) || VISUAL_INPUT_CLASSES.has(token)) continue;
+        classes.add(token);
+      }
+    }
+  }
+  return classes;
+}
+
+const TEXT_ENTRY_CLASSES = textEntryClasses();
+
+function lastCompound(selector: string): string {
+  const parts = selector
+    .trim()
+    .replace(/\s*[>+~]\s*/g, " ")
+    .split(/\s+/);
+  return (parts.at(-1) ?? "").replace(/\([^()]*\)/g, "").replace(/\[[^\]]*\]/g, "");
+}
+
+function isVisualNativeInput(selector: string, element: string, classes: string[]): boolean {
+  if (classes.some((name) => VISUAL_INPUT_CLASSES.has(name))) return true;
+  if (element !== "input") return false;
+  if (selector.includes(".check ") || selector.includes(".radio ")) return true;
+  if (
+    selector.includes('[type="checkbox"]') ||
+    selector.includes('[type="radio"]') ||
+    selector.includes('[type="file"]') ||
+    selector.includes('[type="hidden"]')
+  ) {
+    return true;
+  }
+  return classes.some((name) => VISUAL_INPUT_CLASSES.has(name));
+}
+
+function isControlArm(selector: string): boolean {
+  if (selector.includes("::")) return false;
+  const compound = lastCompound(selector);
+  const classes = [...compound.matchAll(/\.([\w-]+)/g)].map((match) => match[1] ?? "");
+  const element = (compound.match(/^([a-z][\w-]*)/i)?.[1] ?? "").toLowerCase();
+  if (isVisualNativeInput(selector, element, classes)) return false;
+  return (
+    CONTROL_ELEMENTS.has(element) ||
+    classes.some((name) => CONTROL_CLASSES.has(name) || CONTROL_CLASS_PATTERN.test(name))
+  );
+}
+
+function controlArms(entry: FlatRule): string[] {
+  return entry.selectors.filter(isControlArm);
+}
+
+function isTextEntrySelector(selector: string): boolean {
+  if (selector.includes("::")) return false;
+  const compound = lastCompound(selector);
+  const classes = [...compound.matchAll(/\.([\w-]+)/g)].map((match) => match[1] ?? "");
+  const element = (compound.match(/^([a-z][\w-]*)/i)?.[1] ?? "").toLowerCase();
+  if (isVisualNativeInput(selector, element, classes)) return false;
+  if (element === "input" || element === "select" || element === "textarea") return true;
+  return classes.some((name) => TEXT_ENTRY_CLASSES.has(name) || /^input(?:--|$)/.test(name));
+}
+
+function tokenSet(prefix: string): Set<string> {
+  return new Set(Object.keys(customProps(":root")).filter((name) => name.startsWith(prefix)));
+}
+
+// The local radii a control may still spell directly: the circle, the 32%
+// brand mark, and the 2-6px hairline steps that have no role token. Anything
+// larger or rounder names a `--r-*` token.
+const LOCAL_RADII = new Set(["0", "50%", "32%", "2px", "3px", "4px", "5px", "6px", "inherit"]);
+
+// Local paint order stays inside the tier below the sticky tier: 0/1/2 are
+// local layers, -1 punches a decorative pseudo-element behind its parent, and
+// `auto` removes a stale stacking context. Any higher value names --z-*.
+const LOCAL_Z = new Set(["-1", "0", "1", "2", "auto"]);
+
+type HeightException = {
+  path: string;
+  selector: string;
+  prop: string;
+  value: string;
+  // The exact @media scopes this exception applies to: "" is the base sheet.
+  // A phone-only value may not excuse the same declaration on desktop.
+  media: readonly string[];
+  reason: string;
+};
+
+// Exact exceptions to the height-token rule. Two families are deliberately
+// outside the control-height scale: multi-line text areas whose min-height is a
+// content measure, and large list/card/row hit areas that are layout geometry
+// rather than a single-line control. Compact inline actions (24/26px) and the
+// expanded screen bar also keep their documented geometry; every exception is
+// exact to one sheet, selector, property, and value.
+const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
+  // Multi-line inputs: min-height sizes the writing area, not a control step.
+  {
+    path: "pages/chat/ui/BotPanel.css",
+    selector: ".bot-settings__instructions",
+    prop: "min-height",
+    value: "49px",
+    media: [""],
+    reason: "multi-line Bot instructions textarea",
+  },
+  {
+    path: "pages/chat/ui/BotPanel.css",
+    selector: ".bot-settings__instructions",
+    prop: "max-height",
+    value: "320px",
+    media: [""],
+    reason: "multi-line Bot instructions textarea growth cap",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".composer__input",
+    prop: "min-height",
+    value: "24px",
+    media: [""],
+    reason: "composer textarea grows with its content inside the 44/48px pill",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".composer__input",
+    prop: "max-height",
+    value: "132px",
+    media: [""],
+    reason: "composer textarea growth cap",
+  },
+  {
+    path: "pages/boards/ui/BoardCanvas.css",
+    selector: ".board-canvas__textarea",
+    prop: "min-height",
+    value: "360px",
+    media: [""],
+    reason: "multi-line Board editor textarea",
+  },
+  {
+    path: "pages/library/ui/LibraryPage.css",
+    selector: "textarea.library__textarea",
+    prop: "min-height",
+    value: "132px",
+    media: [""],
+    reason: "multi-line Skill instructions textarea",
+  },
+  {
+    path: "pages/library/ui/LibraryPage.css",
+    selector: "textarea.library__script__content",
+    prop: "min-height",
+    value: "88px",
+    media: [""],
+    reason: "multi-line Skill script textarea",
+  },
+  {
+    path: "pages/chat/ui/QuestionDock.css",
+    selector: ".question-dock .question__text",
+    prop: "min-height",
+    value: "44px",
+    media: [""],
+    reason: "multi-line Question answer textarea",
+  },
+  {
+    path: "pages/chat/ui/QuestionDock.css",
+    selector: ".question-dock .question__text",
+    prop: "max-height",
+    value: "120px",
+    media: [""],
+    reason: "multi-line Question answer textarea growth cap",
+  },
+  {
+    path: "shared/ui/AnswerCards/ApprovalCard.css",
+    selector: ".question__text",
+    prop: "min-height",
+    value: "88px",
+    media: [""],
+    reason: "multi-line Question answer textarea",
+  },
+  {
+    path: "shared/ui/Field/Field.css",
+    selector: "textarea.input",
+    prop: "min-height",
+    value: "88px",
+    media: [""],
+    reason: "multi-line textarea field",
+  },
+  {
+    path: "shared/ui/Field/Field.css",
+    selector: ".input--multiline",
+    prop: "min-height",
+    value: "88px",
+    media: [""],
+    reason: "multi-line textarea field",
+  },
+  {
+    path: "shared/ui/GroupCanvas/GroupCanvas.css",
+    selector: ".group-canvas__textarea",
+    prop: "min-height",
+    value: "220px",
+    media: [""],
+    reason: "multi-line group canvas textarea",
+  },
+  {
+    path: "shared/ui/ProviderConnectForm/ProviderConnectForm.css",
+    selector: ".provider-manual__input",
+    prop: "min-height",
+    value: "44px",
+    media: [""],
+    reason: "multi-line manual model input",
+  },
+  {
+    path: "shared/ui/TaskFormSheet/TaskFormSheet.css",
+    selector: ".task-form__text",
+    prop: "min-height",
+    value: "104px",
+    media: [""],
+    reason: "multi-line task description textarea",
+  },
+  // Large list/card/row hit areas: layout geometry, already above the 40px
+  // touch floor on every viewport.
+  {
+    path: "pages/chat/ui/BotPanel.css",
+    selector: ".bot-settings__row",
+    prop: "min-height",
+    value: "56px",
+    media: [""],
+    reason: "settings row hit area",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__suggestion",
+    prop: "min-height",
+    value: "48px",
+    media: ["", "(max-width: 900px)"],
+    reason: "two-line suggestion card hit area",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".group-threads__row",
+    prop: "min-height",
+    value: "44px",
+    media: [""],
+    reason: "thread list row hit area",
+  },
+  {
+    path: "pages/library/ui/LibraryPage.css",
+    selector: ".plugin-bot",
+    prop: "min-height",
+    value: "48px",
+    media: [""],
+    reason: "plugin Bot row hit area",
+  },
+  {
+    path: "pages/library/ui/PluginBrowseView.css",
+    selector: ".browse__open",
+    prop: "min-height",
+    value: "60px",
+    media: [""],
+    reason: "browse list card hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computer-device__permission",
+    prop: "min-height",
+    value: "48px",
+    media: [""],
+    reason: "permission row hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computer-device__details > .disclosure__trigger",
+    prop: "min-height",
+    value: "48px",
+    media: [""],
+    reason: "large disclosure row hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computers-add__option",
+    prop: "min-height",
+    value: "60px",
+    media: ["", "(max-width: 900px)"],
+    reason: "add-computer option card hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computer-bot__row",
+    prop: "min-height",
+    value: "48px",
+    media: ["(max-width: 900px)"],
+    reason: "Bot row hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computers-row",
+    prop: "min-height",
+    value: "64px",
+    media: [""],
+    reason: "computer list row hit area",
+  },
+  {
+    path: "pages/settings/ui/settings/ComputersSection.css",
+    selector: ".computers-row",
+    prop: "min-height",
+    value: "60px",
+    media: ["(max-width: 560px)"],
+    reason: "computer list row hit area on a phone",
+  },
+  {
+    path: "pages/vault/ui/VaultPage.css",
+    selector: ".vault-entry__button",
+    prop: "min-height",
+    value: "56px",
+    media: [""],
+    reason: "Vault entry row hit area",
+  },
+  {
+    path: "pages/vault/ui/VaultPage.css",
+    selector: ".vault-entry__button",
+    prop: "min-height",
+    value: "64px",
+    media: ["(max-width: 900px)"],
+    reason: "Vault entry row hit area on a phone",
+  },
+  {
+    path: "pages/vault/ui/VaultPage.css",
+    selector: ".vault-detail__action",
+    prop: "min-height",
+    value: "52px",
+    media: [""],
+    reason: "Vault detail action row hit area",
+  },
+  {
+    path: "shared/ui/AnswerCards/ApprovalCard.css",
+    selector: ".question__option",
+    prop: "min-height",
+    value: "48px",
+    media: [""],
+    reason: "Question choice row hit area",
+  },
+  {
+    path: "shared/ui/SpaceList/SpaceList.css",
+    selector: ".spacelist__open",
+    prop: "min-height",
+    value: "48px",
+    media: [""],
+    reason: "space list row hit area",
+  },
+  {
+    path: "shared/ui/SpaceList/SpaceList.css",
+    selector: ".spacelist--full .spacelist__open",
+    prop: "min-height",
+    value: "52px",
+    media: [""],
+    reason: "full space list row hit area",
+  },
+  {
+    path: "shared/ui/TaskList/TaskList.css",
+    selector: ".task-list__row",
+    prop: "min-height",
+    value: "44px",
+    media: [""],
+    reason: "task list row hit area",
+  },
+  {
+    path: "shared/ui/TaskList/BoardLanes.css",
+    selector: ".board-lanes__card",
+    prop: "min-height",
+    value: "44px",
+    media: [""],
+    reason: "lane card hit area",
+  },
+  {
+    path: "shared/ui/TaskList/BoardLanes.css",
+    selector: ".board-lanes--sparse .board-lanes__card",
+    prop: "min-height",
+    value: "132px",
+    media: [""],
+    reason: "sparse lane card hit area",
+  },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__row",
+    prop: "min-height",
+    value: "56px",
+    media: ["(max-width: 900px)"],
+    reason: "roster row hit area",
+  },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__row--primary",
+    prop: "min-height",
+    value: "56px",
+    media: ["(max-width: 900px)"],
+    reason: "primary roster row hit area",
+  },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__row--primary",
+    prop: "min-height",
+    value: "96px",
+    media: [""],
+    reason: "primary roster row with preview hit area",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__handle",
+    prop: "height",
+    value: "44px",
+    media: [""],
+    reason: "screen drag handle keeps its 44px round target",
+  },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__launcher .roster__plugins, .roster__launcher .roster__work",
+    prop: "min-height",
+    value: "72px",
+    media: [""],
+    reason: "launcher shortcut tile hit area",
+  },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__launcher .roster__plugins, .roster__launcher .roster__work",
+    prop: "min-height",
+    value: "76px",
+    media: ["(max-width: 900px)"],
+    reason: "launcher shortcut tile hit area on a phone",
+  },
+  {
+    path: "pages/settings/ui/SettingsDialog.css",
+    selector: ".settings__item",
+    prop: "min-height",
+    value: "48px",
+    media: ["(max-width: 900px)"],
+    reason: "settings navigation row hit area on a phone",
+  },
+  // Compact inline actions and visual swatches with their own larger hit area.
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__turn-action",
+    prop: "min-height",
+    value: "24px",
+    media: [""],
+    reason: "compact author-line action; phone and no-hover rules raise it to --h-ctl-md",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".attachment__remove",
+    prop: "height",
+    value: "24px",
+    media: [""],
+    reason: "compact attachment remove; phone rule raises it to --h-ctl-md",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__reply",
+    prop: "height",
+    value: "26px",
+    media: [""],
+    reason: "compact inline reply; phone rule raises it to --h-ctl-md",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__reply",
+    prop: "min-height",
+    value: "26px",
+    media: [""],
+    reason: "compact inline reply; phone rule raises it to --h-ctl-md",
+  },
+  {
+    path: "pages/chat/ui/RunDetailsView.css",
+    selector: ".run-details__tokens",
+    prop: "min-height",
+    value: "24px",
+    media: [""],
+    reason: "compact token toggle; phone rule raises it to --h-ctl-lg",
+  },
+  {
+    path: "shared/ui/SearchInput/SearchInput.css",
+    selector: ".search-input__clear",
+    prop: "height",
+    value: "24px",
+    media: [""],
+    reason: "24px clear icon; ::after expands the hit area to 40px",
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bpe__colour",
+    prop: "height",
+    value: "22px",
+    media: [""],
+    reason: "colour swatch dot; ::before expands the hit area",
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bpe__colour",
+    prop: "height",
+    value: "28px",
+    media: ["(max-width: 900px)"],
+    reason: "phone colour swatch dot; ::before expands the hit area to 40px",
+  },
+];
+
+// Keyframe loops keep their own timing: the two-step duration scale is for
+// state transitions, while these animations are continuous or one-shot
+// graphics. Each exact declaration stays listed so a new raw duration cannot
+// land silently.
+const ANIMATION_WHITELIST: readonly {
+  path: string;
+  selector: string;
+  prop: string;
+  value: string;
+}[] = [
+  {
+    path: "app/shell/shell.css",
+    selector: ".boot__spinner",
+    prop: "animation",
+    value: "boot-spin 800ms linear infinite",
+  },
+  {
+    path: "pages/chat/ui/ActivityCard.css",
+    selector: ".activity--working .activity__title",
+    prop: "animation",
+    value: "activity-sweep 2.4s ease-in-out infinite",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: "::view-transition-group(group-conversation), ::view-transition-group(group-thread)",
+    prop: "animation-duration",
+    value: "235ms",
+  },
+  {
+    path: "pages/chat/ui/ComputerPanel.css",
+    selector: ".computer__target-pulse",
+    prop: "animation",
+    value: "computer-target-pulse 1.4s ease-in-out infinite",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__pulse",
+    prop: "animation",
+    value: "screen-pulse 1.4s ease-in-out infinite",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__ripple-ring",
+    prop: "animation",
+    value: "screen-ripple 600ms ease-out forwards",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__intent-ring",
+    prop: "animation",
+    value: "screen-intent 600ms ease-out forwards",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__takeover",
+    prop: "animation",
+    value: "screen-takeover 2500ms var(--ease-soft) forwards",
+  },
+  {
+    path: "shared/styles/reset.css",
+    selector: "*, *::before, *::after",
+    prop: "animation-duration",
+    value: "0.01ms !important",
+  },
+  {
+    path: "shared/ui/Spinner/Spinner.css",
+    selector: ".spinner__ring",
+    prop: "animation",
+    value: "spinner-rotate 0.8s linear infinite",
+  },
+  {
+    path: "shared/ui/StatePill/StatePill.css",
+    selector: ".state-pill--running .state-pill__dot",
+    prop: "animation",
+    value: "state-pill-pulse 1.4s var(--ease-soft) infinite",
+  },
+];
+
+const H_TOKENS = tokenSet("--h-");
+const SP_TOKENS = tokenSet("--sp-");
+const R_TOKENS = tokenSet("--r-");
+const Z_TOKENS = tokenSet("--z-");
+
+type WidthPredicate = (width: number) => boolean;
+
+const WIDTH_EPSILON = 0.001;
+
+// Find the matching ")" for the "(" at start, respecting quotes and nesting.
+function matchingParenEnd(text: string, start: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (quote !== null) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelCommas(text: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (quote !== null) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    else if (char === ")") depth -= 1;
+    else if (char === "," && depth === 0) {
+      pieces.push(text.slice(start, index));
+      start = index + 1;
+    }
+  }
+  pieces.push(text.slice(start));
+  return pieces;
+}
+
+type ConditionToken = { kind: "group"; inner: string } | { kind: "word"; word: string };
+
+// Tokenize a media/container condition body into parenthesized groups and
+// logical keywords. Anything else is a syntax error instead of being skipped.
+function tokenizeCondition(text: string, query: string): ConditionToken[] {
+  const tokens: ConditionToken[] = [];
+  let index = 0;
+  while (index < text.length) {
+    while (index < text.length && /\s/.test(text[index] ?? "")) index += 1;
+    if (index >= text.length) break;
+    const char = text[index] ?? "";
+    if (char === "(") {
+      const end = matchingParenEnd(text, index);
+      if (end < 0) throw new Error(`Unparsed media condition "${text}" in "${query}"`);
+      tokens.push({ kind: "group", inner: text.slice(index + 1, end - 1) });
+      index = end;
+      continue;
+    }
+    const wordMatch = text.slice(index).match(/^[A-Za-z][\w-]*/);
+    if (wordMatch !== null) {
+      tokens.push({ kind: "word", word: wordMatch[0] });
+      index += wordMatch[0].length;
+      continue;
+    }
+    throw new Error(`Unparsed media condition "${text}" in "${query}"`);
+  }
+  return tokens;
+}
+
+function hasTopLevelConditionOperator(text: string): boolean {
+  let depth = 0;
+  let quote: string | null = null;
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index] ?? "";
+    if (quote !== null) {
+      if (char === "\\") index += 1;
+      else if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      index += 1;
+      continue;
+    }
+    if (char === "(") {
+      depth += 1;
+      index += 1;
+      continue;
+    }
+    if (char === ")") {
+      depth -= 1;
+      index += 1;
+      continue;
+    }
+    const wordStart = index;
+    if (/[A-Za-z]/.test(char)) {
+      while (index < text.length && /[\w-]/.test(text[index] ?? "")) index += 1;
+      if (depth === 0) {
+        const word = text.slice(wordStart, index).toLowerCase();
+        if (word === "and" || word === "or" || word === "not") return true;
+      }
+      continue;
+    }
+    index += 1;
+  }
+  return false;
+}
+
+function widthFeaturePredicate(feature: string, query: string): WidthPredicate {
+  const text = feature.trim();
+  // Non-width features (height, pointer, colour scheme, orientation, …) do
+  // not constrain the width; they are treated as potentially matching.
+  if (!/\bwidth\b/i.test(text)) return () => true;
+  let min: number | undefined;
+  let max: number | undefined;
+  const setMin = (value: number) => {
+    min = min === undefined ? value : Math.max(min, value);
+  };
+  const setMax = (value: number) => {
+    max = max === undefined ? value : Math.min(max, value);
+  };
+  const boundsMatches = (): WidthPredicate => (width) =>
+    (min === undefined || width >= min) && (max === undefined || width <= max);
+  // `left op width`: both operands are numbers in px, for example 400px <= width.
+  const applyLeftComparison = (value: number, op: string) => {
+    if (op === "<=") setMin(value);
+    else if (op === "<") setMin(value + WIDTH_EPSILON);
+    else if (op === ">=") setMax(value);
+    else if (op === ">") setMax(value - WIDTH_EPSILON);
+    else if (op === "=") {
+      setMin(value);
+      setMax(value);
+    } else throw new Error(`Unparsed width feature "${text}" in "${query}"`);
+  };
+  // `width op value`.
+  const applyRightComparison = (op: string, value: number) => {
+    if (op === "<=") setMax(value);
+    else if (op === "<") setMax(value - WIDTH_EPSILON);
+    else if (op === ">=") setMin(value);
+    else if (op === ">") setMin(value + WIDTH_EPSILON);
+    else if (op === "=") {
+      setMin(value);
+      setMax(value);
+    } else throw new Error(`Unparsed width feature "${text}" in "${query}"`);
+  };
+  const fixedMax = text.match(/^max-width\s*:\s*(\d+(?:\.\d+)?)px$/i);
+  if (fixedMax !== null) {
+    setMax(Number(fixedMax[1]));
+    return boundsMatches();
+  }
+  const fixedMin = text.match(/^min-width\s*:\s*(\d+(?:\.\d+)?)px$/i);
+  if (fixedMin !== null) {
+    setMin(Number(fixedMin[1]));
+    return boundsMatches();
+  }
+  const chained = text.match(
+    /^(\d+(?:\.\d+)?)px\s*(<=|>=|<|>|=)\s*width\s*(<=|>=|<|>|=)\s*(\d+(?:\.\d+)?)px$/i,
+  );
+  if (chained !== null) {
+    const leftValue = Number(chained[1]);
+    const leftOp = chained[2] ?? "";
+    const rightOp = chained[3] ?? "";
+    const rightValue = Number(chained[4]);
+    const leftDirection = leftOp.startsWith("<") ? "<" : leftOp.startsWith(">") ? ">" : "=";
+    const rightDirection = rightOp.startsWith("<") ? "<" : rightOp.startsWith(">") ? ">" : "=";
+    if (leftDirection === "=" || rightDirection === "=" || leftDirection !== rightDirection) {
+      throw new Error(`Unparsed chained width range "${text}" in "${query}"`);
+    }
+    applyLeftComparison(leftValue, leftOp);
+    applyRightComparison(rightOp, rightValue);
+    return boundsMatches();
+  }
+  const rangeRight = text.match(/^width\s*(<=|>=|<|>|=)\s*(\d+(?:\.\d+)?)px$/i);
+  if (rangeRight !== null) {
+    applyRightComparison(rangeRight[1] ?? "", Number(rangeRight[2]));
+    return boundsMatches();
+  }
+  const rangeLeft = text.match(/^(\d+(?:\.\d+)?)px\s*(<=|>=|<|>|=)\s*width$/i);
+  if (rangeLeft !== null) {
+    applyLeftComparison(Number(rangeLeft[1]), rangeLeft[2] ?? "");
+    return boundsMatches();
+  }
+  throw new Error(`Unparsed width feature "${text}" in "${query}"`);
+}
+
+function parseGroupInner(inner: string, query: string): WidthPredicate {
+  const text = inner.trim();
+  if (text === "") throw new Error(`Unparsed empty media feature in "${query}"`);
+  // A nested condition starts with another group, `not`, or a top-level
+  // logical keyword. Otherwise the group holds one media feature.
+  if (text.startsWith("(") || /^not\b/i.test(text) || hasTopLevelConditionOperator(text)) {
+    return parseConditionText(text, query);
+  }
+  return widthFeaturePredicate(text, query);
+}
+
+// Parse a media/container condition with `not` > `and` > `or` precedence.
+// Mixing `and` and `or` without parentheses is accepted permissively; unknown
+// tokens or operators fail closed.
+function parseConditionText(text: string, query: string): WidthPredicate {
+  const tokens = tokenizeCondition(text, query);
+  let index = 0;
+  const parsePrimary = (): WidthPredicate => {
+    const token = tokens[index];
+    if (token === undefined) throw new Error(`Unparsed media condition "${text}" in "${query}"`);
+    if (token.kind !== "group") {
+      throw new Error(`Unparsed media condition "${text}" in "${query}"`);
+    }
+    index += 1;
+    return parseGroupInner(token.inner, query);
+  };
+  const parseNot = (): WidthPredicate => {
+    const token = tokens[index];
+    if (token !== undefined && token.kind === "word" && token.word.toLowerCase() === "not") {
+      index += 1;
+      const inner = parseNot();
+      return (width) => !inner(width);
+    }
+    return parsePrimary();
+  };
+  const parseAnd = (): WidthPredicate => {
+    let predicate = parseNot();
+    while (true) {
+      const token = tokens[index];
+      if (token === undefined || token.kind !== "word" || token.word.toLowerCase() !== "and") {
+        break;
+      }
+      index += 1;
+      const left = predicate;
+      const right = parseNot();
+      predicate = (width) => left(width) && right(width);
+    }
+    return predicate;
+  };
+  const parseOr = (): WidthPredicate => {
+    let predicate = parseAnd();
+    while (true) {
+      const token = tokens[index];
+      if (token === undefined || token.kind !== "word" || token.word.toLowerCase() !== "or") {
+        break;
+      }
+      index += 1;
+      const left = predicate;
+      const right = parseAnd();
+      predicate = (width) => left(width) || right(width);
+    }
+    return predicate;
+  };
+  const predicate = parseOr();
+  if (index < tokens.length) throw new Error(`Unparsed media condition "${text}" in "${query}"`);
+  return predicate;
+}
+
+function parseQueryBranch(
+  rawBranch: string,
+  kind: "media" | "container",
+  query: string,
+): WidthPredicate {
+  let text = rawBranch.trim();
+  if (text === "") throw new Error(`Unparsed empty media query in "${query}"`);
+  let negated = false;
+  if (/^not\b/i.test(text)) {
+    negated = true;
+    text = text.slice(3).trim();
+  } else if (/^only\b/i.test(text)) {
+    text = text.slice(4).trim();
+  }
+  let base: WidthPredicate = () => true;
+  if (kind === "media") {
+    if (!text.startsWith("(")) {
+      const typeMatch = text.match(/^[A-Za-z][\w-]*/);
+      if (typeMatch === null) throw new Error(`Unparsed media query "${query}"`);
+      const mediaType = typeMatch[0].toLowerCase();
+      if (mediaType === "screen" || mediaType === "all") base = () => true;
+      else if (mediaType === "print" || mediaType === "speech") base = () => false;
+      else throw new Error(`Unparsed media type "${typeMatch[0]}" in "${query}"`);
+      text = text.slice(typeMatch[0].length).trim();
+      if (text !== "") {
+        if (!/^and\b/i.test(text)) throw new Error(`Unparsed media query "${query}"`);
+        text = text.slice(3).trim();
+        if (text === "") throw new Error(`Unparsed media query "${query}"`);
+      }
+    }
+  } else {
+    // @container may name a container before its condition.
+    if (!text.startsWith("(")) {
+      const nameMatch = text.match(/^[A-Za-z_][\w-]*/);
+      if (nameMatch === null) throw new Error(`Unparsed container query "${query}"`);
+      text = text.slice(nameMatch[0].length).trim();
+      if (text === "") throw new Error(`Unparsed container query "${query}"`);
+    }
+  }
+  const condition: WidthPredicate = text === "" ? () => true : parseConditionText(text, query);
+  const combined: WidthPredicate = (width) => base(width) && condition(width);
+  return negated ? (width) => !combined(width) : combined;
+}
+
+// Evaluate a media/container query list at a viewport width. A top-level comma
+// is OR (any branch matching applies); `not` negates its whole branch, including
+// a named media type. Chained ranges (`400px <= width <= 800px`) are evaluated
+// as both comparisons. A width feature the parser cannot read throws instead of
+// silently contributing no bound.
+function queryAppliesAt(
+  query: string,
+  width: number,
+  kind: "media" | "container" = "media",
+): boolean {
+  // Parse every branch before evaluating so a malformed later branch cannot
+  // hide behind an earlier match.
+  const branches = splitTopLevelCommas(query).map((branch) =>
+    parseQueryBranch(branch, kind, query),
+  );
+  return branches.some((predicate) => predicate(width));
+}
+
+// A rule applies at a viewport width when every @media width condition matches
+// and every enclosing @container width condition matches. Container queries in
+// the component sheets are evaluated against the tested viewport width as the
+// available content width: the guard cannot know the live container geometry,
+// so it never lets a container override hide a small control from the floor.
+function entryAppliesAt(entry: FlatRule, width: number): boolean {
+  if (!entry.media.every((query) => queryAppliesAt(query, width, "media"))) return false;
+  for (let parent: PostcssNode | undefined = entry.rule.parent; parent; parent = parent.parent) {
+    if (parent.type === "atrule") {
+      const atRule = parent as AtRule;
+      if (atRule.name === "container" && !queryAppliesAt(atRule.params, width, "container")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// The effective global token table at one viewport width. Every applicable
+// :root declaration (base, media, container, and any fixture layer) competes
+// with the same cascade as a normal style rule: !important, then layer order,
+// then source order. Folding tokens in source order alone would let a reversed
+// @layer or an !important token declaration be read at the wrong value.
+function tokenTableAt(width: number, entries: FlatRule[] = flat): Record<string, string> {
+  const candidates = entries === flat ? flat : [...flat, ...entries];
+  const winners = new Map<string, { item: ScopedDeclaration; order: number }>();
+  let order = 0;
+  for (const entry of candidates) {
+    if (!entry.selectors.includes(":root")) continue;
+    if (!entryAppliesAt(entry, width)) continue;
+    for (const declaration of entry.declarations) {
+      if (!declaration.prop.startsWith("--")) continue;
+      order += 1;
+      const item: ScopedDeclaration = { entry, declaration };
+      const current = winners.get(declaration.prop);
+      if (current === undefined || cascadeWins(item, order, current.item, current.order)) {
+        winners.set(declaration.prop, { item, order });
+      }
+    }
+  }
+  const tokens: Record<string, string> = {};
+  for (const [prop, winner] of winners) tokens[prop] = winner.item.declaration.value;
+  return tokens;
+}
+
+function expandTokens(value: string, tokens: Record<string, string>, depth = 0): string {
+  if (depth > 8) return value;
+  return value.replace(
+    /var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g,
+    (_match, name: string, fallback: string | undefined) => {
+      const token = tokens[name];
+      if (token !== undefined) return expandTokens(token, tokens, depth + 1);
+      return fallback ?? `var(${name})`;
+    },
+  );
+}
+
+// A limited length resolver for the guard's own measurements: px values and a
+// two-term calc() over token-resolved px values. Anything else stays unknown
+// (the guard never guesses a layout it cannot read).
+function resolveLength(value: string, tokens: Record<string, string>): number | null {
+  const expanded = expandTokens(value.trim(), tokens).trim();
+  const px = expanded.match(/^(\d+(?:\.\d+)?)px$/);
+  if (px) return Number(px[1]);
+  const calc = expanded.match(/^calc\(\s*(\d+(?:\.\d+)?)px\s*([+-])\s*(\d+(?:\.\d+)?)px\s*\)$/);
+  if (calc) {
+    const left = Number(calc[1]);
+    const right = Number(calc[3]);
+    return calc[2] === "-" ? left - right : left + right;
+  }
+  return null;
+}
+
+function heightValueAllowed(value: string): boolean {
+  const trimmed = value.trim();
+  if (
+    /^(?:0|auto|none|100%|100dvh|100vh|inherit|initial|unset|fit-content|min-content|max-content)$/.test(
+      trimmed,
+    )
+  ) {
+    return true;
+  }
+  if (!/var\(--h-/.test(trimmed)) return false;
+  const stripped = trimmed.replace(/var\(\s*(--[\w-]+)\s*\)/g, (_match, name: string) => {
+    if (H_TOKENS.has(name) || SP_TOKENS.has(name)) return "0";
+    return "BAD";
+  });
+  if (stripped.includes("BAD")) return false;
+  return !/\d+(?:\.\d+)?(?:px|rem|em|%|vh|dvh|vw)/.test(stripped);
+}
+
+function borderShadowFindings(entries: FlatRule[]): string[] {
+  const isBorder = (declaration: Declaration): boolean =>
+    declaration.prop.startsWith("border") &&
+    !declaration.prop.includes("radius") &&
+    !["0", "none", "transparent"].includes(declaration.value.trim());
+  const isShadow = (declaration: Declaration): boolean =>
+    declaration.prop === "box-shadow" && declaration.value !== "none";
+  // Two rules split across a base block and a media block still land on one
+  // element, so the choice is aggregated per selector within a file. One
+  // element may be styled by several rules, and a comma list names several
+  // elements: aggregate per (file, selector arm) so a border on one arm and a
+  // shadow on another arm of the same list cannot slip past.
+  const bySelector = new Map<string, { path: string; selector: string; entries: FlatRule[] }>();
+  for (const entry of entries) {
+    for (const arm of entry.selectors) {
+      const key = `${entry.path}\u0000${arm}`;
+      const known = bySelector.get(key);
+      if (known) known.entries.push(entry);
+      else bySelector.set(key, { path: entry.path, selector: arm, entries: [entry] });
+    }
+  }
+  const findings: string[] = [];
+  for (const { path, selector, entries: scoped } of bySelector.values()) {
+    // A keyboard focus stop is the one place the shared ring stacks over a
+    // bordered field; nothing else mixes the two surfaces.
+    if (/:focus-visible|:focus-within/.test(selector)) continue;
+    const border = scoped.some((entry) => entry.declarations.some(isBorder));
+    const shadow = scoped.some((entry) => entry.declarations.some(isShadow));
+    if (border && shadow) findings.push(`${path} :: ${selector}`);
+  }
+  // The portaled surface draws a shadow only; a border would add a second
+  // edge on top of the shadow the primitive already owns.
+  for (const entry of entries) {
+    if (!entry.selectors.some((selector) => targetsClass(selector, "popover"))) continue;
+    for (const declaration of entry.declarations) {
+      if (isBorder(declaration)) {
+        findings.push(`${entry.path} :: ${entry.selectors.join(", ")} adds ${declaration.prop}`);
+      }
+    }
+  }
+  return findings;
+}
+
+// Every mobile contract band plus the narrower phone probes: 900 (tablet /
+// phone band edge), 560 and 360 (contract steps), 390 (common phone) and 320
+// (narrowest supported phone). A token override at any of these widths must be
+// evaluated with that width's own token table and cascade.
+// A literal letter-spacing is allowed only on the exact monospace code classes
+// that the reader compares glyph by glyph. Each selector arm is judged on its
+// own: a grouped rule cannot lend the code exemption to a page class.
+const MONO_CODE_CLASSES = new Set([
+  "phone-connect__code",
+  "connect__code",
+  "terminal-approval__code",
+  "terminal-approval__input",
+  "verification-code__value",
+  "host__code",
+]);
+
+function trackingFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const selector of entry.selectors) {
+      const codeArm = targetClasses(selector).some((name) => MONO_CODE_CLASSES.has(name));
+      for (const declaration of entry.declarations) {
+        if (declaration.prop !== "letter-spacing") continue;
+        const value = declaration.value.trim();
+        if (/^(?:0|normal|inherit)$/.test(value)) continue;
+        if (/^var\(--tracking-(?:tight|heading|display|label)\)$/.test(value)) continue;
+        if (codeArm) continue;
+        findings.push(`${entry.path}: ${selector} letter-spacing: ${value}`);
+      }
+    }
+  }
+  return findings;
+}
+
+const TOUCH_FLOOR_WIDTHS = [900, 560, 390, 360, 320];
+const FLOOR_PROPS = new Set([
+  "height",
+  "min-height",
+  "max-height",
+  "width",
+  "min-width",
+  "max-width",
+]);
+
+const LAYER_ORDER = ["reset", "tokens", "primitives", "shell", "pages", "overrides"];
+
+type FloorException = {
+  path: string;
+  selector: string;
+  prop: string;
+  value: string;
+  media: readonly string[];
+  reason: string;
+};
+
+// Exact documented exceptions to the 40px phone touch floor. They are
+// deliberately few and each names the reason the hit area is 40px even when
+// the element box is smaller.
+const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
+  {
+    path: "pages/console/ui/ConsoleApp.css",
+    selector: ".host__plugins-segmented .segmented__item",
+    prop: "min-height",
+    value: "calc(var(--h-ctl-md) - var(--sp-1))",
+    media: ["(max-width: 900px)"],
+    reason: "PR5 Console exception: the item sits inside the 40px segmented shell",
+  },
+  {
+    path: "shared/ui/SearchInput/SearchInput.css",
+    selector: ".search-input__clear",
+    prop: "width",
+    value: "24px",
+    media: [""],
+    reason: "24px clear glyph; ::after expands the hit area to 40px",
+  },
+  {
+    path: "shared/ui/SearchInput/SearchInput.css",
+    selector: ".search-input__clear",
+    prop: "height",
+    value: "24px",
+    media: [""],
+    reason: "24px clear glyph; ::after expands the hit area to 40px",
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bpe__colour",
+    prop: "width",
+    value: "28px",
+    media: ["(max-width: 900px)"],
+    reason: "28px colour dot; ::before expands the hit area to 40px",
+  },
+  {
+    path: "shared/ui/BotAvatar/BotAvatar.css",
+    selector: ".bpe__colour",
+    prop: "height",
+    value: "28px",
+    media: ["(max-width: 900px)"],
+    reason: "28px colour dot; ::before expands the hit area to 40px",
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".composer__input",
+    prop: "min-height",
+    value: "24px",
+    media: [""],
+    reason: "composer textarea sits inside the 44/48px pill and grows with content",
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__edge-scroll",
+    prop: "width",
+    value: "24px",
+    media: [""],
+    reason: "24px direct-touch gesture strip, documented as not a control",
+  },
+];
+
+type ScopedDeclaration = { entry: FlatRule; declaration: Declaration };
+
+function groupedPhoneDeclarations(
+  entries: FlatRule[],
+  property: (prop: string) => boolean,
+  target: (selector: string) => boolean,
+): Map<string, { path: string; selector: string; prop: string; items: ScopedDeclaration[] }> {
+  const groups = new Map<
+    string,
+    { path: string; selector: string; prop: string; items: ScopedDeclaration[] }
+  >();
+  for (const entry of entries) {
+    for (const selector of entry.selectors) {
+      if (!target(selector)) continue;
+      for (const declaration of entry.declarations) {
+        if (!property(declaration.prop)) continue;
+        const key = `${entry.path}\u0000${selector}\u0000${declaration.prop}`;
+        const known = groups.get(key);
+        if (known) known.items.push({ entry, declaration });
+        else
+          groups.set(key, {
+            path: entry.path,
+            selector,
+            prop: declaration.prop,
+            items: [{ entry, declaration }],
+          });
+      }
+    }
+  }
+  return groups;
+}
+
+function layerRank(entry: FlatRule): number | undefined {
+  if (entry.layer === undefined) return undefined;
+  const index = LAYER_ORDER.indexOf(entry.layer);
+  return index >= 0 ? index : undefined;
+}
+
+// Cascade for two declarations that target the same selector arm, property,
+// and sheet: !important wins, then early layers win for important declarations
+// and later layers win for normal ones; unlayered normal beats layered normal
+// while unlayered important loses to layered important. Within one layer the
+// later source declaration wins.
+function cascadeWins(
+  candidate: ScopedDeclaration,
+  candidateIndex: number,
+  current: ScopedDeclaration,
+  currentIndex: number,
+): boolean {
+  const candidateImportant = candidate.declaration.important === true;
+  const currentImportant = current.declaration.important === true;
+  if (candidateImportant !== currentImportant) return candidateImportant;
+  const candidateLayer = layerRank(candidate.entry);
+  const currentLayer = layerRank(current.entry);
+  if (candidateLayer !== currentLayer) {
+    if (candidateImportant) {
+      if (candidateLayer === undefined) return false;
+      if (currentLayer === undefined) return true;
+      return candidateLayer < currentLayer;
+    }
+    if (candidateLayer === undefined) return true;
+    if (currentLayer === undefined) return false;
+    return candidateLayer > currentLayer;
+  }
+  return candidateIndex > currentIndex;
+}
+
+function effectiveAt(items: ScopedDeclaration[], width: number): ScopedDeclaration | null {
+  let effective: ScopedDeclaration | null = null;
+  let effectiveIndex = -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item === undefined || !entryAppliesAt(item.entry, width)) continue;
+    if (effective === null || cascadeWins(item, index, effective, effectiveIndex)) {
+      effective = item;
+      effectiveIndex = index;
+    }
+  }
+  return effective;
+}
+
+function touchFloorFindings(entries: FlatRule[]): string[] {
+  const findings = new Set<string>();
+  const groups = groupedPhoneDeclarations(entries, (prop) => FLOOR_PROPS.has(prop), isControlArm);
+  for (const width of TOUCH_FLOOR_WIDTHS) {
+    const tokens = tokenTableAt(width, entries);
+    for (const group of groups.values()) {
+      const effective = effectiveAt(group.items, width);
+      if (effective === null) continue;
+      const value = effective.declaration.value.trim();
+      const px = resolveLength(value, tokens);
+      if (px === null || px >= 40) continue;
+      const exception = TOUCH_FLOOR_EXCEPTIONS.find(
+        (allowed) =>
+          allowed.path === group.path &&
+          allowed.selector === group.selector &&
+          allowed.prop === group.prop &&
+          allowed.value === value &&
+          allowed.media.includes(effective.entry.media.join(" | ")),
+      );
+      if (exception) continue;
+      findings.add(
+        `${group.path}: ${group.selector} ${group.prop}: ${value} (${px}px at ${width})`,
+      );
+    }
+  }
+  return [...findings];
+}
+
+function inputFontFindings(entries: FlatRule[]): string[] {
+  const findings = new Set<string>();
+  const groups = groupedPhoneDeclarations(
+    entries,
+    (prop) => prop === "font-size",
+    isTextEntrySelector,
+  );
+  for (const width of TOUCH_FLOOR_WIDTHS) {
+    const tokens = tokenTableAt(width, entries);
+    for (const group of groups.values()) {
+      const effective = effectiveAt(group.items, width);
+      if (effective === null) continue;
+      const value = effective.declaration.value.trim();
+      const px = resolveLength(value, tokens);
+      if (px === null || px >= 16) continue;
+      findings.add(`${group.path}: ${group.selector} font-size: ${value} (${px}px at ${width})`);
+    }
+  }
+  return [...findings];
+}
+
+function heightTokenFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    const arms = controlArms(entry);
+    if (arms.length === 0) continue;
+    for (const declaration of entry.declarations) {
+      if (!/^(?:min-|max-)?height$/.test(declaration.prop)) continue;
+      if (heightValueAllowed(declaration.value)) continue;
+      const selector = arms.join(", ");
+      const exception = HEIGHT_EXCEPTIONS.find(
+        (allowed) =>
+          allowed.path === entry.path &&
+          allowed.selector === selector &&
+          allowed.prop === declaration.prop &&
+          allowed.value === declaration.value.trim() &&
+          allowed.media.includes(entry.media.join(" | ")),
+      );
+      if (exception) continue;
+      findings.push(`${entry.path}: ${arms.join(", ")} ${declaration.prop}: ${declaration.value}`);
+    }
+  }
+  return findings;
+}
+
+function radiusFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (!/^border(?:-[a-z]+)*-radius$/.test(declaration.prop)) continue;
+      const parts = declaration.value
+        .replace(/\//g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter((part) => part.length > 0);
+      const valid =
+        parts.length > 0 &&
+        parts.every((part) => {
+          if (LOCAL_RADII.has(part)) return true;
+          const reference = part.match(/^var\(\s*(--r-[\w-]+)\s*\)$/);
+          return reference !== null && R_TOKENS.has(reference[1] ?? "");
+        });
+      if (!valid) {
+        findings.push(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+      }
+    }
+  }
+  return findings;
+}
+
+function zIndexFindings(target: Sheet[] = sheets): string[] {
+  const findings: string[] = [];
+  for (const sheet of target) {
+    sheet.root.walkDecls("z-index", (declaration) => {
+      const value = declaration.value.trim();
+      if (LOCAL_Z.has(value)) return;
+      const reference = value.match(/^var\(\s*(--z-[\w-]+)\s*\)$/);
+      if (reference !== null && Z_TOKENS.has(reference[1] ?? "")) return;
+      findings.push(`${sheet.path}: z-index ${value}`);
+    });
+  }
+  return findings;
+}
+
+function animationFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (!/^animation(?:-duration)?$/.test(declaration.prop)) continue;
+      const raw = declaration.value.replace(/\s+/g, " ").trim();
+      const value = declaration.important ? `${raw} !important` : raw;
+      if (value === "none") continue;
+      if (
+        ANIMATION_WHITELIST.some(
+          (allowed) =>
+            allowed.path === entry.path &&
+            allowed.selector === entry.selectors.join(", ") &&
+            allowed.prop === declaration.prop &&
+            allowed.value === value,
+        )
+      ) {
+        continue;
+      }
+      // A future animation that takes its timing from the motion tokens is
+      // already on the scale; a raw duration must be whitelisted above.
+      const tokenized = value.replace(/var\(\s*--dur-(?:fast|base)\s*\)/g, "");
+      if (
+        /var\(--dur-(?:fast|base)\)/.test(value) &&
+        !/var\(--dur-(?!fast\)|base\))/.test(value) &&
+        !/\d+(?:\.\d+)?m?s\b/.test(tokenized)
+      ) {
+        continue;
+      }
+      findings.push(`${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${value}`);
+    }
+  }
+  return findings;
+}
+
 describe("the stylesheet invariants", () => {
   it("keeps the relationship spacing scale on the shared four-pixel tokens", () => {
     expect(relationshipTokenFindings(flat)).toEqual([]);
@@ -1301,50 +2985,29 @@ describe("the stylesheet invariants", () => {
   });
 
   it("uses a border or a shadow on a selector, never both", () => {
-    const isBorder = (declaration: Declaration): boolean =>
-      declaration.prop.startsWith("border") &&
-      !declaration.prop.includes("radius") &&
-      !["0", "none", "transparent"].includes(declaration.value.trim());
-    const isShadow = (declaration: Declaration): boolean =>
-      declaration.prop === "box-shadow" && declaration.value !== "none";
-    // Two rules split across a base block and a media block still land on one
-    // element, so the choice is aggregated per selector within a file.
-    // One element may be styled by several rules, and a comma list names
-    // several elements: aggregate per (file, selector arm) so a border on
-    // one arm and a shadow on another arm of the same list cannot slip past.
-    const bySelector = new Map<string, { path: string; selector: string; entries: FlatRule[] }>();
-    for (const entry of flat) {
-      for (const arm of entry.selectors) {
-        const key = `${entry.path}\u0000${arm}`;
-        const known = bySelector.get(key);
-        if (known) known.entries.push(entry);
-        else bySelector.set(key, { path: entry.path, selector: arm, entries: [entry] });
-      }
-    }
-    const findings: string[] = [];
-    for (const { path, selector, entries } of bySelector.values()) {
-      const first = entries[0];
-      if (!first) continue;
-      // The arm itself is the subject: a focus ring or the dot cutout is
-      // exempt only for the arms that name them.
-      if (/:focus-visible/.test(selector) || selector.includes(".bav__dot")) continue;
-      // Only the declarations of rules that actually carry this arm count.
-      const own = entries.filter((entry) => entry.selectors.includes(selector));
-      const border = own.some((entry) => entry.declarations.some(isBorder));
-      const shadow = own.some((entry) => entry.declarations.some(isShadow));
-      if (border && shadow) findings.push(`${path} :: ${selector}`);
-    }
-    // The portaled surface draws a shadow only; a border would add a second
-    // edge on top of the shadow the primitive already owns.
-    for (const entry of flat) {
-      if (!entry.selectors.some((selector) => targetsClass(selector, "popover"))) continue;
-      for (const declaration of entry.declarations) {
-        if (isBorder(declaration)) {
-          findings.push(`${entry.path} :: ${entry.selectors.join(", ")} adds ${declaration.prop}`);
+    expect(borderShadowFindings(flat)).toEqual([]);
+
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .probe-mix { border: 1px solid var(--line); box-shadow: var(--elev-card); }
+        .probe-focus { border: 1px solid var(--line); }
+        .probe-focus:focus-visible { border-color: var(--ink); box-shadow: var(--focus-ring); }
+        .probe-ok { border: 1px solid var(--line); }
+        .probe-popover { box-shadow: var(--elev-popover); }
+        .probe-focus-pair, .probe-focus-pair:focus-visible {
+          border: 1px solid var(--line);
+          box-shadow: var(--focus-ring);
         }
       }
-    }
-    expect(findings).toEqual([]);
+      @layer primitives {
+        .probe-popover { border: 1px solid var(--line); }
+      }
+    `);
+    expect(borderShadowFindings(fixture)).toEqual([
+      "fixture.css :: .probe-mix",
+      "fixture.css :: .probe-popover",
+      "fixture.css :: .probe-focus-pair",
+    ]);
   });
 
   it("draws every box-shadow from an elevation, focus ring, or whitelisted ring", () => {
@@ -1360,9 +3023,18 @@ describe("the stylesheet invariants", () => {
         .probe-focus-elevation:focus-visible { box-shadow: var(--elev-card); }
         .probe-focus-ring:focus-visible { box-shadow: var(--focus-ring); }
         .probe-focus-none:focus-visible { box-shadow: none; }
+        .probe-focus-within:focus-within { box-shadow: var(--focus-ring); }
         .probe-elevation { box-shadow: var(--elev-card); }
         .probe-multi { box-shadow: var(--elev-card), 0 0 0 1px red; }
         .probe-arbitrary { box-shadow: 0 0 10px red; }
+        .probe-rest-ring { box-shadow: var(--focus-ring); }
+        .probe-unknown-elevation { box-shadow: var(--elev-bogus); }
+        .bav__dot { box-shadow: 0 0 0 2px var(--dot-cutout, var(--sidebar)); }
+        .probe-grouped, .probe-grouped:focus-visible { box-shadow: var(--focus-ring); }
+        .probe-grouped-border, .probe-grouped-border:focus-visible {
+          border: 1px solid var(--line);
+          box-shadow: var(--focus-ring);
+        }
       }
     `);
     expect(shadowFindings(fixture)).toEqual([
@@ -1371,7 +3043,13 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .probe-focus-elevation:focus-visible box-shadow: var(--elev-card)",
       "fixture.css: .probe-multi box-shadow: var(--elev-card), 0 0 0 1px red",
       "fixture.css: .probe-arbitrary box-shadow: 0 0 10px red",
+      "fixture.css: .probe-rest-ring box-shadow: var(--focus-ring)",
+      "fixture.css: .probe-unknown-elevation box-shadow: var(--elev-bogus)",
+      "fixture.css: .bav__dot box-shadow: 0 0 0 2px var(--dot-cutout, var(--sidebar))",
+      "fixture.css: .probe-grouped box-shadow: var(--focus-ring)",
+      "fixture.css: .probe-grouped-border box-shadow: var(--focus-ring)",
     ]);
+    expect(borderShadowFindings(fixture)).toEqual(["fixture.css :: .probe-grouped-border"]);
   });
 
   it("retires every shadow-named token", () => {
@@ -1431,33 +3109,16 @@ describe("the stylesheet invariants", () => {
     // The four tracking tokens close to zero in Chinese, so a literal would
     // escape that override. Only monospace verification codes keep their
     // spacing: the reader compares their glyphs one at a time.
-    const MONO_CODE_CLASSES = new Set([
-      "phone-connect__code",
-      "connect__code",
-      "terminal-approval__code",
-      "terminal-approval__input",
-      "host__code",
-    ]);
-    const findings: string[] = [];
-    for (const entry of flat) {
-      const monoFamily = entry.declarations.some(
-        (declaration) =>
-          declaration.prop === "font-family" &&
-          declaration.value.replace(/\s+/g, " ").trim() === "var(--font-mono)",
-      );
-      const codeSelector = entry.selectors.some((selector) =>
-        targetClasses(selector).some((name) => MONO_CODE_CLASSES.has(name)),
-      );
-      for (const declaration of entry.declarations) {
-        if (declaration.prop !== "letter-spacing") continue;
-        const value = declaration.value.trim();
-        if (/^(?:0|normal|inherit)$/.test(value)) continue;
-        if (/^var\(--tracking-(?:tight|heading|display|label)\)$/.test(value)) continue;
-        if (monoFamily || codeSelector) continue;
-        findings.push(`${entry.path}: ${entry.selectors.join(", ")} letter-spacing: ${value}`);
+    expect(trackingFindings(flat)).toEqual([]);
+
+    // A grouped rule may not lend the code display exemption to a page class:
+    // the non-code arm keeps the literal spacing and is reported on its own.
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .host__code, .page-prose { letter-spacing: 0.16em; }
       }
-    }
-    expect(findings).toEqual([]);
+    `);
+    expect(trackingFindings(fixture)).toEqual(["fixture.css: .page-prose letter-spacing: 0.16em"]);
 
     // Chinese closes the whole scale in the last layer, so no page rule can
     // reopen the gaps without naming a tracking token.
@@ -1591,20 +3252,35 @@ describe("the stylesheet invariants", () => {
   });
 
   it("stacks through the four z tokens, never a bare tier number", () => {
-    // 0/1/2 are local paint order; anything at or above the sticky tier has to
-    // name the tier it belongs to, or two overlays collide by source order.
-    const findings: string[] = [];
-    for (const sheet of sheets) {
-      sheet.root.walkDecls("z-index", (declaration) => {
-        const value = declaration.value.trim();
-        if (value.startsWith("var(")) return;
-        const number = Number(value);
-        if (Number.isInteger(number) && number >= 10) {
-          findings.push(`${sheet.path}: z-index ${value}`);
-        }
-      });
-    }
-    expect(findings).toEqual([]);
+    // -1/0/1/2 are local paint order (with -1 punching behind the parent and
+    // auto clearing a stale context); anything above them names the tier it
+    // belongs to, or two overlays collide by source order.
+    expect(zIndexFindings()).toEqual([]);
+    const fixture = [
+      parseSheet(
+        "fixture.css",
+        `
+      @layer primitives {
+        .z-zero { z-index: 0; }
+        .z-one { z-index: 1; }
+        .z-two { z-index: 2; }
+        .z-back { z-index: -1; }
+        .z-auto { z-index: auto; }
+        .z-tier { z-index: var(--z-overlay); }
+        .z-four { z-index: 4; }
+        .z-ten { z-index: 10; }
+        .z-negative { z-index: -2; }
+        .z-bogus { z-index: var(--z-bogus); }
+      }
+    `,
+      ),
+    ];
+    expect(zIndexFindings(fixture)).toEqual([
+      "fixture.css: z-index 4",
+      "fixture.css: z-index 10",
+      "fixture.css: z-index -2",
+      "fixture.css: z-index var(--z-bogus)",
+    ]);
   });
 
   it("never animates a long Chat's first scroll", () => {
@@ -1623,15 +3299,7 @@ describe("the stylesheet invariants", () => {
   it("keeps mobile form inputs at >= 16px and phone primary controls at >= 40px", () => {
     // Phone viewports raise the control tokens inside their media block, so the
     // floor is read from the phone token table rather than the desktop one.
-    const tokens = customProps(":root");
-    const phoneTokens = { ...tokens };
-    for (const entry of flat) {
-      if (!entry.media.some((m) => /\(max-width:\s*(?:900|560|360)px\)/.test(m))) continue;
-      if (!entry.selectors.includes(":root")) continue;
-      for (const decl of entry.declarations) {
-        if (decl.prop.startsWith("--")) phoneTokens[decl.prop] = decl.value;
-      }
-    }
+    const phoneTokens = tokenTableAt(390);
     const parsePx = (value: string): number | null => {
       const match = resolved(value, phoneTokens).match(/^(\d*\.?\d+)px$/);
       return match ? Number(match[1]) : null;
@@ -1663,7 +3331,7 @@ describe("the stylesheet invariants", () => {
       }
     }
 
-    for (const selector of [".btn", ".btn--icon-only", ".link-btn", ".locale-switch", ".switch"]) {
+    for (const selector of [".btn", ".locale-switch", ".switch"]) {
       const heights: { where: string; prop: string; px: number }[] = [];
       for (const entry of flat) {
         if (!isMobileMedia(entry) || !entry.selectors.includes(selector)) continue;
@@ -1686,38 +3354,13 @@ describe("the stylesheet invariants", () => {
         );
       }
     }
-
-    // Square icon-only buttons must also meet the 40px horizontal touch floor.
-    const iconWidths: { where: string; px: number }[] = [];
-    for (const entry of flat) {
-      if (!isMobileMedia(entry) || !entry.selectors.includes(".btn--icon-only")) continue;
-      for (const decl of entry.declarations) {
-        if (decl.prop !== "min-width" && decl.prop !== "width") continue;
-        const px = parsePx(decl.value);
-        if (px !== null) iconWidths.push({ where: `${entry.path} (${entry.layer ?? "none"})`, px });
-      }
-    }
-    expect(iconWidths.length, ".btn--icon-only establishes mobile touch width").toBeGreaterThan(0);
-    for (const { where, px } of iconWidths) {
-      expect(px, `.btn--icon-only width in ${where} meets 40px touch floor`).toBeGreaterThanOrEqual(
-        40,
-      );
-    }
   });
 
   it("keeps the room action, Bot picture edit, and launcher clear on the phone touch floor", () => {
     // These controls sit outside the shared primitives, so their own selectors
     // carry the phone floor: their base token declarations resolve through the
     // phone token table, and no later phone rule may shrink them again.
-    const tokens = customProps(":root");
-    const phoneTokens = { ...tokens };
-    for (const entry of flat) {
-      if (!entry.media.some((m) => /\(max-width:\s*(?:900|560|360)px\)/.test(m))) continue;
-      if (!entry.selectors.includes(":root")) continue;
-      for (const decl of entry.declarations) {
-        if (decl.prop.startsWith("--")) phoneTokens[decl.prop] = decl.value;
-      }
-    }
+    const phoneTokens = tokenTableAt(390);
     const parsePx = (value: string): number | null => {
       const match = resolved(value, phoneTokens).match(/^(\d*\.?\d+)px$/);
       return match ? Number(match[1]) : null;
@@ -1782,5 +3425,354 @@ describe("the stylesheet invariants", () => {
         ).toBeGreaterThanOrEqual(40);
       }
     }
+  });
+
+  it("keeps every border radius on the radius token scale or a local step", () => {
+    expect(radiusFindings(flat)).toEqual([]);
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .r-token { border-radius: var(--r-sm); }
+        .r-shorthand { border-radius: var(--r-sheet) var(--r-sheet) 0 0; }
+        .r-dot { border-radius: 50%; }
+        .r-local { border-radius: 2px; }
+        .r-bogus { border-radius: 12px; }
+        .r-raw-pill { border-radius: 999px; }
+        .r-unknown-token { border-radius: var(--r-bogus); }
+        .r-spacing { border-radius: var(--sp-2); }
+        .r-calc { border-radius: calc(var(--h-composer) / 2); }
+      }
+    `);
+    expect(radiusFindings(fixture)).toEqual([
+      "fixture.css: .r-bogus border-radius: 12px",
+      "fixture.css: .r-raw-pill border-radius: 999px",
+      "fixture.css: .r-unknown-token border-radius: var(--r-bogus)",
+      "fixture.css: .r-spacing border-radius: var(--sp-2)",
+      "fixture.css: .r-calc border-radius: calc(var(--h-composer) / 2)",
+    ]);
+  });
+
+  it("keeps every interactive control height on the height token scale", () => {
+    expect(heightTokenFindings(flat)).toEqual([]);
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .btn { min-height: var(--h-ctl-md); }
+        .btn--raw { min-height: 40px; }
+        .input { height: var(--h-ctl-sm); }
+        .input--bare { height: 32px; }
+        button { min-height: 44px; }
+        .check { min-height: 40px; }
+        .btn--cap { max-height: 24px; }
+      }
+    `);
+    expect(heightTokenFindings(fixture)).toEqual([
+      "fixture.css: .btn--raw min-height: 40px",
+      "fixture.css: .input--bare height: 32px",
+      "fixture.css: button min-height: 44px",
+      "fixture.css: .check min-height: 40px",
+      "fixture.css: .btn--cap max-height: 24px",
+    ]);
+  });
+
+  it("times every animation through the motion tokens or the exact keyframe whitelist", () => {
+    expect(animationFindings(flat)).toEqual([]);
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .probe-token { animation: fade var(--dur-fast) linear; }
+        .probe-none { animation: none; }
+        .probe-raw { animation: spin 500ms linear infinite; }
+        .probe-raw-duration { animation-duration: 250ms; }
+        .probe-transition { transition: opacity 120ms linear; }
+        .probe-transition-token { transition: opacity var(--dur-fast) linear; }
+      }
+    `);
+    expect(animationFindings(fixture)).toEqual([
+      "fixture.css: .probe-raw animation: spin 500ms linear infinite",
+      "fixture.css: .probe-raw-duration animation-duration: 250ms",
+    ]);
+  });
+
+  it("keeps the tracking scale closed to its four tokens and one Chinese close", () => {
+    const base = customProps(":root");
+    const tracking = Object.keys(base)
+      .filter((name) => name.startsWith("--tracking-"))
+      .sort();
+    expect(tracking).toEqual([
+      "--tracking-display",
+      "--tracking-heading",
+      "--tracking-label",
+      "--tracking-tight",
+    ]);
+    expect(
+      Object.keys(customProps(':root[data-theme="dark"]')).filter((name) =>
+        name.startsWith("--tracking-"),
+      ),
+    ).toEqual([]);
+    const findings: string[] = [];
+    for (const entry of flat) {
+      const baseScale =
+        entry.path === "shared/styles/tokens.css" &&
+        entry.layer === "tokens" &&
+        entry.media.length === 0 &&
+        entry.selectors.includes(":root");
+      const chineseClose =
+        entry.path === "shared/styles/overrides.css" &&
+        entry.layer === "overrides" &&
+        entry.selectors.includes('html[lang="zh-CN"]');
+      for (const declaration of entry.declarations) {
+        if (!declaration.prop.startsWith("--tracking-")) continue;
+        if (baseScale || chineseClose) continue;
+        findings.push(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
+  it("keeps phone controls on the 40px touch floor and inputs at 16px", () => {
+    expect(touchFloorFindings(flat)).toEqual([]);
+    expect(inputFontFindings(flat)).toEqual([]);
+
+    const widths = [900, 560, 390, 360, 320];
+
+    // Static px values and a mobile override are resolved per width; the
+    // smaller desktop value still follows the width cascade.
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        button { min-height: 32px; }
+        .input { font-size: 14px; }
+        .input--bare { font-size: 13px; }
+        .btn { min-width: 24px; }
+        .icon-btn { width: 30px; }
+        @media (max-width: 900px) {
+          .input { font-size: 16px; }
+          .btn { min-height: var(--h-ctl-md); min-width: var(--h-ctl-md); }
+        }
+        @media (min-width: 360px) {
+          .icon-btn { width: 40px; }
+        }
+      }
+    `);
+    expect(touchFloorFindings(fixture)).toEqual([
+      ...widths.map((width) => `fixture.css: button min-height: 32px (32px at ${width})`),
+      "fixture.css: .icon-btn width: 30px (30px at 320)",
+    ]);
+    expect(inputFontFindings(fixture)).toEqual(
+      widths.map((width) => `fixture.css: .input--bare font-size: 13px (13px at ${width})`),
+    );
+
+    // A token that shrinks at a narrow breakpoint must be read from that
+    // width's token table, not from the 390px table: 360 and 320 fail while
+    // 900/560/390 keep the wider 40px value.
+    const shrinking = fixtureEntries(`
+      @layer tokens {
+        @media (width <= 360px) {
+          :root { --h-ctl-md: 32px; }
+        }
+      }
+      @layer primitives {
+        .btn { min-height: var(--h-ctl-md); }
+        .check { max-height: var(--h-ctl-md); }
+      }
+    `);
+    expect(touchFloorFindings(shrinking)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .check max-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+      "fixture.css: .check max-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+
+    // max-height and max-width are caps and must meet the floor too.
+    const capped = fixtureEntries(`
+      @layer primitives {
+        .btn { max-height: 24px; }
+        .icon-btn { max-width: 20px; }
+      }
+    `);
+    expect(touchFloorFindings(capped)).toEqual(
+      widths.flatMap((width) => [
+        `fixture.css: .btn max-height: 24px (24px at ${width})`,
+        `fixture.css: .icon-btn max-width: 20px (20px at ${width})`,
+      ]),
+    );
+
+    // Layer order and !important decide the effective declaration, not source
+    // order or the last matching rule.
+    const layered = fixtureEntries(`
+      @layer pages {
+        .btn { min-height: 32px; }
+      }
+      @layer primitives {
+        .btn { min-height: 48px; }
+      }
+    `);
+    expect(touchFloorFindings(layered)).toEqual(
+      widths.map((width) => `fixture.css: .btn min-height: 32px (32px at ${width})`),
+    );
+    const important = fixtureEntries(`
+      @layer primitives {
+        .btn { min-height: 32px !important; }
+      }
+      @layer pages {
+        .btn { min-height: 48px; }
+      }
+    `);
+    expect(touchFloorFindings(important)).toEqual(
+      widths.map((width) => `fixture.css: .btn min-height: 32px (32px at ${width})`),
+    );
+
+    // A @container override is evaluated at the tested width too: the narrow
+    // container rule applies at 390/360/320, not at 900/560.
+    const container = fixtureEntries(`
+      @layer primitives {
+        .btn { min-height: 48px; }
+        @container (max-width: 440px) {
+          .btn { min-height: 32px; }
+        }
+      }
+    `);
+    expect(touchFloorFindings(container)).toEqual(
+      widths
+        .filter((width) => width <= 440)
+        .map((width) => `fixture.css: .btn min-height: 32px (32px at ${width})`),
+    );
+
+    // Token values follow the same cascade as style rules. In a reversed layer
+    // order pages (32px) is declared before primitives (40px); pages still wins
+    // because it is the later layer. A source-order fold would read 40px and
+    // miss the 360/320 shrink.
+    const reversedLayers = fixtureEntries(`
+      @layer pages {
+        @media (width <= 360px) {
+          :root { --h-ctl-md: 32px; }
+        }
+      }
+      @layer primitives {
+        @media (width <= 360px) {
+          :root { --h-ctl-md: 40px; }
+        }
+      }
+      @layer primitives { .btn { min-height: var(--h-ctl-md); } }
+    `);
+    expect(touchFloorFindings(reversedLayers)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+
+    // An !important token in the earlier primitives layer beats the later
+    // pages layer's normal 40px even when the pages declaration comes last.
+    const importantToken = fixtureEntries(`
+      @layer primitives {
+        @media (width <= 360px) {
+          :root { --h-ctl-md: 32px !important; }
+        }
+      }
+      @layer pages {
+        @media (width <= 360px) {
+          :root { --h-ctl-md: 40px; }
+        }
+      }
+      @layer primitives { .btn { min-height: var(--h-ctl-md); } }
+    `);
+    expect(touchFloorFindings(importantToken)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+
+    // Comma-separated OR branches, chained ranges, and not() in token
+    // overrides are read at the right widths.
+    const commaToken = fixtureEntries(`
+      @layer tokens {
+        @media (max-width: 360px), (min-width: 1400px) {
+          :root { --h-ctl-md: 32px; }
+        }
+      }
+      @layer primitives { .btn { min-height: var(--h-ctl-md); } }
+    `);
+    expect(touchFloorFindings(commaToken)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+    const chainedToken = fixtureEntries(`
+      @layer tokens {
+        @media (300px <= width <= 360px) {
+          :root { --h-ctl-md: 32px; }
+        }
+      }
+      @layer primitives { .btn { min-height: var(--h-ctl-md); } }
+    `);
+    expect(touchFloorFindings(chainedToken)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+    const notToken = fixtureEntries(`
+      @layer tokens {
+        @media not (min-width: 361px) {
+          :root { --h-ctl-md: 32px; }
+        }
+      }
+      @layer primitives { .btn { min-height: var(--h-ctl-md); } }
+    `);
+    expect(touchFloorFindings(notToken)).toEqual([
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 360)",
+      "fixture.css: .btn min-height: var(--h-ctl-md) (32px at 320)",
+    ]);
+
+    // The real token values at each breakpoint are read from that width's own
+    // table: desktop 36px, tablet/phone 40px; small control 32px vs 40px.
+    expect(tokenTableAt(1280)["--h-ctl-md"]).toBe("36px");
+    expect(tokenTableAt(1080)["--h-ctl-md"]).toBe("36px");
+    expect(tokenTableAt(900)["--h-ctl-md"]).toBe("40px");
+    expect(tokenTableAt(560)["--h-ctl-md"]).toBe("40px");
+    expect(tokenTableAt(390)["--h-ctl-md"]).toBe("40px");
+    expect(tokenTableAt(360)["--h-ctl-md"]).toBe("40px");
+    expect(tokenTableAt(320)["--h-ctl-md"]).toBe("40px");
+    expect(tokenTableAt(1080)["--h-ctl-sm"]).toBe("32px");
+    expect(tokenTableAt(900)["--h-ctl-sm"]).toBe("40px");
+  });
+
+  it("evaluates chained width ranges, not, comma branches, and media types; unknown width features fail closed", () => {
+    // Chained ranges and both operand orders.
+    expect(queryAppliesAt("(300px <= width <= 560px)", 560)).toBe(true);
+    expect(queryAppliesAt("(300px <= width <= 560px)", 300)).toBe(true);
+    expect(queryAppliesAt("(300px <= width <= 560px)", 299)).toBe(false);
+    expect(queryAppliesAt("(300px <= width <= 560px)", 561)).toBe(false);
+    expect(queryAppliesAt("(560px >= width >= 300px)", 390)).toBe(true);
+    expect(queryAppliesAt("(width > 320px) and (width <= 560px)", 390)).toBe(true);
+    expect(queryAppliesAt("(width > 320px) and (width <= 560px)", 320)).toBe(false);
+    expect(queryAppliesAt("(width > 320px) and (width < 360px)", 360)).toBe(false);
+
+    // `not` negates a whole branch, including a media type.
+    expect(queryAppliesAt("not (max-width: 560px)", 900)).toBe(true);
+    expect(queryAppliesAt("not (max-width: 560px)", 390)).toBe(false);
+    expect(queryAppliesAt("not screen and (max-width: 560px)", 900)).toBe(true);
+    expect(queryAppliesAt("not screen and (max-width: 560px)", 390)).toBe(false);
+    expect(queryAppliesAt("print and (max-width: 560px)", 390)).toBe(false);
+    expect(queryAppliesAt("not print and (max-width: 560px)", 900)).toBe(true);
+
+    // Comma-separated branches are OR, not an intersection.
+    expect(queryAppliesAt("(max-width: 360px), (min-width: 900px)", 320)).toBe(true);
+    expect(queryAppliesAt("(max-width: 360px), (min-width: 900px)", 900)).toBe(true);
+    expect(queryAppliesAt("(max-width: 360px), (min-width: 900px)", 560)).toBe(false);
+    expect(queryAppliesAt("not (max-width: 360px), (min-width: 900px)", 320)).toBe(false);
+    expect(queryAppliesAt("not (max-width: 360px), (min-width: 900px)", 900)).toBe(true);
+
+    // Parenthesised or/and nesting and non-width conditions.
+    expect(queryAppliesAt("((max-width: 360px) or (min-width: 900px))", 320)).toBe(true);
+    expect(queryAppliesAt("((max-width: 360px) or (min-width: 900px))", 560)).toBe(false);
+    expect(queryAppliesAt("screen and (max-width: 900px)", 900)).toBe(true);
+    expect(queryAppliesAt("print", 900)).toBe(false);
+    expect(queryAppliesAt("(hover: hover) and (pointer: fine)", 900)).toBe(true);
+
+    // Container names are stripped before the condition.
+    expect(queryAppliesAt("board-lanes (min-width: 880px)", 900, "container")).toBe(true);
+    expect(queryAppliesAt("board-lanes (width < 880px)", 390, "container")).toBe(true);
+
+    // Unknown width syntax must throw instead of silently contributing no bound.
+    expect(() => queryAppliesAt("(width > 40em)", 900)).toThrow(/Unparsed width feature/);
+    expect(() => queryAppliesAt("(min-width: 40rem)", 900)).toThrow(/Unparsed width feature/);
+    expect(() => queryAppliesAt("(width: 600px)", 600)).toThrow(/Unparsed width feature/);
+    expect(() => queryAppliesAt("(400px < width > 800px)", 560)).toThrow(/chained width range/);
+    expect(() => queryAppliesAt("(max-width: 900px), ", 900)).toThrow(/empty media query/);
   });
 });

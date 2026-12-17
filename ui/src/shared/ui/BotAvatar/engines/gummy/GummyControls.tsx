@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 
 import type { GummyMaterial } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import type { AvatarControlsProps } from "../../engine";
 import type { GummyPicture } from "./GummyAvatar";
@@ -66,9 +67,9 @@ export default function GummyControls(props: AvatarControlsProps<GummyPicture>) 
       </fieldset>
 
       <div class="bpe__roll">
-        <button
-          class="btn btn--quiet btn--sm bpe__shuffle-button"
-          type="button"
+        <Button
+          size="sm"
+          class="bpe__shuffle-button"
           disabled={props.disabled}
           onClick={() => {
             const material = nextGummyMaterial(props.picture.material);
@@ -79,7 +80,7 @@ export default function GummyControls(props: AvatarControlsProps<GummyPicture>) 
           }}
         >
           {t("bot.picture.gummy.shuffle")}
-        </button>
+        </Button>
       </div>
     </div>
   );

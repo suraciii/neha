@@ -4,6 +4,7 @@ import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
@@ -267,14 +268,15 @@ export default function Composer(props: ComposerProps) {
               />
             )}
           </Show>
-          <button
-            class="btn btn--primary btn--icon-only composer__send"
+          <Button
+            variant="primary"
             type="submit"
-            aria-label={t("chat.send")}
+            class="composer__send"
+            ariaLabel={t("chat.send")}
             disabled={!composer.canSend() || !canPost()}
           >
             <Icon name="arrow-up" size="sm" />
-          </button>
+          </Button>
         </div>
       </div>
       <Show when={props.group && composer.mentionOpen()}>

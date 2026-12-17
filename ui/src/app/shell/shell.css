@@ -36,7 +36,7 @@
 
   /* A wide Task Thread docks beside the Task lanes. The roster is the one
      column that can yield that width; its own preference is untouched. */
-  @media (min-width: 1340px) {
+  @media (min-width: 1280px) {
     .app--board-docked {
       grid-template-columns: minmax(0, 1fr);
     }

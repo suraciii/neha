@@ -9,14 +9,19 @@ export interface RadioProps {
   id?: string;
   disabled?: boolean;
   class?: string;
+  /** Class for the native input when a row hides or styles its radio directly. */
+  inputClass?: string;
+  /** Tooltip for the label row. */
+  title?: string;
   ariaLabel?: string;
   children?: JSX.Element;
 }
 
 export default function Radio(props: RadioProps) {
   return (
-    <label class={["radio", props.class ?? ""].filter(Boolean).join(" ")}>
+    <label class={["radio", props.class ?? ""].filter(Boolean).join(" ")} title={props.title}>
       <input
+        class={props.inputClass}
         type="radio"
         id={props.id}
         name={props.name}
