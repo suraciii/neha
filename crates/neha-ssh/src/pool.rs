@@ -196,6 +196,16 @@ impl SshLease {
         &self.connection
     }
 
+    /// Returns an owned handle that can evict this connection after the
+    /// lease itself has been dropped (for example by a detached cleanup task).
+    pub(super) fn evictor(&self) -> SshEvictor {
+        SshEvictor {
+            pool: self.pool.clone(),
+            computer: self.computer,
+            connection: Arc::clone(&self.connection),
+        }
+    }
+
     /// Evicts the connection from the pool and closes it in the background.
     ///
     /// A session that never answered a step or ran past its deadline may
@@ -206,6 +216,30 @@ impl SshLease {
     /// later action reuse it and fail as lost. The Computer's
     /// generation stays where it is because a stalled connection is not a
     /// settings change.
+    pub(super) fn disconnect(&self) {
+        self.evictor().disconnect();
+    }
+
+    /// The connection this lease holds (tests only).
+    #[cfg(test)]
+    pub(super) fn connection_arc_for_test(&self) -> Arc<Connection> {
+        Arc::clone(&self.connection)
+    }
+}
+
+/// Owned eviction handle used by detached cleanup tasks.
+///
+/// It keeps only the pool weak reference, the Computer id, and the concrete
+/// connection, so cleanup can finish before disconnecting without borrowing
+/// the action's lease.
+#[derive(Clone)]
+pub(super) struct SshEvictor {
+    pool: Weak<SshPool>,
+    computer: Id,
+    connection: Arc<Connection>,
+}
+
+impl SshEvictor {
     pub(super) fn disconnect(&self) {
         // Wake every action waiting for a channel slot: this connection will
         // not open another one. Closing the slots does not wait for any action.
@@ -232,12 +266,6 @@ impl SshLease {
             // removed it.
             spawn_disconnect(Arc::clone(&self.connection));
         }
-    }
-
-    /// The connection this lease holds (tests only).
-    #[cfg(test)]
-    pub(super) fn connection_arc_for_test(&self) -> Arc<Connection> {
-        Arc::clone(&self.connection)
     }
 }
 

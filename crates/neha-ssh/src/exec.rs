@@ -17,7 +17,7 @@ use neha::computer::{
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 
-use super::pool::{SshLease, connection_failure_text};
+use super::pool::{SshEvictor, SshLease, connection_failure_text};
 
 /// How long a remote command gets between `TERM` and `KILL`.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
@@ -41,15 +41,14 @@ where
     )
 }
 
-/// Evicts the action's connection on drop while armed.
+/// Evicts the action's connection on drop while armed, for failures before a
+/// shell channel exists (open/exec/stdin failure).
 ///
-/// A timed-out action arms one before it starts cleanup, so a caller that
-/// cancels the action mid-cleanup still removes a connection that could not
-/// finish its cleanup; a command whose cleanup completes cleanly disarms it
-/// and keeps the shared connection for its sibling channels. It is declared
-/// before the command's [`RemoteShell`] so Rust drops the shell first: a
-/// cancelled cleanup still schedules `TERM`, `KILL`, and channel close before
-/// the connection is closed.
+/// Once a shell exists, timeout cleanup hands eviction to the shell instead:
+/// the same detached cleanup task that sends `TERM`, waits the grace period,
+/// sends `KILL`, and closes the channel owns the eviction, so disconnecting
+/// can never race ahead of the signals. A clean timeout cleanup disarms both
+/// and keeps the shared connection for its sibling channels.
 struct EvictOnDrop<'a> {
     lease: &'a SshLease,
     armed: bool,
@@ -140,19 +139,13 @@ pub(super) async fn run(
     let mut shell = RemoteShell {
         read,
         write: Some(write),
+        evictor: None,
     };
     match tokio::time::timeout_at(deadline, shell.send_input(&stdin)).await {
         Err(_) => {
-            evict.arm();
-            return stop_and_render(
-                &mut evict,
-                &mut shell,
-                &mut stdout,
-                &mut stderr,
-                &mut exit,
-                timeout,
-            )
-            .await;
+            evict.disarm();
+            shell.arm_eviction(lease);
+            return stop_and_render(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
         }
         Ok(Err(_)) => {
             shell.finish();
@@ -164,16 +157,10 @@ pub(super) async fn run(
     loop {
         match tokio::time::timeout_at(deadline, shell.read()).await {
             Err(_) => {
-                evict.arm();
-                return stop_and_render(
-                    &mut evict,
-                    &mut shell,
-                    &mut stdout,
-                    &mut stderr,
-                    &mut exit,
-                    timeout,
-                )
-                .await;
+                evict.disarm();
+                shell.arm_eviction(lease);
+                return stop_and_render(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout)
+                    .await;
             }
             Ok(Some(message)) => {
                 if collect(message, &mut stdout, &mut stderr, &mut exit) {
@@ -205,27 +192,15 @@ pub(super) async fn run(
     }
 }
 
-/// The rendered result of a timed-out command and whether its connection
-/// stayed healthy through cleanup.
-struct Stopped {
-    result: ActionResult,
-    clean: bool,
-}
-
 /// Stops a timed-out command and disarms eviction when cleanup stayed clean.
 async fn stop_and_render(
-    evict: &mut EvictOnDrop<'_>,
     shell: &mut RemoteShell,
     stdout: &mut ShellStream,
     stderr: &mut ShellStream,
     exit: &mut Option<ShellExit>,
     timeout: Duration,
 ) -> ActionResult {
-    let stopped = stop(shell, stdout, stderr, exit, timeout).await;
-    if stopped.clean {
-        evict.disarm();
-    }
-    stopped.result
+    stop(shell, stdout, stderr, exit, timeout).await
 }
 
 /// Interrupts a command that ran out of time, drains its grace period, kills
@@ -236,7 +211,7 @@ async fn stop(
     stderr: &mut ShellStream,
     exit: &mut Option<ShellExit>,
     timeout: Duration,
-) -> Stopped {
+) -> ActionResult {
     let term_sent = shell.interrupt().await;
     let grace = tokio::time::Instant::now() + INTERRUPT_GRACE;
     let mut closed = false;
@@ -247,7 +222,6 @@ async fn stop(
         }
     }
     let clean = if closed || exit.is_some() {
-        shell.finish();
         term_sent
     } else {
         let killed = shell.kill().await;
@@ -258,11 +232,10 @@ async fn stop(
         };
         term_sent && killed && closed_after_kill
     };
-
-    Stopped {
-        result: timed_out(stdout, stderr, exit.take(), timeout),
-        clean,
+    if clean {
+        shell.finish();
     }
+    timed_out(stdout, stderr, exit.take(), timeout)
 }
 
 /// Waits for the channel to close after `KILL`, collecting what it still sent.
@@ -330,6 +303,11 @@ fn collect(
 struct RemoteShell {
     read: ChannelReadHalf,
     write: Option<ChannelWriteHalf<Msg>>,
+    /// Owned eviction handed to the cleanup path after a timeout. It runs on
+    /// drop only after the channel's TERM/grace/KILL/close sequence, so a
+    /// cancellation cannot disconnect the transport before the remote command
+    /// received its signals.
+    evictor: Option<SshEvictor>,
 }
 
 impl RemoteShell {
@@ -369,15 +347,29 @@ impl RemoteShell {
     /// Marks the channel closed, so dropping the value starts no cleanup.
     fn finish(&mut self) {
         self.write = None;
+        self.evictor = None;
+    }
+
+    /// Records that this shell's connection must be evicted after any
+    /// remaining channel cleanup finishes.
+    fn arm_eviction(&mut self, lease: &SshLease) {
+        self.evictor = Some(lease.evictor());
     }
 }
 
 impl Drop for RemoteShell {
     fn drop(&mut self) {
+        let evictor = self.evictor.take();
         let Some(write) = self.write.take() else {
+            if let Some(evictor) = evictor {
+                evictor.disconnect();
+            }
             return;
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            if let Some(evictor) = evictor {
+                evictor.disconnect();
+            }
             return;
         };
         runtime.spawn(async move {
@@ -385,6 +377,9 @@ impl Drop for RemoteShell {
             tokio::time::sleep(INTERRUPT_GRACE).await;
             cleanup_step(write.signal(Sig::KILL)).await;
             cleanup_step(write.close()).await;
+            if let Some(evictor) = evictor {
+                evictor.disconnect();
+            }
         });
     }
 }
@@ -427,6 +422,7 @@ pub(crate) async fn kill_channel_for_test(channel: russh::Channel<Msg>) {
     let mut shell = RemoteShell {
         read,
         write: Some(write),
+        evictor: None,
     };
     shell.kill().await;
 }

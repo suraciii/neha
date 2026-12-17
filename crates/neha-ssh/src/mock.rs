@@ -466,6 +466,17 @@ pub mod test_support {
         hooks: MockHooks,
     }
 
+    impl Drop for MockSession {
+        fn drop(&mut self) {
+            // Records when the server observed the transport ending, so a test
+            // can assert that channel signals (TERM/KILL) arrived before the
+            // client disconnected the connection.
+            if let Ok(mut signals) = self.signals.lock() {
+                signals.push(("DISCONNECT".to_owned(), std::time::Instant::now()));
+            }
+        }
+    }
+
     impl server::Handler for MockSession {
         type Error = russh::Error;
 

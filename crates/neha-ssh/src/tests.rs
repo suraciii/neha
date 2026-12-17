@@ -1300,6 +1300,15 @@ async fn a_cancelled_timeout_cleanup_still_evicts_the_connection_and_releases_it
     action.abort();
     let _ = action.await;
 
+    // Eviction now belongs to the detached cleanup task: it must wait for the
+    // TERM/KILL/close sequence before disconnecting and releasing the slot.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.pool.has_cached_connection_for_test(computer) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the cancelled cleanup still evicts the connection after its signals");
     assert!(
         !fixture.pool.has_cached_connection_for_test(computer),
         "the cancelled cleanup still evicted the connection"
@@ -1356,8 +1365,8 @@ async fn a_kill_cancelled_mid_cleanup_still_schedules_the_channel_cleanup() {
     drop(lease);
 }
 
-#[tokio::test]
-async fn cancelling_a_timeout_cleanup_still_sends_term_before_evicting() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_timeout_cleanup_sends_kill_before_disconnecting() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
@@ -1386,15 +1395,48 @@ async fn cancelling_a_timeout_cleanup_still_sends_term_before_evicting() {
     let _ = action.await;
 
     assert!(
-        !fixture.pool.has_cached_connection_for_test(computer),
-        "the cancelled cleanup still evicts its connection"
+        fixture.pool.has_cached_connection_for_test(computer),
+        "cancellation must not cut the transport before TERM and KILL are sent"
     );
     tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(3),
         wait_for_signal_times(&server, "TERM"),
     )
     .await
     .expect("the dropped shell sends TERM before the eviction closes the transport");
+    // The command traps TERM (the mock ignores it), so the detached cleanup
+    // task must wait the grace period, send KILL, and only then evict.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for_signal_times(&server, "KILL"),
+    )
+    .await
+    .expect("the detached cleanup sends KILL");
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for_signal_times(&server, "DISCONNECT"),
+    )
+    .await
+    .expect("the cleanup evicts the connection after KILL");
+    let times = server.signal_times().await;
+    let kill_at = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("KILL was observed");
+    let disconnect_at = times
+        .iter()
+        .find(|(name, _)| name.contains("DISCONNECT"))
+        .map(|(_, at)| *at)
+        .expect("transport disconnect was observed");
+    assert!(
+        kill_at < disconnect_at,
+        "KILL was sent before the transport was disconnected"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the cancelled cleanup still evicts its connection after KILL"
+    );
     stall.release();
 }
 
