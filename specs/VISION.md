@@ -2,9 +2,9 @@
 
 ## Why
 
-Neha is an AI assistant that is with you every day. It serves a teacher preparing a course, a traveler planning a trip, a photographer organizing a shoot, and a builder creating a product.
+Neha is an AI assistant made for everyone—non-technical people and technical power users alike—to handle anything they need done. It serves a teacher preparing a course, a traveler planning a trip, a photographer organizing a shoot, and a builder creating a product. Its direction is simple: let people hand everything to Neha.
 
-A Bot stays close to the human—their goals, habits, and decisions—while working on a real computer and taking on the friction of software, websites, and specialist tools behind the scenes. The complexity of apps and interfaces recedes behind one calm, gentle presence.
+A Bot stays close to the human—their goals, habits, and decisions—while working on a real computer and smoothing away the friction of software, websites, and specialist tools behind the scenes. The complexity of apps and interfaces recedes behind one warm, gentle, approachable presence.
 
 ## What
 
@@ -32,9 +32,10 @@ A Primary Bot sees across its owner's Boards, routes stray notes to the right on
 - **It lives where you choose.** A Bot's actions run on a Hosted Computer or on a Local Computer a User controls; on the Local one, its files, logins, and tools are the machine's own.
 - **Bots grow with Skills and tools.** Skills teach flexible workflows and how to drive specialist tools; Plugins add MCP tools and Skills while Neha's built-in Kernel stays fixed.
 - **The CLI does everything the GUI does.** Neha is agent-native: whatever a User can do in the GUI, a User or an agent can do from the CLI.
-- **Anyone can use it.** The default experience stands on its own; Boards, Plugins, configuration, and protocols stay out of sight until wanted.
+- **Made for everyone.** Neha serves non-technical people and technical power users in one product. The default experience works out of the box with zero jargon or setup, while deeper capability, configuration, and tools stay out of sight until wanted.
+- **Warm and gentle.** Neha feels calm, welcoming, and unhurried—never cold, pushy, or lecturing. It absorbs rough edges behind the scenes and returns careful, well-crafted work instead of noisy machinery.
 - **Work surfaces and gets verified.** Whatever a Bot produces appears in its Chat, Group, or Board as a verified outcome the User can inspect or try.
-- **Calm on the surface.** A Chat, Group, or Board shows results, useful progress, and genuine requests; tool noise and background execution stay collapsed until asked for.
+- **Protect human attention.** Keep the User's attention on their conversation with Neha—above all, the Primary Bot—and interrupt only for genuine requests, Approvals, or verified results. Tool traces and background execution stay collapsed to explain on demand; Screens, Boards, Plugins, and settings stay out of the way until needed.
 - **What builders make reaches everyone.** Plugins, Skills, and templates flow from the people who build them to the people who use them.
 - **Teammates work in the open.** Bots coordinate visibly in Groups and Boards, and each Task keeps its full work log in its Thread.
 - **Authority comes from the machine's owner.** A Bot's authority on a machine is the owner's alone to grant: explicit, visible, and revocable.
