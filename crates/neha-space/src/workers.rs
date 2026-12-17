@@ -13,13 +13,11 @@ mod reset;
 
 use neha_supervisor_client::ResetPoll;
 #[cfg(test)]
-pub(crate) use neha_supervisor_client::START_RETRY_BACKOFF;
-#[cfg(test)]
 pub(crate) use neha_supervisor_client::WorkspaceArchiveTimings;
 pub(crate) use neha_supervisor_client::{
-    ArchiveStatus, ERROR_BACKOFF_MAX, RestoreStart, RestoreStatus, SupervisorClient,
-    TransferPostOutcome, TransferState, TransferStatusOutcome, WARN_REPEAT_INTERVAL,
-    build_http_client,
+    ArchiveStatus, ERROR_BACKOFF_MAX, RestoreStart, RestoreStatus, START_RETRY_BACKOFF,
+    SupervisorClient, TransferPostOutcome, TransferState, TransferStatusOutcome,
+    WARN_REPEAT_INTERVAL, build_http_client,
 };
 pub use neha_supervisor_client::{
     CreateOutcome, ResetError, StartError, WorkerConfig, stop_space_workers,

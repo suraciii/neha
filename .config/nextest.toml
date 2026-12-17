@@ -3,6 +3,15 @@
 # CI selects the `ci` profile via NEXTEST_PROFILE=ci so hung tests fail fast
 # instead of burning the job timeout and slow tests surface in the log.
 
+[test-groups]
+# Two full Chromium + Xvnc + Openbox stacks running at once starve a 4-vCPU
+# runner and push cold CDP/IBus startup past their readiness bounds.
+hosted-browser = { max-threads = 1 }
+# Multi-node PostgreSQL integration and migration tests each open several pools.
+# Capping only those heavy suites keeps the shared CI Postgres safely below its
+# 100-connection limit while the other ~7,200 tests run at full 8-thread width.
+postgres-heavy = { max-threads = 3 }
+
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -14,6 +23,14 @@ slow-timeout = { period = "15s", terminate-after = 8 }
 status-level = "slow"
 final-status-level = "slow"
 failure-output = "immediate-final"
+
+[[profile.ci.overrides]]
+filter = 'package(neha-computer) & kind(test) & test(/^(screen::chromium_|screen::the_hosted_browser_)/)'
+test-group = "hosted-browser"
+
+[[profile.ci.overrides]]
+filter = '(package(neha-deployment) & binary(it)) | (package(neha-deployment) & binary(host_contract) & test(/^postgres::/)) | (package(neha-deployment) & kind(lib) & test(/^(migrate::tests::|tests::postgres_tests::)/)) | (package(neha-app) & kind(test) & test(/^(migrate_db::|gateway::)/)) | (package(neha-space) & binary(it) & test(/^postgres_cluster::/))'
+test-group = "postgres-heavy"
 
 [profile.ci.junit]
 path = "junit.xml"

@@ -6,12 +6,12 @@ name: Cross-platform
 # must succeed and every platform job must succeed or be skipped by its own
 # preflight output. The macOS and Windows jobs always run their platform
 # workspace compile and tests when selected; the headless frame probe runs only
-# when the classifier's `platform_runtime` output is true. Pull requests and
-# merge-queue groups probe with the lightweight `headless_screen_probe` example
-# from `neha-computer`, while main pushes build and probe the full `neha`
-# binary. Keeping this in its own workflow and concurrency group means those
-# runners never stall main's Linux checks, Tests, or Cargo cache updates in
-# ci.yml.
+# when the classifier's `platform_runtime` output is true, using the lightweight
+# `headless_screen_probe` example from `neha-computer` so scarce macOS runners
+# are not held for four extra minutes during main merge bursts (`nightly.yml`
+# owns full macOS/Windows `neha` binary builds and packaging). Keeping this in
+# its own workflow and concurrency group means those runners never stall main's
+# Linux checks, Tests, or Cargo cache updates in ci.yml.
 on:
   push:
     branches: [main]
@@ -166,17 +166,10 @@ jobs:
 
       - name: Probe and request a frame without Screen Recording access
         if: needs.preflight.outputs.platform_runtime == 'true'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "push" ]; then
-            cargo build --locked --bin neha
-            binary=target/debug/neha
-          else
-            cargo build --locked -p neha-computer --example headless_screen_probe
-            binary=target/debug/examples/headless_screen_probe
-          fi
+          cargo build --locked -p neha-computer --example headless_screen_probe
+          binary=target/debug/examples/headless_screen_probe
           dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
           chmod 755 "$dir"
           cp "$binary" eng/test_headless_watch.py "$dir/"
@@ -190,9 +183,9 @@ jobs:
   # on Windows too; the Rust steps stay platform-conditional so a desktop-only
   # change does not rebuild them. The Session 0 probe is additionally
   # conditional on `platform_runtime` and builds the lightweight
-  # `headless_screen_probe` example for pull requests and merge-queue groups
-  # (the full `neha` binary on main pushes), so a service-crate change still
-  # compiles and tests the Windows runtime without waiting for it.
+  # `headless_screen_probe` example (`nightly.yml` builds and packages the full
+  # Windows `neha.exe`), so a service-crate change still compiles and tests the
+  # Windows runtime without waiting for it.
   windows:
     name: Windows check
     needs: preflight
@@ -252,19 +245,11 @@ jobs:
 
       - name: Probe and request a frame in noninteractive Session 0
         if: needs.preflight.outputs.platform == 'true' && needs.preflight.outputs.platform_runtime == 'true'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
         shell: pwsh
         run: |
-          if ($env:EVENT_NAME -eq 'push') {
-            cargo build --locked --bin neha
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $binary = 'target/debug/neha.exe'
-          } else {
-            cargo build --locked -p neha-computer --example headless_screen_probe
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $binary = 'target/debug/examples/headless_screen_probe.exe'
-          }
+          cargo build --locked -p neha-computer --example headless_screen_probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $binary = 'target/debug/examples/headless_screen_probe.exe'
           $log = Join-Path $env:RUNNER_TEMP 'headless-watch.log'
           $argsForProbe = '"{0}" "{1}" "{2}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path $binary), $log
           $action = New-ScheduledTaskAction -Execute (Get-Command python.exe).Source -Argument $argsForProbe

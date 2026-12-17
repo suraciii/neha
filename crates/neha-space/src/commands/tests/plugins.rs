@@ -913,7 +913,14 @@ async fn the_preview_states_what_the_install_would_skip() {
         .unwrap();
     assert_eq!(preview.result["skills"], json!([]));
     let preview_skipped = preview.result["skipped"].as_array().unwrap();
-    assert!(!preview_skipped.is_empty(), "{preview_skipped:?}");
+    assert!(
+        preview_skipped.iter().any(|line| {
+            line.as_str().is_some_and(|line| {
+                line.contains("weekly") && line.contains("already holds that name")
+            })
+        }),
+        "{preview_skipped:?}"
+    );
 
     let installed = super::super::plugin_install(
         &context,
@@ -1005,7 +1012,12 @@ async fn a_page_does_not_link_a_homepage_that_is_too_long() {
     // preview, the install's report, and the installed page agree.
     assert_eq!(preview.result["homepage"], json!(null));
     let skipped = preview.result["skipped"].as_array().unwrap();
-    assert!(!skipped.is_empty(), "{skipped:?}");
+    assert!(
+        skipped
+            .iter()
+            .any(|line| line.as_str().is_some_and(|line| line.contains("homepage"))),
+        "{skipped:?}"
+    );
 
     let installed = super::super::plugin_install(
         &context,
@@ -1042,7 +1054,12 @@ fn a_skipped_report_is_bounded_and_one_line_per_part() {
             .all(|line| !line.is_empty() && !line.chars().any(char::is_control)),
         "{bounded:?}"
     );
-    assert!(bounded.last().is_some_and(|line| !line.is_empty()));
+    assert!(
+        bounded
+            .last()
+            .is_some_and(|line| line.contains("more skipped parts")),
+        "{bounded:?}"
+    );
     let long = super::super::bound_skipped(vec!["x".repeat(1_000)]);
     assert!(long[0].len() <= super::super::MAX_REPORT_SKIPPED_LINE_BYTES + '…'.len_utf8());
 }
@@ -1395,9 +1412,15 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         let skipped = installed.result["skipped"].as_array().unwrap();
         assert_eq!(skipped.len(), 2, "{skipped:?}");
         assert!(
-            skipped
-                .iter()
-                .all(|report| report.as_str().is_some_and(|report| !report.is_empty())),
+            skipped.iter().any(|report| {
+                report
+                    .as_str()
+                    .is_some_and(|report| report.contains("`local`") && report.contains("sandbox"))
+            }) && skipped.iter().any(|report| {
+                report
+                    .as_str()
+                    .is_some_and(|report| report.contains("`broken`"))
+            }),
             "{skipped:?}"
         );
         assert!(

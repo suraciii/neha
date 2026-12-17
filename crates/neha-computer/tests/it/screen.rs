@@ -3016,16 +3016,32 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
     let port = address.cdp_port;
     assert_eq!(port, 9220 + address.display);
 
-    // Chromium may take a moment after mapping its window to open CDP.
+    // Chromium may take several seconds on a loaded CI runner to map its
+    // window and bind its loopback DevTools endpoint.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut last_error = None;
     let mut version = None;
-    for _ in 0..80 {
-        if let Ok(found) = neha_computer::browser::cdp_version(port).await {
-            version = Some(found);
-            break;
+    loop {
+        match neha_computer::browser::cdp_version(port).await {
+            Ok(found) => {
+                version = Some(found);
+                break;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let version = version.expect("the browser answers CDP /json/version");
+    let version = version.unwrap_or_else(|| {
+        panic!(
+            "the browser did not answer CDP /json/version on port {port} within 20s: {}",
+            last_error.unwrap_or_else(|| "no probe ran".to_owned())
+        )
+    });
     let browser = version["Browser"].as_str().unwrap_or_default();
     assert!(
         browser.contains("Chromium") || browser.contains("Chrome"),
