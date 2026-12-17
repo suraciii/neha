@@ -307,17 +307,15 @@ export function createComposer(
   }
 
   // Whether any addressed Bot works on this machine's own Local Computer: its
-  // Home Computer may be this machine, or this machine may be one of the
-  // Computers it holds a grant on. Only then can a folder path name a place
-  // that Bot can reach.
+  // Home Computer may be this machine, or this machine may hold one of its
+  // live Computer Grants. A stale `computer_access` entry is not a grant —
+  // grants are revoked from `granted_computers` alone. Only then can a folder
+  // path name a place that Bot can reach.
   async function anAddressedBotWorksHere(): Promise<boolean> {
     const localId = await localComputerId();
     if (!localId) return false;
     return addressedBots().some(
-      (bot) =>
-        bot.computer === localId ||
-        (bot.granted_computers ?? []).includes(localId) ||
-        Object.hasOwn(bot.computer_access ?? {}, localId),
+      (bot) => bot.computer === localId || (bot.granted_computers ?? []).includes(localId),
     );
   }
 

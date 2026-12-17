@@ -215,21 +215,21 @@ describe("the composer's dropped folders", () => {
     expect(controller.dropNotice()).toBeNull();
   });
 
-  it("a Computer this Bot can reach through its access map also counts", async () => {
+  it("a revoked grant's stale access entry no longer admits the path", async () => {
     useShell();
-    const accessed = {
+    // The grant to this machine was revoked, so `granted_computers` dropped
+    // it — while `computer_access` still keeps the old key around.
+    const revoked = {
       id: "b1",
       name: "Sage",
       computer: "p9",
       computer_access: { p1: {} },
+      granted_computers: [],
     } as unknown as Bot;
-    const { controller, container, state } = mountComposer({ bot: accessed, draft: "" });
-    const field = container.querySelector("textarea");
-    if (!field) throw new Error("no draft field");
-    field.value = "";
-    field.selectionStart = 0;
+    const { controller, state } = mountComposer({ bot: revoked, draft: "" });
     controller.onDrop(dropEvent([droppedFolder()]).event);
-    await waitFor(() => expect(state.draft).toBe("`/Users/ada/Reports` "));
+    await waitFor(() => expect(controller.dropNotice()).toContain("paste its path"));
+    expect(state.draft).toBe("");
   });
 
   it("a path that already carries a backtick stays bare", async () => {
