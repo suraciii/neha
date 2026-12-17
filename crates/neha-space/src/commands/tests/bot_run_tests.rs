@@ -1016,8 +1016,7 @@ mod approval {
     async fn a_local_transfer_card_records_and_seals_its_source() {
         // Local → Local: the destination is the Local Home Computer and the
         // source is a granted Local Computer. Every Local card path carries
-        // the resolved source, so resume can recheck a pause and dispatch
-        // cannot follow a rename.
+        // the resolved source, so dispatch cannot follow a rename.
         let panel = panel_with("local", false, None).await;
         let source = panel.grant_local("Laptop", "/home/ada/laptop");
         for with_ask_rule in [false, true] {
@@ -1620,32 +1619,6 @@ mod approval {
     }
 
     #[tokio::test]
-    async fn a_disabled_policy_refuses_every_action() {
-        let panel = panel_with("local", false, None).await;
-        panel.set_policy(LocalExecutionPolicy::Disabled);
-
-        for (tool, arguments) in [
-            ("read_file", json!({"path": "notes.txt"})),
-            ("write_file", json!({"path": "notes.txt", "content": "x"})),
-            ("shell", json!({"command": "pwd"})),
-            ("process_read", json!({"session_id": "bg-1"})),
-            ("process_list", json!({})),
-        ] {
-            match panel.plan(tool, arguments) {
-                ApprovalPlan::Refuse(reason) => {
-                    assert!(reason.contains("Settings -> Computers"), "{reason}");
-                }
-                _ => panic!("a Disabled machine refuses {tool}"),
-            }
-        }
-        // Ending a running session is cleanup, not new execution.
-        assert!(matches!(
-            panel.plan("process_stop", json!({"session_id": "bg-1"})),
-            ApprovalPlan::Allow(_)
-        ));
-    }
-
-    #[tokio::test]
     async fn a_solo_group_carries_the_same_trust_as_a_chat() {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);
@@ -1804,9 +1777,7 @@ mod approval {
             }
         }
         // Stopping a session is cleanup the daemon owner-key check alone
-        // governs, so it reaches the Computer even in an unanswerable Chat and
-        // on a paused machine.
-        panel.set_policy(LocalExecutionPolicy::Disabled);
+        // governs, so it reaches the Computer even in an unanswerable Chat.
         assert!(matches!(
             panel.plan("process_stop", json!({"session_id": "bg-1"})),
             ApprovalPlan::Allow(_)
@@ -1883,27 +1854,6 @@ mod approval {
         assert_eq!(card.reason, ApprovalReason::Rule);
         assert!(card.auto_review);
         assert_eq!(card.lasting_scope, None);
-    }
-
-    #[tokio::test]
-    async fn a_paused_local_source_refuses_a_transfer_before_its_card() {
-        let panel = panel_with("local", false, None).await;
-        let destination = panel.grant_ssh("Build Box", "/srv");
-        panel.set_policy(LocalExecutionPolicy::Disabled);
-
-        match panel.plan(
-            neha_loop::tools::TRANSFER_FILE,
-            json!({
-                "computer": destination.to_string(),
-                "from_path": "/home/ada/source.txt",
-                "to_path": "/srv/source.txt",
-            }),
-        ) {
-            ApprovalPlan::Refuse(reason) => {
-                assert!(reason.contains("paused"), "{reason}");
-            }
-            _ => panic!("a paused Local source must refuse the transfer"),
-        }
     }
 
     #[tokio::test]

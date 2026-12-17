@@ -175,19 +175,22 @@ where
 {
     let computer = state
         .computer(&data.computer)
-        .ok_or("a renamed Desktop must exist")?;
+        .ok_or("a renamed Computer must exist")?;
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
-        return Err("a Desktop rename comes from its owner".to_owned());
+        return Err("a Computer rename comes from its owner".to_owned());
     }
     if !matches!(computer.kind.as_str(), "hosted" | "local" | "ssh") {
         return Err("only a Hosted, Local, or SSH Computer is renamed".to_owned());
     }
-    if computer.space {
+    // A Space Computer is the Space's own default Hosted Computer; every
+    // other Computer, including a Local Space's own machine, is the owner's
+    // to name.
+    if computer.space && computer.kind == "hosted" {
         return Err("the Space Computer cannot be renamed".to_owned());
     }
     let computer = state
         .computer_mut(&data.computer)
-        .ok_or("a renamed Desktop must exist")?;
+        .ok_or("a renamed Computer must exist")?;
     computer.name = data.name;
     Ok(())
 }
@@ -299,14 +302,18 @@ pub(super) fn apply_execution_policy_set<S: StateAccess>(
         return Err("only a Local Computer has an execution policy".to_owned());
     }
     let owner = computer.owner;
+    // A record written while Paused existed still decodes to `Disabled`; the
+    // machine now runs under the policy that value folds to, and the view
+    // never carries the retired value.
+    let policy = data.policy.effective();
     state
         .computer_mut(&data.computer)
         .ok_or("an execution policy names an existing Computer")?
-        .execution_policy = Some(data.policy);
+        .execution_policy = Some(policy);
     // A consent that lets every Bot run on the machine belongs only to the
     // Allow policy. Leaving Allow returns the machine to asking, so an older
     // "all my Bots" answer must not keep bypassing the new choice.
-    if data.policy != LocalExecutionPolicy::Allow {
+    if policy != LocalExecutionPolicy::Allow {
         state.retain_owner_computer_allowed(|(allowed_owner, computer)| {
             !(*allowed_owner == owner && *computer == data.computer)
         });
@@ -314,7 +321,7 @@ pub(super) fn apply_execution_policy_set<S: StateAccess>(
     // Switching to "Ask once" asks the first-use question again right away:
     // the earlier per-Bot first-use answers were granted under the previous
     // policy and would otherwise keep every Bot running without a card.
-    if data.policy == LocalExecutionPolicy::AskFirst {
+    if policy == LocalExecutionPolicy::AskFirst {
         state.retain_first_use_allowed(|(_, acting, computer)| {
             !(*acting == owner && *computer == data.computer)
         });
@@ -334,16 +341,19 @@ impl State {
         &self,
         computer: &ComputerView,
     ) -> LocalExecutionPolicy {
-        computer.execution_policy.unwrap_or(
-            if self
-                .owner_computer_allowed
-                .contains(&(computer.owner, computer.id))
-            {
-                LocalExecutionPolicy::Allow
-            } else {
-                LocalExecutionPolicy::AskFirst
-            },
-        )
+        computer
+            .execution_policy
+            .unwrap_or(
+                if self
+                    .owner_computer_allowed
+                    .contains(&(computer.owner, computer.id))
+                {
+                    LocalExecutionPolicy::Allow
+                } else {
+                    LocalExecutionPolicy::AskFirst
+                },
+            )
+            .effective()
     }
 }
 

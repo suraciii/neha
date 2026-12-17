@@ -276,7 +276,7 @@ fn a_space_computer_cannot_be_renamed() {
             serde_json::json!({
                 "computer": space,
                 "owner": owner,
-                "kind": "local",
+                "kind": "hosted",
                 "workspace": "",
                 "name": "This computer",
                 "space": true,
@@ -295,6 +295,34 @@ fn a_space_computer_cannot_be_renamed() {
     assert_eq!(error, "the Space Computer cannot be renamed");
     assert_eq!(state.computers[&space].name, "This computer");
 
+    // A Local Space's own machine is the owner's computer, not the Space
+    // Computer, so it is renamed like any other Local Computer.
+    let local = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "",
+                "name": "This computer",
+                "space": true,
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerRenamed,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "name": "Ada's Laptop"}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.computers[&local].name, "Ada's Laptop");
+
     // A Computer whose recorded kind this version does not know is never
     // renamed even if one reaches the projection.
     let unknown = Id::new();
@@ -309,7 +337,7 @@ fn a_space_computer_cannot_be_renamed() {
                 "workspace": "",
                 "name": "Unknown",
             }),
-            3,
+            5,
         ))
         .unwrap();
     state
@@ -322,7 +350,7 @@ fn a_space_computer_cannot_be_renamed() {
             EventKind::ComputerRenamed,
             Author::User(owner),
             serde_json::json!({"computer": unknown, "name": "Renamed"}),
-            4,
+            6,
         ))
         .unwrap_err();
     assert_eq!(error, "only a Hosted, Local, or SSH Computer is renamed");
@@ -515,6 +543,51 @@ fn a_policy_change_forgets_the_consents_it_no_longer_covers() {
     state.insert_owner_computer_allowed((owner, local));
     set(&mut state, "allow", 4);
     assert!(state.owner_computer_allowed_contains(&(owner, local)));
+}
+
+#[test]
+fn a_legacy_paused_policy_record_loads_as_ask_every() {
+    let owner = Id::new();
+    let local = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+
+    // A record written before Paused was removed still carries "disabled".
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "policy": "disabled"}),
+            2,
+        ))
+        .unwrap();
+
+    let view = state.computers.get(&local).unwrap();
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskEvery),
+        "the stored view never exposes the retired Paused policy"
+    );
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::AskEvery
+    );
+    assert_eq!(
+        serde_json::to_value(view.execution_policy).unwrap(),
+        serde_json::json!("ask_every")
+    );
 }
 
 #[test]

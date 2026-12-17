@@ -33,13 +33,14 @@ No pairing code is entered. The command reads the startup ticket the Space wrote
 Pair this Computer with the Space at http://127.0.0.1:7337? [y/N]
 ```
 
-Answer `y`, and it prints the Computer. If this machine already has a recorded default Local Computer, the pairing resumes it instead of creating a second one:
+Answer `y`, and it prints the Computer and a `Next:` line that names the command to start serving this machine. If this machine already has a recorded default Local Computer, the pairing resumes it instead of creating a second one:
 
 ```text
 Paired Computer <computer-id> with http://127.0.0.1:7337.
+Next: run `neha computer service install --space http://127.0.0.1:7337` (or `neha computer service restart` if already installed), or `neha computer run --space http://127.0.0.1:7337`.
 ```
 
-The command writes the machine's configuration and stops. Start the daemon, which connects out to the Space:
+The command writes the machine's configuration and stops. Its `Next:` line is static text chosen by platform, with the Space URL filled in: on Linux it names `neha computer service install --space <url>` (or `neha computer service restart` if already installed) and `neha computer run --space <url>`; on macOS and Windows it names `neha computer run --space <url>`. Start the daemon, which connects out to the Space:
 
 ```bash
 target/debug/neha computer run
@@ -185,7 +186,7 @@ target/debug/neha computer pair --space https://localhost --pairing-code
 
 Use the flag for `https://*.localhost` and `http://127.0.0.1:<port>` too when they front a containerized Space; it changes no trust, because the Space still asks a signed-in User to approve the printed code. [Run a Space in containers](container.md) covers the deployment.
 
-Start the daemon with `neha computer run` after the pairing. It connects to the Space's public origin over `wss://`, and the Space gives a Bot's shell commands that same origin, so `neha file get` and `neha chat send --file` work from the Bot's machine.
+This path prints the same `Next:` line as [Pair the machine](#pair-the-machine), naming the command that starts serving this machine on its platform. Start the daemon with `neha computer run` after the pairing. It connects to the Space's public origin over `wss://`, and the Space gives a Bot's shell commands that same origin, so `neha file get` and `neha chat send --file` work from the Bot's machine.
 
 Run `neha computer pair --space <origin>` again if the code expired, or approve a fresh code from another client. A used or expired code answers no poll.
 
@@ -479,9 +480,8 @@ Each Local Computer has one execution policy, which only its owner sets in Setti
 | Allow | Routine mutations run directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct. |
 | Ask first | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. |
 | Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
-| Paused | Every new action is refused. The pairing stays connected, so resuming needs no new pairing. |
 
-An unallowed machine starts at Ask first, so its first action asks once; **Allow all my Bots** on that card, or the policy control in **Settings → Approvals**, records the owner's consent. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can set an optional default working folder in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI (`disabled` is **Paused** there):
+An unallowed machine starts at Ask first, so its first action asks once; **Allow all my Bots** on that card, or the policy control in **Settings → Approvals**, records the owner's consent. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can set an optional default working folder in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI:
 
 ```bash
 target/debug/neha computer policy <computer-id> allow
@@ -595,7 +595,7 @@ No real-machine acceptance is recorded yet for the Local application drivers. Be
 
 A Computer's owner may configure MCP servers on the machine itself. Those servers are the owner's local software: on a Local Computer they run natively with the machine user's rights and the machine's own trust boundary (Neha wraps neither them nor a Local shell in a Seatbelt or `bubblewrap` process sandbox), and on a worker-backed Hosted Computer they run inside the Worker's container. A process-local Hosted Computer has no daemon channel and does not offer Computer MCP servers. A Bot reaches them over the Computer's outbound channel, and they appear to the Model as `computer:<server>` tool groups that `load_tools` loads on demand.
 
-Computer MCP is separate from Space MCP. A Space MCP server runs on the Space host or remotely and uses Space Vault credentials; a Computer MCP server never receives a Space Vault credential or a Space token. It uses the machine's own state plus the safe local system variables (`PATH`, `HOME`, locale, and similar) and the environment the owner wrote into the machine's `mcp.json`. Its result text is scrubbed of its configured environment values on the Computer; the Space also scrubs the Run token and every current or historical Vault value that Computer may hold from results, errors, and timeouts, withholding the answer whole when those values cannot all be named. Inline images are shrunk to the shared picture bounds. Only the owner of the Computer can see or call its Computer MCP tools, in a Run the owner is attending; the owner's Local Computer pause and first-use consent apply, and `Ask every` keeps asking.
+Computer MCP is separate from Space MCP. A Space MCP server runs on the Space host or remotely and uses Space Vault credentials; a Computer MCP server never receives a Space Vault credential or a Space token. It uses the machine's own state plus the safe local system variables (`PATH`, `HOME`, locale, and similar) and the environment the owner wrote into the machine's `mcp.json`. Its result text is scrubbed of its configured environment values on the Computer; the Space also scrubs the Run token and every current or historical Vault value that Computer may hold from results, errors, and timeouts, withholding the answer whole when those values cannot all be named. Inline images are shrunk to the shared picture bounds. Only the owner of the Computer can see or call its Computer MCP tools, in a Run the owner is attending; the owner's Local Computer execution policy and first-use consent apply, and `Ask every` keeps asking.
 
 The owner's plain Ask and Allow rules can also name a Computer MCP tool: the rule command discovers the tools the Bot can reach, including its Computer's servers. A matching Ask rule asks every time, an Allow rule lets an untainted call run under the owner's `Ask every` policy, and a tie keeps the Ask; a rule bound to another Computer does not cover this one. A call the user denied stays refused for the rest of that Run. A Run that already read external content always asks before a non-read-only Computer MCP call, even under an Allow rule.
 
@@ -912,7 +912,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent human reviewer of approvals is not available.
 - A background process's terminal is a read-only snapshot. A Computer's owner can stop another User's process but cannot read its terminal, label, command, or working directory.
-- The desktop app starts this computer's Local Computer when you start **This computer** and sign in to the Local Space; its first action asks for your consent in Chat, and its [execution policy](#the-execution-policy) can pause or resume it at any time.
+- The desktop app starts this computer's Local Computer when you start **This computer** and sign in to the Local Space; its first action asks for your consent in Chat, and its [execution policy](#the-execution-policy) can be changed at any time.
 - Local application control has no completed real-machine acceptance yet for either the DSH Computer Use helper or the `agent-desktop` fallback. Background operation, macOS TCC responsible-process behavior, and the Windows named-pipe helper lifecycle must be checked on physical machines for each supported launch path.
 
 ## Use an installed coding-agent CLI

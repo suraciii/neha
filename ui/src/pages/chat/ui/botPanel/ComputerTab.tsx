@@ -84,7 +84,6 @@ const POLICY_LABELS: Record<LocalExecutionPolicy, MessageKey> = {
   allow: "settings.computers.policy.allow",
   ask_first: "settings.computers.policy.askFirst",
   ask_every: "settings.computers.policy.askEvery",
-  disabled: "settings.computers.policy.disabled",
 };
 
 // A Hosted Computer works only in its own Workspace, so it takes no grant and

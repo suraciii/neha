@@ -1656,8 +1656,8 @@ async fn approve_mcp(
 /// owner's existing `FirstUseLocal` question once; an explicit Ask rule asks
 /// every time; `AskEvery` asks per call unless Minimal prompts skips it; a
 /// Run that already read external content asks before a non-read-only call no
-/// Allow rule covers; the paused policy refuses. Hosted Computers are the
-/// owner's container and need no first-use card.
+/// Allow rule covers. Hosted Computers are the owner's container and need no
+/// first-use card.
 async fn approve_computer_mcp(
     recorder: &mut RunRecorder<'_>,
     step: u32,
@@ -2581,17 +2581,12 @@ impl Recorder for RunRecorder<'_> {
                 .await?;
                 if decision.allows() {
                     // The model judged the state the call was planned in. A
-                    // paused machine, a changed approval mode, a newly added
-                    // explicit Ask rule, or a conversation that stopped being
-                    // an attended solo one while it thought wins over that
-                    // answer: fall through and ask the User.
+                    // changed approval mode, a newly added explicit Ask rule,
+                    // or a conversation that stopped being an attended solo
+                    // one while it thought wins over that answer: fall through
+                    // and ask the User.
                     let still_allowed = self.log.state().read().is_ok_and(|state| {
                         let computer = state.computers.get(&card.computer);
-                        let policy_holds = !computer.is_some_and(|view| {
-                            view.kind == "local"
-                                && state.effective_local_execution_policy(view)
-                                    == neha::record::LocalExecutionPolicy::Disabled
-                        });
                         // Another User's Local Computer action is the owner's
                         // answer alone: a reviewer Model never allows it.
                         let local_owner_holds = !computer.is_some_and(|view| {
@@ -2612,11 +2607,7 @@ impl Recorder for RunRecorder<'_> {
                                 .runs
                                 .get(&self.log.run)
                                 .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run));
-                        policy_holds
-                            && local_owner_holds
-                            && mode_holds
-                            && ask_rule_holds
-                            && minimal_holds
+                        local_owner_holds && mode_holds && ask_rule_holds && minimal_holds
                     });
                     if still_allowed {
                         return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
@@ -2751,9 +2742,9 @@ impl Recorder for RunRecorder<'_> {
             .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
         let home = crate::computer_access::home_computer(&run, &bot);
         // Space management runs in the Space, not on the Computer the card
-        // names as the Run's Home. Pausing that Local Computer or revoking a
-        // grant must not stop an approved management tool: a paused Primary
-        // Bot has to be able to claim another Computer or move itself off it.
+        // names as the Run's Home. Revoking a grant must not stop an approved
+        // management tool: a Primary Bot has to be able to claim another
+        // Computer or move itself off its Home.
         let space_management = approval.reason == ApprovalReason::SpaceManagement;
         // The answer was given for one Computer. A grant the owner revoked
         // while the card waited must not execute, so the target is checked
@@ -2772,40 +2763,11 @@ impl Recorder for RunRecorder<'_> {
                 "the User's Computer Grant was revoked before the action ran".to_owned(),
             ));
         }
-        // The owner may pause the machine while the card waits. The answer
-        // must not run work the machine now refuses, whatever the card said.
-        if !space_management
-            && approval.server.is_none()
-            && let Some(computer) = state.computers.get(&approval.computer)
-            && computer.kind == "local"
-            && state.effective_local_execution_policy(computer)
-                == neha::record::LocalExecutionPolicy::Disabled
-        {
-            return Ok(neha_loop::Authorization::Refuse(format!(
-                "execution on {} is paused, so nothing runs there now",
-                computer.name
-            )));
-        }
-        // A paused source Local Computer cannot read either, so a copy
-        // approved before the pause must not leave it.
-        if !space_management
-            && approval.server.is_none()
-            && let Some(source) = approval.transfer_from
-            && let Some(computer) = state.computers.get(&source)
-            && computer.kind == "local"
-            && state.effective_local_execution_policy(computer)
-                == neha::record::LocalExecutionPolicy::Disabled
-        {
-            return Ok(neha_loop::Authorization::Refuse(format!(
-                "execution on {} is paused, so nothing runs there now",
-                computer.name
-            )));
-        }
         // A Computer MCP card names no Space server. Its answer must still
         // match the Computer MCP tool the call was made for, and every
         // condition the card was written under is checked again: the owner
-        // may have left, paused the machine, disconnected it, or moved the
-        // Bot while the card waited. Such a call must never run unattended.
+        // may have left, disconnected the machine, or moved the Bot while the
+        // card waited. Such a call must never run unattended.
         let computer_mcp = call
             .server
             .is_some_and(neha::computer::is_computer_mcp_server)

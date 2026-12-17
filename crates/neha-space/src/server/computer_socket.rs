@@ -329,26 +329,21 @@ fn mcp_frame_reaches(version: u32, frame: &HostFrame) -> bool {
 enum FrameStamp {
     /// The frame may be sent as stamped.
     Send,
-    /// The owner paused the machine: answer this request failed in place and
-    /// keep the channel open.
-    Paused { id: u64, reason: String },
     /// The Space state cannot answer: the channel cannot continue.
     Close,
 }
 
 /// Stamps the final access state on a frame that opens work on a Local
-/// Computer, and reports when the machine is paused.
+/// Computer.
 ///
 /// A Run pins its access when it starts, so a folder the owner revoked while
 /// the Run works would still travel in `write_roots` and `read_roots`. Every
 /// frame that opens work on a Local Computer carries the Bot's complete
 /// current lists too, and the daemon separates a standing grant from a one-off
 /// answer with them: only a folder in the current list becomes a lasting
-/// capability. `Paused` fails the one request without closing the channel: a
-/// pause stops execution, not the paired connection, and `ProcessStop` must
-/// still reach the machine so background work can be cleaned up. `Close` is
-/// reserved for a state that cannot answer at all. `version` is the current
-/// writer connection's own channel version, not the published link's.
+/// capability. `Close` is reserved for a state that cannot answer at all.
+/// `version` is the current writer connection's own channel version, not the
+/// published link's.
 /// Returns the access a frame carries, when it carries one.
 fn access_for_frame(frame: &mut HostFrame) -> Option<&mut neha_computer::channel::AccessFrame> {
     match frame {
@@ -369,8 +364,7 @@ fn stamp_current_grants(
     // A frame that opens work on the machine; `executes` says whether an old
     // Local daemon should run it natively, and `stamps` whether the standing
     // folder lists travel on it. A file read or delivery carries its own pinned
-    // access, and a terminal write carries none, so only the pause check
-    // applies to them.
+    // access, and a terminal write carries none.
     let (executes, stamps) = match frame {
         HostFrame::Action {
             action:
@@ -381,11 +375,11 @@ fn stamp_current_grants(
         | HostFrame::ProcessStart { .. } => (true, true),
         HostFrame::Action { .. } => (false, true),
         HostFrame::Read { .. } | HostFrame::Write { .. } => (false, false),
-        // A Computer MCP call runs work on the machine and stops with a pause.
+        // A Computer MCP call runs work on the machine.
         HostFrame::McpCall { .. } => (true, true),
         HostFrame::McpList { .. } => (false, false),
-        // A terminal write, signal, stop, or session read is an action on
-        // the machine and stops with it.
+        // A terminal write, signal, stop, or session read is an action on the
+        // machine.
         HostFrame::ProcessWrite { .. }
         | HostFrame::ProcessRead { .. }
         | HostFrame::ProcessPeek { .. }
@@ -393,43 +387,28 @@ fn stamp_current_grants(
         | HostFrame::ProcessList { .. } => (false, false),
         _ => return FrameStamp::Send,
     };
-    let (id, bot) = match frame {
-        HostFrame::Action { id, bot, .. }
-        | HostFrame::ProcessStart { id, bot, .. }
-        | HostFrame::Read { id, bot, .. }
-        | HostFrame::Write { id, bot, .. }
-        | HostFrame::ProcessWrite { id, bot, .. }
-        | HostFrame::ProcessRead { id, bot, .. }
-        | HostFrame::ProcessPeek { id, bot, .. }
-        | HostFrame::ProcessStop { id, bot, .. }
-        | HostFrame::ProcessList { id, bot, .. } => (*id, bot.clone()),
-        HostFrame::McpCall { id, bot, .. } => (*id, bot.clone()),
+    let bot = match frame {
+        HostFrame::Action { bot, .. }
+        | HostFrame::ProcessStart { bot, .. }
+        | HostFrame::Read { bot, .. }
+        | HostFrame::Write { bot, .. }
+        | HostFrame::ProcessWrite { bot, .. }
+        | HostFrame::ProcessRead { bot, .. }
+        | HostFrame::ProcessPeek { bot, .. }
+        | HostFrame::ProcessStop { bot, .. }
+        | HostFrame::ProcessList { bot, .. }
+        | HostFrame::McpCall { bot, .. } => bot.clone(),
         _ => return FrameStamp::Send,
     };
     let Ok(state) = server.state.read() else {
         return FrameStamp::Close;
     };
-    let Some(view) = state.computers.get(&computer) else {
-        return FrameStamp::Send;
-    };
-    if view.kind != "local" {
-        return FrameStamp::Send;
-    }
-    // The owner's pause is the last word: an action authorized before it can
-    // still sit in the outbound queue, and it must not reach the machine in
-    // any form, including a file read, a delivery write, or terminal input.
-    // Stopping a session is the exception: it ends work the machine already
-    // started instead of starting more.
-    if state.effective_local_execution_policy(view) == neha::record::LocalExecutionPolicy::Disabled
-        && !matches!(frame, HostFrame::ProcessStop { .. })
+    if !state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local")
     {
-        return FrameStamp::Paused {
-            id,
-            reason: format!(
-                "execution on {} is paused, so nothing runs there now",
-                view.name
-            ),
-        };
+        return FrameStamp::Send;
     }
     let legacy = version < LOCAL_NATIVE_VERSION;
     // A pre-19 Local daemon's full-access path skipped Neha's own
@@ -1474,10 +1453,6 @@ async fn handle_computer_socket(
                         match stamp_current_grants(&writer_server, computer, version, &mut frame)
                         {
                             FrameStamp::Send => {}
-                            FrameStamp::Paused { id, reason } => {
-                                link.deliver(id, crate::computer_link::Answer::Failed(reason));
-                                continue;
-                            }
                             FrameStamp::Close => {
                                 link.close();
                                 break;
@@ -2171,7 +2146,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_local_frame_keeps_its_file_fence_and_a_pause_refuses_every_frame() {
+    async fn a_legacy_local_frame_keeps_its_file_fence() {
         use super::{FrameStamp, stamp_current_grants};
         use crate::computer_link::ScreenDeclaration;
         use neha::record::{ComputerSharing, LocalExecutionPolicy};
@@ -2285,91 +2260,6 @@ mod tests {
             "a legacy file frame keeps the guard of Neha's configuration"
         );
 
-        // Pausing the machine refuses every kind of frame, including a
-        // terminal write that carries no access frame.
-        {
-            let mut state = server.state.write().expect("state");
-            state
-                .computers
-                .get_mut(&computer)
-                .expect("the Computer")
-                .execution_policy = Some(LocalExecutionPolicy::Disabled);
-        }
-        assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut read),
-            FrameStamp::Paused { ref reason, .. } if reason.contains("paused")
-        ));
-        let mut write = HostFrame::ProcessWrite {
-            id: 2,
-            bot: bot.to_string(),
-            run: String::new(),
-            session: "session".to_owned(),
-            input: Some("x".to_owned()),
-            signal: None,
-            owner_key: None,
-            watch_idle_secs: None,
-        };
-        assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut write),
-            FrameStamp::Paused { .. }
-        ));
-        let mut delivery = HostFrame::Write {
-            id: 3,
-            bot: bot.to_string(),
-            path: "notes.txt".to_owned(),
-            bytes: String::new(),
-            working_dir: None,
-            working_dir_fallback: false,
-            access: AccessFrame::default(),
-        };
-        assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut delivery),
-            FrameStamp::Paused { .. }
-        ));
-        let mut read_session = HostFrame::ProcessRead {
-            id: 4,
-            bot: bot.to_string(),
-            run: String::new(),
-            session: "session".to_owned(),
-            stdout_cursor: 0,
-            stderr_cursor: 0,
-            wait_ms: 0,
-            wait_for_exit: false,
-            owner_key: None,
-            view: neha_computer::ProcessReadView::Stream,
-            watch_idle_secs: None,
-        };
-        assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut read_session),
-            FrameStamp::Paused { .. }
-        ));
-        let mut stop = HostFrame::ProcessStop {
-            id: 5,
-            bot: bot.to_string(),
-            run: String::new(),
-            session: "session".to_owned(),
-            stdout_cursor: 0,
-            stderr_cursor: 0,
-            owner_key: None,
-        };
-        assert!(
-            matches!(
-                stamp_current_grants(&server, computer, 18, &mut stop),
-                FrameStamp::Send
-            ),
-            "stopping a session stays reachable while paused"
-        );
-        let mut list = HostFrame::ProcessList {
-            id: 6,
-            bot: bot.to_string(),
-            run: String::new(),
-            owner_key: None,
-            include_all_background: false,
-        };
-        assert!(matches!(
-            stamp_current_grants(&server, computer, 18, &mut list),
-            FrameStamp::Paused { .. }
-        ));
         running.shutdown().await;
     }
 
