@@ -4843,6 +4843,21 @@ mod tests {
             &serde_json::json!({"actions": [], "observe": false}),
             false
         ));
+        assert!(observes_screen_result(
+            "app_act",
+            &serde_json::json!({"actions": [], "observe": true}),
+            false
+        ));
+        assert!(!observes_screen_result(
+            "app_act",
+            &serde_json::json!({"actions": [], "observe": false}),
+            false
+        ));
+        assert!(!observes_screen_result(
+            "app_act",
+            &serde_json::json!({"actions": []}),
+            false
+        ));
         assert!(!observes_screen_result(
             "read_file",
             &serde_json::json!({}),

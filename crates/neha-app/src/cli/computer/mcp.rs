@@ -44,6 +44,13 @@ pub(crate) enum McpCommand {
         /// Stop an idle server after this many seconds (default 900).
         #[arg(long, value_name = "SECONDS")]
         idle_timeout_secs: Option<u64>,
+        /// How long the server may take to start and handshake (default 60,
+        /// at most 300).
+        #[arg(long, value_name = "SECONDS")]
+        startup_timeout_secs: Option<u64>,
+        /// How long one tool call may take (default 180, at most 600).
+        #[arg(long, value_name = "SECONDS")]
+        call_timeout_secs: Option<u64>,
     },
     /// Remove one server from this machine's mcp.json.
     Remove {
@@ -57,11 +64,22 @@ pub(crate) enum McpCommand {
     },
 }
 
-pub(super) async fn run(command: McpCommand) -> Result<()> {
-    let directory = neha_computer::daemon::config_directory()?;
+pub(super) async fn run(
+    command: McpCommand,
+    computer_home: Option<std::path::PathBuf>,
+    desktop: bool,
+) -> Result<()> {
+    let explicit_home = computer_home.is_some();
+    let directory = resolve_directory(computer_home, desktop)?;
+    let path = mcp::config_path(&directory);
+    if let Some(hint) = desktop_hint(&directory, explicit_home, desktop) {
+        eprintln!("{hint}");
+    }
     match command {
         McpCommand::List => {
             print!("{}", list_text(&directory)?);
+            println!("Configuration: {}", path.display());
+            println!("{}", reconnect_hint());
             Ok(())
         }
         McpCommand::Add {
@@ -70,6 +88,8 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
             args,
             cwd,
             idle_timeout_secs,
+            startup_timeout_secs,
+            call_timeout_secs,
         } => {
             add(
                 &directory,
@@ -80,24 +100,116 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                     env: BTreeMap::new(),
                     cwd,
                     idle_timeout_secs,
+                    startup_timeout_secs,
+                    call_timeout_secs,
                 },
             )?;
-            println!(
-                "Added Computer MCP server {name:?} to {}.",
-                mcp::config_path(&directory).display()
-            );
+            println!("Added Computer MCP server {name:?} to {}.", path.display());
             println!(
                 "Put any environment entries for it directly in that file; a credential does not belong on a command line."
             );
+            println!("{}", reconnect_hint());
             Ok(())
         }
         McpCommand::Remove { name } => {
             mcp::remove_server(&directory, &name).map_err(anyhow::Error::msg)?;
-            println!("Removed Computer MCP server {name:?}.");
+            println!(
+                "Removed Computer MCP server {name:?} from {}.",
+                path.display()
+            );
+            println!("{}", reconnect_hint());
             Ok(())
         }
         McpCommand::Test { name } => test(&directory, &name).await,
     }
+}
+
+/// The reconnect notice every `mcp` edit prints.
+fn reconnect_hint() -> &'static str {
+    "Restart or reconnect this Computer (neha computer run, or the Neha desktop app) after editing mcp.json so the Space receives the new server list."
+}
+
+fn resolve_directory(
+    computer_home: Option<std::path::PathBuf>,
+    desktop: bool,
+) -> Result<std::path::PathBuf> {
+    if let Some(directory) = computer_home {
+        if desktop {
+            bail!("pass either --computer-home or --desktop, not both");
+        }
+        return Ok(directory);
+    }
+    if desktop {
+        return desktop_computer_home().ok_or_else(|| {
+            anyhow::anyhow!(
+                "cannot locate the Neha desktop app's Computer home on this platform; pass --computer-home <DIR>"
+            )
+        });
+    }
+    neha_computer::daemon::config_directory()
+}
+
+/// The Neha desktop app's Electron user data directory, when it can be found.
+fn desktop_user_data() -> Option<std::path::PathBuf> {
+    if let Some(home) = std::env::var_os("NEHA_DESKTOP_HOME").filter(|home| !home.is_empty()) {
+        return Some(std::path::PathBuf::from(home));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| {
+                std::path::PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Neha")
+            })
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|appdata| !appdata.is_empty())
+            .map(|appdata| std::path::PathBuf::from(appdata).join("Neha"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return Some(xdg.join("Neha"));
+        }
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| std::path::PathBuf::from(home).join(".config").join("Neha"))
+    }
+}
+
+fn desktop_computer_home() -> Option<std::path::PathBuf> {
+    desktop_user_data().map(|user_data| user_data.join("computer"))
+}
+
+/// A note when the desktop app's Computer home holds its own pairing file
+/// while the CLI is about to read another directory's `mcp.json`.
+fn desktop_hint(directory: &Path, explicit_home: bool, desktop: bool) -> Option<String> {
+    if explicit_home || desktop || std::env::var_os("NEHA_COMPUTER_HOME").is_some() {
+        return None;
+    }
+    let desktop = desktop_computer_home()?;
+    if desktop == directory {
+        return None;
+    }
+    let has_pairing = ["computer.json", "computers.json"]
+        .iter()
+        .any(|file| desktop.join(file).is_file());
+    has_pairing.then(|| {
+        format!(
+            "Note: the Neha desktop app keeps its own Computer home at {}; pass --desktop (or --computer-home {}) to manage that Computer's mcp.json.",
+            desktop.display(),
+            desktop.display()
+        )
+    })
 }
 
 fn list_text(directory: &Path) -> Result<String> {
@@ -112,13 +224,19 @@ fn list_text(directory: &Path) -> Result<String> {
     let mut out = String::new();
     for (name, server) in &config.servers {
         out.push_str(&format!(
-            "{name}\tconfigured\tcommand={}\targs={}\tenv={}\tidle_timeout_secs={}\tcwd={}\n",
+            "{name}\tconfigured\tcommand={}\targs={}\tenv={}\tidle_timeout_secs={}\tstartup_timeout_secs={}\tcall_timeout_secs={}\tcwd={}\n",
             server.command,
             server.args.len(),
             server.env.len(),
             server
                 .idle_timeout_secs
                 .unwrap_or(mcp::DEFAULT_IDLE_TIMEOUT_SECS),
+            server
+                .startup_timeout_secs
+                .unwrap_or(mcp::DEFAULT_STARTUP_TIMEOUT_SECS),
+            server
+                .call_timeout_secs
+                .unwrap_or(mcp::DEFAULT_CALL_TIMEOUT_SECS),
             server.cwd.as_deref().unwrap_or("."),
         ));
     }
@@ -131,10 +249,11 @@ fn add(directory: &Path, name: &str, server: ServerConfig) -> Result<()> {
 
 async fn test(directory: &Path, name: &str) -> Result<()> {
     let config = mcp::load_config(directory).map_err(anyhow::Error::msg)?;
+    let path = mcp::config_path(directory);
     if !config.servers.contains_key(name) {
         bail!(
             "no Computer MCP server named {name:?} is configured in {}",
-            mcp::config_path(directory).display()
+            path.display()
         );
     }
     let host = McpHost::from_config(directory, config);
@@ -142,12 +261,16 @@ async fn test(directory: &Path, name: &str) -> Result<()> {
         Ok(tools) => tools,
         Err(error) => {
             host.shutdown().await;
-            bail!("{error}");
+            bail!("{error}\nConfiguration: {}", path.display());
         }
     };
     host.shutdown().await;
     let plural = if tools.len() == 1 { "" } else { "s" };
-    println!("{name}: connected ({} tool{plural}).", tools.len());
+    println!(
+        "{name}: connected ({} tool{plural}) using {}.",
+        tools.len(),
+        path.display()
+    );
     for tool in tools {
         println!("  - {}", tool.name);
     }
@@ -157,6 +280,7 @@ async fn test(directory: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn args_accept_hyphen_values_without_swallowing_later_options() {
@@ -192,6 +316,7 @@ mod tests {
                                 idle_timeout_secs,
                                 ..
                             },
+                        ..
                     },
             } => {
                 assert_eq!(name, "chrome-devtools");
@@ -201,6 +326,75 @@ mod tests {
             }
             _ => panic!("computer mcp add did not parse"),
         }
+    }
+
+    #[test]
+    fn computer_home_and_desktop_flags_parse_before_or_after_the_subcommand() {
+        use crate::cli::{Cli, Top};
+        use clap::Parser as _;
+
+        for argv in [
+            vec![
+                "neha",
+                "computer",
+                "mcp",
+                "--computer-home",
+                "/tmp/owned-computer",
+                "list",
+            ],
+            vec![
+                "neha",
+                "computer",
+                "mcp",
+                "list",
+                "--computer-home",
+                "/tmp/owned-computer",
+            ],
+        ] {
+            match Cli::try_parse_from(argv)
+                .expect("global --computer-home parses")
+                .command
+            {
+                Top::Computer {
+                    command:
+                        super::super::ComputerCommand::Mcp {
+                            computer_home,
+                            desktop,
+                            command,
+                        },
+                } => {
+                    assert_eq!(
+                        computer_home.as_deref(),
+                        Some(Path::new("/tmp/owned-computer"))
+                    );
+                    assert!(!desktop);
+                    assert!(matches!(command, McpCommand::List));
+                }
+                _ => panic!("computer mcp list did not parse"),
+            }
+        }
+        match Cli::try_parse_from(["neha", "computer", "mcp", "--desktop", "list"])
+            .expect("--desktop parses")
+            .command
+        {
+            Top::Computer {
+                command:
+                    super::super::ComputerCommand::Mcp {
+                        computer_home,
+                        desktop,
+                        ..
+                    },
+            } => {
+                assert!(computer_home.is_none());
+                assert!(desktop);
+            }
+            _ => panic!("computer mcp --desktop list did not parse"),
+        }
+        assert!(resolve_directory(Some(PathBuf::from("/tmp/a")), true).is_err());
+        assert_eq!(
+            resolve_directory(Some(PathBuf::from("/tmp/a")), false).unwrap(),
+            PathBuf::from("/tmp/a")
+        );
     }
 
     #[test]
@@ -217,6 +411,8 @@ mod tests {
                 env: BTreeMap::from([("TOKEN".to_owned(), "local-secret-value".to_owned())]),
                 cwd: None,
                 idle_timeout_secs: Some(300),
+                startup_timeout_secs: None,
+                call_timeout_secs: None,
             },
         )
         .unwrap();
@@ -250,6 +446,8 @@ mod tests {
                     env: BTreeMap::new(),
                     cwd: None,
                     idle_timeout_secs: None,
+                    startup_timeout_secs: None,
+                    call_timeout_secs: None,
                 }
             )
             .is_err()
@@ -272,6 +470,8 @@ mod tests {
             env: BTreeMap::new(),
             cwd: None,
             idle_timeout_secs: None,
+            startup_timeout_secs: None,
+            call_timeout_secs: None,
         };
         assert!(add(directory.path(), "has space", base("true")).is_err());
         assert!(add(directory.path(), "ok", base("")).is_err());
@@ -317,6 +517,8 @@ for line in sys.stdin:
                 env: BTreeMap::new(),
                 cwd: None,
                 idle_timeout_secs: Some(60),
+                startup_timeout_secs: None,
+                call_timeout_secs: None,
             },
         )
         .unwrap();

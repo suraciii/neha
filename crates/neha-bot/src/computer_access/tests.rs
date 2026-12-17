@@ -123,6 +123,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             app_control: false,
             permissions: Vec::new(),
             mcp_servers: None,
+            mcp_error: None,
             asleep: false,
             starting: false,
             start_failed: None,

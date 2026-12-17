@@ -791,6 +791,7 @@ fn screen_declaration(
     supports_app_control: bool,
     supports_text_input: bool,
     supports_horizontal_wheel: bool,
+    supports_app_scroll_target: bool,
     os: Option<neha_computer::channel::PlatformOs>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
 ) -> computer_link::ScreenDeclaration {
@@ -806,6 +807,7 @@ fn screen_declaration(
         apps: supports_app_control,
         supports_text_input: control_input && supports_text_input,
         supports_horizontal_wheel: control_input && supports_horizontal_wheel,
+        supports_app_scroll_target,
         os,
         permissions,
     }
@@ -915,6 +917,7 @@ async fn handle_computer_socket(
                             supports_local_control,
                             supports_text_input,
                             supports_horizontal_wheel,
+                            supports_app_scroll_target,
                             os,
                             read_isolation,
                             permissions,
@@ -922,6 +925,7 @@ async fn handle_computer_socket(
                             connection,
                             app_control_driver: _,
                             mcp_servers,
+                            mcp_error,
                         }) => Some((
                             version,
                             named,
@@ -943,12 +947,14 @@ async fn handle_computer_socket(
                                 supports_app_control,
                                 supports_text_input,
                                 supports_horizontal_wheel,
+                                supports_app_scroll_target,
                                 os,
                                 permissions,
                             ),
                             connection,
                             workspace,
                             mcp_servers,
+                            mcp_error,
                         )),
                         _ => None,
                     }
@@ -971,6 +977,7 @@ async fn handle_computer_socket(
         connection,
         workspace,
         mcp_servers,
+        mcp_error,
     )) = hello
     else {
         return;
@@ -1145,6 +1152,7 @@ async fn handle_computer_socket(
         Some(generation.clone()),
     );
     link.set_mcp_servers(mcp_servers);
+    link.set_mcp_error(mcp_error);
     link.set_reported_workspace(Some(workspace));
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
@@ -2388,15 +2396,18 @@ mod version_tests {
             true,
             true,
             true,
+            false,
             Some(neha_computer::channel::PlatformOs::Linux),
             vec![],
         );
         assert!(old.local_viewing && old.local_control);
         assert!(!old.supports_text_input);
         assert!(!old.supports_horizontal_wheel);
+        assert!(!old.supports_app_scroll_target);
         let current = screen_declaration(
             CONTROL_INPUT_VERSION,
             Some(true),
+            true,
             true,
             true,
             true,
@@ -2407,6 +2418,7 @@ mod version_tests {
         );
         assert!(current.supports_text_input);
         assert!(current.supports_horizontal_wheel);
+        assert!(current.supports_app_scroll_target);
 
         let mut text = HostFrame::Control {
             session: "s".to_owned(),

@@ -1248,6 +1248,7 @@ pub(crate) async fn discover_tools(
                 unavailable_mcps.push(UnavailableMcp {
                     server_name: server.name.clone(),
                     reason: failure.reason(),
+                    detail: None,
                 });
                 continue;
             }
@@ -1353,7 +1354,11 @@ pub(crate) async fn discover_computer_mcp(
     let timeout = if cfg!(any(test, feature = "test-support")) {
         std::time::Duration::from_millis(500)
     } else {
-        std::time::Duration::from_secs(10)
+        // A cold `npx` or `dsh` server may take its configured startup budget
+        // (up to MAX_STARTUP_TIMEOUT_SECS) before it lists tools; the daemon
+        // returns the real failure at that deadline, so the Space waits just
+        // past it instead of cutting discovery off at 10 seconds.
+        std::time::Duration::from_secs(neha_computer::local::mcp::MAX_STARTUP_TIMEOUT_SECS + 10)
     };
     let mut servers = links.mcp_servers(computer);
     servers.sort_by(|left, right| left.name.cmp(&right.name));
@@ -1377,7 +1382,7 @@ pub(crate) async fn discover_computer_mcp(
         let server_name = format!("computer:{}", server.name);
         let tools = match listed {
             Ok(tools) => tools,
-            Err((timed_out, _error)) => {
+            Err((timed_out, error)) => {
                 if timed_out {
                     tracing::warn!(
                         target: "neha::mcp",
@@ -1386,25 +1391,34 @@ pub(crate) async fn discover_computer_mcp(
                         server = %server.name,
                         "a Computer MCP server did not list its tools in time"
                     );
+                    unavailable.push(UnavailableMcp {
+                        server_name,
+                        reason: "computer_timeout",
+                        detail: Some(
+                            "the Computer MCP server did not list its tools in time".to_owned(),
+                        ),
+                    });
                 } else {
                     tracing::warn!(
                         target: "neha::mcp",
                         event = "computer.mcp.discovery",
                         computer_id = %computer,
                         server = %server.name,
+                        error = %error,
                         "a Computer MCP server could not list its tools"
                     );
+                    unavailable.push(UnavailableMcp {
+                        server_name,
+                        reason: "computer_failed",
+                        detail: Some(error),
+                    });
                 }
-                unavailable.push(UnavailableMcp {
-                    server_name,
-                    reason: "computer_unreachable",
-                });
                 continue;
             }
         };
         let server_id = neha::computer::computer_mcp_server_id(computer, &server.name);
         for tool in tools {
-            if tool.name.is_empty() || tool.name.len() > 256 || tool.name.contains('\0') {
+            if !computer_tool_declaration_fits(&tool) {
                 continue;
             }
             found.push(ExposedMcpTool {
@@ -1425,6 +1439,21 @@ pub(crate) async fn discover_computer_mcp(
         }
     }
     (found, unavailable)
+}
+
+/// Whether a Computer-local MCP tool declaration fits what a Model call can
+/// carry. A malformed schema (such as a non-object `inputSchema`) would make
+/// every model request of the Run invalid, so that tool is left out while
+/// the server's other tools stay usable.
+fn computer_tool_declaration_fits(tool: &neha::computer::McpToolInfo) -> bool {
+    !tool.name.is_empty()
+        && tool.name.len() <= 256
+        && !tool.name.contains('\0')
+        && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
+        && tool.input_schema.is_object()
+        && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")
+        && serde_json::to_vec(&tool.input_schema)
+            .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
 }
 
 /// Whether one Run may load the built-in `neha` Space-management group.

@@ -212,7 +212,9 @@ impl ClientConfig {
                 screenshot_timeout_ms: 60_000,
                 timeout_ms: 60_000,
                 grace_ms: 60_000,
-                connect_timeout_ms: 600_000,
+                // Match the macOS connection budget. The old ten-minute
+                // default left a dead connector spinning for minutes.
+                connect_timeout_ms: 15_000,
                 recent_activity_window_ms: 30_000,
                 input_gap: InputGap::windows(),
                 poll_interval_ms: 25,
@@ -288,13 +290,7 @@ pub(crate) struct ReadyFrame {
     pub launcher_id: Option<String>,
 }
 
-/// Parses one handshake `ready` frame, refusing a malformed or mismatched
-/// identity.
-pub(crate) fn parse_ready(
-    value: &Value,
-    expected_runtime_key: &str,
-    expected_instance: Option<&str>,
-) -> Result<ReadyFrame, NativeError> {
+fn ready_base(value: &Value, expected_runtime_key: &str) -> Result<(String, String), NativeError> {
     let protocol = value.get("protocol").and_then(Value::as_u64);
     let runtime_key = value
         .get("runtimeKey")
@@ -313,14 +309,10 @@ pub(crate) fn parse_ready(
             "the native helper returned an invalid or foreign handshake",
         ));
     }
-    if let Some(expected) = expected_instance
-        && instance_id != expected
-    {
-        return Err(NativeError::fatal(
-            "NATIVE_PROTOCOL",
-            "the native pipe belongs to another helper instance",
-        ));
-    }
+    Ok((runtime_key.to_owned(), instance_id.to_owned()))
+}
+
+fn ready_tail(value: &Value) -> (Option<u64>, Option<String>, Option<String>) {
     let launcher_id = value
         .get("launcherId")
         .and_then(Value::as_str)
@@ -329,16 +321,82 @@ pub(crate) fn parse_ready(
         .get("endpoint")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
-    if expected_instance.is_some() && (instance_id.is_empty() || endpoint.is_none()) {
+    (
+        value.get("pid").and_then(Value::as_u64),
+        endpoint,
+        launcher_id,
+    )
+}
+
+/// Parses the `--serve` connector's stdout `ready` frame.
+///
+/// DSH `SharedRuntime.cs` echoes the caller's `--instance-id` as
+/// `launcherId`, reports the shared service's own random `instanceId` and
+/// names the named pipe in `endpoint`. The client must match `launcherId`
+/// (never the service's random `instanceId`) and keep the returned
+/// `instanceId` as the pipe handshake's expected service identity.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_launcher_ready(
+    value: &Value,
+    expected_runtime_key: &str,
+    expected_launcher_id: &str,
+) -> Result<ReadyFrame, NativeError> {
+    let (runtime_key, instance_id) = ready_base(value, expected_runtime_key)?;
+    let (pid, endpoint, launcher_id) = ready_tail(value);
+    if launcher_id.as_deref() != Some(expected_launcher_id) {
+        return Err(NativeError::fatal(
+            "NATIVE_PROTOCOL",
+            "the Windows helper readiness names another launcher",
+        ));
+    }
+    if instance_id.is_empty() || endpoint.as_deref().is_none_or(str::is_empty) {
         return Err(NativeError::fatal(
             "NATIVE_PROTOCOL",
             "the Windows helper readiness frame carries no endpoint or instance identity",
         ));
     }
     Ok(ReadyFrame {
-        runtime_key: runtime_key.to_owned(),
-        instance_id: instance_id.to_owned(),
-        pid: value.get("pid").and_then(Value::as_u64),
+        runtime_key,
+        instance_id,
+        pid,
+        endpoint,
+        launcher_id,
+    })
+}
+
+/// Parses the named-pipe / Unix-socket `hello` → `ready` frame.
+///
+/// DSH `NativeServer.cs` answers with `type`, `protocol`, `runtimeKey`,
+/// `pid`, and `instanceId` only: the pipe `ready` carries no `endpoint`.
+/// `expected_service_instance_id` is the service's random `instanceId` that
+/// the launcher stdout frame already reported (Windows); `None` keeps the
+/// Unix shared-service handshake, which identifies the service by
+/// `runtimeKey`.
+pub(crate) fn parse_connection_ready(
+    value: &Value,
+    expected_runtime_key: &str,
+    expected_service_instance_id: Option<&str>,
+) -> Result<ReadyFrame, NativeError> {
+    let (runtime_key, instance_id) = ready_base(value, expected_runtime_key)?;
+    if instance_id.is_empty() {
+        return Err(NativeError::fatal(
+            "NATIVE_PROTOCOL",
+            "the native helper readiness frame carries no instance identity",
+        ));
+    }
+    if let Some(expected) = expected_service_instance_id
+        && instance_id != expected
+    {
+        return Err(NativeError::fatal(
+            "NATIVE_PROTOCOL",
+            "the native pipe belongs to another helper instance",
+        ));
+    }
+    let (pid, endpoint, launcher_id) = ready_tail(value);
+    Ok(ReadyFrame {
+        runtime_key,
+        instance_id,
+        pid,
         endpoint,
         launcher_id,
     })
@@ -360,4 +418,99 @@ pub(crate) fn handshake_refusal(value: &Value) -> Option<NativeError> {
             .and_then(Value::as_str)
             .unwrap_or("the native helper refused the handshake"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_launcher_ready_matches_launcher_id_and_keeps_the_service_instance() {
+        // SharedRuntime.cs stdout frame: the server generates instanceId and
+        // echoes the caller's --instance-id in launcherId.
+        let value = json!({
+            "type": "ready",
+            "protocol": 1,
+            "runtimeKey": "key",
+            "pid": 42,
+            "instanceId": "service-random-guid",
+            "launcherId": "launcher-guid",
+            "endpoint": "\\\\.\\pipe\\dsh-cua-scope-key",
+        });
+        let ready = parse_launcher_ready(&value, "key", "launcher-guid").unwrap();
+        assert_eq!(ready.instance_id, "service-random-guid");
+        assert_eq!(ready.launcher_id.as_deref(), Some("launcher-guid"));
+        assert_eq!(
+            ready.endpoint.as_deref(),
+            Some("\\\\.\\pipe\\dsh-cua-scope-key")
+        );
+        assert_eq!(ready.pid, Some(42));
+        // Matching the service's random instanceId as the launcher identity
+        // is the old broken behavior: it must be refused.
+        let error = parse_launcher_ready(&value, "key", "service-random-guid").unwrap_err();
+        assert_eq!(error.code, "NATIVE_PROTOCOL");
+        // A launcher frame without endpoint or instance identity is invalid.
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove("endpoint");
+        assert_eq!(
+            parse_launcher_ready(&missing, "key", "launcher-guid")
+                .unwrap_err()
+                .code,
+            "NATIVE_PROTOCOL"
+        );
+        let mut empty = value.clone();
+        empty["instanceId"] = json!("");
+        assert_eq!(
+            parse_launcher_ready(&empty, "key", "launcher-guid")
+                .unwrap_err()
+                .code,
+            "NATIVE_PROTOCOL"
+        );
+    }
+
+    #[test]
+    fn the_pipe_ready_matches_the_service_instance_and_requires_no_endpoint() {
+        // NativeServer.cs hello -> ready frame has no endpoint field.
+        let value = json!({
+            "type": "ready",
+            "protocol": 1,
+            "runtimeKey": "key",
+            "pid": 43,
+            "instanceId": "service-random-guid",
+        });
+        let ready = parse_connection_ready(&value, "key", Some("service-random-guid")).unwrap();
+        assert_eq!(ready.instance_id, "service-random-guid");
+        assert_eq!(ready.endpoint, None);
+        assert_eq!(ready.pid, Some(43));
+        let error = parse_connection_ready(&value, "key", Some("another-guid")).unwrap_err();
+        assert_eq!(error.code, "NATIVE_PROTOCOL");
+        assert!(
+            error.message.contains("another helper instance"),
+            "{}",
+            error.message
+        );
+        // macOS's shared service handshake has no expected instance, but
+        // every ready frame still has to name a non-empty instance identity.
+        let ready = parse_connection_ready(&value, "key", None).unwrap();
+        assert_eq!(ready.instance_id, "service-random-guid");
+        for bad in [
+            json!({"type":"ready","protocol":1,"runtimeKey":"key","pid":43,"instanceId":"","launcherId":"launcher-guid"}),
+            json!({"type":"ready","protocol":1,"runtimeKey":"key","pid":43,"launcherId":"launcher-guid","endpoint":"/tmp/sock"}),
+        ] {
+            let error = parse_connection_ready(&bad, "key", None).unwrap_err();
+            assert_eq!(error.code, "NATIVE_PROTOCOL");
+            assert!(
+                error.message.contains("instance identity"),
+                "{}",
+                error.message
+            );
+        }
+        // A foreign runtime key is refused.
+        assert_eq!(
+            parse_connection_ready(&value, "other-key", None)
+                .unwrap_err()
+                .code,
+            "NATIVE_PROTOCOL"
+        );
+    }
 }

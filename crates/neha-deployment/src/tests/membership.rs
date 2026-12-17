@@ -2218,6 +2218,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         supports_app_control: false,
         supports_text_input: true,
         supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
         os: Some(neha_computer::channel::PlatformOs::Linux),
         permissions: vec![],
         read_isolation: None,
@@ -2230,6 +2231,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         origin: None,
         connection: None,
         mcp_servers: vec![],
+        mcp_error: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2374,6 +2376,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             supports_app_control: false,
             supports_text_input: true,
             supports_horizontal_wheel: true,
+            supports_app_scroll_target: true,
             os: Some(neha_computer::channel::PlatformOs::Linux),
             permissions: vec![],
             read_isolation: None,
@@ -2388,6 +2391,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             origin: None,
             connection: None,
             mcp_servers: vec![],
+            mcp_error: None,
         };
         device
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

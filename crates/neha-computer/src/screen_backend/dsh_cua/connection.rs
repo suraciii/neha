@@ -14,7 +14,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use super::protocol::{
-    ClientConfig, MAX_HANDSHAKE_BYTES, NativeError, ReadyFrame, handshake_refusal, parse_ready,
+    ClientConfig, MAX_HANDSHAKE_BYTES, NativeError, ReadyFrame, handshake_refusal,
+    parse_connection_ready,
 };
 
 /// One framed JSONL connection over a byte stream.
@@ -76,7 +77,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
             if let Some(refusal) = handshake_refusal(&frame) {
                 return Err(refusal);
             }
-            let ready = parse_ready(&frame, runtime_key, expected_instance)?;
+            let ready = parse_connection_ready(&frame, runtime_key, expected_instance)?;
             Ok((connection, ready))
         };
         match tokio::time::timeout(Duration::from_millis(timeout_ms), handshake).await {

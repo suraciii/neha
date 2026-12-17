@@ -1158,8 +1158,13 @@ pub struct OfferedTools {
 pub struct UnavailableMcp {
     /// The server's name, which holds letters, digits, and `-` only.
     pub server_name: String,
-    /// `auth_required`, `unreachable`, `failed`, or a deployment refusal.
+    /// `auth_required`, `unreachable`, `failed`, a Computer MCP failure, or a
+    /// deployment refusal.
     pub reason: &'static str,
+    /// A bounded, single-line Computer MCP failure detail when the Computer
+    /// reported one. Space MCP discovery keeps this empty: it carries no
+    /// upstream text.
+    pub detail: Option<String>,
 }
 
 /// Appends the tools a Run loaded before a wait or a restart.

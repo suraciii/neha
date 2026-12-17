@@ -537,7 +537,11 @@ fn parse_action_step(value: &Value) -> Result<AppStep, String> {
             })
         }
         "scroll" => {
-            check_keys(&map, &["x", "y", "relative", "delta_x", "delta_y"])?;
+            check_keys(
+                &map,
+                &["target", "x", "y", "relative", "delta_x", "delta_y"],
+            )?;
+            let target = take_ref(&mut map, "target", MAX_REF_BYTES)?;
             let relative = take_bool(&mut map, "relative")?;
             let delta_x = take_i32(&mut map, "delta_x")?.unwrap_or(0);
             let delta_y = take_i32(&mut map, "delta_y")?.unwrap_or(0);
@@ -547,8 +551,26 @@ fn parse_action_step(value: &Value) -> Result<AppStep, String> {
             if delta_x == 0 && delta_y == 0 {
                 return Err("scroll needs a non-zero delta_x or delta_y".to_owned());
             }
-            let (x, y) = parse_point(&mut map, "x", "y", relative)?;
+            let (x, y) = match &target {
+                Some(_) => {
+                    if map.contains_key("x") || map.contains_key("y") {
+                        return Err("kind \"scroll\" takes either target or x and y".to_owned());
+                    }
+                    if relative {
+                        return Err(
+                            "scroll target scrolls an element; relative applies to x and y"
+                                .to_owned(),
+                        );
+                    }
+                    (None, None)
+                }
+                None => {
+                    let (x, y) = parse_point(&mut map, "x", "y", relative)?;
+                    (Some(x), Some(y))
+                }
+            };
             AppStep::Command(AppAction::Scroll {
+                target,
                 x,
                 y,
                 relative,
@@ -976,12 +998,24 @@ mod tests {
                     {"kind":"perform_action","target":"@obs-1:e5","action":"AXPress","argument":{"count":1}},
                     {"kind":"show"},
                     {"kind":"activate"},
-                    {"kind":"wait","ms":25000}
+                    {"kind":"wait","ms":25000},
+                    {"kind":"scroll","target":"@obs-1:e5","delta_y":2}
                 ]
             }"#,
         )
         .unwrap();
-        assert_eq!(batch.steps.len(), 17);
+        assert_eq!(batch.steps.len(), 18);
+        assert!(matches!(
+            batch.steps.last(),
+            Some(AppStep::Command(AppAction::Scroll {
+                target: Some(target),
+                x: None,
+                y: None,
+                delta_x: 0,
+                delta_y: 2,
+                ..
+            })) if target == "@obs-1:e5"
+        ));
         assert!(batch.observe);
         assert!(batch.steps[7].is_type_secret());
         assert!(!batch.steps.iter().all(AppStep::is_input));
@@ -997,6 +1031,8 @@ mod tests {
             r#"{"actions":[{"kind":"drag","from_x":0,"from_y":0,"to_x":1,"to_y":1,"surprise":1}]}"#,
             r#"{"actions":[{"kind":"scroll","x":1,"y":2,"delta_x":0,"delta_y":0}]}"#,
             r#"{"actions":[{"kind":"scroll","x":1,"y":2,"delta_x":11}]}"#,
+            r#"{"actions":[{"kind":"scroll","target":"@obs-1:e1","x":1,"y":2,"delta_y":1}]}"#,
+            r#"{"actions":[{"kind":"scroll","target":"@obs-1:e1","relative":true,"delta_y":1}]}"#,
             r#"{"actions":[{"kind":"type","text":"x","target":""}]}"#,
             r#"{"actions":[{"kind":"type_secret","entry":"e"}]}"#,
             r#"{"actions":[{"kind":"type_secret","target":"@obs-1:e1","entry":""}]}"#,

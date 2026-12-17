@@ -355,6 +355,9 @@ pub struct ComputerLink {
     /// The Computer-local MCP servers its greeting reported, by name,
     /// state, and known tool count (never commands or credentials).
     mcp_servers: Mutex<Vec<McpServerInfo>>,
+    /// Why the Computer's local `mcp.json` was refused, when the greeting
+    /// reported the configuration unusable.
+    mcp_error: Mutex<Option<String>>,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -372,6 +375,9 @@ pub struct ScreenDeclaration {
     pub supports_text_input: bool,
     /// Whether the daemon accepts the horizontal axis of a wheel event.
     pub supports_horizontal_wheel: bool,
+    /// Whether the daemon accepts an app scroll that targets an element or
+    /// window instead of numeric coordinates.
+    pub supports_app_scroll_target: bool,
     /// The operating system the daemon runs on, when it declared one.
     pub os: Option<PlatformOs>,
     /// Latest complete observation from the backend.
@@ -459,6 +465,7 @@ impl ComputerLink {
             writer_stopped,
             writer_abort: Mutex::new(None),
             mcp_servers: Mutex::new(Vec::new()),
+            mcp_error: Mutex::new(None),
         }
     }
 
@@ -492,6 +499,20 @@ impl ComputerLink {
     #[must_use]
     pub fn mcp_servers(&self) -> Vec<McpServerInfo> {
         self.mcp_servers.lock().expect("computer mcp lock").clone()
+    }
+
+    /// Records why the Computer's `mcp.json` was refused, when it was.
+    pub fn set_mcp_error(&self, error: Option<String>) {
+        *self.mcp_error.lock().expect("computer mcp error lock") = error;
+    }
+
+    /// The configuration error this Computer's last greeting reported.
+    #[must_use]
+    pub fn mcp_error(&self) -> Option<String> {
+        self.mcp_error
+            .lock()
+            .expect("computer mcp error lock")
+            .clone()
     }
 
     /// Lists one configured Computer-local MCP server's tools.
@@ -646,6 +667,14 @@ impl ComputerLink {
             .supports_horizontal_wheel
     }
 
+    /// Returns whether the daemon accepts a target-based app scroll.
+    pub fn supports_app_scroll_target(&self) -> bool {
+        self.screen
+            .lock()
+            .expect("computer screen lock")
+            .supports_app_scroll_target
+    }
+
     /// Returns the operating system the daemon declared, when it named one.
     pub fn platform_os(&self) -> Option<PlatformOs> {
         self.screen.lock().expect("computer screen lock").os
@@ -656,11 +685,23 @@ impl ComputerLink {
         permissions: Vec<neha_computer::channel::PlatformPermission>,
     ) -> bool {
         let mut screen = self.screen.lock().expect("computer screen lock");
-        if screen.permissions == permissions {
+        // A Local daemon that connected before its operating-system grant
+        // announced `supports_app_control: false`. Once a later permission
+        // observation reports the required grant, open the declared app
+        // surface without waiting for a reconnect.
+        let accessibility_granted = permissions.iter().any(|permission| {
+            matches!(permission.kind.as_str(), "accessibility" | "atspi")
+                && permission.state == "granted"
+        });
+        let changed = screen.permissions != permissions || (accessibility_granted && !screen.apps);
+        if !changed {
             return false;
         }
         let macos = screen.requires_macos_permissions();
         screen.permissions = permissions;
+        if accessibility_granted {
+            screen.apps = true;
+        }
         let macos = macos || screen.requires_macos_permissions();
         screen.restrict_control(macos);
         true
@@ -1553,6 +1594,14 @@ impl ComputerLinks {
             .is_some_and(|link| link.supports_horizontal_wheel())
     }
 
+    /// Returns whether the Computer's channel accepts a target-based app
+    /// scroll.
+    #[must_use]
+    pub fn supports_app_scroll_target(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_app_scroll_target())
+    }
+
     /// Returns the operating system the Computer's daemon declared, when it
     /// named one.
     #[must_use]
@@ -1647,6 +1696,12 @@ impl ComputerLinks {
         self.link(computer)
             .map(|link| link.mcp_servers())
             .unwrap_or_default()
+    }
+
+    /// The configuration error this Computer's last greeting reported.
+    #[must_use]
+    pub fn mcp_error(&self, computer: Id) -> Option<String> {
+        self.link(computer).and_then(|link| link.mcp_error())
     }
 
     /// Only the isolated Hosted desktop offers screen actions and remote control.
@@ -2763,5 +2818,58 @@ mod tests {
         assert!(links.origin(computer).is_none());
         assert!(links.read_isolation(computer).is_none());
         assert!(links.access_capabilities(computer).is_none());
+    }
+
+    #[test]
+    fn a_granted_accessibility_permission_opens_app_control_without_reconnect() {
+        use neha_computer::channel::PlatformPermission;
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                apps: false,
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..ScreenDeclaration::default()
+            },
+            24,
+            None,
+        );
+        assert!(!links.app_control(computer, "local"));
+        assert!(link.update_permissions(vec![PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }]));
+        assert!(
+            links.app_control(computer, "local"),
+            "a later permission observation opens the declared app surface"
+        );
+        // Repeating the same granted observation is not a change.
+        assert!(!link.update_permissions(vec![PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }]));
+    }
+
+    #[test]
+    fn a_greeting_mcp_error_is_recorded_and_cleared_by_the_next_greeting() {
+        let (links, computer, link, _outgoing) = connected();
+        assert_eq!(links.mcp_error(computer), None);
+        link.set_mcp_error(Some("mcp.json must be private to its owner".to_owned()));
+        assert_eq!(
+            links.mcp_error(computer).as_deref(),
+            Some("mcp.json must be private to its owner")
+        );
+        link.set_mcp_error(None);
+        assert_eq!(links.mcp_error(computer), None);
     }
 }

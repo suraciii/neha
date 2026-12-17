@@ -7484,9 +7484,9 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         old_incoming.try_recv().is_err(),
         "a version 22 daemon never receives McpList"
     );
-    // A server whose listing fails is reported by a static reason only: the
-    // daemon's raw error text is neither logged, shown, nor kept in the
-    // settings snapshot. The link snapshot records the failed state.
+    // A server whose listing fails keeps the Computer's real failure detail
+    // for the owner-visible prompt and logs it; the link snapshot records the
+    // failed state.
     let (bad_frames, mut bad_incoming) = tokio::sync::mpsc::channel(8);
     let bad_links = ComputerLinks::new();
     let bad_link = bad_links.connect_with_version(
@@ -7531,10 +7531,11 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
     assert!(broken.is_empty());
     assert_eq!(unavailable.len(), 1);
     assert_eq!(unavailable[0].server_name, "computer:fake-dev");
-    assert_eq!(unavailable[0].reason, "computer_unreachable");
-    assert!(
-        !unavailable[0].reason.contains("daemon error"),
-        "the prompt gets a static reason, not raw daemon text"
+    assert_eq!(unavailable[0].reason, "computer_failed");
+    assert_eq!(
+        unavailable[0].detail.as_deref(),
+        Some("raw daemon error with a secret-looking string"),
+        "the real discovery failure is preserved"
     );
     let failed_snapshot = bad_link.mcp_servers();
     assert_eq!(failed_snapshot[0].state, McpServerState::Failed);

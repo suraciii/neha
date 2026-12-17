@@ -785,9 +785,11 @@ pub fn system_prompt_with_skills(
 
 /// The fixed per-request section that names enabled servers a Run cannot use.
 ///
-/// The section carries names and one reason from the closed discovery set. It
-/// follows every stable instruction, so a sign-in that changes the list does
-/// not invalidate the cached prefix above it.
+/// The section carries names and one reason from the closed discovery set,
+/// plus the Computer's bounded failure detail for a Computer-local server so
+/// its owner sees why `mcp.json` failed instead of a generic "unreachable".
+/// It follows every stable instruction, so a sign-in that changes the list
+/// does not invalidate the cached prefix above it.
 pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
     if unavailable.is_empty() {
         return String::new();
@@ -801,10 +803,39 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
             "computer_unreachable" => {
                 "the Computer's local MCP server did not answer; ask its owner to check mcp.json on that Computer"
             }
+            "computer_timeout" => {
+                "the Computer's local MCP server did not list its tools in time; ask its owner to check mcp.json on that Computer"
+            }
+            "computer_failed" => {
+                "the Computer's local MCP server failed; ask its owner to check mcp.json on that Computer"
+            }
             _ => "this deployment refuses it; tell the User what the deployment refuses",
         };
         let name = mcp.server_name.replace(['\n', '\r'], " ");
-        section.push_str(&format!("- {name}: {} ({guidance})\n", mcp.reason));
+        let detail = mcp
+            .detail
+            .as_deref()
+            .map(|detail| {
+                let clean: String = detail
+                    .chars()
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                let clean = clean.trim();
+                let bounded: String = clean.chars().take(400).collect();
+                if bounded.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {bounded}")
+                }
+            })
+            .unwrap_or_default();
+        section.push_str(&format!("- {name}: {}{detail} ({guidance})\n", mcp.reason));
     }
     section
 }
@@ -1671,13 +1702,14 @@ pub fn guide_scene(
     }
 }
 
-/// Whether this Run's Computer and links offer any screen or application
-/// tool, which decides the `computer-use` guide's visibility.
+/// Whether this Run is offered the current Local application tools
+/// (`app_windows`, `app_observe`, `app_act`) that the `computer-use` guide
+/// documents.
 ///
-/// The Skills index and the `skill` tool both call this authority; a Local
-/// Computer exposes the guide when the acting owner may control its
-/// applications (or take control of its screen), and a Hosted Computer when
-/// its screen is offered.
+/// The Skills index and the `skill` tool both call this authority. A Local
+/// Computer that only speaks the legacy tool family, or a Hosted Computer
+/// that offers screen/browser tools instead, does not advertise Local app
+/// guidance it cannot follow.
 pub fn screen_tools_visible(
     state: &State,
     bot: Id,
@@ -1697,12 +1729,11 @@ pub fn screen_tools_visible(
     match view.kind.as_str() {
         "local" => {
             links.offers_apps(view, acting)
-                || (state.bots.get(&bot).is_some_and(|bot| bot.owner == acting)
-                    && acting == view.owner
-                    && !neha_record::state::StateAccess::is_threaded_container(state, run.chat)
-                    && links.supports_local_control(view.id))
+                && !matches!(
+                    links.channel_version(view.id),
+                    Some(version) if version < neha::computer::APP_OBSERVE_VERSION
+                )
         }
-        "hosted" => links.offers_screen(view.id, &view.kind),
         _ => false,
     }
 }
@@ -1818,14 +1849,15 @@ pub fn run_tools_and_skills(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let screen_tools = match screens {
-        super::ScreenOffer::Hosted { .. } => true,
+    // The `computer-use` guide documents the current Local application tools
+    // only; legacy Local and Hosted screen tools have other surfaces.
+    let screen_tools = matches!(
+        screens,
         super::ScreenOffer::Local {
-            app_tools,
-            takeover,
-        } => app_tools != super::AppToolsOffer::None || takeover,
-        super::ScreenOffer::None => false,
-    };
+            app_tools: super::AppToolsOffer::Current,
+            ..
+        }
+    );
     let guides = state
         .read()
         .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat, screen_tools)))
@@ -3687,10 +3719,17 @@ mod tests {
             UnavailableMcp {
                 server_name: "gmail".to_owned(),
                 reason: "auth_required",
+                detail: None,
             },
             UnavailableMcp {
                 server_name: "docs".to_owned(),
                 reason: "unreachable",
+                detail: None,
+            },
+            UnavailableMcp {
+                server_name: "computer:local".to_owned(),
+                reason: "computer_failed",
+                detail: Some("cannot start the MCP server: missing program".to_owned()),
             },
         ]);
         assert!(section.contains("- gmail: auth_required"), "{section}");
@@ -3699,6 +3738,12 @@ mod tests {
             "{section}"
         );
         assert!(section.contains("- docs: unreachable"), "{section}");
+        assert!(
+            section.contains(
+                "computer:local: computer_failed — cannot start the MCP server: missing program"
+            ),
+            "{section}"
+        );
         assert!(!section.contains("https://"), "{section}");
     }
 

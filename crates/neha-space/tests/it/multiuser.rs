@@ -647,6 +647,7 @@ async fn group_fixture_with_presence(
                 supports_app_control: false,
                 supports_text_input: true,
                 supports_horizontal_wheel: true,
+                supports_app_scroll_target: true,
                 os: Some(neha_computer::channel::PlatformOs::Linux),
                 permissions: vec![],
                 read_isolation: None,
@@ -657,6 +658,7 @@ async fn group_fixture_with_presence(
                 origin: None,
                 connection: Some(neha::id::Id::new().to_string()),
                 mcp_servers: vec![],
+                mcp_error: None,
             })
             .unwrap()
             .into(),

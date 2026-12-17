@@ -619,7 +619,20 @@ pub(super) async fn connect_and_serve(
     let connection = connection_token();
     // A Computer's MCP servers are its owner's local configuration in
     // `<computer_home>/mcp.json`; the greeting reports only names and state.
-    let mcp = Arc::new(McpHost::open(mcp_directory(config)));
+    let mcp = Arc::new(match mcp_directory(config) {
+        Ok(directory) => McpHost::open_with_default_cwd(directory, Some(config.workspace.clone())),
+        Err(error) => McpHost::unavailable(format!(
+            "cannot determine this Computer's configuration directory: {error}"
+        )),
+    });
+    if let Some(error) = mcp.config_error() {
+        tracing::warn!(
+            target: "neha::computer::mcp",
+            error = %error,
+            directory = %mcp.directory().display(),
+            "the Computer MCP configuration is unusable; Computer MCP tools stay disabled until the file is fixed"
+        );
+    }
     let hello_workspace =
         crate::local::normalize_dos_path(&active_workspace_path(&active_workspace));
     let hello_frame = DeviceFrame::Hello {
@@ -648,6 +661,7 @@ pub(super) async fn connect_and_serve(
         // beyond them is refused as one unsupported event.
         supports_text_input: worker || local_control,
         supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
         os: platform_os(),
         read_isolation: None,
         permissions,
@@ -658,6 +672,7 @@ pub(super) async fn connect_and_serve(
         origin: (!worker).then(|| config.space_url.clone()),
         connection: Some(connection.clone()),
         mcp_servers: mcp.servers(),
+        mcp_error: mcp.config_error().map(ToOwned::to_owned),
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -708,10 +723,10 @@ pub(super) async fn connect_and_serve(
 /// Returns the directory holding this Computer's `mcp.json`.
 ///
 /// `NEHA_COMPUTER_HOME` / the platform's configuration directory is the
-/// owner's Computer home; when the process has none, the Workspace directory
-/// is the only local root this daemon knows.
-fn mcp_directory(config: &Config) -> PathBuf {
-    super::config::config_directory().unwrap_or_else(|_| config.workspace.clone())
+/// owner's Computer home. A process without one never falls back to the
+/// Workspace directory, which a Bot can write.
+fn mcp_directory(_config: &Config) -> Result<PathBuf> {
+    super::config::config_directory()
 }
 
 /// Cancels one in-flight connection step when the daemon stops. The caller
@@ -1105,6 +1120,7 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
+                                let stop = stop.clone();
                                 #[cfg(test)]
                                 record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
@@ -1122,7 +1138,13 @@ pub(super) async fn serve_channel(
                                             error: Some(error),
                                         },
                                     };
-                                    let _ = queue_answer(&answers, &outbound_bytes, answer).await;
+                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                        tracing::warn!(
+                                            target: "neha::computer::mcp",
+                                            "the Computer MCP tool-list answer could not be queued; closing the channel"
+                                        );
+                                        let _ = stop.send(true);
+                                    }
                                 });
                             }
                             Ok(HostFrame::McpCall {
@@ -1135,6 +1157,7 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
+                                let stop = stop.clone();
                                 #[cfg(test)]
                                 record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
@@ -1147,7 +1170,13 @@ pub(super) async fn serve_channel(
                                         },
                                         Err(message) => DeviceFrame::Failed { id, message },
                                     };
-                                    let _ = queue_answer(&answers, &outbound_bytes, answer).await;
+                                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                        tracing::warn!(
+                                            target: "neha::computer::mcp",
+                                            "the Computer MCP tool-call answer could not be queued; closing the channel"
+                                        );
+                                        let _ = stop.send(true);
+                                    }
                                 });
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
@@ -4146,6 +4175,8 @@ for line in sys.stdin:
                         env,
                         cwd: None,
                         idle_timeout_secs: Some(60),
+                        startup_timeout_secs: None,
+                        call_timeout_secs: None,
                     },
                 )]),
             },
@@ -4242,6 +4273,8 @@ for line in sys.stdin:
                         env: std::collections::BTreeMap::new(),
                         cwd: None,
                         idle_timeout_secs: Some(60),
+                        startup_timeout_secs: None,
+                        call_timeout_secs: None,
                     },
                 )]),
             },

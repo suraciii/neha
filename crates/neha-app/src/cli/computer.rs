@@ -234,6 +234,12 @@ pub(super) enum ComputerCommand {
     /// never receive a Space Vault credential. Only this machine can change
     /// them; the Space can only list and call them over the Computer channel.
     Mcp {
+        /// Read and write `mcp.json` in this Computer home directory.
+        #[arg(long, global = true, value_name = "DIR")]
+        computer_home: Option<std::path::PathBuf>,
+        /// Use the Neha desktop app's Computer home directory.
+        #[arg(long, global = true)]
+        desktop: bool,
         #[command(subcommand)]
         command: mcp::McpCommand,
     },
@@ -655,7 +661,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 }
             }
         }
-        ComputerCommand::Mcp { command } => mcp::run(command).await?,
+        ComputerCommand::Mcp {
+            computer_home,
+            desktop,
+            command,
+        } => mcp::run(command, computer_home, desktop).await?,
         ComputerCommand::List => {
             let credential = Credential::load()?;
             let result: Vec<ComputerView> =
@@ -1071,6 +1081,7 @@ mod tests {
             app_control: false,
             permissions: Vec::new(),
             mcp_servers: None,
+            mcp_error: None,
             asleep: false,
             starting: false,
             start_failed: None,

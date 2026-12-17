@@ -415,6 +415,15 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mcp_servers: Option<Vec<neha::computer::McpServerInfo>>,
+    /// Why the connected Local Computer's `mcp.json` was refused, when its
+    /// greeting reported the configuration unusable.
+    ///
+    /// `None` when the file loaded, the Computer is offline or older, or the
+    /// viewer is not its owner. Settings shows the reason instead of an empty
+    /// server list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_error: Option<String>,
     /// Whether a worker-backed Desktop is asleep.
     #[serde(default)]
     pub asleep: bool,

@@ -1477,6 +1477,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         supports_app_control: false,
         supports_text_input: true,
         supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
         os: Some(neha_computer::channel::PlatformOs::Linux),
         permissions: vec![],
         read_isolation: None,
@@ -1491,6 +1492,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         origin: None,
         connection: None,
         mcp_servers: vec![],
+        mcp_error: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1652,6 +1654,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         supports_app_control: false,
         supports_text_input: true,
         supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
         os: Some(neha_computer::channel::PlatformOs::Linux),
         permissions: vec![],
         read_isolation: None,
@@ -1662,6 +1665,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         origin: None,
         connection: None,
         mcp_servers: vec![],
+        mcp_error: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

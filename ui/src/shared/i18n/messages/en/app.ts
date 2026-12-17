@@ -1930,6 +1930,7 @@ const app = {
   "settings.computers.device.title": "Device permissions",
   "settings.computers.device.unknown": "Permission state unknown",
   "settings.computers.mcp.empty": "No Computer MCP servers are configured on this Computer.",
+  "settings.computers.mcp.configError": "mcp.json was refused: {error}",
   "settings.computers.mcp.hint":
     "MCP servers configured on this Computer by its owner. They run on this machine and never receive a Space Vault credential; change them on the Computer itself. The list is reported by the Computer and updates when its tools are listed or called.",
   "settings.computers.mcp.readOnly": "Read-only",

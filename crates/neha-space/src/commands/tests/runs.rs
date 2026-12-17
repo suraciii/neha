@@ -1966,6 +1966,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         app_control: false,
         permissions: vec![],
         mcp_servers: None,
+        mcp_error: None,
         asleep: false,
         starting: false,
         start_failed: None,
@@ -2056,6 +2057,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
             apps: true,
             supports_text_input: false,
             supports_horizontal_wheel: false,
+            supports_app_scroll_target: true,
             os: None,
             permissions: vec![neha_computer::channel::PlatformPermission {
                 kind: "atspi".into(),
