@@ -3910,6 +3910,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         },
         trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
+        external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
     };
     let action = Id::new();

@@ -4381,7 +4381,7 @@ fn run_row_with_origin(
         input: None,
         result: None,
         delivered: 0,
-        tainted: None,
+        taint_code: None,
     }
 }
 

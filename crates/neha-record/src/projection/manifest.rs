@@ -97,12 +97,16 @@ use neha::seq::Seq;
 /// Version 31 adds the working-directory source to `ActiveRunDto`, so an
 /// upgraded Space holding version 30 or earlier rebuilds once and a resumed Run
 /// keeps the folder configuration pinned at its start.
+///
+/// Version 32 adds `ActiveRunDto.external_taint`, so an entities-only cold open
+/// keeps the two-level taint of an active Run; an upgraded Space holding
+/// version 31 or earlier rebuilds once and the new field exists.
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 23 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
 /// startup. An N-1 writer that meets version 23 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub const HOT_STATE_MANIFEST_VERSION: &str = "31";
+pub const HOT_STATE_MANIFEST_VERSION: &str = "32";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub const MAX_AUTHORITY_KIND_VERSION: i64 = 36;

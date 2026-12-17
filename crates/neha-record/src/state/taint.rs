@@ -2,12 +2,22 @@
 //!
 //! These rules are pure State/StoreReader logic used by Auto review, run
 //! completion, and replay tests.
+//!
+//! Two levels answer different questions. The aggregate `tainted` flag says a
+//! Run read text it did not write, own Computer reads included; it keeps
+//! driving durable Space writes (memory, Standing Work, Space MCP, Space
+//! management, Note flush) and Subagent inheritance. The `external` flag says
+//! the Run read content from outside its Computer: a Space MCP answer, an
+//! open-web read, a Library Page, another Computer, a Watcher or ProcessEvent
+//! input, or a Subagent that did. Only the external level gates Local
+//! mutations and cross-Computer pivots, so reading one's own shell, files, or
+//! screen never adds a card to the next action on that machine.
 
 use neha::id::Id;
 use neha::time::Timestamp;
 use serde_json::Value;
 
-use crate::state::RunView;
+use crate::state::{ActionView, RunView};
 use crate::store::read::SubagentQuery;
 use crate::store::{ProjectedStore, StoreReader};
 
@@ -26,20 +36,47 @@ fn command_for_check(check: Id) -> Id {
     Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
 }
 
-/// Returns whether one finished action's result may carry untrusted text.
+/// Returns whether one built-in tool reads the Run's own Computer.
 ///
-/// A server's tool answer, a shell command, a file read, a skill's script, and
-/// a screen or app snapshot all carry text the Run did not write. Plan and
-/// memory answers, questions, and a Space listing are the Run's own state and
-/// never taint it. A `space_read_context` Page read is external text too, but
-/// it is decided by its arguments and outcome through [`reads_library_page`].
+/// A shell, a managed process session, a file read, a skill's script, a
+/// screen, or an application observation carries text the machine produced.
+/// It still counts as the aggregate taint that durable Space writes respect,
+/// but it is never external: reading one's own machine does not make a later
+/// action on that same machine suspicious.
+#[must_use]
+pub fn own_computer_read(tool: &str) -> bool {
+    tool == neha::tool::SHELL
+        || tool == neha::tool::PROCESS_START
+        || tool == neha::tool::PROCESS_READ
+        || tool == neha::tool::PROCESS_STOP
+        || tool == neha::tool::READ_FILE
+        || tool == neha::tool::RUN_SKILL_SCRIPT
+        // Screen predicates include the Hosted browser tools; those read the
+        // open web and are external wherever they run.
+        || (neha::tool::is_screen(tool) && !neha::tool::is_browser(tool))
+}
+
+/// Returns whether one built-in tool reads the open web.
 ///
-/// A Computer-local MCP server is the machine's own tool, like its shell or
-/// screen, but only for the Computer that owns it: `home` is the Run's Home
-/// Computer and `computer` is the Computer the action ran on. A read from any
-/// other Computer, or one whose source the record does not name, is external.
-/// PR4 will split the two levels further.
-pub fn action_taints(
+/// The browser tools drive a Hosted Computer's visible browser, and every
+/// answer they return is page text the Computer never produced. An open-web
+/// read is external wherever the Computer is.
+#[must_use]
+pub fn is_external_web_tool(tool: &str) -> bool {
+    neha::tool::is_browser(tool)
+}
+
+/// Returns whether one finished action's result is external to the target
+/// Computer.
+///
+/// A Space MCP answer crosses from the Space side, so it is external. A
+/// Computer MCP answer is the machine's own only when it ran on the Run's
+/// Home Computer: a named other Computer, or an unnamed source, fails closed
+/// to external. An open-web read is external, and so is a shell, file, or
+/// screen read on a Computer other than Home. An action recorded without a
+/// target ran on the Home Computer.
+#[must_use]
+pub fn external_read_taints(
     tool: &str,
     server: Option<Id>,
     computer: Option<Id>,
@@ -51,13 +88,46 @@ pub fn action_taints(
         }
         return home.is_none_or(|home| computer != Some(home));
     }
-    tool == neha::tool::SHELL
-        || tool == neha::tool::PROCESS_START
-        || tool == neha::tool::PROCESS_READ
-        || tool == neha::tool::PROCESS_STOP
-        || tool == neha::tool::READ_FILE
-        || tool == neha::tool::RUN_SKILL_SCRIPT
-        || neha::tool::is_screen(tool)
+    if is_external_web_tool(tool) {
+        return true;
+    }
+    if own_computer_read(tool) {
+        return match (home, computer) {
+            (Some(_), None) => false,
+            (Some(home), Some(source)) => source != home,
+            (None, _) => true,
+        };
+    }
+    false
+}
+
+/// Returns whether one finished action's result may carry untrusted text.
+///
+/// This is the aggregate level: it covers both the Run's own Computer reads
+/// and external content. A server's tool answer, a shell command, a file
+/// read, a skill's script, and a screen or app observation all carry text the
+/// Run did not write. Plan and memory answers, questions, and a Space listing
+/// are the Run's own state and never taint it. A `space_read_context` Page
+/// read is external text too, but it is decided by its arguments and outcome
+/// through [`reads_library_page`].
+///
+/// A Computer-local MCP server is the machine's own tool, like its shell or
+/// screen, but only for the Computer that owns it: `home` is the Run's Home
+/// Computer and `computer` is the Computer the action ran on. Its Home answer
+/// is aggregate taint (untrusted text for durable Space writes and Subagent
+/// inheritance) but not external taint (it adds no Local mutation card). A read
+/// from any other Computer, or one whose source the record does not name, is
+/// external on both levels. Every other MCP server's answer is external too.
+#[must_use]
+pub fn action_taints(
+    tool: &str,
+    server: Option<Id>,
+    computer: Option<Id>,
+    home: Option<Id>,
+) -> bool {
+    external_read_taints(tool, server, computer, home)
+        || own_computer_read(tool)
+        || server.is_some()
 }
 
 /// Returns whether one `space_read_context` call names a Library Page.
@@ -73,6 +143,131 @@ pub fn reads_library_page(tool: &str, arguments: &Value) -> bool {
             .get("page")
             .and_then(Value::as_str)
             .is_some_and(|page| !page.is_empty())
+}
+
+/// Returns whether a `transfer_file` action reads from outside the target
+/// Computer.
+///
+/// A transfer runs on both ends: the content it brought crosses from its
+/// source even though the recorded action names the destination. A card
+/// records the source it approved, and that identity outranks a name: a
+/// Computer renamed after the copy could otherwise make it look local. Only a
+/// copy no card recorded falls back to the `from_computer` argument; an
+/// absolute name that matches no single Computer counts as outside the target,
+/// and an absent name means the Home Computer.
+#[must_use]
+pub fn transfer_reads_outside(
+    state: &crate::state::State,
+    action: &ActionView,
+    target: Option<Id>,
+) -> bool {
+    let named = action
+        .arguments
+        .get("from_computer")
+        .and_then(Value::as_str);
+    transfer_source_outside(state, action.id, named, target)
+}
+
+/// Returns whether the source of one `transfer_file` action lies outside
+/// `target`, from the recorded card source or the `from_computer` name.
+#[must_use]
+pub fn transfer_source_outside(
+    state: &crate::state::State,
+    action: Id,
+    named: Option<&str>,
+    target: Option<Id>,
+) -> bool {
+    let recorded = state
+        .approvals
+        .iter()
+        .find(|approval| approval.action == action)
+        .map(|approval| approval.transfer_from);
+    let Some(target) = target else {
+        return true;
+    };
+    let source = match recorded {
+        Some(Some(source)) => source,
+        Some(None) => return true,
+        None => {
+            let named = named.map(str::trim).filter(|name| !name.is_empty());
+            match named {
+                None => target,
+                Some(named) => {
+                    if let Ok(id) = named.parse::<Id>() {
+                        id
+                    } else {
+                        let mut matches = state
+                            .computers
+                            .values()
+                            .filter(|computer| computer.name.eq_ignore_ascii_case(named))
+                            .map(|computer| computer.id);
+                        let Some(first) = matches.next() else {
+                            return true;
+                        };
+                        if matches.next().is_some() {
+                            return true;
+                        }
+                        first
+                    }
+                }
+            }
+        }
+    };
+    source != target
+}
+
+/// Encodes both taint levels into the one integer a projected Run row keeps.
+///
+/// The `proj_runs.tainted` column predates the external level, and no schema
+/// change is needed to carry it: the column is already a nullable integer.
+/// Values 0 and 1 are a row written before this version; they carry the
+/// aggregate flag only, and a reader treats their external level as unknown
+/// (fail closed to external). New rows use `4 + tainted + 2 * external`: 4 is
+/// clean on both levels, 5 aggregate-only (own Computer read), 6 external
+/// only, and 7 both. A NULL keeps both levels unknown.
+#[must_use]
+pub fn encode_projection(tainted: Option<bool>, external: Option<bool>) -> Option<i64> {
+    match (tainted, external) {
+        (None, None) => None,
+        (Some(tainted), Some(external)) => Some(4 + i64::from(tainted) + 2 * i64::from(external)),
+        // An aggregate-only record predates the external field: keep the old
+        // encoding so its external level stays unknown.
+        (Some(tainted), None) => Some(i64::from(tainted)),
+        // An external answer without an aggregate one cannot prove the Run
+        // clean, so it records both.
+        (None, Some(external)) => Some(5 + 2 * i64::from(external)),
+    }
+}
+
+/// Decodes the projected taint column into `(aggregate, external)`.
+///
+/// A legacy value or a missing value leaves the external level unknown, which
+/// fails closed to external exactly as a missing `RunFinished.external_taint`
+/// does.
+#[must_use]
+pub fn decode_projection(value: Option<i64>) -> (Option<bool>, Option<bool>) {
+    match value {
+        None => (None, None),
+        Some(0) => (Some(false), None),
+        Some(1) => (Some(true), None),
+        Some(value) if (4..=7).contains(&value) => (Some(value & 1 == 1), Some(value & 2 == 2)),
+        Some(_) => (None, None),
+    }
+}
+
+/// The two taint levels one Run carries.
+///
+/// `tainted` is the aggregate flag that durable Space writes respect; it
+/// covers reads of the Run's own Computer as well as external content.
+/// `external` covers content from outside the Run's Computer: a Space MCP
+/// answer, an open-web read, a Library Page, another Computer, a Watcher or
+/// ProcessEvent input, or a Subagent or delivery that read such content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunTaint {
+    /// Read any untrusted text, own Computer included.
+    pub tainted: bool,
+    /// Read content outside the Run's Computer.
+    pub external: bool,
 }
 
 /// The prior turns one Subagent continuation reads in its private history.
@@ -106,10 +301,55 @@ enum TaintScan {
     Cold(ColdTaint),
 }
 
+/// Which taint level one scan answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Axis {
+    /// The aggregate flag: own Computer reads and external content.
+    Tainted,
+    /// The external flag: content from outside the Run's Computer.
+    External,
+}
+
+impl Axis {
+    /// The durable flag this level records on a finished Run.
+    fn recorded(self, run: &RunView) -> Option<bool> {
+        match self {
+            Self::Tainted => run.tainted,
+            Self::External => run.external_taint,
+        }
+    }
+
+    /// The durable flag a cold Subagent history row carries.
+    fn recorded_subagent(self, run: &crate::store::read::SubagentRun) -> Option<bool> {
+        match self {
+            Self::Tainted => run.tainted,
+            Self::External => run.external_taint,
+        }
+    }
+
+    /// Whether one finished action taints this level.
+    fn action_taints(self, action: &ActionView, home: Option<Id>) -> bool {
+        match self {
+            Self::Tainted => action_taints(&action.tool, action.server, action.computer, home),
+            Self::External => {
+                external_read_taints(&action.tool, action.server, action.computer, home)
+            }
+        }
+    }
+
+    /// The durable flag one recorded `subagent_list` detail answer carries.
+    fn detail_taint(self, answer: &str) -> Option<bool> {
+        match self {
+            Self::Tainted => subagent_detail_taint(answer),
+            Self::External => subagent_detail_external_taint(answer),
+        }
+    }
+}
+
 /// Returns whether a Run begins with untrusted text already read.
 ///
-/// A Run is tainted only by external untrusted text: a finished Action that
-/// read a server, shell, file, skill script, screen, app, or Library Page; a
+/// A Run is tainted only by untrusted text: a finished Action that read a
+/// server, shell, file, skill script, screen, app, or Library Page; a
 /// Watcher trigger whose command output reaches the Run; a Subagent's
 /// delivery or detail read that carried a tainted child, or a continuation
 /// turn that reads an earlier tainted turn's text; and the end of a Run that
@@ -122,14 +362,31 @@ pub async fn run_tainted(
     state: crate::state::StateRef<'_>,
     run: Id,
 ) -> bool {
-    let scan = match state.read() {
-        Ok(state) => state
-            .runs
-            .get(&run)
-            .map(|view| scan_hot_taint(&state, view)),
-        Err(_) => None,
-    };
-    resolve_scan(&store.record().reader(), scan).await
+    run_taint_axis(store, state, run, Axis::Tainted).await
+}
+
+/// Returns whether a Run read content outside its Computer.
+///
+/// The external level answers the Local mutation and cross-Computer gates.
+/// A record whose end predates the external field fails closed to external,
+/// exactly as a missing aggregate flag fails closed to tainted.
+pub async fn run_external_tainted(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> bool {
+    run_taint_axis(store, state, run, Axis::External).await
+}
+
+/// Returns both taint levels of one Run, rebuilding them from the record.
+pub async fn run_taint(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> RunTaint {
+    let tainted = run_taint_axis(store, state, run, Axis::Tainted).await;
+    let external = run_taint_axis(store, state, run, Axis::External).await;
+    RunTaint { tainted, external }
 }
 
 /// Returns whether a replayed [`crate::state::State`] marks one Run tainted.
@@ -137,8 +394,27 @@ pub async fn run_tainted(
 /// A replay has no Hot projection around it, so this reads the same rule with
 /// a record reader for any evidence that is not resident.
 pub async fn run_tainted_with(reader: &StoreReader, state: &crate::state::State, run: Id) -> bool {
-    let scan = state.runs.get(&run).map(|view| scan_hot_taint(state, view));
-    resolve_scan(reader, scan).await
+    run_taint_with_axis(reader, state, run, Axis::Tainted).await
+}
+
+/// Returns whether a replayed projection marks one Run external-tainted.
+pub async fn run_external_tainted_with(
+    reader: &StoreReader,
+    state: &crate::state::State,
+    run: Id,
+) -> bool {
+    run_taint_with_axis(reader, state, run, Axis::External).await
+}
+
+/// Returns both taint levels of one Run in a replayed projection.
+pub async fn run_taint_with(
+    reader: &StoreReader,
+    state: &crate::state::State,
+    run: Id,
+) -> RunTaint {
+    let tainted = run_taint_with_axis(reader, state, run, Axis::Tainted).await;
+    let external = run_taint_with_axis(reader, state, run, Axis::External).await;
+    RunTaint { tainted, external }
 }
 
 /// Returns whether one Run in a Hot-only [`crate::state::State`] is tainted.
@@ -146,52 +422,105 @@ pub async fn run_tainted_with(reader: &StoreReader, state: &crate::state::State,
 /// Unit tests replay raw events without a store. Evidence that left Hot fails
 /// closed, the same answer an unreadable record gives.
 pub fn run_tainted_hot(state: &crate::state::State, run: Id) -> bool {
-    match state.runs.get(&run).map(|view| scan_hot_taint(state, view)) {
+    run_taint_hot_axis(state, run, Axis::Tainted)
+}
+
+/// Returns whether one Run in a Hot-only State is external-tainted.
+pub fn run_external_tainted_hot(state: &crate::state::State, run: Id) -> bool {
+    run_taint_hot_axis(state, run, Axis::External)
+}
+
+/// Returns both taint levels when Hot state alone decides them, or `None` for
+/// either level still needing the record.
+pub fn run_taint_hot(state: &crate::state::State, run: Id) -> Option<RunTaint> {
+    let view = state.runs.get(&run)?;
+    let tainted = known_flag(state, view, Axis::Tainted)?;
+    let external = known_flag(state, view, Axis::External)?;
+    Some(RunTaint { tainted, external })
+}
+
+fn run_taint_hot_axis(state: &crate::state::State, run: Id, axis: Axis) -> bool {
+    match state
+        .runs
+        .get(&run)
+        .map(|view| scan_hot_taint_axis(state, view, axis))
+    {
         Some(TaintScan::Known(tainted)) => tainted,
         Some(TaintScan::Cold(_)) | None => true,
     }
 }
 
-/// Returns one Run's taint when Hot state alone decides it, or `None` when
-/// cold record evidence is still needed.
+/// Returns one Run's aggregate taint when Hot state alone decides it, or
+/// `None` when cold record evidence is still needed.
 ///
 /// Synchronous cancellation paths (such as `RunStop`) persist this value on
 /// `RunFinished` so a cleanly stopped parent does not later fail closed as
 /// tainted for its surviving Subagent, while a tainted parent stays durably
 /// marked tainted after eviction.
 pub fn known_run_tainted(state: &crate::state::State, run: &RunView) -> Option<bool> {
-    match scan_hot_taint(state, run) {
+    known_flag(state, run, Axis::Tainted)
+}
+
+/// Returns one Run's external taint when Hot state alone decides it.
+///
+/// A stopped Run persists this beside its aggregate flag so a Subagent it
+/// left behind is not handed an unknown external flag it would fail closed on.
+pub fn known_run_external_tainted(state: &crate::state::State, run: &RunView) -> Option<bool> {
+    known_flag(state, run, Axis::External)
+}
+
+/// Returns both taint levels when Hot state alone decides them.
+pub fn known_run_taint(state: &crate::state::State, run: &RunView) -> Option<RunTaint> {
+    Some(RunTaint {
+        tainted: known_flag(state, run, Axis::Tainted)?,
+        external: known_flag(state, run, Axis::External)?,
+    })
+}
+
+fn known_flag(state: &crate::state::State, run: &RunView, axis: Axis) -> Option<bool> {
+    match scan_hot_taint_axis(state, run, axis) {
         TaintScan::Known(tainted) => Some(tainted),
         TaintScan::Cold(_) => None,
     }
 }
 
-/// Reads the recorded evidence for one Run.
-fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
-    scan_hot_taint_inner(state, run, true)
+/// Reads the recorded evidence for one Run at one taint level.
+fn scan_hot_taint_axis(state: &crate::state::State, run: &RunView, axis: Axis) -> TaintScan {
+    scan_hot_taint_inner(state, run, axis, true)
 }
 
 /// Evaluates whether a Subagent's parent Run is already tainted in Hot state,
 /// or returns the evicted Run ids whose durable taint flags the record must
 /// resolve.
 pub fn parent_hot_taint(state: &crate::state::State, parent: Id) -> (bool, Vec<Id>) {
+    parent_hot_axis(state, parent, Axis::Tainted)
+}
+
+/// Evaluates whether a Subagent's parent Run is already external-tainted in
+/// Hot state, or the evicted Run ids whose external flags the record resolves.
+pub fn parent_hot_external_taint(state: &crate::state::State, parent: Id) -> (bool, Vec<Id>) {
+    parent_hot_axis(state, parent, Axis::External)
+}
+
+fn parent_hot_axis(state: &crate::state::State, parent: Id, axis: Axis) -> (bool, Vec<Id>) {
     let Some(view) = state.runs.get(&parent) else {
         return (false, vec![parent]);
     };
-    match scan_hot_taint_inner(state, view, false) {
+    match scan_hot_taint_inner(state, view, axis, false) {
         TaintScan::Known(tainted) => (tainted, Vec::new()),
         TaintScan::Cold(cold) => (cold.turns.is_some(), cold.flags),
     }
 }
 
-/// Reads the recorded evidence for one Run, optionally inheriting the taint of
-/// a Subagent's parent Run.
+/// Reads the recorded evidence for one Run at one taint level, optionally
+/// inheriting the taint of a Subagent's parent Run.
 fn scan_hot_taint_inner(
     state: &crate::state::State,
     run: &RunView,
+    axis: Axis,
     follow_parent: bool,
 ) -> TaintScan {
-    if run.tainted == Some(true) {
+    if axis.recorded(run) == Some(true) {
         return TaintScan::Known(true);
     }
     let mut tainted = false;
@@ -221,7 +550,7 @@ fn scan_hot_taint_inner(
     // the child before it runs any tool of its own.
     if let Some(subagent) = run.subagent {
         if follow_parent && let Some(parent_id) = run.subagent_parent {
-            let (parent_tainted, parent_cold) = parent_hot_taint(state, parent_id);
+            let (parent_tainted, parent_cold) = parent_hot_axis(state, parent_id, axis);
             if parent_tainted {
                 tainted = true;
             }
@@ -236,8 +565,9 @@ fn scan_hot_taint_inner(
                 && other.seq < run.seq
                 && (other.input.is_some() || other.result.is_some() || other.status.is_terminal())
         }) {
-            hot.insert(prior.id, prior.tainted);
-            if prior.tainted != Some(false) {
+            let flag = axis.recorded(prior);
+            hot.insert(prior.id, flag);
+            if flag != Some(false) {
                 tainted = true;
             }
         }
@@ -256,9 +586,10 @@ fn scan_hot_taint_inner(
         .map(|bot| run.computer.unwrap_or(bot.computer));
     if run.actions.iter().any(|action| {
         action.finished
-            && (action_taints(&action.tool, action.server, action.computer, home)
+            && (axis.action_taints(action, home)
                 || (action.status == neha::record::ActionStatus::Succeeded
-                    && reads_library_page(&action.tool, &action.arguments)))
+                    && reads_library_page(&action.tool, &action.arguments))
+                || (action.tool == "transfer_file" && transfer_reads_outside(state, action, home)))
     }) {
         tainted = true;
     }
@@ -283,7 +614,7 @@ fn scan_hot_taint_inner(
                     state
                         .subagent_answers
                         .get(&(run.id, reply.step, call.call.clone()))
-                        .map(|answer| subagent_detail_taint(answer)),
+                        .map(|answer| axis.detail_taint(answer)),
                     Some(Some(true))
                 ) {
                     tainted = true;
@@ -295,7 +626,7 @@ fn scan_hot_taint_inner(
         // ids, so the taint survives the child leaving Hot.
         for child in &reply.consumed_deliveries {
             match state.runs.get(child) {
-                Some(view) if view.tainted != Some(false) => tainted = true,
+                Some(view) if axis.recorded(view) != Some(false) => tainted = true,
                 Some(_) => {}
                 None => cold.flags.push(*child),
             }
@@ -307,8 +638,8 @@ fn scan_hot_taint_inner(
     // An ended Run persists the answer its recorder reached. A record whose
     // end carries no value predates the field and fails closed: a restart must
     // never launder a Run it cannot prove clean.
-    if let Some(tainted) = run.tainted {
-        return TaintScan::Known(tainted);
+    if let Some(flag) = axis.recorded(run) {
+        return TaintScan::Known(flag);
     }
     if run.status.is_terminal() {
         return TaintScan::Known(true);
@@ -337,6 +668,17 @@ pub fn watcher_trigger(run: &RunView) -> bool {
 /// A missing row, an unreadable record, or a legacy Run with `tainted == None`
 /// fails closed to tainted.
 pub async fn cold_flags_tainted(reader: &StoreReader, ids: &[Id]) -> bool {
+    cold_flags_tainted_axis(reader, ids, Axis::Tainted).await
+}
+
+/// Returns whether any evicted Run in `ids` cannot prove itself clean at the
+/// external level: a missing row, an unreadable record, or a legacy Run with
+/// `external_taint == None` fails closed to external.
+pub async fn cold_flags_external_tainted(reader: &StoreReader, ids: &[Id]) -> bool {
+    cold_flags_tainted_axis(reader, ids, Axis::External).await
+}
+
+async fn cold_flags_tainted_axis(reader: &StoreReader, ids: &[Id], axis: Axis) -> bool {
     if ids.is_empty() {
         return false;
     }
@@ -345,14 +687,43 @@ pub async fn cold_flags_tainted(reader: &StoreReader, ids: &[Id]) -> bool {
     };
     let mut flags = std::collections::HashMap::new();
     for snapshot in batch.runs {
-        flags.insert(snapshot.run.id, snapshot.run.tainted);
+        flags.insert(snapshot.run.id, axis.recorded(&snapshot.run));
     }
     ids.iter()
         .any(|run| flags.get(run).copied().flatten() != Some(false))
 }
 
+async fn run_taint_axis(
+    store: &ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+    axis: Axis,
+) -> bool {
+    let scan = match state.read() {
+        Ok(state) => state
+            .runs
+            .get(&run)
+            .map(|view| scan_hot_taint_axis(&state, view, axis)),
+        Err(_) => None,
+    };
+    resolve_scan(&store.record().reader(), scan, axis).await
+}
+
+async fn run_taint_with_axis(
+    reader: &StoreReader,
+    state: &crate::state::State,
+    run: Id,
+    axis: Axis,
+) -> bool {
+    let scan = state
+        .runs
+        .get(&run)
+        .map(|view| scan_hot_taint_axis(state, view, axis));
+    resolve_scan(reader, scan, axis).await
+}
+
 /// Resolves the evidence a Hot scan could not decide.
-async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>) -> bool {
+async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>, axis: Axis) -> bool {
     let Some(scan) = scan else {
         return true;
     };
@@ -364,7 +735,7 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>) -> bool {
     };
     // A child, parent, or earlier turn the record no longer names cannot prove
     // itself clean, so an unreadable or missing row fails closed.
-    if cold_flags_tainted(reader, &cold.flags).await {
+    if cold_flags_tainted_axis(reader, &cold.flags, axis).await {
         return true;
     }
     if let Some(turns) = cold.turns {
@@ -399,7 +770,7 @@ async fn resolve_scan(reader: &StoreReader, scan: Option<TaintScan>) -> bool {
                 .get(&prior.id)
                 .copied()
                 .flatten()
-                .or(prior.tainted);
+                .or_else(|| axis.recorded_subagent(prior));
             if flag != Some(false) {
                 return true;
             }
@@ -426,4 +797,73 @@ pub fn subagent_detail_taint(answer: &str) -> Option<bool> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
     )
+}
+
+/// Returns the durable external taint flag one recorded `subagent_list` detail
+/// answer carries, or `None` when the answer is not a detail read.
+///
+/// A detail read answers with the Subagent's output or error. An answer
+/// written before the external field existed fails closed to external, so a
+/// restart cannot launder content from outside the Computer.
+pub fn subagent_detail_external_taint(answer: &str) -> Option<bool> {
+    let value = serde_json::from_str::<Value>(answer).ok()?;
+    value.get("subagent")?;
+    value.get("output")?;
+
+    Some(
+        value
+            .get("external_taint")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_projection, encode_projection};
+
+    #[test]
+    fn the_projection_codec_keeps_legacy_rows_fail_closed_and_round_trips_new_ones() {
+        // A missing value, an old clean end, and an old tainted end carry no
+        // external answer: the external level stays unknown and fails closed.
+        assert_eq!(decode_projection(None), (None, None));
+        assert_eq!(decode_projection(Some(0)), (Some(false), None));
+        assert_eq!(decode_projection(Some(1)), (Some(true), None));
+        // The new encoding carries both levels.
+        assert_eq!(decode_projection(Some(4)), (Some(false), Some(false)));
+        assert_eq!(decode_projection(Some(5)), (Some(true), Some(false)));
+        assert_eq!(decode_projection(Some(6)), (Some(false), Some(true)));
+        assert_eq!(decode_projection(Some(7)), (Some(true), Some(true)));
+        // A value outside either encoding proves nothing and fails closed.
+        assert_eq!(decode_projection(Some(2)), (None, None));
+        assert_eq!(decode_projection(Some(3)), (None, None));
+        assert_eq!(decode_projection(Some(8)), (None, None));
+
+        for (tainted, external, code) in [
+            (false, false, 4),
+            (true, false, 5),
+            (false, true, 6),
+            (true, true, 7),
+        ] {
+            let encoded = encode_projection(Some(tainted), Some(external));
+            assert_eq!(encoded, Some(code));
+            assert_eq!(decode_projection(encoded), (Some(tainted), Some(external)));
+        }
+        // An aggregate-only answer keeps the legacy encoding, so its external
+        // level stays unknown instead of being read as clean.
+        assert_eq!(encode_projection(Some(false), None), Some(0));
+        assert_eq!(encode_projection(Some(true), None), Some(1));
+        assert_eq!(
+            decode_projection(encode_projection(Some(true), None)),
+            (Some(true), None)
+        );
+        // An external answer without an aggregate one records the aggregate
+        // as tainted: it cannot prove the Run clean.
+        assert_eq!(encode_projection(None, Some(false)), Some(5));
+        assert_eq!(
+            decode_projection(encode_projection(None, Some(true))),
+            (Some(true), Some(true))
+        );
+        assert_eq!(encode_projection(None, None), None);
+    }
 }

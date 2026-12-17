@@ -385,6 +385,7 @@ impl<'a> StandingOps<'a> {
                 neha::usage::Usage::default(),
                 Some("Standing Work was removed before the run started".to_owned()),
                 run.tainted,
+                Some(run.external_taint.unwrap_or(true)),
                 false,
             ));
         }
@@ -703,6 +704,7 @@ impl<'a> StandingOps<'a> {
             neha::usage::Usage::default(),
             Some("superseded by a newer Standing Work occurrence".to_owned()),
             run.tainted,
+            Some(run.external_taint.unwrap_or(true)),
             false,
         );
         self.append(
@@ -1334,7 +1336,7 @@ impl<'a> StandingOps<'a> {
 
     /// Ends queued Standing Work that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), BotError> {
-        type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>);
+        type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>, bool);
         let now = self.expiry.clock().now();
         let active_runs = self.active_runs_for(None).await?;
         let stale: Vec<StaleRun> = {
@@ -1361,11 +1363,12 @@ impl<'a> StandingOps<'a> {
                         run.standing_scheduled_at,
                         run.standing_manual,
                         run.tainted,
+                        run.external_taint.unwrap_or(true),
                     ))
                 })
                 .collect()
         };
-        for (run, bot, work_id, scheduled_at, manual, tainted) in stale {
+        for (run, bot, work_id, scheduled_at, manual, tainted, external_taint) in stale {
             let _gate = self.runs.gate(bot).await;
             // A start may have won while this scan waited for the Bot gate.
             if !self
@@ -1417,6 +1420,7 @@ impl<'a> StandingOps<'a> {
                 neha::usage::Usage::default(),
                 Some("Computer 离线超过 24 小时".to_owned()),
                 tainted,
+                Some(external_taint),
                 false,
             ));
             self.append(

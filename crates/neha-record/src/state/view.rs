@@ -1355,14 +1355,27 @@ pub struct RunView {
     /// or cleared it.
     #[serde(default)]
     pub plan: Vec<PlanEntry>,
-    /// Whether the Run read text it did not write.
+    /// Whether the Run read text it did not write (the aggregate level).
     ///
-    /// It is rebuilt from the record, so a restart cannot launder a tainted
-    /// Run: `false` is clean, and a missing value (a Run that has not
-    /// finished, or a record written before the field existed) is treated as
-    /// tainted.
+    /// It covers its own Computer's shell, file, screen, and Computer MCP
+    /// reads as well as content from outside that Computer. It is rebuilt from
+    /// the record, so a restart cannot launder a tainted Run: `false` is
+    /// clean, and a missing value (a Run that has not finished, or a record
+    /// written before the field existed) is treated as tainted. The narrower
+    /// [`Self::external_taint`] drives Local mutation and cross-Computer gates.
     #[serde(default)]
     pub tainted: Option<bool>,
+    /// Whether the Run read content from outside its Computer.
+    ///
+    /// This is the narrower level the Local mutation and cross-Computer gates
+    /// read: `true` means a Space MCP answer, an open-web read, a Library
+    /// Page, another Computer, a Watcher or ProcessEvent input, or a Subagent
+    /// that read one reached the Run. It is rebuilt from the record, so a
+    /// restart cannot launder a Run: `false` is clean, and a missing value (a
+    /// Run that has not finished, or a record written before the field
+    /// existed) is treated as external.
+    #[serde(default)]
+    pub external_taint: Option<bool>,
     /// Why the run stands aside, when it does.
     ///
     /// It is a wait of the live state rather than authority: a run with no

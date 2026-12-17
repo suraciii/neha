@@ -58,6 +58,9 @@ pub fn stop_run_drafts(state: &State, run: &RunView) -> Vec<EventDraft> {
     let tainted = run
         .tainted
         .or_else(|| crate::run::auto_review::known_run_tainted(state, run));
+    let external_taint = run
+        .external_taint
+        .or_else(|| crate::run::auto_review::known_run_external_tainted(state, run));
     drafts.push(crate::run::finish_run(
         run.bot,
         run.acting,
@@ -67,6 +70,7 @@ pub fn stop_run_drafts(state: &State, run: &RunView) -> Vec<EventDraft> {
         state.run_usage(run.id),
         None,
         tainted,
+        external_taint,
         false,
     ));
     drafts

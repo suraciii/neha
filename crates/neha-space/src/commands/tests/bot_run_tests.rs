@@ -424,6 +424,7 @@ mod approval {
         child.subagent = Some(Id::new());
         child.status = RunStatus::Succeeded;
         child.tainted = Some(tainted);
+        child.external_taint = Some(tainted);
         let mut state = panel.space.state.write().expect("the Space state");
         state.runs.insert(child.id, child.clone());
         state.replies.insert(
@@ -455,6 +456,7 @@ mod approval {
             "subagent": "00000000-0000-0000-0000-000000000000",
             "output": "the child found 42",
             "tainted": tainted,
+            "external_taint": tainted,
         })
         .to_string();
         let mut state = panel.space.state.write().expect("the Space state");
@@ -2741,7 +2743,9 @@ mod resolution {
 
 mod taint {
     use neha::id::Id;
-    use neha_record::state::taint::{run_tainted, run_tainted_with};
+    use neha_record::state::taint::{
+        run_external_tainted, run_external_tainted_with, run_tainted, run_tainted_with,
+    };
     use serde_json::json;
 
     /// Appends one finished `space_read_context` Action to a recorded Run.
@@ -3185,6 +3189,251 @@ mod taint {
         assert!(
             replayed_taint(&space, run).await,
             "a Page body the Run did not write marks a replayed Run tainted"
+        );
+    }
+
+    /// A new child or parent projection carries the external level; a legacy
+    /// end without the field fails closed to external even after it leaves
+    /// Hot, and a clean external child stays clean when read cold.
+    #[tokio::test]
+    async fn subagent_external_levels_replay_and_legacy_ends_fail_closed() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_record::store::AppendRequest;
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let (owner, computer, bot, chat, message) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let mut events: Vec<EventDraft> = Vec::new();
+        let user = |kind: EventKind, data: serde_json::Value| {
+            EventDraft::new(kind, Author::User(owner), data)
+        };
+        events.push(user(
+            EventKind::UserJoined,
+            json!({"display_name": "Ada", "is_admin": true}),
+        ));
+        events.push(user(
+            EventKind::ComputerCreated,
+            json!({
+                "computer": computer, "owner": owner, "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ));
+        events.push(user(
+            EventKind::BotCreated,
+            json!({
+                "bot": bot, "owner": owner, "name": "Scout",
+                "computer": computer, "chat": chat,
+            }),
+        ));
+        events.push(user(
+            EventKind::ChatCreated,
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ));
+        events.push(user(
+            EventKind::MessageAdded,
+            json!({"message": message, "chat": chat, "text": "check"}),
+        ));
+        let mut push = |kind: EventKind, data: serde_json::Value| {
+            events.push(EventDraft::new(kind, Author::Bot(bot), data).acting(owner));
+        };
+        let start_run = |push: &mut dyn FnMut(EventKind, serde_json::Value), run: Id| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": run, "chat": chat, "bot": bot,
+                    "command": run, "message": message,
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": run, "chat": chat, "bot": bot,
+                    "command": run, "message": message,
+                }),
+            );
+        };
+        let start_subagent = |push: &mut dyn FnMut(EventKind, serde_json::Value),
+                              child: Id,
+                              subagent: Id,
+                              parent: Id| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": parent,
+                    "input": "check status",
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message, "subagent": subagent,
+                }),
+            );
+        };
+        // Parent A read only its own Computer: aggregate taint, no external.
+        let (own_parent, own_child) = (Id::new(), Id::new());
+        start_run(&mut push, own_parent);
+        push(
+            EventKind::RunFinished,
+            json!({
+                "run": own_parent, "status": "succeeded",
+                "tainted": true, "external_taint": false,
+            }),
+        );
+        start_subagent(&mut push, own_child, Id::new(), own_parent);
+        // Parent B is a legacy clean end without the external field.
+        let (legacy_parent, legacy_child) = (Id::new(), Id::new());
+        start_run(&mut push, legacy_parent);
+        push(
+            EventKind::RunFinished,
+            json!({"run": legacy_parent, "status": "succeeded", "tainted": false}),
+        );
+        start_subagent(&mut push, legacy_child, Id::new(), legacy_parent);
+        // A new child with external=false, and a legacy child without the
+        // external field, each delivered to a live receiver Run.
+        let (clean_child, legacy_delivered, clean_receiver, legacy_receiver) =
+            (Id::new(), Id::new(), Id::new(), Id::new());
+        let finish_child = |push: &mut dyn FnMut(EventKind, serde_json::Value),
+                            child: Id,
+                            subagent: Id,
+                            end: serde_json::Value| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": legacy_parent,
+                    "input": "check status",
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message, "subagent": subagent,
+                }),
+            );
+            let mut end = end;
+            end["run"] = json!(child);
+            push(EventKind::RunFinished, end);
+        };
+        finish_child(
+            &mut push,
+            clean_child,
+            Id::new(),
+            json!({"status": "succeeded", "tainted": true, "external_taint": false}),
+        );
+        finish_child(
+            &mut push,
+            legacy_delivered,
+            Id::new(),
+            json!({"status": "succeeded", "tainted": false}),
+        );
+        for (receiver, child) in [
+            (clean_receiver, clean_child),
+            (legacy_receiver, legacy_delivered),
+        ] {
+            start_run(&mut push, receiver);
+            push(
+                EventKind::RunReply,
+                json!({
+                    "run": receiver, "step": 1, "content": "the child answered",
+                    "calls": [], "consumed_deliveries": [child],
+                }),
+            );
+        }
+        drop(push);
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "pr4-external-setup".to_owned(),
+                events,
+            ))
+            .await
+            .unwrap();
+
+        // New own-read parent: aggregate taint is inherited, external is not.
+        assert!(
+            run_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent still taints its child at the aggregate level"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent leaves its child clean on the external level"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_child).await,
+            "a legacy parent end fails closed to external for its child"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, clean_receiver).await,
+            "a clean external child delivery carries no external taint"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_receiver).await,
+            "a legacy child delivery fails closed to external"
+        );
+
+        // Evict the parents and the children from Hot: the projection row
+        // still carries the recorded external level, and the legacy rows
+        // keep failing closed.
+        {
+            let mut state = space.state.write().unwrap();
+            for run in [own_parent, legacy_parent, clean_child, legacy_delivered] {
+                state.runs.remove(&run);
+            }
+        }
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent row stays external-clean after eviction"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_child).await,
+            "a legacy parent row fails closed after it leaves Hot"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, clean_receiver).await,
+            "a clean external child row stays clean when read cold"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_receiver).await,
+            "a legacy child row fails closed when read cold"
+        );
+        let clean_row = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(clean_child)
+            .await
+            .unwrap()
+            .expect("the clean child keeps its projection row");
+        assert_eq!(clean_row.tainted, Some(true));
+        assert_eq!(clean_row.external_taint, Some(false));
+        let legacy_row = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(legacy_delivered)
+            .await
+            .unwrap()
+            .expect("the legacy child keeps its projection row");
+        assert_eq!(legacy_row.external_taint, None);
+
+        // Replaying the events into a fresh State reproduces both levels.
+        let mut replayed = neha_record::state::State::default();
+        space.plane.store.replay(&mut replayed).await.unwrap();
+        assert!(
+            !run_external_tainted_with(&space.plane.store.reader(), &replayed, own_child).await
+        );
+        assert!(
+            run_external_tainted_with(&space.plane.store.reader(), &replayed, legacy_child).await
         );
     }
 }
@@ -3710,6 +3959,7 @@ mod journal {
             },
             trusted_mcp: neha_bot::run::TrustedMcp::default(),
             tainted: false,
+            external_taint: false,
             instruction: neha_bot::run::InstructionState::default(),
         };
 

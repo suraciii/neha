@@ -40,7 +40,7 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - Wayland capture takes one portal screenshot per frame instead of a PipeWire stream.
 - Local Wayland control has no process-isolation protection: the compositor routes input to whatever window has focus, so Neha cannot exclude its own windows. The desktop portal's user permission is the security boundary, and control stays read-only unless the machine's owner accepts that unfenced risk and enables it.
 - Workspace save/restore and Workspace cleanup on Bot deletion are not yet implemented.
-- Full physical-machine verification for Local application control (macOS/Windows DSH CUA helper and Linux/Windows arm64 `agent-desktop` fallback), Wayland desktop viewing/control, and Windows/macOS Screen viewing and input remains incomplete.
+- Physical-machine acceptance for Local app control (DSH helper and agent-desktop fallback), Wayland, Windows/macOS Screen input remains pending. Linux tests cover Local screen/app, browser, MCP, taint, review targets; Hosted-worker noVNC needs Docker.
 
 ## User stories
 

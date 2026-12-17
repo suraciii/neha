@@ -7883,6 +7883,7 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     );
     tainted.mcp = fixture.catalog.clone();
     tainted.tainted = true;
+    tainted.external_taint = true;
     let review_action = Id::new();
     assert!(matches!(
         tainted
@@ -7917,6 +7918,7 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
     );
     read_only.mcp = fixture.read_only_catalog.clone();
     read_only.tainted = true;
+    read_only.external_taint = true;
     assert!(matches!(
         read_only
             .approve(1, &fixture.call, Id::new(), &[], false)
@@ -8032,6 +8034,7 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
     );
     tainted_allow.mcp = tainted_fixture.catalog.clone();
     tainted_allow.tainted = true;
+    tainted_allow.external_taint = true;
     let tainted_allow_action = Id::new();
     assert!(matches!(
         tainted_allow
