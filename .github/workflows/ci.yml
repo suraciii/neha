@@ -577,7 +577,9 @@ jobs:
           # Set these on the step, not the job: rust-cache includes job env in
           # its key, and changing them here must not miss the cache saved on main.
           NEXTEST_PROFILE: ci
-          NEXTEST_TEST_THREADS: '8'
+          # Six concurrent tests keep the shared test PostgreSQL under its
+          # 100-connection limit while staying well inside the job timeout.
+          NEXTEST_TEST_THREADS: '6'
           RUST_TEST_THREADS: '8'
           TMPDIR: ${{ runner.temp }}/ramtmp
         run: just verify "$RUNNER_TEMP/verification" test
