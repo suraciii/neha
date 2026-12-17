@@ -2,6 +2,7 @@ import { For } from "solid-js";
 
 import type { PixelGuildCompanion, PixelGuildVariant } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import type { AvatarControlsProps } from "../../engine";
 import type { PixelGuildPicture } from "./PixelGuildAvatar";
 import {
@@ -106,9 +107,9 @@ export default function PixelGuildControls(props: AvatarControlsProps<PixelGuild
           </div>
         </fieldset>
 
-        <button
-          class="btn btn--quiet btn--sm bpe__shuffle-button"
-          type="button"
+        <Button
+          size="sm"
+          class="bpe__shuffle-button"
           disabled={props.disabled}
           onClick={() => {
             const next = nextPixelGuildLook(props.picture);
@@ -119,7 +120,7 @@ export default function PixelGuildControls(props: AvatarControlsProps<PixelGuild
           }}
         >
           {t("bot.picture.pixelGuild.shuffle")}
-        </button>
+        </Button>
       </div>
     </div>
   );

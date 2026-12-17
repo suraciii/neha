@@ -189,9 +189,7 @@ function SubagentRow(props: {
           <Show when={failed()}>
             <div class="chat__agent-error" role="alert">
               <p>{t("chat.subagent.loadFailed")}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                {t("boot.retry")}
-              </button>
+              <Button onClick={() => void load()}>{t("boot.retry")}</Button>
             </div>
           </Show>
           <Show when={detail()}>

@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import { canPostGroup } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown from "@/shared/ui/Markdown";
 import "./GroupCanvas.css";
@@ -275,9 +276,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
           </Show>
         </div>
         <Show when={canEdit() && !editing() && !loading() && !loadError()}>
-          <button class="btn btn--quiet" type="button" onClick={startEdit}>
-            {t("canvas.edit")}
-          </button>
+          <Button onClick={startEdit}>{t("canvas.edit")}</Button>
         </Show>
       </header>
       <div class="group-canvas__body">
@@ -286,9 +285,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
             <div class="group-canvas__state">
               <p role="alert">{t("canvas.loadFailed")}</p>
               <p class="group-canvas__detail">{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => void reload()}>
-                {t("canvas.retry")}
-              </button>
+              <Button onClick={() => void reload()}>{t("canvas.retry")}</Button>
             </div>
           )}
         </Show>
@@ -327,9 +324,7 @@ export default function GroupCanvas(props: GroupCanvasProps) {
                         })}
                       </p>
                     </Show>
-                    <button class="btn btn--quiet" type="button" onClick={() => void reload()}>
-                      {t("canvas.reload")}
-                    </button>
+                    <Button onClick={() => void reload()}>{t("canvas.reload")}</Button>
                   </div>
                 )}
               </Show>
@@ -342,22 +337,12 @@ export default function GroupCanvas(props: GroupCanvasProps) {
                 )}
               </Show>
               <div class="group-canvas__actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={saving()}
-                  onClick={cancelEdit}
-                >
+                <Button disabled={saving()} onClick={cancelEdit}>
                   {t("canvas.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={saving()}
-                  onClick={() => void save()}
-                >
+                </Button>
+                <Button variant="primary" disabled={saving()} onClick={() => void save()}>
                   {saving() ? t("canvas.saving") : t("canvas.save")}
-                </button>
+                </Button>
               </div>
             </div>
           </Show>

@@ -33,6 +33,7 @@ import {
 } from "@/shared/lib/runFailure";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
+import Button from "@/shared/ui/Button";
 import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/shared/ui/PageViewer";
@@ -1403,13 +1404,14 @@ export default function ChatView(props: ChatViewProps) {
           {(banner) => (
             <div class="banner banner--inchat chat__quota-banner" role="status">
               <span class="chat__quota-text">{banner().text}</span>
-              <button
-                class="btn btn--ghost btn--sm chat__quota-dismiss"
-                type="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                class="chat__quota-dismiss"
                 onClick={() => setDismissedQuotaKey(banner().key)}
               >
                 {t("chat.quotaBanner.dismiss")}
-              </button>
+              </Button>
             </div>
           )}
         </Show>
@@ -1479,10 +1481,9 @@ export default function ChatView(props: ChatViewProps) {
                 </div>
                 <Show when={threadId() !== null && props.group}>
                   <div class="chat__composer-stub" id="group-composer-stub">
-                    <button
-                      class="btn btn--ghost"
-                      type="button"
-                      aria-label={
+                    <Button
+                      variant="ghost"
+                      ariaLabel={
                         props.draft.trim() !== ""
                           ? t("group.composer.groupDraftAria")
                           : t("group.composer.groupAria")
@@ -1501,7 +1502,7 @@ export default function ChatView(props: ChatViewProps) {
                         </span>
                       </Show>
                       <Icon name="chevron-right" size="sm" />
-                    </button>
+                    </Button>
                   </div>
                 </Show>
               </>

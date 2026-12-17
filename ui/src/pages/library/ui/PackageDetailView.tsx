@@ -845,7 +845,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             confirmLabel={t("plugins.remove.confirm", { name: shownName() })}
             hint={removeHint()}
             disabled={props.busy}
-            actionClass="btn btn--danger btn--sm"
+            actionVariant="danger"
+            actionSize="sm"
             onArm={() => setRemoveArmed(true)}
             onCancel={() => setRemoveArmed(false)}
             onConfirm={async () => {

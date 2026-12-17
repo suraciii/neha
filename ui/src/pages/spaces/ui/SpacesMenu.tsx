@@ -8,6 +8,7 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
+import Button from "@/shared/ui/Button";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -354,15 +355,15 @@ export default function SpacesMenu() {
         <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
           <header class="spaces__head">
             <h1 class="spaces__title">{t("spaces.title")}</h1>
-            <button
-              class="btn btn--ghost spaces__sync"
-              type="button"
+            <Button
+              variant="ghost"
+              class="spaces__sync"
               disabled={syncing()}
               onClick={() => void sync()}
             >
               <Icon name="repeat" size="sm" />
               {syncing() ? t("common.loading") : t("spaces.sync.action")}
-            </button>
+            </Button>
             <IconButton
               ref={(element) => {
                 closeButton = element;
@@ -452,6 +453,7 @@ export default function SpacesMenu() {
                     <input
                       class="input"
                       name="space_url"
+                      type="text"
                       inputmode="url"
                       autocomplete="url"
                       placeholder={t("spaces.add.placeholder")}
@@ -462,21 +464,16 @@ export default function SpacesMenu() {
                     <span class="field__hint">{t("spaces.add.hint")}</span>
                   </label>
                   <div class="spaces__add-actions">
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={connecting()}
-                      onClick={cancelAdd}
-                    >
+                    <Button disabled={connecting()} onClick={cancelAdd}>
                       {t("common.cancel")}
-                    </button>
-                    <button
-                      class="btn btn--primary"
+                    </Button>
+                    <Button
+                      variant="primary"
                       type="submit"
                       disabled={connecting() || url().trim() === ""}
                     >
                       {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                    </button>
+                    </Button>
                   </div>
                   <Show when={addError()}>
                     <p class="form__error" role="alert">

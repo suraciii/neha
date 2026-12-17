@@ -7,6 +7,7 @@ import { computerKind } from "@/shared/lib/computerKind";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 
@@ -447,14 +448,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           {summary()}
         </pre>
         <Show when={long()}>
-          <button
-            class="link-btn approval__expand"
-            type="button"
-            aria-expanded={expanded() ? "true" : "false"}
+          <Button
+            variant="link"
+            class="approval__expand"
+            ariaExpanded={expanded()}
             onClick={() => setExpanded(!expanded())}
           >
             {expanded() ? t("approval.showLess") : t("approval.showFull")}
-          </button>
+          </Button>
         </Show>
         <Show when={cwd()}>
           {(path) => <p class="approval__cwd">{t("approval.cwd", { path: path() })}</p>}
@@ -506,93 +507,74 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               when={firstUse()}
               fallback={
                 <>
-                  <button
-                    class="btn btn--primary"
-                    type="button"
+                  <Button
+                    variant="primary"
                     disabled={props.pending || !isAnswerable(props.approval)}
                     onClick={() => props.onDecide(props.approval, true, false)}
                   >
                     {props.approval.reason === "read_grant"
                       ? t("chat.approval.allowReadOnce")
                       : t("chat.approval.allowOnce")}
-                  </button>
+                  </Button>
                   <Show when={lastingOffered()}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
                       disabled={props.pending || !isAnswerable(props.approval)}
                       onClick={() => props.onDecide(props.approval, true, true)}
                     >
                       {lastingLabel()}
-                    </button>
+                    </Button>
                   </Show>
                 </>
               }
             >
-              <button
-                class="btn btn--primary"
-                type="button"
+              <Button
+                variant="primary"
                 disabled={props.pending || !isAnswerable(props.approval)}
                 onClick={() => props.onDecide(props.approval, true, allowAllBotsPrimary())}
               >
                 {allowAllBotsPrimary()
                   ? t("chat.approval.allowAllBots")
                   : t("chat.approval.firstUseAllowOnce")}
-              </button>
+              </Button>
               <Show when={lastingOffered()}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
                   disabled={props.pending || !isAnswerable(props.approval)}
                   onClick={() => props.onDecide(props.approval, true, allowAllBotsQuiet())}
                 >
                   {allowAllBotsQuiet()
                     ? t("chat.approval.allowAllBots")
                     : t("chat.approval.onlyThisBot")}
-                </button>
+                </Button>
               </Show>
             </Show>
-            <button
-              class="btn btn--danger"
-              type="button"
+            <Button
+              variant="danger"
               disabled={props.pending || !isAnswerable(props.approval)}
               onClick={() => props.onDecide(props.approval, false, false)}
             >
               {t("chat.approval.deny")}
-            </button>
+            </Button>
           </div>
           <Show when={stacked()}>
             <div class="approval__stack">
               <span class="approval__stack-place" role="status">
                 {t("approval.stack.position", { position: place(), total: total() })}
               </span>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={place() <= 1}
-                onClick={() => props.onNavigate?.(place() - 2)}
-              >
+              <Button disabled={place() <= 1} onClick={() => props.onNavigate?.(place() - 2)}>
                 {t("approval.stack.previous")}
-              </button>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={place() >= total()}
-                onClick={() => props.onNavigate?.(place())}
-              >
+              </Button>
+              <Button disabled={place() >= total()} onClick={() => props.onNavigate?.(place())}>
                 {t("approval.stack.next")}
-              </button>
+              </Button>
               <Show when={props.allowAllOffered !== false && !pivot()}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
                   // The page answers one card at a time; allowing all while an
                   // answer is on its way would start the run with no card to answer.
                   disabled={props.pending}
                   onClick={() => props.onAllowAll?.()}
                 >
                   {t("approval.stack.allowAll")}
-                </button>
+                </Button>
               </Show>
             </div>
           </Show>
@@ -600,13 +582,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       </Show>
       <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
         <footer class="approval__foot">
-          <button
-            class="link-btn approval__manage"
-            type="button"
+          <Button
+            variant="link"
+            class="approval__manage"
             onClick={() => props.onOpenApprovalsSettings?.()}
           >
             {t("approval.manageSettings")}
-          </button>
+          </Button>
         </footer>
       </Show>
     </article>

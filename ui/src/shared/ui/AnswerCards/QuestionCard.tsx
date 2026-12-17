@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 
@@ -220,32 +221,31 @@ export default function QuestionCard(props: QuestionCardProps) {
           </Show>
           <div class="approval__actions">
             <Show when={showToggle()}>
-              <button
-                class="btn btn--ghost question__toggle"
-                type="button"
+              <Button
+                variant="ghost"
+                class="question__toggle"
                 disabled={props.pending}
-                aria-expanded={draftOpen() ? "true" : "false"}
+                ariaExpanded={draftOpen()}
                 onClick={toggleDraft}
               >
                 <Icon name={draftOpen() ? "chevron-up" : "edit"} size="sm" />
                 {toggleLabel()}
-              </button>
+              </Button>
             </Show>
-            <button
-              class="btn btn--ghost"
-              type="button"
+            <Button
+              variant="ghost"
               disabled={props.pending}
               onClick={() => answer({ kind: "skipped" })}
             >
               {t("chat.question.skip")}
-            </button>
-            <button
-              class="btn btn--primary"
+            </Button>
+            <Button
+              variant="primary"
               type="submit"
               disabled={props.pending || (text().trim() === "" && option() === null)}
             >
               {props.embedded ? t("group.question.submit") : t("chat.question.send")}
-            </button>
+            </Button>
           </div>
         </form>
       </Show>

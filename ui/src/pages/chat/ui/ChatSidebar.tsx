@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import type { Account, BoardView, Bot, Commands, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import TabBar from "@/shared/ui/TabBar";
 import BotLibrary from "./BotLibrary";
 import type { BotPanelEntry } from "./BotPanel";
@@ -38,24 +38,18 @@ export default function ChatSidebar(props: {
       aria-label={t("bot.panel.aria", { name: props.bot.name })}
     >
       <header class="computer__head computer__head--identity">
-        <button
-          class="icon-btn computer__settings"
-          type="button"
-          aria-label={t("bot.settings.title")}
-          title={t("bot.settings.title")}
+        <IconButton
+          icon="gear"
+          label={t("bot.settings.title")}
+          class="computer__settings"
           onClick={() => props.onBot("info")}
-        >
-          <Icon name="gear" />
-        </button>
-        <button
-          class="icon-btn computer__close"
-          type="button"
-          aria-label={t("chat.sidebar.close")}
-          title={t("chat.sidebar.close")}
+        />
+        <IconButton
+          icon="x"
+          label={t("chat.sidebar.close")}
+          class="computer__close"
           onClick={props.onClose}
-        >
-          <Icon name="x" />
-        </button>
+        />
         <div class="computer__identity">
           <BotAvatar name={props.bot.name} size="xl" picture={props.bot.picture} />
           <h2 class="computer__bot-name" title={props.bot.name}>

@@ -30,6 +30,7 @@ export interface ButtonProps {
   href?: string;
   target?: string;
   rel?: string;
+  download?: string;
   type?: "button" | "submit" | "reset";
   form?: string;
   disabled?: boolean;
@@ -161,6 +162,7 @@ export default function Button(props: ButtonProps) {
         href={props.href}
         target={props.target}
         rel={props.rel}
+        download={props.download}
         hidden={props.hidden}
         aria-label={props.ariaLabel}
         aria-pressed={

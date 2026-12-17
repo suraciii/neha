@@ -898,7 +898,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       disabled={stopping()}
                       working={stopping()}
                       class="computer__stop-confirm"
-                      actionClass="btn btn--quiet btn--sm computer__stop"
+                      actionSize="sm"
+                      actionClass="computer__stop"
                       onArm={() => void armStopComputer()}
                       onCancel={() => setArmedStop(false)}
                       onConfirm={stopComputer}

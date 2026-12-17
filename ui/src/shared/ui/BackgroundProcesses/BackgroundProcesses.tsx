@@ -29,6 +29,7 @@ import {
   shortSession,
 } from "@/shared/lib/processes";
 import Badge from "@/shared/ui/Badge";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
@@ -381,17 +382,17 @@ function ProcessCopyButton(props: { value: string; label: string; iconOnly?: boo
   const label = () =>
     copied() ? t("chat.processes.copied") : failed() ? t("chat.message.copyFailed") : props.label;
   return (
-    <button
-      class={props.iconOnly ? "link-btn process-copy process-copy--icon" : "link-btn process-copy"}
-      type="button"
-      aria-label={label()}
+    <Button
+      variant="link"
+      class={props.iconOnly ? "process-copy process-copy--icon" : "process-copy"}
+      icon={copied() ? "check" : failed() ? "alert" : "copy"}
+      ariaLabel={label()}
       title={label()}
       data-state={state()}
       onClick={() => void feedback.copy(props.value)}
     >
-      <Icon name={copied() ? "check" : failed() ? "alert" : "copy"} size="sm" />
       <Show when={!props.iconOnly}>{label()}</Show>
-    </button>
+    </Button>
   );
 }
 
@@ -506,37 +507,43 @@ function ProcessStop(props: {
       <Show
         when={confirming()}
         fallback={
-          <button
-            ref={trigger}
-            class="link-btn process-stop"
-            type="button"
-            aria-label={t("chat.processes.stopAria", { name: name() })}
+          <Button
+            variant="link"
+            ref={(element) => {
+              trigger = element;
+            }}
+            class="process-stop"
+            ariaLabel={t("chat.processes.stopAria", { name: name() })}
             disabled={stopping()}
             onClick={() => setConfirming(true)}
           >
             {stopping() ? t("chat.processes.stopping") : t("chat.processes.stop")}
-          </button>
+          </Button>
         }
       >
-        <button
-          ref={cancelButton}
-          class="link-btn process-cancel"
-          type="button"
+        <Button
+          variant="link"
+          ref={(element) => {
+            cancelButton = element;
+          }}
+          class="process-cancel"
           disabled={stopping()}
           onClick={() => disarm()}
         >
           {t("common.cancel")}
-        </button>
-        <button
-          ref={confirmButton}
-          class="link-btn process-confirm-stop"
-          type="button"
-          aria-label={t("chat.processes.stopAria", { name: name() })}
+        </Button>
+        <Button
+          variant="link"
+          ref={(element) => {
+            confirmButton = element;
+          }}
+          class="process-confirm-stop"
+          ariaLabel={t("chat.processes.stopAria", { name: name() })}
           disabled={stopping()}
           onClick={() => void stop()}
         >
           {stopping() ? t("chat.processes.stopping") : t("chat.processes.confirmStop")}
-        </button>
+        </Button>
       </Show>
       <Show when={failed()}>
         <span class="process-error" role="alert">
@@ -598,9 +605,9 @@ function ProcessOutput(props: {
       >
         <div class="process-error" role="alert">
           <p>{t("chat.processes.loadFailed")}</p>
-          <button class="link-btn" type="button" onClick={() => props.inspect.retry()}>
+          <Button variant="link" onClick={() => props.inspect.retry()}>
             {t("boot.retry")}
-          </button>
+          </Button>
         </div>
       </Show>
       <Show when={props.inspect.snapshot()}>
@@ -721,23 +728,19 @@ function ProcessRow(props: {
       >
         <div class="process-actions">
           <Show when={props.item.can_inspect}>
-            <button
-              class="link-btn process-expand"
-              type="button"
-              aria-expanded={props.expanded ? "true" : "false"}
-              aria-controls={panelId}
+            <Button
+              variant="link"
+              class="process-expand"
+              ariaExpanded={props.expanded}
+              ariaControls={panelId}
               onClick={() => props.onToggle()}
             >
               {props.expanded ? hideLabel() : showLabel()}
-            </button>
-            <button
-              class="link-btn process-dialog-open"
-              type="button"
-              onClick={() => props.onOpenDialog()}
-            >
+            </Button>
+            <Button variant="link" class="process-dialog-open" onClick={() => props.onOpenDialog()}>
               <Icon name="expand" size="sm" />
               {t("chat.processes.expandView")}
-            </button>
+            </Button>
           </Show>
           <Show when={props.item.can_stop && props.item.status === "running"}>
             <ProcessStop item={props.item} commands={props.commands} onChanged={props.onChanged} />

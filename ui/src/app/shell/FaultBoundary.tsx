@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Errored } from "solid-js";
 import { t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 
 // A failed surface must not take the shell with it: the roster and the rest of
 // the client stay mounted while the main area offers Retry and Close. Retry
@@ -13,12 +14,10 @@ export default function FaultBoundary(props: { onClose: () => void; children: JS
         <div class="select-chat" role="alert">
           <p class="select-chat__text">{t("fault.text")}</p>
           <div class="select-chat__actions">
-            <button class="btn btn--primary" type="button" onClick={reset}>
+            <Button variant="primary" onClick={reset}>
               {t("fault.retry")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
+            </Button>
+            <Button
               onClick={() => {
                 // Clear the failed surface first: resetting the boundary rerenders
                 // its children, and a surface still selected would throw again.
@@ -27,7 +26,7 @@ export default function FaultBoundary(props: { onClose: () => void; children: JS
               }}
             >
               {t("fault.close")}
-            </button>
+            </Button>
           </div>
         </div>
       )}

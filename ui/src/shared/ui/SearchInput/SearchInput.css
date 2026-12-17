@@ -142,7 +142,8 @@
 
   @media (max-width: 900px) {
     /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
-    .search-input__field {
+    .search-input__field,
+    .search-input--sm .search-input__field {
       font-size: 16px;
     }
 

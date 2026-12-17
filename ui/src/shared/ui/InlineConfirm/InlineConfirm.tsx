@@ -1,6 +1,6 @@
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import Button from "@/shared/ui/Button";
+import Button, { type ButtonSize, type ButtonVariant } from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./InlineConfirm.css";
 
@@ -20,6 +20,10 @@ export default function InlineConfirm(props: {
   disabled?: boolean;
   working?: boolean;
   tone?: "danger" | "neutral";
+  /** Visual variant of the resting trigger; Cancel and Confirm stay quiet/danger. */
+  actionVariant?: ButtonVariant;
+  actionSize?: ButtonSize;
+  /** Extra page-level class for the resting trigger, never a raw `btn--*` token. */
   actionClass?: string;
   hiddenTrigger?: boolean;
   onArm: () => void;
@@ -127,17 +131,20 @@ export default function InlineConfirm(props: {
     <Show
       when={props.armed}
       fallback={
-        <button
-          ref={trigger}
-          class={props.actionClass ?? "btn btn--quiet"}
-          type="button"
-          aria-label={props.ariaLabel}
+        <Button
+          ref={(element) => {
+            trigger = element;
+          }}
+          variant={props.actionVariant}
+          size={props.actionSize}
+          class={props.actionClass}
+          ariaLabel={props.ariaLabel}
           hidden={props.hiddenTrigger}
           disabled={props.disabled}
           onClick={props.onArm}
         >
           {props.label}
-        </button>
+        </Button>
       }
     >
       <fieldset

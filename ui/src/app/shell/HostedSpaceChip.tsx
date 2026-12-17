@@ -11,6 +11,7 @@ import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { browserLocation } from "@/shared/lib/navigation";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 
@@ -244,12 +245,10 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
               </p>
             </Show>
             <div class="spacejoin__actions">
-              <button class="btn btn--quiet" type="button" onClick={closeJoin}>
-                {t("common.cancel")}
-              </button>
-              <button class="btn btn--primary" type="submit">
+              <Button onClick={closeJoin}>{t("common.cancel")}</Button>
+              <Button variant="primary" type="submit">
                 {t("spaces.join.action")}
-              </button>
+              </Button>
             </div>
           </form>
         </Show>

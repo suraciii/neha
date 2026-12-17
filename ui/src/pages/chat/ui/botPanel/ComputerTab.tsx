@@ -650,13 +650,9 @@ export default function ComputerTab(props: ComputerTabProps) {
                       {t(POLICY_LABELS[props.computer()?.execution_policy ?? "ask_first"])}
                     </span>
                     <Show when={props.onOpenApprovals}>
-                      <button
-                        class="link-btn"
-                        type="button"
-                        onClick={() => props.onOpenApprovals?.()}
-                      >
+                      <Button variant="link" onClick={() => props.onOpenApprovals?.()}>
                         {t("bot.computer.approvals")}
-                      </button>
+                      </Button>
                     </Show>
                   </Row>
                 </div>

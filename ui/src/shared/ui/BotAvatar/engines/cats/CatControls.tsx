@@ -2,6 +2,7 @@ import { createUniqueId, For, Show } from "solid-js";
 
 import type { CatCoatsId, CatEarsId } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import Button from "@/shared/ui/Button";
 import ColourPicker from "../../ColourPicker";
 import type { AvatarControlsProps } from "../../engine";
 import { type BotColour, botColourLabel } from "../../palette";
@@ -146,14 +147,14 @@ function CatPickerGrid<T extends string>(props: {
           )}
         </Show>
 
-        <button
-          class="btn btn--quiet btn--sm bpe__shuffle-button"
-          type="button"
+        <Button
+          size="sm"
+          class="bpe__shuffle-button"
           disabled={props.disabled}
           onClick={props.onShuffle}
         >
           {t("bot.picture.cats.shuffle")}
-        </button>
+        </Button>
       </div>
     </>
   );

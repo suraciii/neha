@@ -132,7 +132,7 @@ export default function VaultDetail(props: {
           <InlineConfirm
             armed={armed()}
             label={t("common.remove")}
-            actionClass="btn btn--quiet vault-detail__action vault-detail__action--danger"
+            actionClass="vault-detail__action vault-detail__action--danger"
             confirmLabel={t("vault.remove.confirm")}
             hint={t("vault.remove.hint", { name: props.entry.name })}
             disabled={props.busy}

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, createUniqueId, For } from "solid-js";
-import Icon, { type IconName } from "@/shared/ui/Icon";
+import type { IconName } from "@/shared/ui/Icon";
+import IconButton, { type IconButtonProps } from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 
 export interface ActionMenuItem {
@@ -20,6 +21,12 @@ export default function ActionMenu(props: {
   items: ActionMenuItem[];
   header?: JSX.Element;
   disabled?: boolean;
+  /** Trigger shape/variant/size/tone; defaults to the quiet square icon-btn. */
+  actionShape?: IconButtonProps["shape"];
+  actionVariant?: IconButtonProps["variant"];
+  actionSize?: IconButtonProps["size"];
+  actionTone?: IconButtonProps["tone"];
+  /** Extra page-level class for the trigger, never a raw `icon-btn--*` token. */
   actionClass?: string;
   triggerIcon?: IconName;
   onTrigger?: (trigger: HTMLButtonElement) => void;
@@ -30,23 +37,24 @@ export default function ActionMenu(props: {
 
   return (
     <>
-      <button
+      <IconButton
         ref={(element) => {
           trigger = element;
           props.onTrigger?.(element);
         }}
-        class={props.actionClass ?? "icon-btn"}
-        type="button"
-        aria-label={props.label}
-        title={props.label}
-        aria-haspopup="menu"
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={open() ? id : undefined}
+        icon={props.triggerIcon ?? "more"}
+        label={props.label}
+        shape={props.actionShape}
+        variant={props.actionVariant}
+        size={props.actionSize}
+        tone={props.actionTone}
+        class={props.actionClass}
+        ariaHasPopup="menu"
+        ariaExpanded={open()}
+        ariaControls={open() ? id : undefined}
         disabled={props.disabled}
         onClick={() => setOpen(!open())}
-      >
-        <Icon name={props.triggerIcon ?? "more"} size="sm" />
-      </button>
+      />
       <MenuPanel
         anchor={trigger}
         open={open()}

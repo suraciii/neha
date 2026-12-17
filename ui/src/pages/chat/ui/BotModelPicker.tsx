@@ -20,6 +20,7 @@ import {
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
+import Radio from "@/shared/ui/Radio";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
@@ -437,16 +438,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
             aria-label={t("bot.model.picker")}
             onKeyDown={onPickerKeyDown}
           >
-            <label class="bot-model__row bot-model__row--follow">
-              <input
-                class="bot-model__radio"
-                type="radio"
-                name="bot_model"
-                value=""
-                checked={props.model === ""}
-                disabled={props.busy || !followsDefault()}
-                onChange={() => chooseModel("")}
-              />
+            <Radio
+              class="bot-model__row bot-model__row--follow"
+              inputClass="bot-model__radio"
+              name="bot_model"
+              value=""
+              checked={props.model === ""}
+              disabled={props.busy || !followsDefault()}
+              onChange={() => chooseModel("")}
+            >
               <span class="bot-model__text">
                 <span class="bot-model__name">{t("bot.model.follow")}</span>
                 <Show when={defaultModel()}>
@@ -456,7 +456,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
               <Show when={props.model === ""}>
                 <Icon name="check" size="sm" />
               </Show>
-            </label>
+            </Radio>
             <Show when={!followsDefault()}>
               <p class="bot-model__note">{t("bot.model.noDefault")}</p>
             </Show>
@@ -477,8 +477,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   </Show>
                   <For each={group.models}>
                     {(model) => (
-                      <label
+                      <Radio
                         class="bot-model__row"
+                        inputClass="bot-model__radio"
                         title={
                           personalBlocked(model)
                             ? t("bot.model.personalPrivateOnly")
@@ -486,16 +487,12 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                               ? undefined
                               : t("bot.model.noTools")
                         }
+                        name="bot_model"
+                        value={model.id}
+                        checked={props.model === model.id}
+                        disabled={props.busy || !selectable(model)}
+                        onChange={() => chooseModel(model.id)}
                       >
-                        <input
-                          class="bot-model__radio"
-                          type="radio"
-                          name="bot_model"
-                          value={model.id}
-                          checked={props.model === model.id}
-                          disabled={props.busy || !selectable(model)}
-                          onChange={() => chooseModel(model.id)}
-                        />
                         <span class="bot-model__text">
                           <span class="bot-model__name">{modelLabel(model)}</span>
                           <Show when={modelSource(model)}>
@@ -532,7 +529,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                         <Show when={props.model === model.id}>
                           <Icon name="check" size="sm" />
                         </Show>
-                      </label>
+                      </Radio>
                     )}
                   </For>
                 </>
@@ -559,21 +556,20 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                   >
                     <For each={effortChoices()}>
                       {(choice) => (
-                        <label class="bot-model__level-row">
-                          <input
-                            class="bot-model__radio"
-                            type="radio"
-                            name="bot_thinking"
-                            value={choice.value}
-                            checked={props.thinking === choice.value}
-                            disabled={props.busy}
-                            onChange={() => chooseThinking(choice.value)}
-                          />
+                        <Radio
+                          class="bot-model__level-row"
+                          inputClass="bot-model__radio"
+                          name="bot_thinking"
+                          value={choice.value}
+                          checked={props.thinking === choice.value}
+                          disabled={props.busy}
+                          onChange={() => chooseThinking(choice.value)}
+                        >
                           <span class="bot-model__level-label">{choice.label}</span>
                           <Show when={props.thinking === choice.value}>
                             <Icon name="check" size="sm" />
                           </Show>
-                        </label>
+                        </Radio>
                       )}
                     </For>
                   </div>

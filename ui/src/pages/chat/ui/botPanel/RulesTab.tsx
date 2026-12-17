@@ -589,21 +589,19 @@ export default function RulesTab(props: RulesTabProps) {
                                           />
                                         </label>
                                         <div class="row__actions">
-                                          <button
-                                            class="btn btn--quiet"
-                                            type="button"
+                                          <Button
                                             disabled={props.busy()}
                                             onClick={() => setEditing(null)}
                                           >
                                             {t("bot.memory.cancel")}
-                                          </button>
-                                          <button
-                                            class="btn btn--primary"
+                                          </Button>
+                                          <Button
+                                            variant="primary"
                                             type="submit"
                                             disabled={props.busy() || editText().trim() === ""}
                                           >
                                             {t("bot.memory.save")}
-                                          </button>
+                                          </Button>
                                         </div>
                                       </form>
                                     </Show>
@@ -658,13 +656,13 @@ export default function RulesTab(props: RulesTabProps) {
               />
             </label>
             <div class="bot-section__foot">
-              <button
-                class="btn btn--primary"
+              <Button
+                variant="primary"
                 type="submit"
                 disabled={props.busy() || addText().trim() === ""}
               >
                 {t("bot.memory.add")}
-              </button>
+              </Button>
             </div>
             <span class="field__hint">{t("bot.memory.add.hint")}</span>
           </form>

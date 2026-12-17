@@ -4,6 +4,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
+import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
@@ -237,13 +238,9 @@ export default function ActivityTab(props: ActivityTabProps) {
           <Show when={recentState() === "failed"}>
             <div class="bot-recent-runs__error" role="alert">
               <span>{t("runDetails.recentRunsFailed")}</span>
-              <button
-                class="btn btn--quiet bot-recent-runs__retry"
-                type="button"
-                onClick={retryRecentRuns}
-              >
+              <Button class="bot-recent-runs__retry" onClick={retryRecentRuns}>
                 {t("runDetails.retry")}
-              </button>
+              </Button>
             </div>
           </Show>
           <Show when={recentState() === "ready" && recentRuns().length === 0}>
@@ -309,9 +306,8 @@ export default function ActivityTab(props: ActivityTabProps) {
             </div>
           </Show>
           <Show when={recentState() === "ready" && recentCursor() !== null}>
-            <button
-              class="btn btn--quiet bot-recent-runs__more"
-              type="button"
+            <Button
+              class="bot-recent-runs__more"
               onClick={() => {
                 const cursor = recentCursor();
                 const bot = props.botId();
@@ -319,7 +315,7 @@ export default function ActivityTab(props: ActivityTabProps) {
               }}
             >
               {t("runDetails.loadMore")}
-            </button>
+            </Button>
           </Show>
         </section>
       </Show>

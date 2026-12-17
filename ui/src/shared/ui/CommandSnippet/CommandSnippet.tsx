@@ -2,7 +2,7 @@ import { createEffect, Show, untrack } from "solid-js";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
-import Icon from "@/shared/ui/Icon";
+import Button from "@/shared/ui/Button";
 import "./CommandSnippet.css";
 
 export interface CommandSnippetProps {
@@ -56,19 +56,18 @@ export default function CommandSnippet(props: CommandSnippetProps) {
         >
           <code>{props.command}</code>
         </pre>
-        <button
-          class="btn btn--quiet command-snippet__copy"
-          type="button"
+        <Button
+          class="command-snippet__copy"
+          icon={copyFeedback.state() === "copied" ? "check" : "copy"}
           disabled={copyFeedback.state() === "working"}
           onClick={() => void copyFeedback.copy(props.command)}
         >
-          <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
           {copyFeedback.state() === "working"
             ? t("common.working")
             : copyFeedback.state() === "copied"
               ? t("settings.command.copied")
               : t("settings.command.copy")}
-        </button>
+        </Button>
       </div>
       <Show when={copyFeedback.state() === "copied" || copyFeedback.state() === "failed"}>
         <span

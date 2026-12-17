@@ -3,6 +3,7 @@ import { Show } from "solid-js";
 import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import "./ApprovalCard.css";
 
 interface TakeoverCardProps {
@@ -66,22 +67,16 @@ export default function TakeoverCard(props: TakeoverCardProps) {
         }
       >
         <div class="approval__actions">
-          <button
-            class="btn btn--primary"
-            type="button"
+          <Button
+            variant="primary"
             disabled={props.pending || !props.canControl}
             onClick={() => props.onDecide(true)}
           >
             {t("chat.takeover.take")}
-          </button>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.pending}
-            onClick={() => props.onDecide(false)}
-          >
+          </Button>
+          <Button disabled={props.pending} onClick={() => props.onDecide(false)}>
             {t("chat.takeover.notNow")}
-          </button>
+          </Button>
         </div>
       </Show>
     </article>

@@ -5,6 +5,7 @@ import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { canManageGroup } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 
@@ -153,10 +154,10 @@ export default function GroupMembers(props: GroupMembersProps) {
     >
       <div class="group-sheet__form">
         <div class="group-members__links">
-          <button class="link-btn" type="button" onClick={props.onOpenThreads}>
+          <Button variant="link" onClick={props.onOpenThreads}>
             <Icon name="message" size="sm" />
             {t("group.threads.label")}
-          </button>
+          </Button>
         </div>
         <Show when={!props.soloLocal}>
           <section class="group-members__section" aria-labelledby="group-members-users">
@@ -195,17 +196,15 @@ export default function GroupMembers(props: GroupMembersProps) {
                     </select>
                   </Show>
                   <Show when={canRevokeUser(known.member.id)}>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
                       disabled={busy()}
-                      aria-label={t("group.members.revokeUser", {
+                      ariaLabel={t("group.members.revokeUser", {
                         name: userName(known.member.id),
                       })}
                       onClick={() => void grant(known.member, null)}
                     >
                       {t("group.members.revoke")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               )}
@@ -223,9 +222,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                     {(known) => <option value={known.id}>{known.display_name}</option>}
                   </For>
                 </select>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
                   disabled={busy() || user() === ""}
                   onClick={() => {
                     const id = user();
@@ -233,7 +230,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   }}
                 >
                   {t("common.add")}
-                </button>
+                </Button>
               </div>
             </Show>
           </section>
@@ -289,11 +286,9 @@ export default function GroupMembers(props: GroupMembersProps) {
                   </select>
                 </Show>
                 <Show when={canRevokeBot(known.member.id)}>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
+                  <Button
                     disabled={busy()}
-                    aria-label={
+                    ariaLabel={
                       canManage()
                         ? t("group.members.revokeBot", {
                             name: botName(known.member.id),
@@ -309,7 +304,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                     }
                   >
                     {canManage() ? t("group.members.revoke") : t("common.remove")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
             )}
@@ -327,9 +322,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   {(known) => <option value={known.id}>{botName(known.id)}</option>}
                 </For>
               </select>
-              <button
-                class="btn btn--quiet"
-                type="button"
+              <Button
                 disabled={busy() || bot() === ""}
                 onClick={() => {
                   const id = bot();
@@ -337,7 +330,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                 }}
               >
                 {t("common.add")}
-              </button>
+              </Button>
             </div>
           </Show>
         </section>
@@ -379,15 +372,13 @@ export default function GroupMembers(props: GroupMembersProps) {
                       <option value="read">{t("group.role.read")}</option>
                       <option value="post">{t("group.role.post")}</option>
                     </select>
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
+                    <Button
                       disabled={busy()}
-                      aria-label={t("group.members.revokeEveryone")}
+                      ariaLabel={t("group.members.revokeEveryone")}
                       onClick={() => void grant({ kind: "everyone" }, null)}
                     >
                       {t("group.members.revoke")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               </section>
@@ -395,14 +386,9 @@ export default function GroupMembers(props: GroupMembersProps) {
           </Show>
           <Show when={canManage() && !props.group.everyone}>
             <section class="group-members__section">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={() => void grant({ kind: "everyone" }, "read")}
-              >
+              <Button disabled={busy()} onClick={() => void grant({ kind: "everyone" }, "read")}>
                 {t("group.members.makePublic")}
-              </button>
+              </Button>
             </section>
           </Show>
         </Show>

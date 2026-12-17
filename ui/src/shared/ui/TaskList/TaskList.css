@@ -148,7 +148,7 @@
 
   @media (max-width: 900px) {
     .task-list__assignee .input {
-      min-height: 40px;
+      min-height: var(--h-ctl-md);
       font-size: 16px;
     }
   }

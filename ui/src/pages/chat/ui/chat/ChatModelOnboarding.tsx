@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -124,14 +125,9 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               when={personalOpen()}
               fallback={
                 <div class="chat-onboarding__actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    data-onboarding-personal-toggle
-                    onClick={() => setPersonalOpen(true)}
-                  >
+                  <Button data-onboarding-personal-toggle onClick={() => setPersonalOpen(true)}>
                     {t("chat.onboarding.connectPersonal")}
-                  </button>
+                  </Button>
                 </div>
               }
             >
@@ -171,24 +167,18 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
             >
               <div class="chat-onboarding__actions">
                 <Show when={props.canSwitchModel && props.onSwitchModel}>
-                  <button
-                    class="btn btn--primary"
-                    type="button"
+                  <Button
+                    variant="primary"
                     data-onboarding-switch-model
                     onClick={props.onSwitchModel}
                   >
                     {t("chat.onboarding.switchModel")}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={props.account.is_admin && props.onOpenModelsSettings}>
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    data-onboarding-open-models
-                    onClick={props.onOpenModelsSettings}
-                  >
+                  <Button data-onboarding-open-models onClick={props.onOpenModelsSettings}>
                     {t("chat.onboarding.openModels")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
             </Show>
