@@ -55,7 +55,6 @@ pub use execute::{
 pub use execute::{
     record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
-pub use journal::ExposedMcpTool;
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::FlushedNote;
 pub use journal::finish_run;
@@ -67,6 +66,7 @@ pub use journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
     RunRecorder, TrustedMcp, exceeded_budget,
 };
+pub use journal::{ComputerMcpSource, ExposedMcpTool};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,

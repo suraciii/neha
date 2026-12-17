@@ -122,6 +122,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             screen_viewers: None,
             app_control: false,
             permissions: Vec::new(),
+            mcp_servers: None,
             asleep: false,
             starting: false,
             start_failed: None,
@@ -394,6 +395,42 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(action(None, Some(Id::new())));
     run = view.clone();
     assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(
+        Some(home),
+        Some(neha::computer::computer_mcp_server_id(home, "fake")),
+    ));
+    run = view.clone();
+    assert!(
+        !tainted_outside_computer(&state, &run, home),
+        "a Computer MCP answer on the target is the machine's own tool"
+    );
+    assert!(
+        tainted_outside_computer(&state, &run, laptop),
+        "a Home Computer MCP answer taints a pivot to another granted Computer"
+    );
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(
+        Some(laptop),
+        Some(neha::computer::computer_mcp_server_id(laptop, "fake")),
+    ));
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
+    assert!(tainted_outside_computer(&state, &run, home));
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(
+        None,
+        Some(neha::computer::computer_mcp_server_id(home, "fake")),
+    ));
+    run = view.clone();
+    assert!(
+        tainted_outside_computer(&state, &run, home),
+        "a Computer MCP answer with an unnamed source fails closed"
+    );
 
     // A Record call reaches no Computer and never taints one.
     let view = state.runs.get_mut(&run.id).unwrap();

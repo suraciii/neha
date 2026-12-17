@@ -760,6 +760,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         screen_viewers: Some(2),
         app_control: true,
         permissions: Vec::new(),
+        mcp_servers: None,
         asleep: false,
         starting: false,
         start_failed: None,

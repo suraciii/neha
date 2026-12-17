@@ -136,6 +136,15 @@ function sshAccess(computer: Computer): string {
   );
 }
 
+// A Computer MCP server's state, in the User's words. Settings only reads
+// what the daemon's greeting reported: the owner edits the server itself on
+// the machine, never here.
+function mcpStateKey(state: "idle" | "running" | "failed"): MessageKey {
+  if (state === "running") return "settings.computers.mcp.state.running";
+  if (state === "failed") return "settings.computers.mcp.state.failed";
+  return "settings.computers.mcp.state.idle";
+}
+
 // Hosted and SSH Computers share the action; only the confirmation's wording
 // differs, because an SSH delete also removes the sealed key.
 async function testSshConnection(
@@ -2151,6 +2160,60 @@ export default function ComputersSection(
     );
   }
 
+  // The Computer MCP servers this machine reported are read-only here: their
+  // commands and environment stay on the owner's machine. The row names each
+  // server, its state, and its last known tool count. An absent list means the
+  // server list was not reported (offline, older daemon, or another owner's
+  // machine); a known empty list means the machine configured none.
+  function renderMcpServers(computer: Computer) {
+    const servers = () => computer.mcp_servers;
+    return (
+      <Show when={computer.kind !== "ssh"}>
+        <section class="computer-mcp" aria-label={t("settings.computers.mcp.title")}>
+          <div class="computer-mcp__head">
+            <h3 class="computer-mcp__title">{t("settings.computers.mcp.title")}</h3>
+            <span class="computer-mcp__badge">{t("settings.computers.mcp.readOnly")}</span>
+          </div>
+          <p class="computer-mcp__hint">{t("settings.computers.mcp.hint")}</p>
+          <Show
+            when={servers()}
+            fallback={<p class="computer-mcp__unknown">{t("settings.computers.mcp.unknown")}</p>}
+          >
+            {(list) => (
+              <Show
+                when={list().length > 0}
+                fallback={<p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>}
+              >
+                <ul class="computer-mcp__list">
+                  <For each={list()}>
+                    {(server) => (
+                      <li class="computer-mcp__row">
+                        <span class="computer-mcp__name">{server.name}</span>
+                        <span class={`computer-mcp__state is-${server.state}`}>
+                          {t(mcpStateKey(server.state))}
+                        </span>
+                        <span class="computer-mcp__tools">
+                          {server.tool_count == null
+                            ? t("settings.computers.mcp.toolsUnknown")
+                            : t(
+                                server.tool_count === 1
+                                  ? "settings.computers.mcp.tools.one"
+                                  : "settings.computers.mcp.tools.other",
+                                { count: server.tool_count },
+                              )}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            )}
+          </Show>
+        </section>
+      </Show>
+    );
+  }
+
   // The stop and reset confirmations name the background processes that end
   // with the machine. A list that is empty, or a read that failed and answered
   // zero, keeps the plain wording instead of inventing sessions.
@@ -2495,6 +2558,8 @@ export default function ComputersSection(
         {renderDefaultWorkingDir(computer)}
 
         {renderPermission(computer)}
+
+        {renderMcpServers(computer)}
 
         {renderFacts(computer)}
 

@@ -50,6 +50,8 @@ fn main() {
         neha::record::ComputerSharing,
         neha::record::ComputerUpdated,
         neha::record::ScreenGeometry,
+        neha::computer::McpServerInfo,
+        neha::computer::McpServerState,
         neha::record::SshAuthKind,
         neha::record::SshComputerConfig,
         neha::record::CredentialExpired,

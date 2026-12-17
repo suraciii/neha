@@ -14,7 +14,7 @@ Users want their Bots to reach external services, follow reusable workflows, and
 
 ## Principles
 
-- **Owner-scoped credentials and enablement**: MCP credentials live in each User's Vault and never reach Bots or Computers. Plugins install at the Space level, while their MCP servers and Skills enable per Bot by its owner.
+- **Owner-scoped credentials and enablement**: Space MCP credentials live in each User's Vault and never reach Bots or Computers. Plugins install at the Space level and enable per Bot; Computer MCP servers stay on their own Computer without Space Vault credentials.
 - **Deployment OAuth clients stay in the Control Plane**: A Deployment OAuth client secret never enters a Space Record, Vault, or Space backup, and only its public metadata is shown. A Space Admin's own client for the same server wins over the Deployment's.
 - **Pages are versioned deliverables**: Only the authoring Bot appends Page versions, while the owner controls title, sharing, and deletion; deleting the authoring Bot archives the Page as immutable. Page Cards reference a Page and version without duplicating HTML.
 - **Bounded script execution**: A Hosted Computer runs companion Skill scripts inside its isolation, a Local Computer runs them natively under its owner's policy, and both follow Approval rules. Rendered Pages execute inside strict no-network, no-Space sandboxes.

@@ -33,9 +33,23 @@ fn command_for_check(check: Id) -> Id {
 /// memory answers, questions, and a Space listing are the Run's own state and
 /// never taint it. A `space_read_context` Page read is external text too, but
 /// it is decided by its arguments and outcome through [`reads_library_page`].
-pub fn action_taints(tool: &str, server: Option<Id>) -> bool {
-    if server.is_some() {
-        return true;
+///
+/// A Computer-local MCP server is the machine's own tool, like its shell or
+/// screen, but only for the Computer that owns it: `home` is the Run's Home
+/// Computer and `computer` is the Computer the action ran on. A read from any
+/// other Computer, or one whose source the record does not name, is external.
+/// PR4 will split the two levels further.
+pub fn action_taints(
+    tool: &str,
+    server: Option<Id>,
+    computer: Option<Id>,
+    home: Option<Id>,
+) -> bool {
+    if let Some(server) = server {
+        if !neha::computer::is_computer_mcp_server(server) {
+            return true;
+        }
+        return home.is_none_or(|home| computer != Some(home));
     }
     tool == neha::tool::SHELL
         || tool == neha::tool::PROCESS_START
@@ -236,9 +250,13 @@ fn scan_hot_taint_inner(
             hot,
         });
     }
+    let home = state
+        .bots
+        .get(&run.bot)
+        .map(|bot| run.computer.unwrap_or(bot.computer));
     if run.actions.iter().any(|action| {
         action.finished
-            && (action_taints(&action.tool, action.server)
+            && (action_taints(&action.tool, action.server, action.computer, home)
                 || (action.status == neha::record::ActionStatus::Succeeded
                     && reads_library_page(&action.tool, &action.arguments)))
     }) {

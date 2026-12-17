@@ -20,7 +20,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
-use neha_computer::channel::{DeviceFrame, HostFrame, PlatformOs, WirePicture};
+use neha_computer::channel::{
+    DeviceFrame, HostFrame, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
+    PlatformOs, WirePicture,
+};
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
@@ -239,8 +242,31 @@ pub enum Answer {
         /// Why it could not apply the size; absent on success.
         error: Option<String>,
     },
+    /// The Computer listed one MCP server's tools.
+    McpTools {
+        /// The tools listed; empty when the server reported an error.
+        tools: Vec<McpToolInfo>,
+        /// Why the server could not list its tools.
+        error: Option<String>,
+    },
+    /// The Computer answered one Computer-local MCP tool call.
+    McpResult {
+        /// The bounded content blocks returned.
+        content: Vec<McpResultBlock>,
+        /// Whether the server reported a tool-level error.
+        is_error: bool,
+    },
     /// The channel went away before it answered.
     Gone(String),
+}
+
+/// One content block a Computer-local MCP result carried to the Space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpResultBlock {
+    /// A text block.
+    Text(String),
+    /// An inline picture, bounded by the shared picture limits.
+    Picture(PictureBytes),
 }
 
 /// How an authorized request ended.
@@ -294,6 +320,9 @@ pub struct ComputerLink {
     writer_stopped: watch::Sender<bool>,
     /// The writer's abort handle; the socket handler owns its join.
     writer_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The Computer-local MCP servers its greeting reported, by name,
+    /// state, and known tool count (never commands or credentials).
+    mcp_servers: Mutex<Vec<McpServerInfo>>,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -396,6 +425,121 @@ impl ComputerLink {
             closer,
             writer_stopped,
             writer_abort: Mutex::new(None),
+            mcp_servers: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Records the Computer-local MCP servers one greeting reported.
+    pub fn set_mcp_servers(&self, servers: Vec<McpServerInfo>) {
+        *self.mcp_servers.lock().expect("computer mcp lock") = servers;
+    }
+
+    /// The Computer-local MCP servers this channel reported.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<McpServerInfo> {
+        self.mcp_servers.lock().expect("computer mcp lock").clone()
+    }
+
+    /// Lists one configured Computer-local MCP server's tools.
+    pub async fn mcp_list(&self, id: u64, server: &str) -> Answer {
+        let mut guard = McpSnapshotGuard {
+            link: self,
+            server,
+            done: false,
+        };
+        let answer = self
+            .request(
+                id,
+                HostFrame::McpList {
+                    id,
+                    server: server.to_owned(),
+                },
+            )
+            .await;
+        self.note_mcp_tools(server, &answer);
+        guard.done = true;
+        answer
+    }
+
+    /// Calls one tool of a configured Computer-local MCP server.
+    pub async fn mcp_call(
+        &self,
+        id: u64,
+        bot: Id,
+        server: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Answer {
+        let mut guard = McpSnapshotGuard {
+            link: self,
+            server,
+            done: false,
+        };
+        let answer = self
+            .request(
+                id,
+                HostFrame::McpCall {
+                    id,
+                    bot: bot.to_string(),
+                    server: server.to_owned(),
+                    tool: tool.to_owned(),
+                    arguments,
+                },
+            )
+            .await;
+        self.note_mcp_call(server, &answer);
+        guard.done = true;
+        answer
+    }
+
+    /// Updates the greeting snapshot from one tool-list answer.
+    ///
+    /// The greeting is the only frame that announces which servers exist;
+    /// listing a server's tools is the first time its state and tool count are
+    /// known, so the Settings readout follows that answer rather than showing
+    /// the greeting's idle placeholder forever.
+    fn note_mcp_tools(&self, server: &str, answer: &Answer) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
+            return;
+        };
+        match answer {
+            Answer::McpTools { tools, error: None } => {
+                entry.state = McpServerState::Running;
+                entry.tool_count = Some(u32::try_from(tools.len()).unwrap_or(u32::MAX));
+            }
+            Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } | Answer::Gone(_) => {
+                entry.state = McpServerState::Failed;
+                entry.tool_count = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Updates the greeting snapshot from one tool-call answer.
+    fn note_mcp_call(&self, server: &str, answer: &Answer) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
+            return;
+        };
+        match answer {
+            Answer::McpResult { .. } => {
+                entry.state = McpServerState::Running;
+            }
+            Answer::Failed { .. } | Answer::Gone(_) => {
+                entry.state = McpServerState::Failed;
+            }
+            _ => {}
+        }
+    }
+
+    /// Records that one MCP request ended without an answer (timeout, cancel,
+    /// dropped future, or disconnect), so the readout does not keep claiming
+    /// the server is running.
+    fn note_mcp_failed(&self, server: &str) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        if let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) {
+            entry.state = McpServerState::Failed;
         }
     }
 
@@ -1030,6 +1174,37 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         DeviceFrame::ScreenGeometryApplied { id, error } => {
             Some((id, Answer::ScreenGeometryApplied { error }))
         }
+        DeviceFrame::McpTools {
+            id, tools, error, ..
+        } => Some((
+            id,
+            Answer::McpTools {
+                tools: tools.unwrap_or_default(),
+                error,
+            },
+        )),
+        DeviceFrame::McpResult {
+            id,
+            content,
+            is_error,
+        } => Some((
+            id,
+            Answer::McpResult {
+                content: content
+                    .into_iter()
+                    .map(|block| match block {
+                        McpContentBlock::Text { text } => McpResultBlock::Text(text),
+                        McpContentBlock::Image { picture } => match decode_picture(picture) {
+                            Some(picture) => McpResultBlock::Picture(picture),
+                            None => McpResultBlock::Text(
+                                "[an image from the MCP server could not be decoded]".to_owned(),
+                            ),
+                        },
+                    })
+                    .collect(),
+                is_error,
+            },
+        )),
         // A screen's outcome belongs to its own connection: the Space reads
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
@@ -1059,6 +1234,22 @@ fn decode_picture(picture: WirePicture) -> Option<PictureBytes> {
         display_width: picture.display_width,
         display_height: picture.display_height,
     })
+}
+
+/// Marks one MCP request's snapshot outcome when its future is dropped before
+/// an answer arrives (timeout, cancel, or channel loss).
+struct McpSnapshotGuard<'a> {
+    link: &'a ComputerLink,
+    server: &'a str,
+    done: bool,
+}
+
+impl Drop for McpSnapshotGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.link.note_mcp_failed(self.server);
+        }
+    }
 }
 
 /// Every Computer channel a Space has, by Computer.
@@ -1319,6 +1510,32 @@ impl ComputerLinks {
     /// Whether the acting account may operate this Computer's applications.
     pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
         computer.owner == acting && self.app_control(computer.id, &computer.kind)
+    }
+
+    /// Whether the acting account may use this Computer's local MCP servers.
+    ///
+    /// Only the machine's owner decides what its MCP servers run, and only a
+    /// live channel speaking [`neha::computer::COMPUTER_MCP_VERSION`] can
+    /// serve them; an SSH Computer dials no daemon and runs none.
+    pub(crate) fn offers_computer_mcp(
+        &self,
+        computer: &crate::state::ComputerView,
+        acting: Id,
+    ) -> bool {
+        computer.kind != "ssh"
+            && computer.owner == acting
+            && self
+                .link(computer.id)
+                .is_some_and(|link| link.channel_version() >= neha::computer::COMPUTER_MCP_VERSION)
+    }
+
+    /// The Computer-local MCP servers this Computer's current greeting
+    /// reported.
+    #[must_use]
+    pub fn mcp_servers(&self, computer: Id) -> Vec<McpServerInfo> {
+        self.link(computer)
+            .map(|link| link.mcp_servers())
+            .unwrap_or_default()
     }
 
     /// Only the isolated Hosted desktop offers screen actions and remote control.

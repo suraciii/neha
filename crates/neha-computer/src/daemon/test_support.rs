@@ -216,6 +216,10 @@ pub async fn serve_channel(
     runtimes: TestRuntimes,
     processes: std::sync::Arc<crate::ProcessManager>,
 ) -> anyhow::Result<()> {
+    let mcp = std::sync::Arc::new(crate::local::mcp::McpHost::from_config(
+        std::path::PathBuf::new(),
+        crate::local::mcp::McpConfig::default(),
+    ));
     channel::serve_channel(
         config,
         hidden,
@@ -230,6 +234,7 @@ pub async fn serve_channel(
         None,
         None,
         None,
+        mcp,
     )
     .await
 }

@@ -1460,6 +1460,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         }),
         origin: None,
         connection: None,
+        mcp_servers: vec![],
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1626,6 +1627,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         path_style: Some(neha::folder::PathStyle::Posix),
         origin: None,
         connection: None,
+        mcp_servers: vec![],
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

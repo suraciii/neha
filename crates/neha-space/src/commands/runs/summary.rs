@@ -211,7 +211,16 @@ fn mcp_summary_value(state: &State, server: Id, tool: &str, value: Option<&str>)
         .find(|view| view.server == server)
         .map(|view| view.name.trim())
         .filter(|name| !name.is_empty())
-        .map_or_else(|| server.to_string(), |name| name.to_owned());
+        .map_or_else(
+            || {
+                if neha::computer::is_computer_mcp_server(server) {
+                    "computer MCP".to_owned()
+                } else {
+                    server.to_string()
+                }
+            },
+            |name| name.to_owned(),
+        );
     let mut text = format!("{server_name} / {tool}");
     if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
         text.push_str(" · ");

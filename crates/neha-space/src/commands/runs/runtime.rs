@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -55,6 +57,125 @@ use neha_bot::run::redaction::{
 /// longer decides it the same way.
 const DIRECT_SSH_DECISION_CHANGED: &str =
     "the SSH Computer changed before the action ran; ask again";
+
+/// Returns why this Run may not call one Computer's local MCP servers.
+///
+/// Re-checked at approval, when an answered card resumes, and at dispatch:
+/// only the acting User who owns the Computer may, only on the Run's Home
+/// Computer, only while its owner is attending the Run, only while that
+/// Computer is not paused, and only while its channel is live and speaks the
+/// Computer MCP version.
+pub(crate) fn computer_mcp_denial(
+    state: crate::state::StateRef<'_>,
+    acting: Id,
+    run: Id,
+    target: Id,
+    links: &dyn neha_bot::ports::BotLinksPort,
+) -> Option<String> {
+    let state = match state.read() {
+        Ok(state) => state,
+        Err(_) => return Some("the Space state is locked".to_owned()),
+    };
+    let Some(run) = state.runs.get(&run) else {
+        return Some("the run is gone".to_owned());
+    };
+    let Some(bot) = state.bots.get(&run.bot) else {
+        return Some("the Bot is gone".to_owned());
+    };
+    neha_bot::computer_access::computer_mcp_refusal(&state, run, bot, acting, target, links)
+}
+
+/// Converts one Computer MCP result into the action result and one inline
+/// picture, scrubbing the Run's secrets from its text.
+pub(crate) fn computer_mcp_action_result(
+    outcome: neha::computer::McpToolResult,
+    scrubber: &Scrubbed,
+) -> (ActionResult, Option<neha_computer::Picture>) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut picture: Option<neha_computer::Picture> = None;
+    for block in outcome.content {
+        match block {
+            neha::computer::McpContentBlock::Text { text } => parts.push(text),
+            neha::computer::McpContentBlock::Image { picture: wire } => {
+                let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(&wire.bytes)
+                    .ok()
+                    .and_then(|bytes| {
+                        neha_computer::picture::from_encoded(
+                            &wire.media_type,
+                            bytes,
+                            wire.width,
+                            wire.height,
+                            wire.display_width,
+                            wire.display_height,
+                        )
+                    });
+                match decoded {
+                    Some(decoded) if picture.is_none() => {
+                        picture = Some(decoded);
+                        parts.push("[image attached]".to_owned());
+                    }
+                    Some(_) => parts.push(
+                        "[an additional image was omitted: one picture per tool result]".to_owned(),
+                    ),
+                    None => {
+                        parts.push("[an image from the MCP server could not be decoded]".to_owned())
+                    }
+                }
+            }
+        }
+    }
+    let mut text = parts.join("\n");
+    if text.trim().is_empty() {
+        text = "(no output)".to_owned();
+    }
+    let text = scrubber.text(&text);
+    if scrubber.as_secret_set().contains_unredacted_in_text(&text) {
+        let result = if outcome.is_error {
+            ActionResult::failed(String::new())
+        } else {
+            ActionResult::succeeded(ToolOutput::full(String::new()))
+        };
+        return (withheld_vault_result(result), None);
+    }
+    let text = bound_mcp_text(text);
+    let result = if outcome.is_error {
+        ActionResult::failed(text)
+    } else {
+        ActionResult::succeeded(ToolOutput::full(text))
+    };
+    (result, picture)
+}
+
+/// Turns one Computer MCP error into a result scrubbed of the Run's secrets.
+///
+/// Fails closed: if the scrubber cannot prove the text is clean, the result
+/// is replaced by the neutral withheld note instead of returning it.
+fn computer_mcp_failure(detail: &str, scrubber: &Scrubbed) -> ActionResult {
+    let text = scrubber.text(detail);
+    if scrubber.as_secret_set().contains_unredacted_in_text(&text) {
+        return withheld_vault_result(ActionResult::failed(String::new()));
+    }
+    ActionResult::failed(bound_mcp_text(text))
+}
+
+/// Bounds one Computer MCP result or error with the same 256 KiB limit the
+/// Computer applies to result text, so a failed call cannot carry more than a
+/// successful one into the record or the Model.
+fn bound_mcp_text(mut text: String) -> String {
+    const LIMIT: usize = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+    const MARKER: &str = "\n[truncated]";
+    if text.len() <= LIMIT {
+        return text;
+    }
+    let mut end = LIMIT.saturating_sub(MARKER.len()).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str(MARKER);
+    text
+}
 
 /// A pause between a process frame's last awaited preparation and its send.
 ///
@@ -315,6 +436,9 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The Computer the last action ran on, so its picture is taken from the
     /// runtime that made it.
     pub(crate) last: Mutex<Option<Id>>,
+    /// The picture a Computer-local MCP result returned inline, waiting for
+    /// the loop to attach it beside the tool result.
+    pub(crate) mcp_picture: Mutex<Option<neha_computer::Picture>>,
 }
 
 impl RedactingRuntime<'_> {
@@ -342,6 +466,95 @@ impl RedactingRuntime<'_> {
     /// Returns this run's compiled redaction rule for one action's Vault values.
     pub(crate) fn scrubbed(&self, values: &[String]) -> Scrubbed {
         Scrubbed::new(self.secret.as_deref(), values)
+    }
+
+    /// Returns why this Run may not call one Computer's local MCP server.
+    ///
+    /// Re-checked at dispatch time, beside the app-control denial: the owner
+    /// must be the acting User, the Computer must be the Run's Home Computer,
+    /// the machine must not be paused, and its channel must be live and speak
+    /// the Computer MCP version.
+    fn computer_mcp_denial(&self, target: Id) -> Option<String> {
+        let Some(log) = self.log.as_ref() else {
+            return Some("this Run has no Computer channel".to_owned());
+        };
+        computer_mcp_denial(self.state, self.acting, self.run, target, log.links())
+    }
+
+    /// Calls one Computer-local MCP tool through its Computer's channel.
+    ///
+    /// Every success, failure, timeout, and refusal is scrubbed of the Run
+    /// token and current and historical Vault values before the record or
+    /// Model sees it; an unreadable Vault selection withholds the answer
+    /// whole. The first inline picture is kept for the loop to attach beside
+    /// the tool result.
+    pub(crate) async fn computer_mcp_call(
+        &self,
+        _action: Id,
+        tool: &neha_bot::run::ExposedMcpTool,
+        arguments: &serde_json::Value,
+    ) -> ActionResult {
+        let Some(source) = &tool.computer else {
+            return ActionResult::failed("this tool names no Computer MCP server");
+        };
+        let Some(scrubber) = self.computer_mcp_scrubber(source.computer).await else {
+            return withheld_vault_result(ActionResult::failed(String::new()));
+        };
+        if let Some(reason) = self.computer_mcp_denial(source.computer) {
+            return computer_mcp_failure(&reason, &scrubber);
+        }
+        let Some(log) = self.log.as_ref() else {
+            return ActionResult::failed("this Run has no Computer channel");
+        };
+        let outcome = log
+            .links()
+            .mcp_call(
+                source.computer,
+                self.bot,
+                &source.server,
+                &tool.tool,
+                arguments,
+            )
+            .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(reason) => return computer_mcp_failure(&reason, &scrubber),
+        };
+        let (result, picture) = computer_mcp_action_result(outcome, &scrubber);
+        if let Some(picture) = picture
+            && let Ok(mut slot) = self.mcp_picture.lock()
+        {
+            *slot = Some(picture);
+        }
+        result
+    }
+
+    /// Resolves the scrubber for one Computer MCP answer.
+    ///
+    /// The set joins this action's Vault selection with every value the source
+    /// Computer was exposed to before, exactly as [`Self::finalize_result`]
+    /// does for Computer actions. `None` means the Space cannot name every
+    /// value, so the caller withholds the text fail-closed.
+    async fn computer_mcp_scrubber(&self, computer: Id) -> Option<Scrubbed> {
+        let selection = self.vault_selection().await.ok()?;
+        if !selection.unreadable.is_empty() {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                "an unreadable Vault entry stops a Computer MCP answer"
+            );
+            return None;
+        }
+        let values = redaction_values(
+            self.state,
+            self.store,
+            bot_secrets(self.secrets),
+            self.acting,
+            computer,
+            &selection,
+        )
+        .await?;
+        Some(self.scrubbed(&values))
     }
 
     /// Resolves the Vault entries one action receives now.
@@ -3513,6 +3726,14 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     }
 
     fn take_picture(&self) -> Option<neha_computer::Picture> {
+        if let Some(picture) = self
+            .mcp_picture
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            return Some(picture);
+        }
         let target = self.last.lock().ok().and_then(|last| *last);
         match target {
             Some(computer) if computer != self.computer => self
@@ -3599,7 +3820,16 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     })
                 }
                 SpaceCall::Mcp { name, arguments } => {
-                    Ok(self.mcp_call(action, &name, &arguments).await)
+                    if let Some(tool) = self
+                        .mcp
+                        .mcp_tool(&name)
+                        .filter(|tool| tool.computer.is_some())
+                        .cloned()
+                    {
+                        Ok(self.computer_mcp_call(action, &tool, &arguments).await)
+                    } else {
+                        Ok(self.mcp_call(action, &name, &arguments).await)
+                    }
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
                 SpaceCall::AppAct(batch) => self.app_act(batch).await,
@@ -4169,6 +4399,7 @@ mod tests {
             screen_viewers: Some(0),
             app_control: false,
             permissions: Vec::new(),
+            mcp_servers: None,
             asleep: false,
             starting: false,
             start_failed: None,
@@ -4585,6 +4816,7 @@ mod tests {
             standing_aside: Mutex::new(None),
             granted: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
+            mcp_picture: Mutex::new(None),
             plane: Some(&panel.space.plane),
         }
     }
@@ -4960,6 +5192,7 @@ mod tests {
             standing_aside: Mutex::new(None),
             granted: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
+            mcp_picture: Mutex::new(None),
             plane: None,
         }
     }
@@ -5538,6 +5771,305 @@ mod tests {
             !content.contains(secret) && !answer.output.text.contains("a\\\"b"),
             "neither the value nor its JSON-escaped form survives: {:?}",
             answer.output.text
+        );
+    }
+
+    /// Saves a Vault entry the Bot's current selection never carries, but the
+    /// Computer was exposed to before, so the history scrubber must include it.
+    async fn save_mcp_history_credential(
+        space: &TestSpace,
+        owner: Id,
+        bot: Id,
+        computer: Id,
+        name: &str,
+        value: Option<&str>,
+    ) -> Id {
+        let entry = Id::new();
+        let sealed = Id::new();
+        let saved = VaultSaved {
+            entry,
+            owner,
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: name.to_owned(),
+            hint: "Previously exposed.".to_owned(),
+            bots: VaultBots::Chosen(Vec::new()),
+            request: None,
+            replaced: None,
+            sealed: Some(sealed),
+            template: None,
+            schema: None,
+            values: None,
+            ephemeral_run: None,
+        };
+        let mut writes = Vec::new();
+        if let Some(value) = value {
+            let ciphertext = space
+                .plane
+                .secrets
+                .seal_vault_value(entry, owner, sealed, value)
+                .unwrap();
+            writes.push(crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            });
+        }
+        space
+            .record_with_vault(
+                Id::new(),
+                "vault-history",
+                vec![
+                    EventDraft::new(
+                        EventKind::VaultSaved,
+                        Author::User(owner),
+                        serde_json::to_value(saved).unwrap(),
+                    )
+                    .at_version(1)
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::VaultUsed,
+                        Author::Bot(bot),
+                        json!({"entry": entry, "bot": bot, "computer": computer}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+                writes,
+            )
+            .await;
+        entry
+    }
+
+    fn mcp_test_tool(computer: Id, tool: &str) -> neha_bot::run::ExposedMcpTool {
+        neha_bot::run::ExposedMcpTool {
+            model_name: String::new(),
+            server: neha::computer::computer_mcp_server_id(computer, "fake"),
+            server_name: "computer:fake".to_owned(),
+            tool: tool.to_owned(),
+            description: "Test tool.".to_owned(),
+            input_schema: json!({"type": "object"}),
+            ui_resource: None,
+            read_only_hint: Some(true),
+            destructive_hint: false,
+            computer: Some(neha_bot::run::ComputerMcpSource {
+                computer,
+                server: "fake".to_owned(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_mcp_answers_and_errors_scrub_current_and_historical_vault_values() {
+        use crate::computer_link::{AccessCapabilities, Answer, McpResultBlock, ScreenDeclaration};
+        use neha_computer::channel::COMPUTER_MCP_VERSION;
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        space.plane.state.write().unwrap().attended_runs.insert(run);
+        save_environment_credential(&space, owner, "current", "current-secret-111").await;
+        save_mcp_history_credential(
+            &space,
+            owner,
+            bot,
+            computer,
+            "history",
+            Some("history-secret-222"),
+        )
+        .await;
+        let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
+        let link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            COMPUTER_MCP_VERSION,
+            None,
+        );
+        let responder = {
+            let link = Arc::clone(&link);
+            tokio::spawn(async move {
+                while let Some(frame) = incoming.recv().await {
+                    let neha_computer::channel::HostFrame::McpCall { id, tool, .. } = frame else {
+                        continue;
+                    };
+                    let answer = if tool == "fail" {
+                        Answer::Failed(
+                            "server error: current-secret-111 history-secret-222".to_owned(),
+                        )
+                    } else {
+                        Answer::McpResult {
+                            content: vec![McpResultBlock::Text(
+                                "ok current-secret-111 history-secret-222".to_owned(),
+                            )],
+                            is_error: false,
+                        }
+                    };
+                    link.deliver(id, answer);
+                }
+            })
+        };
+        let groups = GroupLocks::default();
+        let (inner, _outgoing, _remote) = remote_runtime(computer, bot, COMPUTER_MCP_VERSION);
+        let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let failed = runtime
+            .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "fail"), &json!({}))
+            .await;
+        assert_eq!(failed.status, neha_computer::ActionStatus::Failed);
+        assert!(
+            !failed.output.text.contains("current-secret-111")
+                && !failed.output.text.contains("history-secret-222"),
+            "the MCP error is scrubbed: {:?}",
+            failed.output.text
+        );
+        assert!(
+            failed.output.text.contains("[redacted]"),
+            "{:?}",
+            failed.output.text
+        );
+        let ok = runtime
+            .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "ok"), &json!({}))
+            .await;
+        assert_eq!(ok.status, neha_computer::ActionStatus::Succeeded);
+        assert!(
+            !ok.output.text.contains("current-secret-111")
+                && !ok.output.text.contains("history-secret-222"),
+            "the MCP answer is scrubbed: {:?}",
+            ok.output.text
+        );
+        assert!(
+            ok.output.text.contains("[redacted]"),
+            "{:?}",
+            ok.output.text
+        );
+        // The dispatch path rechecks attendance too: an owner who left after
+        // approval cannot have a Computer MCP call run unattended.
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .attended_runs
+            .remove(&run);
+        let unattended = runtime
+            .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "ok"), &json!({}))
+            .await;
+        assert_eq!(unattended.status, neha_computer::ActionStatus::Failed);
+        assert!(
+            unattended.output.text.contains("watching"),
+            "the dispatch refusal names attendance: {:?}",
+            unattended.output.text
+        );
+        responder.abort();
+    }
+
+    #[tokio::test]
+    async fn computer_mcp_withholds_text_when_vault_history_is_unreadable() {
+        use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+        use neha_computer::channel::COMPUTER_MCP_VERSION;
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        space.plane.state.write().unwrap().attended_runs.insert(run);
+        // A Vault history entry this Computer used before has no readable
+        // value, so the Space cannot name every secret the machine may hold.
+        save_mcp_history_credential(&space, owner, bot, computer, "unreadable", None).await;
+        let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
+        let _link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            COMPUTER_MCP_VERSION,
+            None,
+        );
+        let groups = GroupLocks::default();
+        let (inner, _outgoing, _remote) = remote_runtime(computer, bot, COMPUTER_MCP_VERSION);
+        let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let result = runtime
+            .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "ok"), &json!({}))
+            .await;
+        assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+        assert!(
+            !result.output.text.contains("secret"),
+            "the answer is withheld, not sent: {:?}",
+            result.output.text
+        );
+        assert!(
+            incoming.try_recv().is_err(),
+            "an answer that cannot be scrubbed is never requested from the Computer"
+        );
+    }
+
+    #[test]
+    fn computer_mcp_results_and_failures_are_bounded_like_success_text() {
+        use neha_computer::channel::{McpContentBlock, McpToolResult};
+
+        let scrubber = neha_bot::run::redaction::Scrubbed::new(
+            Some("run-token-123"),
+            &["vault-secret-456".to_owned()],
+        );
+        let limit = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+        let huge = format!(
+            "vault-secret-456 run-token-123 {}",
+            "x".repeat(limit + 1024)
+        );
+        let failure = super::computer_mcp_failure(&huge, &scrubber);
+        assert_eq!(failure.status, neha_computer::ActionStatus::Failed);
+        assert!(failure.output.text.len() <= limit);
+        assert!(failure.output.text.contains("[redacted]"));
+        assert!(failure.output.text.contains("[truncated]"));
+        assert!(!failure.output.text.contains("vault-secret-456"));
+
+        let outcome = |is_error| McpToolResult {
+            content: vec![McpContentBlock::Text { text: huge.clone() }],
+            is_error,
+        };
+        let (success, picture) = super::computer_mcp_action_result(outcome(false), &scrubber);
+        assert_eq!(success.status, neha_computer::ActionStatus::Succeeded);
+        assert!(success.output.text.len() <= limit);
+        assert!(success.output.text.contains("[truncated]"));
+        assert!(picture.is_none());
+        let (error, _) = super::computer_mcp_action_result(outcome(true), &scrubber);
+        assert_eq!(error.status, neha_computer::ActionStatus::Failed);
+        assert!(error.output.text.len() <= limit);
+        assert!(error.output.text.contains("[truncated]"));
+        assert!(!error.output.text.contains("vault-secret-456"));
+    }
+
+    #[test]
+    fn computer_mcp_text_crossing_the_result_limit_is_scrubbed_before_bounding() {
+        use neha_computer::channel::{McpContentBlock, McpToolResult};
+
+        let limit = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+        let secret = "vault-secret-456";
+        let text = format!(
+            "{}vault-secret-456{}",
+            "a".repeat(limit - 8),
+            "z".repeat(100)
+        );
+        let scrubber =
+            neha_bot::run::redaction::Scrubbed::new(Some("run-token-123"), &[secret.to_owned()]);
+        let (result, _) = super::computer_mcp_action_result(
+            McpToolResult {
+                content: vec![McpContentBlock::Text { text }],
+                is_error: false,
+            },
+            &scrubber,
+        );
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(result.output.text.len() <= limit);
+        assert!(!result.output.text.contains(secret));
+        assert!(
+            !result.output.text.contains("vault-"),
+            "no partial secret prefix survives the Space bound"
+        );
+        assert!(
+            result.output.text.contains("[truncated]"),
+            "the Space bounds only after scrubbing"
         );
     }
 }

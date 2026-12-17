@@ -1967,6 +1967,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: None,
         asleep: false,
         starting: false,
         start_failed: None,

@@ -225,6 +225,43 @@ pub trait BotLinksPort: Send + Sync {
     /// The reset mark is process-local Space state: a reset holds every Run
     /// on its Computer until the Workspace is ready again.
     fn computer_resetting(&self, computer: Id) -> bool;
+    /// Returns the Computer-local MCP servers a Computer's greeting reported.
+    ///
+    /// The greeting names only each server's name, state, and known tool
+    /// count; commands, arguments, and environment stay on the machine.
+    fn mcp_servers(&self, computer: Id) -> Vec<neha::computer::McpServerInfo> {
+        let _ = computer;
+        Vec::new()
+    }
+    /// Whether the acting User may use one Computer's local MCP servers.
+    ///
+    /// Only the Computer's owner may, and only while its channel is live and
+    /// speaks the Computer MCP version. An SSH Computer runs no local daemon.
+    fn offers_computer_mcp(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
+        let _ = (computer, acting);
+        false
+    }
+    /// Lists one configured Computer-local MCP server's tools.
+    fn mcp_list<'a>(
+        &'a self,
+        computer: Id,
+        server: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
+        let _ = (computer, server);
+        Box::pin(async { Err("Computer MCP is not available".to_owned()) })
+    }
+    /// Calls one tool of a configured Computer-local MCP server.
+    fn mcp_call<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        server: &'a str,
+        tool: &'a str,
+        arguments: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<neha::computer::McpToolResult, String>> {
+        let _ = (computer, bot, server, tool, arguments);
+        Box::pin(async { Err("Computer MCP is not available".to_owned()) })
+    }
 }
 
 /// The SSH capabilities a Bot's approval and management flows ask for.

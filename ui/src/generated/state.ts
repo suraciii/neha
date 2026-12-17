@@ -786,6 +786,17 @@ app_control: boolean,
  */
 permissions: Array<PlatformPermission>,
 /**
+ * Computer-local MCP servers this Computer last reported.
+ *
+ * Only names, state, and known tool counts travel; each server's command,
+ * arguments, and environment stay on the owner's machine. `None` means
+ * unknown: an SSH Computer, a process-local Hosted Computer, an offline
+ * machine, a daemon older than the Computer MCP version, or a reader who
+ * is not the Computer's owner. `Some(vec![])` means the owner's connected
+ * Computer reported no configured servers.
+ */
+mcp_servers?: Array<McpServerInfo>,
+/**
  * Whether a worker-backed Desktop is asleep.
  */
 asleep: boolean,
@@ -983,6 +994,32 @@ canvas?: CanvasView,
  * Whether a non-empty Canvas exists, for a list that carries no body.
  */
 canvas_present?: boolean, };
+
+/**
+ * What a Computer reports about one configured MCP server.
+ *
+ * A greeting carries only names, state, and the tool count when a server has
+ * run; it never carries the server's command, arguments, working directory,
+ * or environment, which stay on the owner's machine.
+ */
+export type McpServerInfo = {
+/**
+ * The server's configured name.
+ */
+name: string,
+/**
+ * Whether its process is idle, running, or failed.
+ */
+state: McpServerState,
+/**
+ * How many tools it last listed, when it has listed any.
+ */
+tool_count?: number, };
+
+/**
+ * Whether a configured Computer MCP server's process is up.
+ */
+export type McpServerState = "idle" | "running" | "failed";
 
 /**
  * One entry of a Bot's memory.

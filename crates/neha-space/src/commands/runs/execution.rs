@@ -309,6 +309,7 @@ pub(crate) async fn finish_quiet_run(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
         plane: Some(plane),
     };
     // A quiet check reads no history: its own shell result taints it while it
@@ -1066,6 +1067,7 @@ pub(crate) async fn finish_run_with(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
         plane: Some(plane),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));

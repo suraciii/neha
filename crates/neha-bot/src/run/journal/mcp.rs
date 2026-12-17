@@ -63,6 +63,20 @@ pub struct ExposedMcpTool {
     pub read_only_hint: Option<bool>,
     /// Whether the server declared the tool changes data.
     pub destructive_hint: bool,
+    /// The Computer and server a Computer-local MCP tool belongs to.
+    ///
+    /// Absent for a Space MCP server's tool. A Computer MCP tool runs on the
+    /// Computer its owner configured it on and never uses a Space credential.
+    pub computer: Option<ComputerMcpSource>,
+}
+
+/// The Computer-local MCP server one exposed tool belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerMcpSource {
+    /// The Computer that serves the tool.
+    pub computer: Id,
+    /// The server's configured name on that Computer.
+    pub server: String,
 }
 
 /// The tools one run offers on demand: MCP groups and the built-in `neha` group.
@@ -772,7 +786,10 @@ impl McpCatalog {
 /// The name the Model sees for one server's tool before any deduplication.
 fn mcp_tool_name(tool: &ExposedMcpTool) -> String {
     let normalized = normalized_tool_name(&tool.tool);
-    let name = format!("mcp__{}__{normalized}", tool.server_name);
+    let name = format!(
+        "mcp__{}__{normalized}",
+        normalized_tool_name(&tool.server_name)
+    );
     if normalized != tool.tool || name.len() > MAX_TOOL_NAME_BYTES {
         mcp_hashed_name(tool)
     } else {
@@ -803,7 +820,7 @@ fn mcp_hashed_name(tool: &ExposedMcpTool) -> String {
     let suffix = format!("_{}", &digest[..8]);
     let base = format!(
         "mcp__{}__{}",
-        tool.server_name,
+        normalized_tool_name(&tool.server_name),
         normalized_tool_name(&tool.tool)
     );
     let available = MAX_TOOL_NAME_BYTES.saturating_sub(suffix.len());
@@ -857,6 +874,7 @@ mod tests {
             ui_resource: None,
             read_only_hint: Some(true),
             destructive_hint: false,
+            computer: None,
         }
     }
 

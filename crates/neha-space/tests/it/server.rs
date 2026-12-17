@@ -2866,6 +2866,7 @@ async fn send_hello_with_report(
         // Each test connection is its own generation, so a replacement in a
         // test clears the old connection's sessions like a real one does.
         connection: Some(neha::id::Id::new().to_string()),
+        mcp_servers: vec![],
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -4378,6 +4379,7 @@ async fn connect_worker_version(
             read_isolation: None,
             origin: None,
             connection: Some(neha::id::Id::new().to_string()),
+            mcp_servers: vec![],
         },
     )
     .await;

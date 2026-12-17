@@ -473,6 +473,33 @@ impl BotLinksPort for CommandPlane {
     fn computer_resetting(&self, computer: Id) -> bool {
         runtime_resetting(&self.runtime, computer)
     }
+
+    fn mcp_servers(&self, computer: Id) -> Vec<neha::computer::McpServerInfo> {
+        self.links.mcp_servers(computer)
+    }
+
+    fn offers_computer_mcp(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        self.links.offers_computer_mcp(computer, acting)
+    }
+
+    fn mcp_list<'a>(
+        &'a self,
+        computer: Id,
+        server: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
+        mcp_list_links(&self.links, computer, server)
+    }
+
+    fn mcp_call<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        server: &'a str,
+        tool: &'a str,
+        arguments: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<neha::computer::McpToolResult, String>> {
+        mcp_call_links(&self.links, computer, bot, server, tool, arguments)
+    }
 }
 
 /// Reads the Space's reset gate, failing closed when the runtime lock is
@@ -593,9 +620,119 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         // table; this adapter is used for tool offering, never the Run queue.
         false
     }
+
+    fn mcp_servers(&self, computer: Id) -> Vec<neha::computer::McpServerInfo> {
+        ComputerLinks::mcp_servers(self, computer)
+    }
+
+    fn offers_computer_mcp(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        ComputerLinks::offers_computer_mcp(self, computer, acting)
+    }
+
+    fn mcp_list<'a>(
+        &'a self,
+        computer: Id,
+        server: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
+        mcp_list_links(self, computer, server)
+    }
+
+    fn mcp_call<'a>(
+        &'a self,
+        computer: Id,
+        bot: Id,
+        server: &'a str,
+        tool: &'a str,
+        arguments: &'a serde_json::Value,
+    ) -> BoxFuture<'a, Result<neha::computer::McpToolResult, String>> {
+        mcp_call_links(self, computer, bot, server, tool, arguments)
+    }
 }
 
 use crate::computer_link::ComputerLinks;
+
+/// Lists one Computer-local MCP server's tools over its live channel.
+fn mcp_list_links<'a>(
+    links: &'a ComputerLinks,
+    computer: Id,
+    server: &'a str,
+) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
+    Box::pin(async move {
+        let Some(link) = links.link(computer) else {
+            return Err("the Computer went offline".to_owned());
+        };
+        if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
+            return Err(reason);
+        }
+        match link.mcp_list(links.next_id(), server).await {
+            crate::computer_link::Answer::McpTools { tools, error } => match error {
+                Some(reason) => Err(reason),
+                None => Ok(tools),
+            },
+            crate::computer_link::Answer::Failed(reason)
+            | crate::computer_link::Answer::Gone(reason) => Err(reason),
+            _ => Err("the Computer answered a Computer MCP list request unexpectedly".to_owned()),
+        }
+    })
+}
+
+/// Calls one tool of a Computer-local MCP server over its live channel.
+fn mcp_call_links<'a>(
+    links: &'a ComputerLinks,
+    computer: Id,
+    bot: Id,
+    server: &'a str,
+    tool: &'a str,
+    arguments: &'a serde_json::Value,
+) -> BoxFuture<'a, Result<neha::computer::McpToolResult, String>> {
+    Box::pin(async move {
+        let Some(link) = links.link(computer) else {
+            return Err("the Computer went offline".to_owned());
+        };
+        if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
+            return Err(reason);
+        }
+        let timeout = neha_computer::local::mcp::MCP_CALL_TIMEOUT + crate::remote::TIMEOUT_GRACE;
+        let answer = tokio::time::timeout(
+            timeout,
+            link.mcp_call(links.next_id(), bot, server, tool, arguments.clone()),
+        )
+        .await;
+        match answer {
+            Ok(crate::computer_link::Answer::McpResult { content, is_error }) => {
+                use base64::Engine as _;
+                let content = content
+                    .into_iter()
+                    .map(|block| match block {
+                        crate::computer_link::McpResultBlock::Text(text) => {
+                            neha::computer::McpContentBlock::Text { text }
+                        }
+                        crate::computer_link::McpResultBlock::Picture(picture) => {
+                            neha::computer::McpContentBlock::Image {
+                                picture: neha::computer::WirePicture {
+                                    media_type: picture.media_type,
+                                    bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                        .encode(&picture.bytes),
+                                    width: picture.width,
+                                    height: picture.height,
+                                    display_width: picture.display_width,
+                                    display_height: picture.display_height,
+                                },
+                            }
+                        }
+                    })
+                    .collect();
+                Ok(neha::computer::McpToolResult { content, is_error })
+            }
+            Ok(crate::computer_link::Answer::Failed(reason))
+            | Ok(crate::computer_link::Answer::Gone(reason)) => Err(reason),
+            Ok(_) => Err("the Computer answered a Computer MCP call unexpectedly".to_owned()),
+            Err(_) => Err(
+                "the Computer MCP server did not answer in time; the call was cancelled".to_owned(),
+            ),
+        }
+    })
+}
 
 impl BotComputerPort for CommandPlane {
     fn ssh_settings_digest(&self, config: &SshComputerConfig, workspace: &str) -> String {

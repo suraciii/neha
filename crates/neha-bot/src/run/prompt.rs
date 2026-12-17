@@ -765,6 +765,9 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
             "auth_required" => "ask the User to sign in or reconnect it in Plugins before using it",
             "unreachable" => "the server did not answer; ask the User to check it in Plugins",
             "failed" => "the server could not be used; ask the User to check it in Plugins",
+            "computer_unreachable" => {
+                "the Computer's local MCP server did not answer; ask its owner to check mcp.json on that Computer"
+            }
             _ => "this deployment refuses it; tell the User what the deployment refuses",
         };
         let name = mcp.server_name.replace(['\n', '\r'], " ");

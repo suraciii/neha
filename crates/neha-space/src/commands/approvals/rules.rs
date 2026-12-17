@@ -368,59 +368,50 @@ fn normalize_rule(
 ///
 /// Only a rule that names no server reaches this: a built-in name is offered
 /// by the loop itself, and a server rule is checked against that one server
-/// by [`discover_server_tool`]. A Bot with no server lists nothing, so a
-/// non-built-in name is refused; another User's Bot is answered as missing by
-/// the write below, and a rule that cannot be recorded is worth no discovery.
+/// by [`discover_server_tool`]. A Bot may reach a Space server's tool or its
+/// owner's connected Computer MCP server's tool, so both are discovered; a
+/// Bot with neither lists nothing, and a non-built-in name is refused.
+/// Another User's Bot is answered as missing by the write below, and a rule
+/// that cannot be recorded is worth no discovery.
 async fn discover_unnamed_tool(
     context: &CommandContext<'_>,
     bot: Id,
     account: Id,
     rule: &NormalizedRule,
 ) -> Result<(), ApiError> {
-    let (owned, servers) = {
+    let owned = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        (
-            state.owned_bot(bot, account).is_some(),
-            state.mcps_of(bot, account).len(),
-        )
+        state.owned_bot(bot, account).is_some()
     };
     if !owned {
         return Ok(());
     }
-    let offered = if servers == 0 {
-        None
-    } else {
-        let deployment = context.deployment_plugins().await?;
-        Some(
-            offered_tools(
-                context.state,
-                context.local_plugins,
-                context.blobs,
-                context.config.policy.security.clone(),
-                context.oauth,
-                &deployment.oauth_clients,
-                context.secrets,
-                bot,
-                account,
-                false,
-                neha_bot::run::ScreenOffer::None,
-                None,
-                None,
-                Some(context.links),
-            )
-            .await,
-        )
-    };
-    let known = offered.is_some_and(|offered| {
-        offered
-            .mcp
-            .by_name
-            .values()
-            .any(|exposed| exposed.tool == rule.tool)
-    });
+    let deployment = context.deployment_plugins().await?;
+    let offered = offered_tools(
+        context.state,
+        context.local_plugins,
+        context.blobs,
+        context.config.policy.security.clone(),
+        context.oauth,
+        &deployment.oauth_clients,
+        context.secrets,
+        bot,
+        account,
+        false,
+        neha_bot::run::ScreenOffer::None,
+        None,
+        None,
+        Some(context.links),
+    )
+    .await;
+    let known = offered
+        .mcp
+        .by_name
+        .values()
+        .any(|exposed| exposed.tool == rule.tool);
     if !known {
         return Err(ApiError::invalid_argument(format!(
             "there is no tool named {}",
