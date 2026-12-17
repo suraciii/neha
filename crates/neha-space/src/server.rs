@@ -106,7 +106,7 @@ use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unen
 pub use proxy::{loopback_host, normalize_public_url};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
-use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
+use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback, oauth_client_metadata};
 #[cfg(any(test, feature = "test-support"))]
 use sign_in::{sign_in_cookie, sign_in_cookie_cleared, sign_in_cookie_name};
 #[cfg(test)]
@@ -767,6 +767,19 @@ pub mod test_support {
     /// bounded fenced socket wait.
     pub fn hold_accepted_socket_for_test(server: &Arc<SpaceServer>) -> impl Drop + 'static {
         super::AcceptedSocket::enter(Arc::clone(server))
+    }
+
+    /// Subscribes to every recorded event this process publishes.
+    ///
+    /// `nextest` gives each test its own process, so a wait helper can wake on
+    /// the event that settles its view instead of polling with sleeps.
+    pub fn subscribe_test_events() -> tokio::sync::broadcast::Receiver<neha::record::Event> {
+        super::fanout::test_bus::subscribe()
+    }
+
+    /// Subscribes to Computer channel connect and disconnect changes.
+    pub fn subscribe_test_links() -> tokio::sync::broadcast::Receiver<neha::id::Id> {
+        crate::computer_link::test_bus::subscribe()
     }
 
     #[derive(Clone)]
@@ -1715,8 +1728,8 @@ pub mod test_support {
     }
 
     /// Returns the Web Push VAPID public key for one Space.
-    pub fn push_key_for_test(server: &SpaceServer) -> Option<String> {
-        server.push.status().map(|status| status.key)
+    pub async fn push_key_for_test(server: &SpaceServer) -> Option<String> {
+        server.push.status().await.map(|status| status.key)
     }
 
     /// Registers one Web Push subscription directly on a [`SpaceServer`].

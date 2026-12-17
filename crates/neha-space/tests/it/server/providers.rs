@@ -82,6 +82,8 @@ async fn a_provider_models_update_reaches_every_account() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_catalog_gates_and_connects_a_known_vendor() {
+    // This case asserts the shipped models.dev seed, not the minimal test seed.
+    neha_model_client::catalog::force_full_seed_for_test();
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
 

@@ -275,8 +275,12 @@ async fn hosted_spaces_share_only_their_http_pools() {
     );
 
     assert_ne!(
-        neha_space::server::test_support::push_key_for_test(&first.server).unwrap(),
-        neha_space::server::test_support::push_key_for_test(&second.server).unwrap()
+        neha_space::server::test_support::push_key_for_test(&first.server)
+            .await
+            .unwrap(),
+        neha_space::server::test_support::push_key_for_test(&second.server)
+            .await
+            .unwrap()
     );
     let computer = Id::new();
     first_workers.set_epoch(41);

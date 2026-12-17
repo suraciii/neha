@@ -780,8 +780,88 @@ fn catalog_error_kind(error: &CatalogError) -> &'static str {
     }
 }
 
+/// The minimal catalog an ordinary test Space starts with.
+///
+/// The full models.dev seed is 6.85 MB and costs about 0.35 s to decompress
+/// and parse in every test process. Most tests use the catalog only as a
+/// fixture and need one connectable vendor; tests that assert the shipped
+/// catalog's contents ask for the full seed with [`force_full_seed_for_test`].
+#[cfg(all(feature = "test-support", not(test)))]
+mod test_seed {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::Catalog;
+
+    const MINIMAL_SEED: &str = r#"{
+        "openai": {
+            "id": "openai",
+            "name": "OpenAI",
+            "npm": "@ai-sdk/openai",
+            "api": "https://api.openai.com/v1",
+            "env": ["OPENAI_API_KEY"],
+            "doc": "https://platform.openai.com/docs/models",
+            "models": {
+                "gpt-4o": {
+                    "id": "gpt-4o",
+                    "name": "GPT-4o",
+                    "release_date": "2024-05-13",
+                    "reasoning": false,
+                    "tool_call": true,
+                    "modalities": {"input": ["text", "image"], "output": ["text"]},
+                    "limit": {"context": 128000, "output": 16384}
+                }
+            }
+        }
+    }"#;
+
+    static FULL_SEED: AtomicBool = AtomicBool::new(false);
+    static MINIMAL_CATALOG: OnceLock<std::sync::Arc<Catalog>> = OnceLock::new();
+
+    /// Asks this process for the full shipped seed instead of the minimal one.
+    ///
+    /// Call before the first catalog read. Twin tests run one per process
+    /// under `nextest`; a cargo test binary shares one process across tests.
+    pub fn force_full_seed() {
+        FULL_SEED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn full_seed_requested() -> bool {
+        FULL_SEED.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn minimal() -> std::sync::Arc<Catalog> {
+        MINIMAL_CATALOG
+            .get_or_init(|| {
+                std::sync::Arc::new(
+                    Catalog::from_json(MINIMAL_SEED.as_bytes())
+                        .expect("the minimal test catalog is valid"),
+                )
+            })
+            .clone()
+    }
+}
+
+/// Asks a test process to parse the full shipped models.dev seed.
+///
+/// Tests that assert the real seed's size or vendor set call this before their
+/// first catalog read; other tests use a small built-in seed.
+#[cfg(all(feature = "test-support", not(test)))]
+pub fn force_full_seed_for_test() {
+    test_seed::force_full_seed();
+}
+
 /// Returns the seed catalog, parsed once per process.
 fn seed() -> Arc<Catalog> {
+    #[cfg(all(feature = "test-support", not(test)))]
+    if !test_seed::full_seed_requested() {
+        return test_seed::minimal();
+    }
+    full_seed()
+}
+
+/// Returns the full shipped models.dev seed, parsed once per process.
+fn full_seed() -> Arc<Catalog> {
     static SEED_CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
 
     SEED_CATALOG

@@ -261,8 +261,8 @@
     text-align: center;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bpe__engine.is-selected {
@@ -320,8 +320,8 @@
     text-align: center;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bpe__gummy-option.is-selected {
@@ -385,8 +385,8 @@
     background: var(--raised);
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bpe__shape.is-selected {
@@ -477,8 +477,8 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
   }
 
   .bpe__gaze-option.is-selected {

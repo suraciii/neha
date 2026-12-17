@@ -146,7 +146,7 @@ echo hi
     fireEvent.click(button);
     await waitFor(() => expect(button.dataset.state).toBe("failed"));
     await waitFor(() =>
-      expect(screen.container.querySelector(".md-sr")?.textContent).toContain(
+      expect(screen.container.querySelector(".md-code .sr-only")?.textContent).toContain(
         "could not be copied",
       ),
     );

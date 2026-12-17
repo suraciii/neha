@@ -49,18 +49,23 @@ async fn standalone_board(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_empty_board_update_is_refused_without_recording_anything() {
+async fn board_command_edges_refuse_empty_updates_and_replay_deletion_tails_once() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let board = standalone_board(&mut socket, Vec::new(), Vec::new(), Vec::new()).await;
+    let (base, provider) = scripted_provider(vec![text("unused")]).await;
+    let (victim, _, _) = tool_bot(&mut socket, base).await;
+    let (victim2, _, _) = hosted_bot(&mut socket).await;
+    let (other, _, _) = hosted_bot(&mut socket).await;
 
+    // An update that names no field is refused and records nothing.
+    let empty = standalone_board(&mut socket, Vec::new(), Vec::new(), Vec::new()).await;
     let refused = try_command(
         &mut socket,
         Id::new(),
         CommandCall::BoardUpdate {
             description: None,
             clear_description: false,
-            board,
+            board: empty,
             name: None,
             claimants: None,
             tags: None,
@@ -75,18 +80,120 @@ async fn an_empty_board_update_is_refused_without_recording_anything() {
         ),
         "an update that names no field is refused: {refused:?}"
     );
-
     let events = live_record(&running).await;
     assert!(
         !events
             .iter()
             .any(|event| event.kind == EventKind::BoardUpdated
-                && event.data["board"] == json!(board)),
+                && event.data["board"] == json!(empty)),
         "the refusal records no BoardUpdated event"
     );
-    let shown = command(&mut socket, Id::new(), CommandCall::BoardShow { board }).await;
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardShow { board: empty },
+    )
+    .await;
     assert_eq!(shown["name"], json!("Board Ops"));
 
+    // A replayed deletion schedules only the Boards it changed.
+    let _changed = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
+    let unrelated = standalone_board(&mut socket, vec![other], vec![], vec![]).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: unrelated,
+            text: "unrelated work".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+    // Add the Bot as a claimant without letting that command schedule the
+    // Board; only a later Bot deletion replay could wake it.
+    neha_space::test_support::commands::fail_board_schedule_for_test(unrelated);
+    let added = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
+            board: unrelated,
+            name: None,
+            claimants: Some(vec![other]),
+            tags: None,
+        },
+    )
+    .await;
+    assert!(
+        added.is_err(),
+        "the claimant update commits without scheduling"
+    );
+    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+
+    let command_id = Id::new();
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    // The retry replays the recorded deletion; it must schedule the Boards
+    // that deletion changed, never an unrelated one.
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    let shown = task_show(&mut socket, task).await;
+    assert_eq!(
+        shown["state"], "ready",
+        "an unrelated Board keeps its Task waiting"
+    );
+    assert_eq!(shown["active_run"], json!(null));
+
+    // A retried deletion still revokes its channel target.
+    let board = standalone_board(&mut socket, vec![victim2], vec![victim2], vec![]).await;
+    let connection = neha_space::test_support::server::seed_channel_target_for_test(
+        &running,
+        Id::new(),
+        victim2,
+    )
+    .await;
+    assert!(
+        neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
+            .await
+    );
+    neha_space::test_support::commands::fail_board_schedule_for_test(board);
+    let command_id = Id::new();
+    let first = try_command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim2 },
+    )
+    .await;
+    assert!(
+        first.is_err(),
+        "the Board schedule failed after the deletion committed"
+    );
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim2 },
+    )
+    .await;
+    assert!(
+        !neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
+            .await,
+        "a retried deletion still revokes its channel target"
+    );
+
+    provider.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -1935,124 +2042,6 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
     wait_task_state(&mut socket, task, "completed").await;
 
     gates[0].open();
-    provider.abort();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_replayed_bot_deletion_schedules_only_the_boards_it_changed() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider) = scripted_provider(vec![text("unrelated Board work")]).await;
-    let (victim, _, _) = tool_bot(&mut socket, base).await;
-    let (other, _, _) = hosted_bot(&mut socket).await;
-    let _changed = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
-    let unrelated = standalone_board(&mut socket, vec![other], vec![], vec![]).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::TaskCreate {
-            group: unrelated,
-            text: "unrelated work".to_owned(),
-            assignee: None,
-            tags: Vec::new(),
-            needs: Vec::new(),
-        },
-    )
-    .await;
-    let task = id_of(&created["task"]);
-    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
-    // Add the Bot as a claimant without letting that command schedule the
-    // Board; only a later Bot deletion replay could wake it.
-    neha_space::test_support::commands::fail_board_schedule_for_test(unrelated);
-    let added = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BoardUpdate {
-            description: None,
-            clear_description: false,
-            board: unrelated,
-            name: None,
-            claimants: Some(vec![other]),
-            tags: None,
-        },
-    )
-    .await;
-    assert!(
-        added.is_err(),
-        "the claimant update commits without scheduling"
-    );
-    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
-
-    let command_id = Id::new();
-    command(
-        &mut socket,
-        command_id,
-        CommandCall::BotDelete { bot: victim },
-    )
-    .await;
-    // The retry replays the recorded deletion; it must schedule the Boards
-    // that deletion changed, never an unrelated one.
-    command(
-        &mut socket,
-        command_id,
-        CommandCall::BotDelete { bot: victim },
-    )
-    .await;
-    let shown = task_show(&mut socket, task).await;
-    assert_eq!(
-        shown["state"], "ready",
-        "an unrelated Board keeps its Task waiting"
-    );
-    assert_eq!(shown["active_run"], json!(null));
-
-    provider.abort();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_replayed_bot_deletion_revokes_its_channel_target() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider) = scripted_provider(vec![text("unused")]).await;
-    let (victim, _, _) = tool_bot(&mut socket, base).await;
-    let board = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
-    let connection =
-        neha_space::test_support::server::seed_channel_target_for_test(&running, Id::new(), victim)
-            .await;
-    assert!(
-        neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
-            .await
-    );
-
-    // The deletion commits, then its scheduling fails. The retry replays the
-    // record and must still revoke the channel connection.
-    neha_space::test_support::commands::fail_board_schedule_for_test(board);
-    let command_id = Id::new();
-    let first = try_command(
-        &mut socket,
-        command_id,
-        CommandCall::BotDelete { bot: victim },
-    )
-    .await;
-    assert!(
-        first.is_err(),
-        "the Board schedule failed after the deletion committed"
-    );
-    command(
-        &mut socket,
-        command_id,
-        CommandCall::BotDelete { bot: victim },
-    )
-    .await;
-    assert!(
-        !neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
-            .await,
-        "a retried deletion still revokes its channel target"
-    );
-
     provider.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;

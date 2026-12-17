@@ -38,3 +38,19 @@
     border-top: 1px solid var(--line);
   }
 }
+
+/* The Created Bot Card shares the standalone content elevation; it keeps the
+   primitives layer it had in the shared sheet. */
+@layer primitives {
+  .created-bot {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .created-bot {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

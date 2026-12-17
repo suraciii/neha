@@ -5,7 +5,7 @@ use std::io::IsTerminal as _;
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::{McpScope, McpTransport};
+use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
 use neha::surface::{CommandCall, McpAdd, VaultSecret};
 use neha_space::commands::responses::{
     McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
@@ -13,6 +13,7 @@ use neha_space::commands::responses::{
 };
 
 use super::escape_text;
+use super::operator::OAuthClientAuthMethod;
 use crate::client::{self, Credential};
 
 use sign_in::{SIGN_IN_TIMEOUT, SignInReceiver, mcp_sign_in_start};
@@ -91,6 +92,14 @@ pub(super) enum OAuthCommand {
         /// names.
         #[arg(long)]
         scopes: Option<String>,
+        /// Token endpoint authentication: none, client-secret-basic, or
+        /// client-secret-post. Defaults to client-secret-basic when a secret
+        /// is supplied, else none.
+        #[arg(long, value_enum, value_name = "METHOD")]
+        auth_method: Option<OAuthClientAuthMethod>,
+        /// Whether to send the protected resource indicator (true or false).
+        #[arg(long, value_name = "BOOL", value_parser = parse_mcp_bool_flag)]
+        send_resource: Option<bool>,
     },
     /// Remove a server's configured OAuth client and its secret.
     Clear {
@@ -107,6 +116,33 @@ fn parse_mcp_scope(value: &str) -> Result<McpScope> {
     match value {
         "user" => Ok(McpScope::User),
         other => bail!("unknown scope {other:?}; --scope takes user, and the Space is the default"),
+    }
+}
+
+/// Parses an explicit `true` or `false` command-line value.
+fn parse_mcp_bool_flag(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected `true` or `false`, got {raw:?}")),
+    }
+}
+
+/// Maps the CLI's token-endpoint authentication choice to the record's.
+fn oauth_token_auth_method(method: OAuthClientAuthMethod) -> OAuthTokenAuthMethod {
+    match method {
+        OAuthClientAuthMethod::None => OAuthTokenAuthMethod::None,
+        OAuthClientAuthMethod::ClientSecretBasic => OAuthTokenAuthMethod::ClientSecretBasic,
+        OAuthClientAuthMethod::ClientSecretPost => OAuthTokenAuthMethod::ClientSecretPost,
+    }
+}
+
+/// The wire spelling of one token-endpoint authentication method.
+fn oauth_auth_method_label(method: OAuthTokenAuthMethod) -> &'static str {
+    match method {
+        OAuthTokenAuthMethod::None => "none",
+        OAuthTokenAuthMethod::ClientSecretBasic => "client_secret_basic",
+        OAuthTokenAuthMethod::ClientSecretPost => "client_secret_post",
     }
 }
 
@@ -199,6 +235,8 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 server,
                 client_id,
                 scopes,
+                auth_method,
+                send_resource,
             } => {
                 let client_secret = mcp_oauth_client_secret()?;
                 let result: McpOAuthClientResult = client::command_typed(
@@ -208,6 +246,8 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                         client_id,
                         client_secret,
                         scopes,
+                        auth_method: auth_method.map(oauth_token_auth_method),
+                        send_resource,
                     },
                 )
                 .await?;
@@ -247,6 +287,15 @@ fn mcp_oauth_set_lines(result: &McpOAuthClientResult) -> Vec<String> {
         escape_text(result.client_id.as_deref().unwrap_or("none"))
     ));
     lines.push(format!("  has_secret: {}", result.has_secret));
+    if let Some(method) = result.auth_method {
+        lines.push(format!(
+            "  auth_method: {}",
+            oauth_auth_method_label(method)
+        ));
+    }
+    if let Some(send_resource) = result.send_resource {
+        lines.push(format!("  send_resource: {send_resource}"));
+    }
     lines.push(format!(
         "  scopes: {}",
         mcp_oauth_scopes_label(result.scopes.as_deref())
@@ -292,6 +341,11 @@ fn mcp_oauth_show_lines(result: &McpOAuthInfoResult) -> Vec<String> {
             ));
             lines.push(format!("    client_id: {}", escape_text(&client.client_id)));
             lines.push(format!("    has_secret: {}", client.has_secret));
+            lines.push(format!(
+                "    auth_method: {}",
+                oauth_auth_method_label(client.auth_method)
+            ));
+            lines.push(format!("    send_resource: {}", client.send_resource));
             lines.push(format!(
                 "    scopes: {}",
                 mcp_oauth_scopes_label(client.scopes.as_deref())
@@ -758,10 +812,11 @@ mod tests {
 
     use super::sign_in::mcp_sign_in_start;
     use super::{
-        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, OAuthCommand, anonymous_mcp_add,
-        existing_mcp_add, existing_server, existing_server_row, mcp_add_lines, mcp_add_plan,
-        mcp_existing_lines, mcp_oauth_clear_lines, mcp_oauth_set_lines, mcp_oauth_show_lines,
-        mcp_remove_lines, mcp_row, mcp_rows, oauth_client_secret,
+        AnonymousMcpAdd, ExistingMcpAdd, McpAddPlan, McpCommand, OAuthClientAuthMethod,
+        OAuthCommand, anonymous_mcp_add, existing_mcp_add, existing_server, existing_server_row,
+        mcp_add_lines, mcp_add_plan, mcp_existing_lines, mcp_oauth_clear_lines,
+        mcp_oauth_set_lines, mcp_oauth_show_lines, mcp_remove_lines, mcp_row, mcp_rows,
+        oauth_client_secret,
     };
 
     /// Parses a CLI command line.
@@ -825,6 +880,7 @@ mod tests {
             } else {
                 OAuthTokenAuthMethod::None
             },
+            send_resource: true,
             scopes: scopes.map(str::to_owned),
             source,
             generation: None,
@@ -898,6 +954,34 @@ mod tests {
                 command: McpCommand::Remove { server: shown },
             } => assert_eq!(shown, server),
             _ => panic!("mcp remove did not parse"),
+        }
+        match parse(&[
+            "mcp",
+            "oauth",
+            "set",
+            server_text.as_str(),
+            "--client-id",
+            "client-1",
+            "--auth-method",
+            "client-secret-post",
+            "--send-resource",
+            "false",
+        ]) {
+            Top::Mcp {
+                command:
+                    McpCommand::OAuth {
+                        command:
+                            OAuthCommand::Set {
+                                auth_method,
+                                send_resource,
+                                ..
+                            },
+                    },
+            } => {
+                assert_eq!(auth_method, Some(OAuthClientAuthMethod::ClientSecretPost));
+                assert_eq!(send_resource, Some(false));
+            }
+            _ => panic!("mcp oauth set --auth-method did not parse"),
         }
         for line in [
             vec!["mcp", "remove"],
@@ -1436,12 +1520,16 @@ mod tests {
                                 server: shown,
                                 client_id,
                                 scopes,
+                                auth_method,
+                                send_resource,
                             },
                     },
             } => {
                 assert_eq!(shown, server);
                 assert_eq!(client_id, "client.example.com");
                 assert_eq!(scopes.as_deref(), Some("mail.readonly"));
+                assert_eq!(auth_method, None);
+                assert_eq!(send_resource, None);
             }
             _ => panic!("mcp oauth set did not parse"),
         }
@@ -1538,6 +1626,8 @@ mod tests {
             client_id: "client.example.com".to_owned(),
             client_secret: oauth_client_secret("hunter2".to_owned()),
             scopes: None,
+            auth_method: Some(OAuthTokenAuthMethod::ClientSecretPost),
+            send_resource: Some(false),
         };
         let shown = format!("{call:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
@@ -1551,6 +1641,7 @@ mod tests {
             client_id: Some("client.example.com".to_owned()),
             has_secret: true,
             auth_method: Some(OAuthTokenAuthMethod::ClientSecretBasic),
+            send_resource: Some(true),
             scopes: Some("mail.readonly".to_owned()),
             source: Some(McpOAuthClientSource::Space),
             cleared: false,
@@ -1562,6 +1653,8 @@ mod tests {
                 format!("Configured the OAuth client for MCP server {server}."),
                 "  client_id: client.example.com".to_owned(),
                 "  has_secret: true".to_owned(),
+                "  auth_method: client_secret_basic".to_owned(),
+                "  send_resource: true".to_owned(),
                 "  scopes: mail.readonly".to_owned(),
                 "  source: space".to_owned(),
             ]
@@ -1582,6 +1675,8 @@ mod tests {
                 format!("Configured the OAuth client for MCP server {server}."),
                 "  client_id: client.example.com".to_owned(),
                 "  has_secret: false".to_owned(),
+                "  auth_method: none".to_owned(),
+                "  send_resource: true".to_owned(),
                 "  scopes: discovery default".to_owned(),
                 "  source: space".to_owned(),
             ]
@@ -1596,6 +1691,7 @@ mod tests {
             client_id: None,
             has_secret: false,
             auth_method: None,
+            send_resource: None,
             scopes: None,
             source: None,
             cleared: true,
@@ -1651,6 +1747,8 @@ mod tests {
                 "  oauth_client: deployment".to_owned(),
                 "    client_id: client.example.com".to_owned(),
                 "    has_secret: true".to_owned(),
+                "    auth_method: client_secret_basic".to_owned(),
+                "    send_resource: true".to_owned(),
                 "    scopes: mail.readonly".to_owned(),
             ]
         );

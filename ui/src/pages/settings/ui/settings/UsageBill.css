@@ -26,7 +26,7 @@
     font-size: var(--text-display);
     font-weight: 600;
     line-height: 1.15;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--tracking-display);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
@@ -140,7 +140,7 @@
   .usage-bill__fold-icon {
     flex: none;
     color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .usage-bill__fold[open] > .usage-bill__fold-summary .usage-bill__fold-icon {

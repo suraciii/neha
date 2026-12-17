@@ -1487,6 +1487,7 @@ fn write_private(path: &PathBuf, bytes: &[u8]) -> Result<(), SecretsError> {
     // Syncing the writable handle is what makes this durable on Windows too:
     // FlushFileBuffers needs write access, and a reopened read-only handle
     // cannot provide it.
+    #[cfg(not(any(test, feature = "test-support")))]
     file.sync_all()?;
 
     Ok(())

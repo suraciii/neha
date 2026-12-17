@@ -1537,6 +1537,10 @@ impl SpaceServer {
             .route("/api/pages/{page}/content", get(page_content))
             .route("/api/mcp/signin/bind", get(mcp_sign_in_bind))
             .route("/api/mcp/signin/{key}/callback", get(mcp_sign_in_callback))
+            .route(
+                "/.well-known/neha-oauth-client/{document}",
+                get(oauth_client_metadata),
+            )
             .route("/api/mcp/card/sandbox", get(mcp_card_sandbox))
             .route("/api", any(api_not_found))
             .route("/api/", any(api_not_found))

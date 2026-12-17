@@ -63,10 +63,10 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .model-config__preset:hover:not(:disabled) {

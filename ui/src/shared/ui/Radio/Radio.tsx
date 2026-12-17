@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import "./Radio.css";
 
 export interface RadioProps {
   name: string;

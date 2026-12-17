@@ -50,4 +50,20 @@ describe("Switch", () => {
     flush();
     expect(root().tagName).toBe("LABEL");
   });
+
+  it("passes a description and title to the switch input", () => {
+    const view = render(() => (
+      <Switch
+        checked={false}
+        onChange={() => undefined}
+        ariaLabel="Enable plugin"
+        ariaDescribedBy="plugin-hint"
+        title="Enable plugin now"
+      />
+    ));
+    const input = view.container.querySelector<HTMLInputElement>('input[role="switch"]');
+    if (!input) throw new Error("no switch input");
+    expect(input.getAttribute("aria-describedby")).toBe("plugin-hint");
+    expect(input.getAttribute("title")).toBe("Enable plugin now");
+  });
 });

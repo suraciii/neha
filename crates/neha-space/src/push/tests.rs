@@ -670,7 +670,7 @@ async fn a_subscription_survives_a_restart() {
     );
     let reopened = Push::open(store, secrets, "mailto:test@example.com".to_owned()).await;
     // Reopening keeps the key and the device.
-    let before = reopened.status().unwrap().key;
+    let before = reopened.status().await.unwrap().key;
     assert!(before.len() > 80);
     assert!(
         reopened
@@ -799,7 +799,11 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         )
         .await
         .unwrap();
-    let key = seeded.status().expect("a healthy start has a key").key;
+    let key = seeded
+        .status()
+        .await
+        .expect("a healthy start has a key")
+        .key;
     drop(seeded);
 
     // Both tables the startup load reads are unavailable when the Space opens.
@@ -823,7 +827,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
     )
     .await;
     assert!(
-        push.status().is_none(),
+        push.status().await.is_none(),
         "a failed load installs no VAPID key"
     );
     assert!(
@@ -838,9 +842,8 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         .await
         .unwrap();
     let other = Id::new();
-    push.ensure_loaded().await;
     assert!(
-        push.status().is_none(),
+        push.status().await.is_none(),
         "the key table is still unavailable"
     );
     assert!(matches!(
@@ -863,7 +866,19 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
         .unwrap();
     conn.close().await.unwrap();
 
-    // A later request loads both again and push becomes fully usable.
+    // A status read (`GET /api/push`) recovers both the VAPID key and the
+    // stored subscriptions before any client calls `subscribe`.
+    assert_eq!(
+        push.status().await.expect("status read recovers push").key,
+        key
+    );
+    assert_eq!(
+        push.store.lock().await.subscriptions.len(),
+        1,
+        "status read loaded the existing subscription snapshot"
+    );
+
+    // A later subscription then succeeds alongside the reloaded device.
     push.subscribe(
         other,
         Id::new(),
@@ -874,7 +889,7 @@ async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
     )
     .await
     .unwrap();
-    assert_eq!(push.status().expect("push recovered").key, key);
+    assert_eq!(push.status().await.expect("push recovered").key, key);
     let subscriptions = push.store.lock().await.subscriptions.clone();
     assert_eq!(subscriptions.len(), 2, "the stored device was loaded");
     assert!(
@@ -987,7 +1002,10 @@ async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
     let (_first_directory, first) = open("first").await;
     let (_second_directory, second) = open("second").await;
     assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
-    assert_ne!(first.status().unwrap().key, second.status().unwrap().key);
+    assert_ne!(
+        first.status().await.unwrap().key,
+        second.status().await.unwrap().key
+    );
 
     first
         .subscribe(
@@ -2100,7 +2118,7 @@ fn a_push_request_has_a_vapid_and_encrypted_body() {
             .map(|vapid| vapid.public.clone())
             .expect("a VAPID public key");
         assert!(headers.contains(&format!("k={public}")));
-        assert_eq!(push.status().expect("push status").key, public);
+        assert_eq!(push.status().await.expect("push status").key, public);
 
         // Browser-side RFC8291 decryption: prove the body carries the
         // notification, not just that it has the expected headers.

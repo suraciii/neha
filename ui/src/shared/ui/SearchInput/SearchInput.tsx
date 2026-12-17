@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import "./SearchInput.css";
 
 export interface SearchInputProps {
   value: string;
@@ -16,6 +17,13 @@ export interface SearchInputProps {
   spellcheck?: boolean;
   disabled?: boolean;
   class?: string;
+  role?: JSX.HTMLAttributes<HTMLInputElement>["role"];
+  ariaExpanded?: boolean;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  ariaAutocomplete?: JSX.AriaAttributes["aria-autocomplete"];
+  ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];
+  ariaDescribedBy?: string;
   ref?: (element: HTMLInputElement) => void;
   onKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>;
   onFocus?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
@@ -29,28 +37,42 @@ export default function SearchInput(props: SearchInputProps) {
     inputRef?.removeEventListener("keydown", handleKeyDown);
   });
 
+  const clearLabel = () => props.clearLabel ?? t("common.clearSearch");
+
   function clear() {
     props.onInput("");
     inputRef?.focus();
   }
 
+  // Solid accepts a plain handler or a bound `[handler, data]` pair; the owner
+  // runs first so a Combobox can claim Escape before the field clears itself.
+  function callOwner(event: KeyboardEvent & { currentTarget: HTMLInputElement; target: Element }) {
+    const handler = props.onKeyDown;
+    if (handler === undefined) return;
+    if (Array.isArray(handler)) {
+      const bound = handler as unknown as [(data: unknown, event: KeyboardEvent) => void, unknown];
+      bound[0].call(event.currentTarget, bound[1], event);
+    } else {
+      const plain = handler as unknown as (event: KeyboardEvent) => void;
+      plain.call(event.currentTarget, event);
+    }
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
-    if (typeof props.onKeyDown === "function") {
-      props.onKeyDown(
-        event as KeyboardEvent & { currentTarget: HTMLInputElement; target: Element },
-      );
-    }
+    callOwner(event as KeyboardEvent & { currentTarget: HTMLInputElement; target: Element });
     if (
-      !event.defaultPrevented &&
-      !event.isComposing &&
-      event.keyCode !== 229 &&
-      event.key === "Escape" &&
-      props.value.length > 0
+      event.defaultPrevented ||
+      props.disabled ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.key !== "Escape" ||
+      props.value.length === 0
     ) {
-      event.preventDefault();
-      event.stopPropagation();
-      clear();
+      return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    clear();
   }
 
   return (
@@ -68,6 +90,7 @@ export default function SearchInput(props: SearchInputProps) {
       <span class="search-input__icon" aria-hidden="true">
         <Icon name="search" size="sm" />
       </span>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: combobox ARIA needs a role */}
       <input
         ref={(element) => {
           inputRef?.removeEventListener("keydown", handleKeyDown);
@@ -85,7 +108,16 @@ export default function SearchInput(props: SearchInputProps) {
         spellcheck={
           props.spellcheck === undefined ? undefined : props.spellcheck ? "true" : "false"
         }
+        role={props.role}
         aria-label={props.ariaLabel ?? props.placeholder}
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+        }
+        aria-controls={props.ariaControls}
+        aria-activedescendant={props.ariaActiveDescendant}
+        aria-autocomplete={props.ariaAutocomplete}
+        aria-haspopup={props.ariaHasPopup}
+        aria-describedby={props.ariaDescribedBy}
         disabled={props.disabled}
         onInput={(event) => props.onInput(event.currentTarget.value)}
         onFocus={props.onFocus}
@@ -95,8 +127,8 @@ export default function SearchInput(props: SearchInputProps) {
         <button
           type="button"
           class="search-input__clear"
-          aria-label={props.clearLabel ?? t("browse.search.clear")}
-          title={props.clearLabel ?? t("browse.search.clear")}
+          aria-label={clearLabel()}
+          title={clearLabel()}
           onClick={clear}
         >
           <Icon name="x" size="sm" />

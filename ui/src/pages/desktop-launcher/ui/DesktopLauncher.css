@@ -42,7 +42,7 @@
   .launcher__card h2 {
     font-size: var(--text-lg);
     line-height: 1.25;
-    letter-spacing: -0.015em;
+    letter-spacing: var(--tracking-heading);
     font-weight: 600;
   }
 
@@ -71,7 +71,7 @@
   .launcher__welcome-title {
     font-size: 30px;
     line-height: 1.36;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--tracking-display);
     font-weight: 600;
   }
 
@@ -292,8 +292,8 @@
     font-size: var(--text-sm);
     text-align: left;
     transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .desktop__nav-row:hover {
@@ -501,9 +501,9 @@
     font-weight: 500;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .desktop__remote-disclosure:hover:not(:disabled) {

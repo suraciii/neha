@@ -13,6 +13,10 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./SpacesMenu.css";
+// The spaces entry bundle writes raw primitive classes on its own markup and
+// through SpaceList/DesktopUpdateFooter, so it loads the sheets directly.
+import "@/shared/ui/Field/Field.css";
+import "@/shared/ui/Switch/Switch.css";
 
 function initialLayout(): SpacesPanelLayout | null {
   const params = new URLSearchParams(window.location.search);

@@ -380,10 +380,17 @@ impl SshRuntime {
                 .read_to_end(&mut bytes)
                 .await;
             if let Err(error) = read {
-                evict_on_sftp_io_failure(lease, &error);
+                if !evict_on_sftp_io_failure(lease, &error)
+                    && let Err(close_error) = file.close().await
+                {
+                    evict_on_sftp_io_failure(lease, &close_error);
+                }
                 return sftp_io_failure("read", path, &error);
             }
             if bytes.len() > MAX_READ_BYTES {
+                if let Err(close_error) = file.close().await {
+                    evict_on_sftp_io_failure(lease, &close_error);
+                }
                 return ActionResult::failed(format!(
                     "the file is larger than the {MAX_READ_BYTES}-byte read limit: {path}"
                 ));
@@ -403,12 +410,18 @@ impl SshRuntime {
             }
             .await;
             if let Err(error) = read {
-                evict_on_sftp_io_failure(lease, &error);
+                if !evict_on_sftp_io_failure(lease, &error)
+                    && let Err(close_error) = file.close().await
+                {
+                    evict_on_sftp_io_failure(lease, &close_error);
+                }
                 return sftp_io_failure("read", path, &error);
             }
             (head, Some(tail))
         };
-        let _ = file.close().await;
+        if let Err(error) = file.close().await {
+            evict_on_sftp_io_failure(lease, &error);
+        }
         match render_file(&bytes, tail.as_deref(), length, path, self.encoder) {
             Ok(FileContent::Picture { picture, text }) => {
                 self.keep_picture(picture);
@@ -480,7 +493,7 @@ impl SshRuntime {
             .raw_sftp(lease)
             .await
             .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
-        create_parents(&session, path).await;
+        create_parents(lease, &session, path).await?;
         let handle = session
             .open(
                 path,
@@ -501,8 +514,11 @@ impl SshRuntime {
             match session.write(handle.clone(), offset, chunk.to_vec()).await {
                 Ok(_) => offset += chunk.len() as u64,
                 Err(error) => {
-                    let _ = session.close(handle).await;
-                    evict_on_sftp_failure(lease, &error);
+                    if !evict_on_sftp_failure(lease, &error)
+                        && let Err(close_error) = session.close(handle).await
+                    {
+                        evict_on_sftp_failure(lease, &close_error);
+                    }
                     return Err(byte_after_send("write", path, &error));
                 }
             }
@@ -548,7 +564,6 @@ impl SshRuntime {
             }
         };
         let mut lines = Vec::new();
-        let mut failure = None;
         let mut replies = 0;
         loop {
             // Every reply carries at least one entry a well-formed host wants
@@ -589,16 +604,18 @@ impl SshRuntime {
                 }
                 Err(error) if is_sftp_eof(&error) => break,
                 Err(error) => {
-                    evict_on_sftp_failure(lease, &error);
-                    failure = Some(error);
-                    break;
+                    if !evict_on_sftp_failure(lease, &error)
+                        && let Err(close_error) = session.close(handle).await
+                    {
+                        evict_on_sftp_failure(lease, &close_error);
+                    }
+                    return sftp_read_failure("list", path, &error);
                 }
             }
         }
         // A listing already gathered stays readable even if the close fails.
-        let _ = session.close(handle).await;
-        if let Some(error) = failure {
-            return sftp_read_failure("list", path, &error);
+        if let Err(error) = session.close(handle).await {
+            evict_on_sftp_failure(lease, &error);
         }
         lines.sort();
         if lines.is_empty() {
@@ -645,10 +662,16 @@ impl SshRuntime {
             .take(neha::file::MAX_FILE_BYTES + 1)
             .read_to_end(&mut bytes)
             .await;
-        let _ = file.close().await;
         if let Err(error) = read {
-            evict_on_sftp_io_failure(lease, &error);
+            if !evict_on_sftp_io_failure(lease, &error)
+                && let Err(close_error) = file.close().await
+            {
+                evict_on_sftp_io_failure(lease, &close_error);
+            }
             return Err(byte_read_io_error("read", path, &error));
+        }
+        if let Err(error) = file.close().await {
+            evict_on_sftp_io_failure(lease, &error);
         }
         if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
             return Err(too_large());
@@ -767,12 +790,29 @@ fn quote(value: &str) -> String {
 }
 
 /// Creates each parent directory of a written file, ignoring those that exist.
-async fn create_parents(session: &RawSftpSession, path: &str) {
+///
+/// Protocol status refusals (such as an already-existing parent) are ignored so
+/// `open` reports the authoritative path error, while a timeout or lost
+/// transport evicts the connection and aborts immediately instead of burning
+/// one timeout per path segment.
+async fn create_parents(
+    lease: &SshLease,
+    session: &RawSftpSession,
+    path: &str,
+) -> Result<(), ByteError> {
     for directory in parent_directories(path) {
-        if session.stat(&directory).await.is_err() {
-            let _ = session.mkdir(&directory, FileAttributes::empty()).await;
+        if let Err(error) = session.stat(&directory).await {
+            if evict_on_sftp_failure(lease, &error) {
+                return Err(byte_after_send("write", path, &error));
+            }
+            if let Err(error) = session.mkdir(&directory, FileAttributes::empty()).await
+                && evict_on_sftp_failure(lease, &error)
+            {
+                return Err(byte_after_send("write", path, &error));
+            }
         }
     }
+    Ok(())
 }
 
 /// Returns each parent directory of a POSIX path, outermost first.
@@ -919,34 +959,38 @@ fn classify_sftp_error(error: &SftpError) -> SftpFailure {
 }
 
 /// Evicts the action's connection when an SFTP failure means its session is
-/// unusable.
+/// unusable, returning whether it evicted.
 ///
 /// The library's own per-request timeout can fire before the action's time
 /// limit. Without eviction the action would answer a timeout while the dead
 /// connection stayed cached for the next action. A status the host answered
 /// with is a healthy session refusing the request, so it leaves the
 /// connection cached.
-fn evict_on_sftp_failure(lease: &SshLease, error: &SftpError) {
+fn evict_on_sftp_failure(lease: &SshLease, error: &SftpError) -> bool {
     if matches!(
         classify_sftp_error(error),
         SftpFailure::TimedOut | SftpFailure::Lost
     ) {
         lease.disconnect();
+        return true;
     }
+    false
 }
 
-/// Evicts the action's connection when a byte-read failure lost its session.
+/// Evicts the action's connection when a byte-read failure lost its session,
+/// returning whether it evicted.
 ///
 /// A byte-read error that carries no protocol status is the stream ending or
 /// timing out; either leaves the connection unusable.
-fn evict_on_sftp_io_failure(lease: &SshLease, error: &std::io::Error) {
+fn evict_on_sftp_io_failure(lease: &SshLease, error: &std::io::Error) -> bool {
     if let Some(inner) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<SftpError>())
     {
-        evict_on_sftp_failure(lease, inner);
+        evict_on_sftp_failure(lease, inner)
     } else {
         lease.disconnect();
+        true
     }
 }
 

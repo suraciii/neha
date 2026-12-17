@@ -42,8 +42,8 @@ function tokenRule(selector: string) {
 }
 
 // A token carries a colour when its value holds any colour literal: a plain
-// colour, or one inside a shadow or overlay shorthand (`--shadow-pop`,
-// `--scrim`, `--ink-hover`). Every such token has a dark counterpart.
+// colour, or one inside a shadow or overlay shorthand (`--elev-popover`,
+// `--focus-ring`, `--scrim`, `--ink-hover`). Every such token has a dark counterpart.
 const COLOR_VALUE = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsl[a]?\(/;
 
 function colorTokens(tokens: Record<string, string>): Record<string, string> {
@@ -226,6 +226,21 @@ describe("the theme's palette", () => {
     expect(declValue(tokenRule(':root[data-theme="dark"]'), "color-scheme")).toBe("dark");
   });
 
+  it("declares the tracking scale and motion durations once on the base palette", () => {
+    // Chinese zeroes the four tracking tokens in the overrides layer, and the
+    // motion scale keeps every transition on the same two steps; neither is a
+    // colour, so neither is repeated in the dark palette.
+    const base = customProps(":root");
+    expect(base["--tracking-tight"]).toBe("-0.01em");
+    expect(base["--tracking-heading"]).toBe("-0.015em");
+    expect(base["--tracking-display"]).toBe("-0.02em");
+    expect(base["--tracking-label"]).toBe("0.02em");
+    expect(base["--dur-fast"]).toBe("140ms");
+    expect(base["--dur-base"]).toBe("200ms");
+    const dark = customProps(':root[data-theme="dark"]');
+    expect(Object.keys(dark).filter((name) => /^--(?:tracking-|dur-)/.test(name))).toEqual([]);
+  });
+
   it("meets 4.5:1 for every pair that carries text", () => {
     for (const [name, palette] of palettes) {
       for (const [foreground, background] of TEXT_PAIRS) {
@@ -322,8 +337,12 @@ describe("the theme's palette", () => {
       "--ink-hover",
       "--ink-hover-soft",
       "--scrim",
-      "--shadow-pop",
-      "--dialog-shadow",
+      "--elev-card",
+      "--elev-composer",
+      "--elev-composer-focus",
+      "--elev-popover",
+      "--elev-dialog",
+      "--focus-ring",
     ];
     // The white ground holds every hue out of the chrome; the dark roles keep
     // their product ground. Both exist for every light chrome role.

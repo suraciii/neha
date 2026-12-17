@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import "./DetailRow.css";
 
 // One hairline-separated line: a label (and optional note) on the left, the
 // value or control end-aligned on the right. A details surface is a list of

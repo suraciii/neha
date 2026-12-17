@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { children, Show } from "solid-js";
+import { t } from "@/shared/i18n";
 import IconButton from "@/shared/ui/IconButton";
+import "./PageHeader.css";
 
 export interface PageHeaderProps {
   title?: string;
@@ -27,8 +29,8 @@ export interface PageHeaderProps {
   children?: JSX.Element;
 }
 
-// One management, details, or drawer head: an optional 32px Back square (44px
-// circle on a phone), a single-line title, and a non-shrinking action slot.
+// One management, details, or drawer head: an optional 32px Back square (40px
+// square on a phone), a single-line title, and a non-shrinking action slot.
 export default function PageHeader(props: PageHeaderProps) {
   const resolvedStart = children(() => props.start);
   const resolvedSub = children(() => props.sub);
@@ -115,7 +117,7 @@ export default function PageHeader(props: PageHeaderProps) {
             <IconButton
               {...backData()}
               icon="chevron-left"
-              label={props.backLabel ?? ""}
+              label={props.backLabel ?? t("common.back")}
               class={["page__back", props.backClass ?? ""].filter(Boolean).join(" ")}
               shape="square"
               ref={(element) => props.backRef?.(element)}

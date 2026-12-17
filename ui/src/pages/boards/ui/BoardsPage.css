@@ -69,7 +69,7 @@
     border-bottom: 1px solid var(--line);
     color: var(--ink);
     text-align: start;
-    transition: background 140ms var(--ease-soft);
+    transition: background var(--dur-fast) var(--ease-soft);
   }
 
   .boards-page__row:hover {
@@ -253,7 +253,7 @@
     padding: 6px 8px;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .board-form__choice:hover {
@@ -289,7 +289,7 @@
     padding: 6px 8px;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .board-settings__choice:hover {
@@ -538,7 +538,7 @@
   }
 
   .board-view__request-label {
-    font-weight: 550;
+    font-weight: 500;
   }
 
   .board-view__request-cue {

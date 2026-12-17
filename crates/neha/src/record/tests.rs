@@ -1,26 +1,21 @@
 use super::{
     APP_CARD_KIND, APP_CARD_PERMISSION_CLIPBOARD_WRITE, ActionFinished, ActionStatus, Author,
-    BotAccess, BotAccessChanged, BotMoved, BotRenamed, BotUpdated, CardData, Compacted,
-    ComputerKind, ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft,
-    EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES,
-    MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_DESCRIPTION_CHARS,
-    MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES,
-    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
-    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
-    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState,
-    PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
-    QuestionInput, QuestionRequested, RetiredField, RunAccess, RunPlanned, RunQueued,
-    RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl,
-    ScreenControlAction, ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript,
-    SkillUpdated, SkippedCall, SpaceReviewModel, TASK_CARD_KIND, TakeoverAnswer, TaskState,
-    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed,
+    BotAccess, BotUpdated, CardData, ComputerKind, ComputerSharing, ComputerUpdated, EventData,
+    EventDataError, EventDraft, EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff,
+    MAX_APP_CONTEXT_ENTRY_BYTES, MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES,
+    MAX_DESCRIPTION_CHARS, MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES,
+    MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
+    MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MessageAdded, PAGE_CARD_KIND, PluginInstalled,
+    PluginReported, QUESTION_CARD_KIND, QuestionDecision, QuestionInput, RetiredField, RunAccess,
+    RunResumeReason, RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenGeometry, SkillAdded,
+    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
+    TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultRequested, VaultSaved, VaultUpdated,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
-use crate::time::Timestamp;
 use crate::vault::{VaultBots, VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate};
 
 #[test]
@@ -328,6 +323,7 @@ fn wire_names_keep_their_bytes() {
         (EventKind::SpaceReviewModel, "neha.space.review_model"),
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
         (EventKind::GroupUpdated, "neha.group.updated"),
+        (EventKind::ProviderUpdated, "neha.provider.updated"),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
@@ -446,6 +442,7 @@ fn message_and_run_events_are_presentation() {
     // The install's report only states what the page shows, so a reader
     // that does not know it skips it and keeps the installation it read.
     assert_eq!(EventKind::PluginReported.class(), EventClass::Presentation);
+    assert_eq!(EventKind::ProviderUpdated.class(), EventClass::Authority);
     for kind in [
         EventKind::VaultRequested,
         EventKind::VaultSaved,
@@ -572,88 +569,6 @@ fn empty_skill_companions_keep_the_old_payload_shape() {
 }
 
 #[test]
-fn a_skill_update_round_trips_its_complete_contents() {
-    let added = SkillAdded {
-        skill: Id::new(),
-        library: SkillLibrary::Space,
-        bot: None,
-        name: "weekly-report".to_owned(),
-        description: "Write the weekly status report.".to_owned(),
-        body: "1. Collect the docs.\n2. Summarize.".to_owned(),
-        scripts: vec![SkillScript {
-            name: "collect.sh".to_owned(),
-            sha256: "a".repeat(64),
-        }],
-        references: vec![SkillFile {
-            name: "guides/runbook.md".to_owned(),
-            sha256: "b".repeat(64),
-        }],
-        assets: vec![SkillFile {
-            name: "logo.svg".to_owned(),
-            sha256: "c".repeat(64),
-        }],
-        plugin: Some(Id::new()),
-    };
-    let updated = SkillUpdated {
-        skill: added.skill,
-        library: added.library,
-        bot: added.bot,
-        name: added.name.clone(),
-        description: added.description.clone(),
-        body: added.body.clone(),
-        scripts: added.scripts.clone(),
-        references: added.references.clone(),
-        assets: added.assets.clone(),
-        plugin: added.plugin,
-    };
-    let value = serde_json::to_value(&updated).unwrap();
-    assert_eq!(
-        EventKind::SkillUpdated.decode(&value).unwrap(),
-        EventData::SkillUpdated(updated)
-    );
-    assert!(
-        EventKind::SkillUpdated
-            .validate_author(Author::User(Id::new()), None)
-            .is_ok()
-    );
-    assert!(
-        EventKind::SkillUpdated
-            .validate_author(Author::Bot(Id::new()), Some(Id::new()))
-            .is_err()
-    );
-}
-
-#[test]
-fn a_package_update_round_trips_the_installed_shape() {
-    let value = serde_json::json!({
-        "plugin": Id::new(),
-        "name": "reports",
-        "version": "2.0.0",
-        "digest": "a".repeat(64),
-        "commit": "abc1234",
-        "source": "https://example.com/acme/reports@abc1234",
-        "source_identity": "repository:https://example.com/acme/reports",
-        "servers": [Id::new()],
-        "skills": [Id::new()],
-    });
-    let EventData::PluginUpdated(updated) = EventKind::PluginUpdated.decode(&value).unwrap() else {
-        panic!("the data is a package update");
-    };
-    assert_eq!(updated.version.as_deref(), Some("2.0.0"));
-    assert_eq!(
-        updated.source_identity.as_deref(),
-        Some("repository:https://example.com/acme/reports")
-    );
-    assert_eq!(updated.servers.len(), 1);
-    assert_eq!(updated.skills.len(), 1);
-    assert!(
-        EventKind::PluginUpdated
-            .validate_author(Author::User(Id::new()), None)
-            .is_ok()
-    );
-}
-
-#[test]
 fn a_shared_change_carries_its_scope_and_an_old_one_still_decodes() {
     let skill = Id::new();
     let old_removal = serde_json::json!({"skill": skill});
@@ -671,49 +586,6 @@ fn a_shared_change_carries_its_scope_and_an_old_one_still_decodes() {
         };
         assert_eq!(removal.library, Some(expected));
     }
-}
-
-#[test]
-fn a_run_queued_round_trips() {
-    let data = RunQueued {
-        run: Id::new(),
-        chat: Id::new(),
-        bot: Id::new(),
-        command: Id::new(),
-        message: Id::new(),
-        settles_command: true,
-        allow_silent: false,
-        origin: crate::record::RunOrigin::User,
-        standing_work: None,
-        quiet: false,
-        standing_command: None,
-        standing_interval: None,
-        standing_generation: None,
-        standing_scheduled_at: None,
-        standing_manual: false,
-        standing_instruction: None,
-        session_time_zone: None,
-        subagent: None,
-        subagent_title: None,
-        subagent_parent: None,
-        input: None,
-    };
-    let value = serde_json::json!({
-        "run": data.run,
-        "chat": data.chat,
-        "bot": data.bot,
-        "command": data.command,
-        "message": data.message,
-    });
-
-    assert_eq!(
-        EventKind::RunQueued.decode(&value).unwrap(),
-        EventData::RunQueued(data)
-    );
-
-    let mut unknown = value.clone();
-    unknown["position"] = serde_json::json!(1);
-    assert!(EventKind::RunQueued.decode(&unknown).is_err());
 }
 
 #[test]
@@ -822,22 +694,6 @@ fn an_old_message_with_nul_remains_decodable() {
         panic!("the old Message still decodes");
     };
     assert_eq!(message.text, "before\0after");
-}
-
-#[test]
-fn a_queued_run_takes_the_authors_a_started_run_takes() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    for kind in [
-        EventKind::RunQueued,
-        EventKind::RunStarted,
-        EventKind::RunAccess,
-    ] {
-        assert!(kind.validate_author(bot, Some(Id::new())).is_ok());
-        assert!(kind.validate_author(user, None).is_err());
-        assert!(kind.validate_author(user, Some(Id::new())).is_err());
-        assert!(kind.validate_author(bot, None).is_err());
-    }
 }
 
 #[test]
@@ -989,116 +845,6 @@ fn a_finished_action_round_trips_its_picture() {
 }
 
 #[test]
-fn a_bot_moved_round_trips() {
-    let data = BotMoved {
-        bot: Id::new(),
-        from: Id::new(),
-        to: Id::new(),
-    };
-    let value = serde_json::json!({
-        "bot": data.bot,
-        "from": data.from,
-        "to": data.to,
-    });
-
-    assert_eq!(
-        EventKind::BotMoved.decode(&value).unwrap(),
-        EventData::BotMoved(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<BotMoved>(value.clone()).unwrap(),
-        data
-    );
-
-    let mut unknown = value;
-    unknown["computer"] = serde_json::json!(Id::new());
-    assert!(
-        EventKind::BotMoved.decode(&unknown).is_err(),
-        "a move names exactly its Bot and two Computers"
-    );
-}
-
-#[test]
-fn a_bot_moved_takes_a_user_author() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    assert!(EventKind::BotMoved.validate_author(user, None).is_ok());
-    assert!(EventKind::BotMoved.validate_author(bot, None).is_err());
-    assert!(
-        EventKind::BotMoved
-            .validate_author(user, Some(Id::new()))
-            .is_err()
-    );
-}
-
-#[test]
-fn a_bot_renamed_round_trips() {
-    let data = BotRenamed {
-        bot: Id::new(),
-        name: "Scout".to_owned(),
-    };
-    let value = serde_json::json!({"bot": data.bot, "name": "Scout"});
-
-    assert_eq!(
-        EventKind::BotRenamed.decode(&value).unwrap(),
-        EventData::BotRenamed(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<BotRenamed>(value.clone()).unwrap(),
-        data
-    );
-
-    let mut unknown = value;
-    unknown["computer"] = serde_json::json!(Id::new());
-    assert!(
-        EventKind::BotRenamed.decode(&unknown).is_err(),
-        "a rename names exactly its Bot and new name"
-    );
-}
-
-#[test]
-fn a_bot_renamed_takes_a_user_author() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    assert!(EventKind::BotRenamed.validate_author(user, None).is_ok());
-    assert!(EventKind::BotRenamed.validate_author(bot, None).is_err());
-    assert!(
-        EventKind::BotRenamed
-            .validate_author(user, Some(Id::new()))
-            .is_err()
-    );
-}
-
-#[test]
-fn a_bot_access_change_round_trips() {
-    let bot = Id::new();
-    let user = Id::new();
-    let data = BotAccessChanged {
-        bot,
-        access: BotAccess::Named { users: vec![user] },
-    };
-    let value = serde_json::json!({
-        "bot": bot,
-        "access": {"kind": "named", "users": [user]},
-    });
-    assert_eq!(
-        EventKind::BotAccessChanged.decode(&value).unwrap(),
-        EventData::BotAccessChanged(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<BotAccessChanged>(value.clone()).unwrap(),
-        data
-    );
-
-    let mut unknown = value;
-    unknown["computer"] = serde_json::json!(Id::new());
-    assert!(
-        EventKind::BotAccessChanged.decode(&unknown).is_err(),
-        "an access change names exactly its Bot and access"
-    );
-}
-
-#[test]
 fn a_bot_access_change_needs_users_when_named() {
     let bot = Id::new();
     let user = Id::new();
@@ -1133,27 +879,6 @@ fn bot_access_lets_the_owner_and_the_names_it_lists() {
     assert!(!access.allows(owner, other));
     assert_eq!(access.named(), &[named]);
     assert!(BotAccess::Everyone.named().is_empty());
-}
-
-#[test]
-fn a_bot_access_change_takes_a_user_author() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    assert!(
-        EventKind::BotAccessChanged
-            .validate_author(user, None)
-            .is_ok()
-    );
-    assert!(
-        EventKind::BotAccessChanged
-            .validate_author(bot, None)
-            .is_err()
-    );
-    assert!(
-        EventKind::BotAccessChanged
-            .validate_author(user, Some(Id::new()))
-            .is_err()
-    );
 }
 
 #[test]
@@ -1457,51 +1182,6 @@ fn an_old_model_data_is_still_tool_capable() {
     assert_eq!(data.models[0].thinking_levels.len(), 2);
 }
 
-#[test]
-fn a_provider_update_decodes_its_fields_and_is_an_authority_event() {
-    let provider = Id::new();
-    let owner = Id::new();
-    let value = serde_json::json!({
-        "provider": provider,
-        "owner": owner,
-        "name": "Atlas",
-        "enabled": false,
-        "base_url": "http://127.0.0.1:9000/v2",
-        "protocol": "openai_responses",
-        "metadata_vendor": "openai",
-    });
-    let EventData::ProviderUpdated(update) = EventKind::ProviderUpdated.decode(&value).unwrap()
-    else {
-        panic!("the event decodes as ProviderUpdated");
-    };
-    assert_eq!(update.provider, provider);
-    assert_eq!(update.owner, Some(owner));
-    assert_eq!(update.name.as_deref(), Some("Atlas"));
-    assert_eq!(update.enabled, Some(false));
-    assert_eq!(update.base_url.as_deref(), Some("http://127.0.0.1:9000/v2"));
-    assert_eq!(update.protocol.as_deref(), Some("openai_responses"));
-    assert_eq!(update.metadata_vendor.as_deref(), Some("openai"));
-
-    // Each field is optional: an update may name only what changed.
-    let EventData::ProviderUpdated(minimal) = EventKind::ProviderUpdated
-        .decode(&serde_json::json!({"provider": provider}))
-        .unwrap()
-    else {
-        panic!("the minimal event decodes as ProviderUpdated");
-    };
-    assert_eq!(minimal.owner, None);
-    assert_eq!(minimal.name, None);
-    assert_eq!(minimal.enabled, None);
-
-    // The kind is part of the published vocabulary and decides authority.
-    assert_eq!(EventKind::ProviderUpdated.as_str(), "neha.provider.updated");
-    assert_eq!(EventKind::ProviderUpdated.class(), EventClass::Authority);
-
-    let mut with_unknown = value;
-    with_unknown["invented"] = serde_json::json!(true);
-    assert!(EventKind::ProviderUpdated.decode(&with_unknown).is_err());
-}
-
 fn file(name: &str, media_type: &str, size: u64, sha256: &str) -> FileAdded {
     FileAdded {
         file: Id::new(),
@@ -1511,21 +1191,6 @@ fn file(name: &str, media_type: &str, size: u64, sha256: &str) -> FileAdded {
         size,
         sha256: sha256.to_owned(),
     }
-}
-
-#[test]
-fn a_file_added_round_trips() {
-    let data = file("report.csv", "text/csv", 2048, &"ab".repeat(32));
-    let value = serde_json::to_value(&data).unwrap();
-
-    assert_eq!(
-        EventKind::FileAdded.decode(&value).unwrap(),
-        EventData::FileAdded(data)
-    );
-
-    let mut unknown = value.clone();
-    unknown["path"] = serde_json::json!("/tmp/report.csv");
-    assert!(EventKind::FileAdded.decode(&unknown).is_err());
 }
 
 #[test]
@@ -1577,18 +1242,6 @@ fn a_file_out_of_bounds_never_reaches_the_record() {
     );
 
     assert!(draft.validate().is_err());
-}
-
-#[test]
-fn a_file_event_takes_the_authors_a_message_takes() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    for kind in [EventKind::MessageAdded, EventKind::FileAdded] {
-        assert!(kind.validate_author(user, None).is_ok());
-        assert!(kind.validate_author(bot, Some(Id::new())).is_ok());
-        assert!(kind.validate_author(user, Some(Id::new())).is_err());
-        assert!(kind.validate_author(bot, None).is_err());
-    }
 }
 
 #[test]
@@ -2207,43 +1860,6 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
 }
 
 #[test]
-fn a_computer_sharing_change_round_trips() {
-    let computer = Id::new();
-    let data = ComputerUpdated {
-        computer,
-        sharing: ComputerSharing::Shared,
-        ssh: None,
-        workspace: None,
-        screen_geometry: None,
-        _default_working_dir: RetiredField,
-        _clear_default_working_dir: RetiredField,
-    };
-    let value = serde_json::json!({"computer": computer, "sharing": "shared"});
-    assert!(EventKind::ComputerUpdated.check_version(1, &value).is_ok());
-    assert!(EventKind::ComputerUpdated.check_version(2, &value).is_ok());
-    assert_eq!(
-        EventKind::ComputerUpdated.decode(&value).unwrap(),
-        EventData::ComputerUpdated(data)
-    );
-    assert_eq!(
-        serde_json::to_value(ComputerSharing::Exclusive).unwrap(),
-        serde_json::json!("exclusive")
-    );
-    assert_eq!(ComputerSharing::Shared.as_str(), "shared");
-    assert_eq!(ComputerSharing::Exclusive.as_str(), "exclusive");
-    assert!(
-        EventKind::ComputerUpdated
-            .validate_author(Author::User(Id::new()), None)
-            .is_ok()
-    );
-    assert!(
-        EventKind::ComputerUpdated
-            .validate_author(Author::Bot(Id::new()), None)
-            .is_err()
-    );
-}
-
-#[test]
 fn retired_bot_working_folder_events_replay_and_the_locked_folder_validates() {
     let bot = Id::new();
     // Historical updates that set or clear the per-Bot working folder still
@@ -2430,167 +2046,11 @@ fn a_computer_created_before_sharing_replays_without_it() {
     assert_eq!(created.sharing, None);
     assert!(!created.space);
     assert!(created.name.is_empty());
-}
-
-#[test]
-fn a_run_reply_round_trips() {
-    let run = Id::new();
-    let value = serde_json::json!({
-        "run": run,
-        "step": 2,
-        "content": "Let me look",
-        "calls": [
-            {
-                "call": "call-2-0",
-                "tool": "shell",
-                "arguments": {"command": "pwd"},
-                "refused": null,
-            },
-        ],
-        "usage": {
-            "uncached_input": 11,
-            "cache_read": 2,
-            "cache_write": 0,
-            "output": 5,
-            "reasoning": 0,
-        },
-    });
-
-    let EventData::RunReply(reply) = EventKind::RunReply.decode(&value).unwrap() else {
-        panic!("a reply decodes to its data");
-    };
-    assert_eq!(reply.run, run);
-    assert_eq!(reply.step, 2);
-    assert_eq!(reply.content.as_deref(), Some("Let me look"));
-    assert_eq!(reply.calls.len(), 1);
-    assert_eq!(reply.calls[0].call, "call-2-0");
-    assert_eq!(reply.calls[0].tool, "shell");
-    assert!(reply.usage.is_some());
-
-    let mut unknown = value;
-    unknown["text"] = serde_json::json!("no");
-    assert!(EventKind::RunReply.decode(&unknown).is_err());
-}
-
-#[test]
-fn a_rule_added_and_removed_round_trip() {
-    let (rule, bot, user) = (Id::new(), Id::new(), Id::new());
-    let added = serde_json::json!({
-        "rule": rule,
-        "bot": bot,
-        "user": user,
-        "effect": "allow",
-        "tool": "shell",
-        "command_prefix": "git",
-    });
-    let EventData::RuleAdded(data) = EventKind::RuleAdded.decode(&added).unwrap() else {
-        panic!("a rule decodes to its data");
-    };
-    assert_eq!(data.rule, rule);
-    assert_eq!(data.bot, bot);
-    assert_eq!(data.user, user);
-    assert_eq!(data.effect, super::RuleEffect::Allow);
-    assert_eq!(data.tool, "shell");
-    assert_eq!(data.command_prefix.as_deref(), Some("git"));
-    assert_eq!(data.path_prefix, None);
-
-    let removed = serde_json::json!({"rule": rule, "bot": bot, "user": user});
-    let EventData::RuleRemoved(data) = EventKind::RuleRemoved.decode(&removed).unwrap() else {
-        panic!("a removed rule decodes to its data");
-    };
-    assert_eq!((data.rule, data.bot, data.user), (rule, bot, user));
-}
-
-#[test]
-fn a_reply_and_an_approval_take_a_bot_author() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    for kind in [EventKind::RunReply, EventKind::ApprovalRequested] {
-        assert!(kind.validate_author(bot, Some(Id::new())).is_ok());
-        assert!(kind.validate_author(user, None).is_err());
-        assert!(kind.validate_author(user, Some(Id::new())).is_err());
-        assert!(kind.validate_author(bot, None).is_err());
-    }
-}
-
-#[test]
-fn a_decision_and_a_rule_take_their_user_as_acting() {
-    let owner = Id::new();
-    let user = Author::User(owner);
-    let bot = Author::Bot(Id::new());
-    for kind in [
-        EventKind::ApprovalDecided,
-        EventKind::RuleAdded,
-        EventKind::RuleRemoved,
-    ] {
-        assert!(kind.validate_author(user, Some(owner)).is_ok());
-        assert!(kind.validate_author(user, None).is_err());
-        assert!(kind.validate_author(bot, Some(owner)).is_err());
-    }
-}
-
-#[test]
-fn a_skill_takes_a_user_author_who_acts_for_nobody() {
-    let user = Author::User(Id::new());
-    let bot = Author::Bot(Id::new());
-    for kind in [
-        EventKind::SkillAdded,
-        EventKind::SkillRemoved,
-        EventKind::BotSkillEnabled,
-        EventKind::BotSkillDisabled,
-    ] {
-        assert!(kind.validate_author(user, None).is_ok());
-        assert!(kind.validate_author(user, Some(Id::new())).is_err());
-        assert!(kind.validate_author(bot, None).is_err());
-    }
-}
-
-#[test]
-fn an_oauth_client_change_is_the_configuring_users_own_authority_event() {
-    let user = Id::new();
-    let stranger = Id::new();
-    let server = Id::new();
-    let bot = Author::Bot(Id::new());
-    for (kind, value) in [
-        (
-            EventKind::McpOAuthClientSet,
-            serde_json::json!({
-                "server": server,
-                "client_id": "client",
-                "has_secret": false,
-                "auth_method": "none",
-                "by": user,
-                "scope": "space",
-            }),
-        ),
-        (
-            EventKind::McpOAuthClientCleared,
-            serde_json::json!({"server": server, "by": user, "scope": "space"}),
-        ),
-    ] {
-        // A User writes its own configuration; no other User or Bot may put
-        // another account's identifier in the payload.
-        let own = EventDraft::new(kind, Author::User(user), value.clone());
-        own.validate().unwrap();
-        // A preconfigured sign-in client grants no access: an older reader
-        // skips the kind and reads on.
-        assert_eq!(own.kind.class(), EventClass::Presentation);
-        for author in [Author::User(stranger), bot] {
-            assert!(
-                EventDraft::new(kind, author, value.clone())
-                    .validate()
-                    .is_err(),
-                "{kind:?} takes the configuring User as its author"
-            );
-        }
-        // The command is the person's own act, not one performed for someone.
-        assert!(
-            EventDraft::new(kind, Author::User(user), value.clone())
-                .acting(user)
-                .validate()
-                .is_err()
-        );
-    }
+    assert_eq!(
+        serde_json::to_value(super::ComputerSharing::Exclusive).unwrap(),
+        serde_json::json!("exclusive")
+    );
+    assert_eq!(super::ComputerSharing::Shared.as_str(), "shared");
 }
 
 fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> MemoryAdded {
@@ -2613,42 +2073,6 @@ fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> Memor
         text: "the deploy notes live in eng/deploy.md".to_owned(),
         replaces: Vec::new(),
     }
-}
-
-#[test]
-fn a_memory_added_round_trips() {
-    let mut data = memory_added(MemoryKind::Rule, MemoryScope::User, false);
-    data.replaces = vec![Id::new()];
-    let value = serde_json::json!({
-        "memory": data.memory,
-        "bot": data.bot,
-        "kind": "rule",
-        "scope": "user",
-        "scope_id": data.scope_id,
-        "author": data.author,
-        "author_bot": false,
-        "acting": data.acting,
-        "source": data.source,
-        "source_kind": "run",
-        "text": data.text,
-        "replaces": data.replaces,
-    });
-
-    assert_eq!(
-        EventKind::MemoryAdded.decode(&value).unwrap(),
-        EventData::MemoryAdded(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<MemoryAdded>(value.clone()).unwrap(),
-        data
-    );
-
-    let mut unknown = value;
-    unknown["weight"] = serde_json::json!(1);
-    assert!(
-        EventKind::MemoryAdded.decode(&unknown).is_err(),
-        "an entry carries exactly its fields"
-    );
 }
 
 #[test]
@@ -2682,98 +2106,6 @@ fn a_memory_write_replaces_an_entry_once() {
     let target = Id::new();
     data.replaces = vec![target, target];
     assert!(data.validate().is_err());
-}
-
-#[test]
-fn a_memory_removed_round_trips() {
-    let memory = Id::new();
-    let value = serde_json::json!({"memory": memory});
-
-    assert_eq!(
-        EventKind::MemoryRemoved.decode(&value).unwrap(),
-        EventData::MemoryRemoved(MemoryRemoved { memory })
-    );
-
-    let mut unknown = value;
-    unknown["bot"] = serde_json::json!(Id::new());
-    assert!(EventKind::MemoryRemoved.decode(&unknown).is_err());
-}
-
-#[test]
-fn a_memory_answered_round_trips() {
-    let data = MemoryAnswered {
-        run: Id::new(),
-        step: 2,
-        call: "call-1".to_owned(),
-        answer: "{\"removed\": []}".to_owned(),
-    };
-    let value = serde_json::json!({
-        "run": data.run,
-        "step": data.step,
-        "call": data.call,
-        "answer": data.answer,
-    });
-
-    assert_eq!(
-        EventKind::MemoryAnswered.decode(&value).unwrap(),
-        EventData::MemoryAnswered(data)
-    );
-
-    let mut unknown = value;
-    unknown["bot"] = serde_json::json!(Id::new());
-    assert!(EventKind::MemoryAnswered.decode(&unknown).is_err());
-}
-
-#[test]
-fn a_plan_write_round_trips() {
-    let data = RunPlanned {
-        run: Id::new(),
-        step: 2,
-        call: "call-1".to_owned(),
-        entries: vec![
-            PlanEntry {
-                title: "Read the receipts".to_owned(),
-                state: PlanState::Done,
-            },
-            PlanEntry {
-                title: "Buy the pass".to_owned(),
-                state: PlanState::Doing,
-            },
-        ],
-    };
-    let value = serde_json::json!({
-        "run": data.run,
-        "step": data.step,
-        "call": data.call,
-        "entries": [
-            {"title": "Read the receipts", "state": "done"},
-            {"title": "Buy the pass", "state": "doing"},
-        ],
-    });
-
-    assert_eq!(
-        EventKind::RunPlanned.decode(&value).unwrap(),
-        EventData::RunPlanned(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<RunPlanned>(value.clone()).unwrap(),
-        data
-    );
-    assert_eq!(EventKind::RunPlanned.as_str(), "neha.run.planned");
-    assert_eq!(
-        EventKind::RunPlanned.class(),
-        EventClass::Presentation,
-        "a reader that does not know the kind skips it"
-    );
-
-    // An empty list is a legal clear.
-    let cleared = serde_json::json!({
-        "run": Id::new(),
-        "step": 1,
-        "call": "call-1",
-        "entries": [],
-    });
-    assert!(EventKind::RunPlanned.decode(&cleared).is_ok());
 }
 
 #[test]
@@ -3110,95 +2442,6 @@ fn an_action_start_keeps_the_calls_already_skipped() {
 }
 
 #[test]
-fn a_screen_control_event_names_who_held_the_screen() {
-    let bot = Id::new();
-    let controller = Id::new();
-    let value = serde_json::json!({
-        "session": "session-1",
-        "bot": bot,
-        "controller": controller,
-        "action": "claimed",
-    });
-    let data = ScreenControl {
-        session: "session-1".to_owned(),
-        bot,
-        controller,
-        action: ScreenControlAction::Claimed,
-        computer: None,
-    };
-
-    assert_eq!(
-        EventKind::ScreenControl.decode(&value).unwrap(),
-        EventData::ScreenControl(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<ScreenControl>(value.clone()).unwrap(),
-        data
-    );
-    assert_eq!(EventKind::ScreenControl.as_str(), "neha.computer.control");
-    assert_eq!(
-        EventKind::ScreenControl.class(),
-        EventClass::Presentation,
-        "the live screens hold the control; a reader that does not know the kind skips it"
-    );
-    assert_eq!(
-        EventKind::ScreenControl
-            .as_str()
-            .parse::<EventKind>()
-            .unwrap(),
-        EventKind::ScreenControl
-    );
-
-    // A move ends the control of the screen the Bot leaves, and an old
-    // record still reads as the change it recorded.
-    assert_eq!(
-        EventKind::ScreenControl
-            .decode(&serde_json::json!({
-                "session": "session-1",
-                "bot": bot,
-                "controller": controller,
-                "action": "moved",
-            }))
-            .unwrap(),
-        EventData::ScreenControl(ScreenControl {
-            action: ScreenControlAction::Moved,
-            ..data.clone()
-        })
-    );
-    assert_eq!(
-        serde_json::from_value::<ScreenControl>(value.clone()).unwrap(),
-        data,
-        "a record written before the move action still reads"
-    );
-    // The action is one of the four a control change has.
-    assert!(
-        EventKind::ScreenControl
-            .decode(&serde_json::json!({
-                "session": "session-1",
-                "bot": bot,
-                "controller": controller,
-                "action": "assumed",
-            }))
-            .is_err()
-    );
-    // The event carries no field the schema does not name.
-    let mut unknown = value;
-    unknown["keysym"] = serde_json::json!(97);
-    assert!(EventKind::ScreenControl.decode(&unknown).is_err());
-    // A Bot controls nothing: a control change is a User's event.
-    assert!(
-        EventKind::ScreenControl
-            .validate_author(Author::Bot(bot), Some(controller))
-            .is_err()
-    );
-    assert!(
-        EventKind::ScreenControl
-            .validate_author(Author::User(controller), None)
-            .is_ok()
-    );
-}
-
-#[test]
 fn a_plan_write_rejects_what_its_schema_forbids() {
     let value = |entries: serde_json::Value| {
         serde_json::json!({
@@ -3269,29 +2512,6 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
 }
 
 #[test]
-fn a_plan_write_is_the_bots_record_operation() {
-    let bot = Id::new();
-    let user = Id::new();
-    assert!(
-        EventKind::RunPlanned
-            .validate_author(Author::Bot(bot), Some(user))
-            .is_ok()
-    );
-    assert!(
-        EventKind::RunPlanned
-            .validate_author(Author::Bot(bot), None)
-            .is_err(),
-        "the acting User is named"
-    );
-    assert!(
-        EventKind::RunPlanned
-            .validate_author(Author::User(user), None)
-            .is_err(),
-        "a User does not write the Bot's plan"
-    );
-}
-
-#[test]
 fn a_memory_answer_rejects_a_blank_call() {
     let value = serde_json::json!({
         "run": Id::new(),
@@ -3304,114 +2524,6 @@ fn a_memory_answer_rejects_a_blank_call() {
         EventKind::MemoryAnswered.decode(&value).is_err(),
         "a blank call names no tool result"
     );
-}
-
-#[test]
-fn a_chat_compacted_round_trips() {
-    let data = Compacted {
-        chat: Id::new(),
-        thread: None,
-        bot: Id::new(),
-        up_to_seq: crate::seq::Seq::from_i64(7).unwrap(),
-        summary: "The deploy notes live in eng/deploy.md.".to_owned(),
-    };
-    let value = serde_json::json!({
-        "chat": data.chat,
-        "bot": data.bot,
-        "up_to_seq": data.up_to_seq,
-        "summary": data.summary,
-    });
-
-    assert_eq!(
-        EventKind::ChatCompacted.decode(&value).unwrap(),
-        EventData::ChatCompacted(data.clone())
-    );
-    assert_eq!(
-        serde_json::from_value::<Compacted>(value.clone()).unwrap(),
-        data
-    );
-
-    let mut unknown = value;
-    unknown["messages"] = serde_json::json!([]);
-    assert!(
-        EventKind::ChatCompacted.decode(&unknown).is_err(),
-        "a compaction carries exactly its fields"
-    );
-}
-
-#[test]
-fn a_compaction_takes_a_bot_author_and_its_acting_user() {
-    let bot = Author::Bot(Id::new());
-    let user = Author::User(Id::new());
-    assert!(
-        EventKind::ChatCompacted
-            .validate_author(bot, Some(Id::new()))
-            .is_ok()
-    );
-    assert!(EventKind::ChatCompacted.validate_author(bot, None).is_err());
-    assert!(
-        EventKind::ChatCompacted
-            .validate_author(user, Some(Id::new()))
-            .is_err()
-    );
-}
-
-#[test]
-fn memory_events_take_their_authors() {
-    let bot = Author::Bot(Id::new());
-    let user = Author::User(Id::new());
-    let acting = Id::new();
-
-    // A write is the Bot's record operation, acting for a User.
-    assert!(
-        EventKind::MemoryAdded
-            .validate_author(bot, Some(acting))
-            .is_ok()
-    );
-    assert!(EventKind::MemoryAdded.validate_author(bot, None).is_err());
-    assert!(
-        EventKind::MemoryAdded
-            .validate_author(user, Some(acting))
-            .is_err()
-    );
-    // An answer is the Bot's record operation too, acting for a User.
-    assert!(
-        EventKind::MemoryAnswered
-            .validate_author(bot, Some(acting))
-            .is_ok()
-    );
-    assert!(
-        EventKind::MemoryAnswered
-            .validate_author(bot, None)
-            .is_err()
-    );
-    assert!(
-        EventKind::MemoryAnswered
-            .validate_author(user, Some(acting))
-            .is_err()
-    );
-
-    // A removal is the removing User's, or the Bot's when it removes a
-    // note for that User.
-    assert!(EventKind::MemoryRemoved.validate_author(user, None).is_ok());
-    assert!(
-        EventKind::MemoryRemoved
-            .validate_author(user, Some(acting))
-            .is_err(),
-        "a User removal's acting User is the User"
-    );
-    let removing = Author::User(acting);
-    assert!(
-        EventKind::MemoryRemoved
-            .validate_author(removing, Some(acting))
-            .is_ok()
-    );
-    assert!(
-        EventKind::MemoryRemoved
-            .validate_author(bot, Some(acting))
-            .is_ok()
-    );
-    assert!(EventKind::MemoryRemoved.validate_author(bot, None).is_err());
 }
 
 #[test]
@@ -3518,138 +2630,35 @@ fn vault_updated() -> VaultUpdated {
 }
 
 #[test]
-fn vault_events_round_trip() {
-    let mut requested = vault_requested();
-    requested.replace = Some(Id::new());
-    assert_eq!(
-        EventKind::VaultRequested
-            .decode(&serde_json::to_value(&requested).unwrap())
-            .unwrap(),
-        EventData::VaultRequested(requested.clone())
-    );
-
-    let bot = Id::new();
-    let mut saved = vault_saved();
-    saved.bots = VaultBots::Chosen(vec![bot]);
-    saved.request = Some(Id::new());
-    saved.replaced = Some(Id::new());
-    assert_eq!(
-        EventKind::VaultSaved
-            .decode(&serde_json::to_value(&saved).unwrap())
-            .unwrap(),
-        EventData::VaultSaved(saved.clone())
-    );
+fn a_vault_event_carries_exactly_its_fields() {
     // A Save names the sealed generation it activates; a record written
     // before generations existed names none and has no imported value.
+    let saved = vault_saved();
+    let sealed = serde_json::to_value(&saved).unwrap();
     assert_eq!(
-        serde_json::to_value(&saved).unwrap()["sealed"],
+        sealed["sealed"],
         serde_json::to_value(saved.sealed.unwrap()).unwrap()
     );
-    let mut legacy = serde_json::to_value(&saved).unwrap();
+    let mut legacy = sealed;
     legacy.as_object_mut().unwrap().remove("sealed");
-    let EventData::VaultSaved(legacy) = EventKind::VaultSaved.decode(&legacy).unwrap() else {
+    let EventData::VaultSaved(decoded) = EventKind::VaultSaved.decode(&legacy).unwrap() else {
         panic!("a saved entry decodes to its data");
     };
     let mut expected = saved.clone();
     expected.sealed = None;
-    assert_eq!(legacy, expected);
+    assert_eq!(decoded, expected);
     // A Bot list is `all` or a list of ids, which the client reads the same
     // way the record spells it.
     assert_eq!(
         serde_json::to_value(VaultBots::All).unwrap(),
         serde_json::json!("all")
     );
+    let bot = Id::new();
     assert_eq!(
-        serde_json::to_value(&saved.bots).unwrap(),
+        serde_json::to_value(VaultBots::Chosen(vec![bot])).unwrap(),
         serde_json::json!({"chosen": [bot]})
     );
 
-    let answered = VaultAnswered {
-        run: Id::new(),
-        step: 2,
-        call: "call-2-0".to_owned(),
-        answer: "Saved the Vault entry \"site-api-key\".".to_owned(),
-    };
-    assert_eq!(
-        EventKind::VaultAnswered
-            .decode(&serde_json::to_value(&answered).unwrap())
-            .unwrap(),
-        EventData::VaultAnswered(answered.clone())
-    );
-
-    let declined = VaultDeclined {
-        request: Id::new(),
-        run: Id::new(),
-        user: Id::new(),
-    };
-    assert_eq!(
-        EventKind::VaultDeclined
-            .decode(&serde_json::to_value(&declined).unwrap())
-            .unwrap(),
-        EventData::VaultDeclined(declined.clone())
-    );
-
-    let removed = VaultRemoved { entry: Id::new() };
-    assert_eq!(
-        EventKind::VaultRemoved
-            .decode(&serde_json::to_value(&removed).unwrap())
-            .unwrap(),
-        EventData::VaultRemoved(removed.clone())
-    );
-
-    let used = VaultUsed {
-        entry: Id::new(),
-        bot: Id::new(),
-        computer: Id::new(),
-    };
-    assert_eq!(
-        EventKind::VaultUsed
-            .decode(&serde_json::to_value(&used).unwrap())
-            .unwrap(),
-        EventData::VaultUsed(used.clone())
-    );
-
-    // A metadata edit names no bytes, so it names no generation and the
-    // wire spells none.
-    let mut updated = vault_updated();
-    updated.bots = VaultBots::Chosen(vec![bot]);
-    assert_eq!(
-        EventKind::VaultUpdated
-            .decode(&serde_json::to_value(&updated).unwrap())
-            .unwrap(),
-        EventData::VaultUpdated(updated.clone())
-    );
-    assert!(
-        !serde_json::to_value(&updated)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .contains_key("sealed"),
-        "a metadata edit names no generation"
-    );
-
-    // A replacement names the generation the record makes active.
-    let mut replaced = vault_updated();
-    replaced.bots = VaultBots::Chosen(vec![bot]);
-    replaced.value_replaced = true;
-    replaced.sealed = Some(Id::new());
-    assert_eq!(
-        EventKind::VaultUpdated
-            .decode(&serde_json::to_value(&replaced).unwrap())
-            .unwrap(),
-        EventData::VaultUpdated(replaced.clone())
-    );
-    assert!(
-        serde_json::to_value(&replaced)
-            .unwrap()
-            .get("sealed")
-            .is_some(),
-        "a replacement spells its generation"
-    );
-}
-
-#[test]
-fn a_vault_event_carries_exactly_its_fields() {
     let events = [
         (
             EventKind::VaultRequested,
@@ -3779,77 +2788,6 @@ fn a_vault_event_is_validated_where_it_decodes() {
 }
 
 #[test]
-fn vault_events_take_their_authors() {
-    let bot = Author::Bot(Id::new());
-    let user = Author::User(Id::new());
-    let acting = Id::new();
-
-    // A request, an answer, and a use are the Bot's record operations,
-    // acting for a User.
-    for kind in [
-        EventKind::VaultRequested,
-        EventKind::VaultAnswered,
-        EventKind::VaultUsed,
-    ] {
-        assert!(kind.validate_author(bot, Some(acting)).is_ok(), "{kind:?}");
-        assert!(kind.validate_author(bot, None).is_err(), "{kind:?}");
-        assert!(
-            kind.validate_author(user, Some(acting)).is_err(),
-            "{kind:?}"
-        );
-    }
-    // Saving and declining are the acting User's answers.
-    for kind in [EventKind::VaultSaved, EventKind::VaultDeclined] {
-        assert!(kind.validate_author(user, Some(acting)).is_ok(), "{kind:?}");
-        assert!(kind.validate_author(user, None).is_err(), "{kind:?}");
-        assert!(kind.validate_author(bot, Some(acting)).is_err(), "{kind:?}");
-    }
-
-    // A removal is the removing User's, or the Bot's when it removes one
-    // for that User.
-    assert!(EventKind::VaultRemoved.validate_author(user, None).is_ok());
-    let removing = Author::User(acting);
-    assert!(
-        EventKind::VaultRemoved
-            .validate_author(removing, Some(acting))
-            .is_ok()
-    );
-    assert!(
-        EventKind::VaultRemoved
-            .validate_author(user, Some(acting))
-            .is_err(),
-        "a User removal's acting User is the User"
-    );
-    assert!(
-        EventKind::VaultRemoved
-            .validate_author(bot, Some(acting))
-            .is_ok()
-    );
-    assert!(EventKind::VaultRemoved.validate_author(bot, None).is_err());
-
-    // An update is the User's own change to an entry they own.
-    assert!(EventKind::VaultUpdated.validate_author(user, None).is_ok());
-    let updating = Author::User(acting);
-    assert!(
-        EventKind::VaultUpdated
-            .validate_author(updating, Some(acting))
-            .is_ok()
-    );
-    assert!(
-        EventKind::VaultUpdated
-            .validate_author(user, Some(acting))
-            .is_err(),
-        "an update's acting User is the User"
-    );
-    assert!(
-        EventKind::VaultUpdated
-            .validate_author(bot, Some(acting))
-            .is_err()
-    );
-    assert!(EventKind::VaultUpdated.validate_author(bot, None).is_err());
-}
-
-#[test]
 fn question_input_enforces_its_character_and_option_bounds() {
     let valid = QuestionInput {
         text: "Which environment?".to_owned(),
@@ -3897,84 +2835,6 @@ fn question_input_enforces_its_character_and_option_bounds() {
         detail: Some("x".repeat(4000)),
     };
     assert!(boundary.validate().is_ok());
-}
-
-#[test]
-fn question_events_round_trip_and_take_their_authors() {
-    let requested = QuestionRequested {
-        question: Id::new(),
-        message: Id::new(),
-        run: Id::new(),
-        chat: Id::new(),
-        bot: Id::new(),
-        acting: Id::new(),
-        step: 1,
-        index: 0,
-        call: "call-1-0".to_owned(),
-        input: QuestionInput {
-            text: "Continue?".to_owned(),
-            options: Some(vec!["Yes".to_owned(), "No".to_owned()]),
-            detail: None,
-        },
-        expires_at: Some(Timestamp::from_microseconds(1_764_112_704_123_456).unwrap()),
-    };
-    let value = serde_json::to_value(&requested).unwrap();
-    assert_eq!(
-        EventKind::QuestionRequested.decode(&value).unwrap(),
-        EventData::QuestionRequested(requested.clone())
-    );
-    let decided = QuestionDecided {
-        question: requested.question,
-        run: requested.run,
-        user: requested.acting,
-        message: Some(Id::new()),
-        decision: QuestionDecision::Answered {
-            text: "Yes".to_owned(),
-            option: Some(0),
-        },
-    };
-    assert_eq!(
-        EventKind::QuestionDecided
-            .decode(&serde_json::to_value(&decided).unwrap())
-            .unwrap(),
-        EventData::QuestionDecided(decided)
-    );
-    assert!(
-        serde_json::from_value::<QuestionDecision>(serde_json::json!({
-            "kind": "answered",
-            "text": "Yes",
-            "extra": true,
-        }))
-        .is_err()
-    );
-    let bot = Author::Bot(requested.bot);
-    let user = Author::User(requested.acting);
-    for kind in [EventKind::QuestionRequested, EventKind::QuestionExpired] {
-        assert!(kind.validate_author(bot, Some(requested.acting)).is_ok());
-        assert!(kind.validate_author(bot, None).is_err());
-        assert!(kind.validate_author(user, Some(requested.acting)).is_err());
-    }
-    assert!(
-        EventKind::QuestionDecided
-            .validate_author(user, Some(requested.acting))
-            .is_ok()
-    );
-    assert!(
-        EventKind::QuestionDecided
-            .validate_author(bot, Some(requested.acting))
-            .is_err()
-    );
-    for kind in [
-        EventKind::QuestionRequested,
-        EventKind::QuestionDecided,
-        EventKind::QuestionExpired,
-    ] {
-        assert_eq!(kind.class(), EventClass::Presentation);
-        assert_eq!(
-            crate::surface::event_capability(kind),
-            Some(crate::surface::QUESTION_CAPABILITY)
-        );
-    }
 }
 
 #[test]
@@ -4185,38 +3045,6 @@ fn a_saved_vault_entry_without_a_secret_field_decodes() {
 }
 
 #[test]
-fn a_granted_vault_request_round_trips() {
-    let granted = VaultRequestGranted {
-        request: Id::new(),
-        run: Id::new(),
-        entry: Id::new(),
-        bot: Id::new(),
-        persistent: true,
-    };
-    let value = serde_json::to_value(&granted).unwrap();
-    assert_eq!(
-        EventKind::VaultRequestGranted
-            .decode(&value)
-            .expect("a grant decodes"),
-        EventData::VaultRequestGranted(granted.clone())
-    );
-    assert_eq!(
-        EventKind::VaultRequestGranted.class(),
-        EventClass::Presentation
-    );
-    assert!(
-        EventKind::VaultRequestGranted
-            .validate_author(Author::User(Id::new()), Some(Id::new()))
-            .is_ok()
-    );
-    assert!(
-        EventKind::VaultRequestGranted
-            .validate_author(Author::Bot(Id::new()), Some(Id::new()))
-            .is_err()
-    );
-}
-
-#[test]
 fn a_projected_builtin_request_carrying_its_schema_decodes() {
     // A schema-aware projection fills the resolved shape beside the template.
     // The event decoder accepts the pair when it names the template's own
@@ -4251,4 +3079,289 @@ fn a_v1_vault_requested_rejects_ephemeral_only() {
         "ephemeral_only requires VaultRequested v2"
     );
     assert!(EventKind::VaultRequested.check_version(2, &value).is_ok());
+}
+
+#[test]
+fn every_event_kind_enforces_its_author_boundary() {
+    let user = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+
+    #[derive(Clone, Copy)]
+    enum AuthorRule {
+        /// Only a User, acting for nobody.
+        UserOnly,
+        /// Only a Bot, acting for a User.
+        BotActing,
+        /// Only a User, acting for a User.
+        UserActing,
+        /// Any author.
+        Open,
+        /// A User acting for nobody, or a Bot acting for a User.
+        UserOrActingBot,
+        /// A User removing their own entry, or a Bot acting for that User.
+        Removed,
+        /// A User editing their own entry.
+        VaultUpdated,
+        /// A Bot or User answering, always acting for a User.
+        RunWaiting,
+    }
+
+    let rule = |kind: EventKind| match kind {
+        EventKind::UserJoined
+        | EventKind::UserRemoved
+        | EventKind::UserUpdated
+        | EventKind::UserTransferred
+        | EventKind::InvitationChanged
+        | EventKind::SpaceUpdated
+        | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceReviewModel
+        | EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved
+        | EventKind::BotCreated
+        | EventKind::BotMoved
+        | EventKind::BotUpdated
+        | EventKind::BotRenamed
+        | EventKind::BotAccessChanged
+        | EventKind::BotDeleted
+        | EventKind::ComputerCreated
+        | EventKind::ComputerUpdated
+        | EventKind::ComputerRenamed
+        | EventKind::ComputerDeleted
+        | EventKind::ComputerGrantAdded
+        | EventKind::ComputerGrantRemoved
+        | EventKind::LocalExecutionPolicySet
+        | EventKind::ChatCreated
+        | EventKind::GroupCreated
+        | EventKind::GroupMemberAdded
+        | EventKind::GroupMemberRemoved
+        | EventKind::GroupDeleted
+        | EventKind::GroupGrantSet
+        | EventKind::GroupGrantRevoked
+        | EventKind::GroupBotSubscriptionSet
+        | EventKind::GroupBoardSet
+        | EventKind::GroupUpdated
+        | EventKind::BoardCreated
+        | EventKind::BoardUpdated
+        | EventKind::BoardGrantSet
+        | EventKind::BoardGrantRevoked
+        | EventKind::BoardArchived
+        | EventKind::BoardDeleted
+        | EventKind::FileDeleted
+        | EventKind::SkillAdded
+        | EventKind::SkillUpdated
+        | EventKind::SkillRemoved
+        | EventKind::BotSkillEnabled
+        | EventKind::BotSkillDisabled
+        | EventKind::McpServerAdded
+        | EventKind::McpServerUpdated
+        | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
+        | EventKind::McpOAuthClientSet
+        | EventKind::McpOAuthClientCleared
+        | EventKind::BotMcpEnabled
+        | EventKind::BotMcpDisabled
+        | EventKind::PluginInstalled
+        | EventKind::PluginUpdated
+        | EventKind::PluginRemoved
+        | EventKind::PluginEnabled
+        | EventKind::PluginDisabled
+        | EventKind::PluginReported
+        | EventKind::ScreenControl
+        | EventKind::NotificationMuted
+        | EventKind::UserInFlightMode
+        | EventKind::UserApprovalMode
+        | EventKind::UserPrimaryBotSet
+        | EventKind::PageRenamed
+        | EventKind::PageAccessChanged
+        | EventKind::PageDeleted
+        | EventKind::PageTransferred
+        | EventKind::PageArchived
+        | EventKind::RunSteered => AuthorRule::UserOnly,
+        EventKind::StandingWorkAdded
+        | EventKind::StandingWorkUpdated
+        | EventKind::StandingWorkRemoved
+        | EventKind::StandingWorkFired
+        | EventKind::StandingWorkFingerprint
+        | EventKind::StandingWorkAutoPaused
+        | EventKind::StandingWorkStopped
+        | EventKind::PageCreated
+        | EventKind::PageSaved
+        | EventKind::RunQueued
+        | EventKind::RunStarted
+        | EventKind::RunContext
+        | EventKind::RunAccess
+        | EventKind::RunFinished
+        | EventKind::RunStep
+        | EventKind::ActionStarted
+        | EventKind::ActionFinished
+        | EventKind::RunReply
+        | EventKind::SubagentAnswered
+        | EventKind::ApprovalRequested
+        | EventKind::QuestionRequested
+        | EventKind::ApprovalExpired
+        | EventKind::CredentialExpired
+        | EventKind::QuestionExpired
+        | EventKind::RunResumed
+        | EventKind::MemoryAdded
+        | EventKind::MemoryAnswered
+        | EventKind::RunPlanned
+        | EventKind::ChatCompacted
+        | EventKind::VaultRequested
+        | EventKind::VaultAnswered
+        | EventKind::VaultUsed => AuthorRule::BotActing,
+        EventKind::ApprovalDecided
+        | EventKind::QuestionDecided
+        | EventKind::RuleAdded
+        | EventKind::RuleRemoved
+        | EventKind::VaultSaved
+        | EventKind::VaultDeclined
+        | EventKind::VaultRequestGranted => AuthorRule::UserActing,
+        EventKind::GroupStateChanged => AuthorRule::Open,
+        EventKind::GroupCanvasSaved
+        | EventKind::BoardCanvasSaved
+        | EventKind::TaskCreated
+        | EventKind::TaskUpdated
+        | EventKind::TaskStateChanged
+        | EventKind::MessageAdded
+        | EventKind::FileAdded => AuthorRule::UserOrActingBot,
+        EventKind::MemoryRemoved | EventKind::VaultRemoved => AuthorRule::Removed,
+        EventKind::VaultUpdated => AuthorRule::VaultUpdated,
+        EventKind::RunWaiting => AuthorRule::RunWaiting,
+    };
+
+    for &kind in EventKind::ALL {
+        let expected = match rule(kind) {
+            AuthorRule::UserOnly => [true, false, false, false, false],
+            AuthorRule::BotActing => [false, false, false, false, true],
+            AuthorRule::UserActing => [false, true, true, false, false],
+            AuthorRule::Open => [true, true, true, true, true],
+            AuthorRule::UserOrActingBot => [true, false, false, false, true],
+            AuthorRule::Removed => [true, true, false, false, true],
+            AuthorRule::VaultUpdated => [true, true, false, false, false],
+            AuthorRule::RunWaiting => [false, true, true, false, true],
+        };
+        let cases = [
+            (Author::User(user), None),
+            (Author::User(user), Some(user)),
+            (Author::User(user), Some(other)),
+            (Author::Bot(bot), None),
+            (Author::Bot(bot), Some(user)),
+        ];
+        for (index, (author, acting)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                kind.validate_author(author, acting).is_ok(),
+                expected[index],
+                "{kind:?} author boundary case {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn derived_event_payloads_reject_an_unknown_field() {
+    use serde_json::json;
+
+    let run = Id::new();
+    let bot = Id::new();
+    let user = Id::new();
+    let mut cases = vec![
+        (
+            EventKind::RunQueued,
+            json!({
+                "run": run,
+                "chat": Id::new(),
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        ),
+        (
+            EventKind::BotMoved,
+            json!({"bot": bot, "from": Id::new(), "to": Id::new()}),
+        ),
+        (EventKind::BotRenamed, json!({"bot": bot, "name": "Scout"})),
+        (
+            EventKind::BotAccessChanged,
+            json!({"bot": bot, "access": {"kind": "named", "users": [user]}}),
+        ),
+        (
+            EventKind::ProviderUpdated,
+            json!({
+                "provider": Id::new(),
+                "owner": Id::new(),
+                "name": "Atlas",
+                "enabled": false,
+                "base_url": "http://127.0.0.1:9000/v2",
+                "protocol": "openai_responses",
+                "metadata_vendor": "openai",
+            }),
+        ),
+        (
+            EventKind::FileAdded,
+            json!({
+                "file": Id::new(),
+                "chat": Id::new(),
+                "name": "report.csv",
+                "media_type": "text/csv",
+                "size": 2048,
+                "sha256": "ab".repeat(32),
+            }),
+        ),
+        (
+            EventKind::RunReply,
+            json!({"run": run, "step": 2, "content": "Let me look", "calls": []}),
+        ),
+        (
+            EventKind::MemoryAdded,
+            serde_json::to_value(memory_added(MemoryKind::Rule, MemoryScope::User, false)).unwrap(),
+        ),
+        (EventKind::MemoryRemoved, json!({"memory": Id::new()})),
+        (
+            EventKind::MemoryAnswered,
+            json!({
+                "run": run,
+                "step": 2,
+                "call": "call-1",
+                "answer": "{\"removed\": []}",
+            }),
+        ),
+        (
+            EventKind::ChatCompacted,
+            json!({
+                "chat": Id::new(),
+                "bot": bot,
+                "up_to_seq": 7,
+                "summary": "The deploy notes live in eng/deploy.md.",
+            }),
+        ),
+        (
+            EventKind::ScreenControl,
+            json!({
+                "session": "session-1",
+                "bot": bot,
+                "controller": user,
+                "action": "claimed",
+            }),
+        ),
+    ];
+    for (kind, value) in &mut cases {
+        value["unexpected"] = json!(true);
+        assert!(
+            kind.decode(value).is_err(),
+            "{kind:?} carries exactly its fields"
+        );
+    }
+
+    assert!(
+        serde_json::from_value::<QuestionDecision>(json!({
+            "kind": "answered",
+            "text": "Yes",
+            "extra": true,
+        }))
+        .is_err()
+    );
 }

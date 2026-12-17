@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { liveActionResultHint, liveActionSummary } from "./actionIntent";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setLocale } from "@/shared/i18n";
+import {
+  clippedText,
+  isFreeIntentSummary,
+  liveActionResultHint,
+  liveActionSummary,
+  localizeResultHint,
+  localizeScreenActFallback,
+  normalizeFreeIntent,
+} from "./actionIntent";
+
+function useLocale(locale: "en-US" | "zh-CN") {
+  flush(() => setLocale(locale));
+}
+
+beforeEach(() => {
+  useLocale("en-US");
+});
+
+afterEach(() => {
+  useLocale("en-US");
+});
 
 describe("liveActionSummary for built-in tools", () => {
   it("prefers a clean intent phrase for the broad tools and ignores bad values", () => {
@@ -33,6 +55,8 @@ describe("liveActionSummary for built-in tools", () => {
     const long = liveActionSummary("shell", null, { command: "x".repeat(200) });
     expect(long?.endsWith("…")).toBe(true);
     expect(Array.from(long ?? "")).toHaveLength(80);
+    const exact = "x".repeat(80);
+    expect(liveActionSummary("shell", null, { command: exact })).toBe(exact);
   });
 
   it("derives a screen_act phrase from action kinds only", () => {
@@ -258,5 +282,118 @@ describe("liveActionResultHint", () => {
       }),
     ).toBeNull();
     expect(liveActionResultHint({ ...base, tool: "read_file", output: "notes" })).toBeNull();
+  });
+});
+
+describe("clippedText boundaries", () => {
+  it("returns text at or below the limit and clips only past it", () => {
+    expect(clippedText("x".repeat(80), 80)).toBe("x".repeat(80));
+    const clipped = clippedText("x".repeat(81), 80);
+    expect(clipped).toBe(`${"x".repeat(79)}…`);
+    expect(Array.from(clipped)).toHaveLength(80);
+    expect(clippedText("abc", 3)).toBe("abc");
+    expect(clippedText("abcd", 3)).toBe("ab…");
+    expect(clippedText("ab", 1)).toBe("…");
+    expect(clippedText("anything", 0)).toBe("");
+    expect(clippedText("anything", -1)).toBe("");
+  });
+});
+
+describe("localizeResultHint", () => {
+  it("localizes the known cues in English and Chinese and passes unknown text through", () => {
+    useLocale("en-US");
+    expect(localizeResultHint("exit 1")).toBe("exit 1");
+    expect(localizeResultHint("exit -2")).toBe("exit -2");
+    expect(localizeResultHint("1 entry")).toBe("1 entry");
+    expect(localizeResultHint("12 entries")).toBe("12 entries");
+    expect(localizeResultHint("3 computers")).toBe("3 computers");
+    expect(localizeResultHint("1 computer")).toBe("1 computer");
+    expect(localizeResultHint("2 bots")).toBe("2 bots");
+    expect(localizeResultHint("1 bot")).toBe("1 bot");
+    expect(localizeResultHint("custom cue")).toBe("custom cue");
+    expect(localizeResultHint("  custom cue  ")).toBe("custom cue");
+    expect(localizeResultHint(null)).toBeNull();
+    expect(localizeResultHint(undefined)).toBeNull();
+    expect(localizeResultHint("")).toBeNull();
+    expect(localizeResultHint("   ")).toBeNull();
+
+    useLocale("zh-CN");
+    expect(localizeResultHint("exit 1")).toBe("退出码 1");
+    expect(localizeResultHint("exit -2")).toBe("退出码 -2");
+    expect(localizeResultHint("1 entry")).toBe("1 项");
+    expect(localizeResultHint("12 entries")).toBe("12 项");
+    expect(localizeResultHint("3 computers")).toBe("3 台计算机");
+    expect(localizeResultHint("1 computer")).toBe("1 台计算机");
+    expect(localizeResultHint("2 bots")).toBe("2 个 Bot");
+    expect(localizeResultHint("1 bot")).toBe("1 个 Bot");
+    expect(localizeResultHint("custom cue")).toBe("custom cue");
+  });
+});
+
+describe("localizeScreenActFallback", () => {
+  it("localizes known English kind chains and leaves everything else alone", () => {
+    useLocale("en-US");
+    expect(localizeScreenActFallback("screen_act", "click → type → key")).toBe(
+      "click → type → key",
+    );
+    expect(localizeScreenActFallback("screen_act", "click → type → key → …")).toBe(
+      "click → type → key → …",
+    );
+
+    useLocale("zh-CN");
+    expect(localizeScreenActFallback("screen_act", "click")).toBe("点击");
+    expect(localizeScreenActFallback("screen_act", "type secret")).toBe("输入密钥");
+    expect(localizeScreenActFallback("screen_act", "click → type → key")).toBe(
+      "点击 → 输入 → 按键",
+    );
+    expect(localizeScreenActFallback("screen_act", "click → type → key → …")).toBe(
+      "点击 → 输入 → 按键 → …",
+    );
+    expect(localizeScreenActFallback("screen_act", "点击登录按钮")).toBe("点击登录按钮");
+    expect(localizeScreenActFallback("screen_act", "click → unknown")).toBe("click → unknown");
+    expect(localizeScreenActFallback("screen_act", "click → … → key")).toBe("click → … → key");
+    expect(localizeScreenActFallback("screen_act", "")).toBe("");
+    expect(localizeScreenActFallback("screen_act", null)).toBeNull();
+    expect(localizeScreenActFallback("screen_act", undefined)).toBeNull();
+    expect(localizeScreenActFallback("shell", "click → type")).toBe("click → type");
+    expect(localizeScreenActFallback("screen_act", "click → type", true)).toBe("click → type");
+  });
+});
+
+describe("free intent classification", () => {
+  it("separates model intent phrases from deterministic shell, screen, and skill fallbacks", () => {
+    expect(isFreeIntentSummary("shell", null, "检查部署配置")).toBe(true);
+    expect(isFreeIntentSummary("shell", null, "Check deployment config")).toBe(true);
+    expect(isFreeIntentSummary("shell", null, "Write deploy notes")).toBe(true);
+    for (const command of [
+      "pytest",
+      "pytest -q",
+      "echo deploy-a",
+      "sleep 14",
+      "git status",
+      "./deploy.sh",
+      "printf hi > a.txt",
+    ]) {
+      expect(isFreeIntentSummary("shell", null, command), command).toBe(false);
+    }
+    expect(isFreeIntentSummary("process_start", null, "启动服务")).toBe(true);
+    expect(isFreeIntentSummary("process_start", null, "sleep 14")).toBe(true);
+    // A reopened Run can fall back to the tool name; that is not an intent.
+    expect(isFreeIntentSummary("process_start", null, "process_start")).toBe(false);
+    expect(isFreeIntentSummary("screen_act", null, "click → type → key")).toBe(false);
+    expect(isFreeIntentSummary("screen_act", null, "点击登录按钮")).toBe(true);
+    expect(isFreeIntentSummary("run_skill_script", null, "weekly-report / collect.sh")).toBe(false);
+    expect(isFreeIntentSummary("run_skill_script", null, "收集周报")).toBe(true);
+    expect(isFreeIntentSummary("read_file", null, "config.toml")).toBe(false);
+    expect(isFreeIntentSummary("search", "server-1", "release notes")).toBe(false);
+    expect(isFreeIntentSummary("shell", null, "")).toBe(false);
+    expect(isFreeIntentSummary("shell", null, null)).toBe(false);
+  });
+
+  it("drops a leading 正在 from a free intent without losing the phrase", () => {
+    expect(normalizeFreeIntent("  正在检查部署配置  ")).toBe("检查部署配置");
+    expect(normalizeFreeIntent("正在 检查部署配置")).toBe("检查部署配置");
+    expect(normalizeFreeIntent("检查部署配置")).toBe("检查部署配置");
+    expect(normalizeFreeIntent("正在")).toBe("");
   });
 });

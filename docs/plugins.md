@@ -1,8 +1,11 @@
 # Plugins
 
 A Plugin adds MCP tools, Skills, or both to Bots. It is a directory that
-follows version 1.0.0 of the Agent Plugins specification: a `plugin.json`
-manifest, Skills under `skills/`, and, when it has MCP servers, `mcp.json`.
+follows version 1.0.0 or 1.1.0 of the Agent Plugins specification: a
+`plugin.json` manifest, Skills under `skills/`, and, when it has MCP servers,
+`mcp.json`. A Plugin with no root `plugin.json` may name its manifest in
+`.claude-plugin/plugin.json` or `.cursor-plugin/plugin.json`; those manifests
+are read as data only.
 
 Installing one is reading it. Nothing in a Plugin runs while it is installed,
 and removing it leaves the record's history as it was.
@@ -91,12 +94,28 @@ target/debug/neha plugin install \
 target/debug/neha plugin install ./reports-plugin
 ```
 
-A repository source is `<url>@<commit>`: the commit is required, and names the
-immutable object id of the commit to read, 40 or 64 lowercase hexadecimal
-characters. A branch or tag is not a commit, and is refused. The Space
-downloads `{url}/archive/{commit}.tar.gz`. The commit and the Plugin's digest
-are what the record keeps. A directory source is read where it is and gets no
-commit: use it for a Plugin you built yourself, not for one to distribute.
+A repository source is `<url>@<commit>[#<subdir>]`: the commit is required,
+and names the immutable object id of the commit to read, 40 or 64 lowercase
+hexadecimal characters. A branch or tag is not a commit, and is refused. The
+Space downloads `{url}/archive/{commit}.tar.gz`. The commit and the Plugin's
+digest are what the record keeps.
+
+`#<subdir>` optionally names a package directory inside the repository, as in
+`https://github.com/acme/repo@<commit>#plugins/weekly`. The subdirectory is a
+non-empty relative path of `/`-separated components of letters, digits, `.`,
+`_`, and `-`, with no empty, duplicate, `.`, or `..` component and no
+backslash; anything else is refused. The Space extracts the archive, strips
+the one wrapper directory the archive shares, and then reads only the files
+under the subdirectory, re-rooted at the package root. A subdirectory the
+archive does not hold is refused whole, with no partial Plugin. A root source
+keeps the identity `repository:<url>`, while a subdirectory source has its own
+identity `repository:<url>#<subdir>`, so the root Plugin and a Plugin in a
+subdirectory of the same repository never collide or update each other. The
+allow list still covers the repository URL: the subdirectory lives inside the
+archive that URL names.
+
+A directory source is read where it is and gets no commit: use it for a Plugin
+you built yourself, not for one to distribute.
 
 The install first prints what the Plugin would bring now: its name, version,
 digest, source, servers, skills, and every part it would skip and why. It then
@@ -109,6 +128,31 @@ loads.
 
 A Plugin can declare the Neha versions it supports. The Space refuses to
 install a Plugin outside that range and prints the range.
+
+## Manifest versions and host manifests
+
+The Space reads Agent Plugins 1.0.0 and 1.1.0. Version 1.1.0 adds the optional
+`displayName`, `privacyPolicyUrl`, and `termsOfServiceUrl` manifest fields;
+each is validated as text. The `$schema` of `mcp.json` must name the same
+version as the `plugin.json` manifest: a 1.0.0 manifest pairs with 1.0.0
+`mcp.json`, and a 1.1.0 manifest with 1.1.0. A mismatched `mcp.json` disables
+only MCP and is reported as skipped. Fields outside the manifest's version are
+reported and ignored, as before.
+
+When the package has no root `plugin.json`, the Space reads
+`.claude-plugin/plugin.json` or `.cursor-plugin/plugin.json` as read-only data
+compatibility. When both exist, Claude comes first and Cursor is reported as
+skipped. Their conventional `name`, `version`, `description`, `author` (a
+string, or an object whose `name` is the author), `homepage`, and `keywords`
+fields become the same manifest, keeping the same name, version, and text
+validation rules. Every other manifest field is reported as an unknown field,
+and every file outside the Neha package shape — `skills/` and `mcp.json` — is
+reported in skipped. That includes host-only `hooks/`, `rules/`, `.lsp.json`,
+`commands/`, `agents/`, and other data: none of it is executed or registered.
+The package still loads Skills from `skills/` and MCP servers from `mcp.json`;
+either supported `mcp.json` version is accepted for a host manifest. When a
+root `plugin.json` exists, it wins and a host manifest beside it is reported
+and ignored. A package with no manifest at any of those locations is refused.
 
 `neha plugin show <source>` prints the same report without installing anything;
 only an Admin may read a source. `neha plugin show <plugin-id>` prints the page

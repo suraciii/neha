@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import "./Brand.css";
 
 interface BrandProps {
   compact?: boolean;

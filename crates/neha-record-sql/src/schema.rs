@@ -868,8 +868,9 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_FIVE_STATEMENTS,
     &VERSION_FORTY_SIX_STATEMENTS,
 ];
-/// Creates or upgrades the Space database.
-pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+async fn read_version_and_gate(
+    connection: &mut SqliteConnection,
+) -> Result<(i64, Option<i64>), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
         .await
@@ -888,6 +889,24 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             supported: SCHEMA_VERSION,
         });
     }
+    Ok((version, stored_min_reader_version))
+}
+
+/// Checks whether an existing SQLite database is already at [`SCHEMA_VERSION`]
+/// and readable by this build, without opening a write transaction.
+///
+/// Rejects databases that are newer than [`SCHEMA_VERSION`] or require a newer
+/// reader (`min_reader_version > SCHEMA_VERSION`). Returns `Ok(false)` when
+/// the caller must run [`migrate`] to upgrade the schema or record
+/// `min_reader_version`.
+pub async fn verify_current_reader(connection: &mut SqliteConnection) -> Result<bool, SchemaError> {
+    let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
+    Ok(version == SCHEMA_VERSION && stored_min_reader_version.is_some())
+}
+
+/// Creates or upgrades the Space database.
+pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
     if version == SCHEMA_VERSION {
         let mut transaction = connection
             .begin()
@@ -1797,6 +1816,214 @@ mod standing_history_schema_tests {
         .await
         .unwrap();
         assert_eq!(present, 0, "a legacy partial schema stays partial");
+    }
+}
+
+/// A pre-migrated, empty SQLite database shared by test processes.
+///
+/// `nextest` runs every test in its own process, so an in-memory cache cannot
+/// skip the migration chain across tests. A template built once in `$TMPDIR`
+/// and copied into each test's private home skips forty-six migration steps
+/// per fixture. The template is built through the real [`migrate`] path into
+/// a sibling temporary file and published with an atomic rename, so a reader
+/// never sees a partial database; every test still runs on its own copy.
+///
+/// A failed copy or a damaged template falls back to the real cold migration
+/// in the caller, so tests never depend on the cache being present.
+#[cfg(any(test, feature = "test-support"))]
+pub mod sqlite_template {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use sqlx::Connection as _;
+    use sqlx::SqliteConnection;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
+
+    use super::{SCHEMA_VERSION, SchemaError, migrate, schema_database};
+
+    const fn schema_fingerprint() -> u64 {
+        // Hash the full schema module source so any change to MIGRATIONS,
+        // ensure_v37_columns indexes/columns, or meta markers invalidates the
+        // template file automatically without manual lists that can drift.
+        let bytes = include_bytes!("schema.rs");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut index = 0;
+        while index < bytes.len() {
+            hash ^= bytes[index] as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            index += 1;
+        }
+        hash
+    }
+
+    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
+    static BYPASS: AtomicBool = AtomicBool::new(false);
+
+    /// Restores template use when dropped.
+    pub struct TemplateBypass(());
+
+    impl Drop for TemplateBypass {
+        fn drop(&mut self) {
+            BYPASS.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Forces this test to build the database through the real migration
+    /// chain instead of copying the template.
+    ///
+    /// A test that proves cold creation or a baseline upgrade keeps the
+    /// migration code itself covered; other tests in the same process simply
+    /// migrate normally while the bypass is active.
+    #[must_use]
+    pub fn bypass_for_test() -> TemplateBypass {
+        BYPASS.store(true, Ordering::SeqCst);
+        TemplateBypass(())
+    }
+
+    /// The name of the template for this build's schema version and SQL.
+    #[must_use]
+    pub fn path() -> PathBuf {
+        const FINGERPRINT: u64 = schema_fingerprint();
+        std::env::temp_dir().join(format!(
+            "neha-test-sqlite-template-v{SCHEMA_VERSION}-{FINGERPRINT:016x}.sqlite3"
+        ))
+    }
+
+    /// Confirms a copied template connection is readable at [`SCHEMA_VERSION`]
+    /// so test fixtures can skip the redundant `ensure_v37_columns` write pass.
+    pub async fn verify_copy(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+        if version != SCHEMA_VERSION {
+            return Err(SchemaError::Database(format!(
+                "template user_version {version} did not match {SCHEMA_VERSION}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn temp_sibling(template: &Path) -> PathBuf {
+        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let name = template
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("neha-test-sqlite-template");
+        template.with_file_name(format!(
+            ".{name}.{}.{serial}.{nanos}.tmp",
+            std::process::id()
+        ))
+    }
+
+    fn remove_if_present(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Removes a database and every SQLite sidecar file it may have left.
+    pub fn remove_database_files(path: &Path) {
+        remove_if_present(path);
+        let base = path.as_os_str().to_string_lossy();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            remove_if_present(Path::new(&format!("{base}{suffix}")));
+        }
+    }
+
+    async fn build(path: &Path) -> bool {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Off);
+        let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+            return false;
+        };
+        let migrated = migrate(&mut connection).await.is_ok();
+        let checkpointed = migrated
+            && sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+                .fetch_one(&mut connection)
+                .await
+                .is_ok_and(|(busy, _, _)| busy == 0);
+        let closed = connection.close().await.is_ok();
+        if !checkpointed || !closed {
+            return false;
+        }
+        // Only publish a self-contained single-file template: a leftover
+        // non-empty WAL sidecar would mean the checkpoint did not flush.
+        let wal = PathBuf::from(format!("{}-wal", path.as_os_str().to_string_lossy()));
+        !wal.exists()
+    }
+
+    async fn publish_template(template: &Path) -> bool {
+        let temp = temp_sibling(template);
+        if !build(&temp).await {
+            remove_database_files(&temp);
+            return false;
+        }
+        match std::fs::rename(&temp, template) {
+            Ok(()) => true,
+            Err(_) => {
+                // Another process published a complete template first (on
+                // Windows the rename fails when the destination exists).
+                remove_database_files(&temp);
+                std::fs::metadata(template)
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+            }
+        }
+    }
+
+    fn copy_into(template: &Path, db_path: &Path) -> bool {
+        if db_path.exists() {
+            return false;
+        }
+        if let Some(parent) = db_path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return false;
+        }
+        let temp = temp_sibling(db_path);
+        if std::fs::copy(template, &temp).is_err() {
+            remove_if_present(&temp);
+            return false;
+        }
+        // Never replace a database another opener created in the meantime.
+        if db_path.exists() {
+            remove_if_present(&temp);
+            return false;
+        }
+        match std::fs::rename(&temp, db_path) {
+            Ok(()) => true,
+            Err(_) => {
+                remove_if_present(&temp);
+                false
+            }
+        }
+    }
+
+    /// Copies the prepared template to `db_path`, building it first if needed.
+    ///
+    /// Returns `false` when the caller must create the database itself; the
+    /// template is an optimization, never a requirement.
+    pub async fn copy_to(db_path: &Path) -> bool {
+        if BYPASS.load(Ordering::SeqCst) {
+            return false;
+        }
+        let template = path();
+        if let Ok(metadata) = std::fs::metadata(&template)
+            && metadata.is_file()
+            && metadata.len() > 0
+            && copy_into(&template, db_path)
+        {
+            return true;
+        }
+        if !publish_template(&template).await {
+            return false;
+        }
+        copy_into(&template, db_path)
     }
 }
 

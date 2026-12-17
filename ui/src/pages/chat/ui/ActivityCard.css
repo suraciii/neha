@@ -42,8 +42,8 @@
     line-height: 1.4;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   button.activity__head {
@@ -93,6 +93,13 @@
     width: var(--sp-4);
     height: var(--sp-4);
     color: var(--ink-4);
+  }
+
+  /* Both chevrons are one fixed down-pointing sprite symbol rotated by CSS:
+     the dark theme never asks a freshly swapped symbol to paint. A plain
+     transform has no motion to guard, and focus styles stay unchanged. */
+  .activity__head[aria-expanded="true"] .activity__chev {
+    transform: rotate(180deg);
   }
 
   /* A quiet sweep through the words keeps even a still Bot picture looking
@@ -168,7 +175,7 @@
     justify-content: space-between;
     gap: var(--sp-2);
     margin: 0;
-    padding: 0;
+    padding: 0 var(--sp-2);
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
@@ -189,7 +196,7 @@
     flex-direction: column;
     gap: var(--sp-1);
     margin: 0;
-    padding: 0;
+    padding: 0 var(--sp-2);
     list-style: none;
   }
 
@@ -253,6 +260,17 @@
     font-weight: 500;
   }
 
+  /* A completed Run no longer works its plan: a leftover doing entry reads as
+     a quiet note rather than fresh progress. */
+  .activity__plan-entry--stale {
+    color: var(--ink-4);
+  }
+
+  .activity__plan-entry--stale .activity__plan-title {
+    color: var(--ink-4);
+    font-weight: 400;
+  }
+
   .activity__plan-state {
     flex: none;
     color: var(--ink-4);
@@ -303,8 +321,8 @@
     line-height: 1.4;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   button.activity__row {
@@ -364,6 +382,7 @@
     width: var(--sp-4);
     height: var(--sp-4);
     color: var(--ink-4);
+    transform: rotate(-90deg);
   }
 
   .activity__mark {
@@ -402,8 +421,8 @@
     line-height: 1.4;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .activity__earlier:hover {
@@ -429,7 +448,7 @@
 
   .activity__reason {
     margin: 0;
-    padding: var(--sp-1) 0 0;
+    padding: var(--sp-1) var(--sp-2) 0;
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.5;
@@ -453,8 +472,8 @@
     line-height: 1.4;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .activity__details:hover,
@@ -471,7 +490,7 @@
     align-items: center;
     gap: var(--sp-2);
     margin: 0;
-    padding: var(--sp-1) 0;
+    padding: var(--sp-1) var(--sp-2);
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -491,9 +510,7 @@
     .activity__details:focus-visible,
     .activity__view-full:focus-visible {
       outline: none;
-      box-shadow:
-        0 0 0 1px var(--control-line),
-        0 0 0 3px var(--ink-hover);
+      box-shadow: var(--focus-ring);
     }
   }
 
@@ -508,6 +525,10 @@
 
     .activity__panel {
       padding-left: 26px;
+    }
+
+    .activity__panel::before {
+      left: 13px;
     }
   }
 }

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -24,5 +27,19 @@ describe("StatePill", () => {
     flush();
     expect(pill.className).toBe("state-pill state-pill--failed");
     expect(pill.textContent).toBe("Failed");
+  });
+
+  it("renders the running state with a pulsing dot that respects reduced motion", () => {
+    const view = render(() => <StatePill state="running" label="Running" />);
+    const pill = view.container.querySelector<HTMLElement>(".state-pill");
+    if (!pill) throw new Error("no state pill");
+    expect(pill.className).toContain("state-pill--running");
+    expect(pill.textContent).toBe("Running");
+    const css = readFileSync(
+      resolve(process.cwd(), "src/shared/ui/StatePill/StatePill.css"),
+      "utf8",
+    );
+    expect(css).toContain("@keyframes state-pill-pulse");
+    expect(css).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*animation:\s*none/);
   });
 });

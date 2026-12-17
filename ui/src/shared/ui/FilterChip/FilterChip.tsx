@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import "./FilterChip.css";
 
 // A narrowing that can be on or off: a 32px pill (40px on a phone) with an
 // optional count. The chip is a real toggle, so it carries aria-pressed.

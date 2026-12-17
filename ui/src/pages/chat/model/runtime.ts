@@ -25,6 +25,7 @@ import type {
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
+import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/approvals";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
@@ -666,7 +667,24 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     queueRefresh: () => scheduler.queueRefresh(),
     refreshActive,
   });
-  const { sendMessage } = composer;
+  // The reader's next Message ends the stopped row the Chat still carries.
+  // Clear it before the send awaits its answer: a Run the reader stops while
+  // this Message is on its way must keep its row after the answer lands.
+  // A send the composer refuses before anything leaves (no Chat, nothing to
+  // send, no Bot to answer, or one already in flight) leaves the row alone.
+  const sendMessage: typeof composer.sendMessage = (...args) => {
+    const [text, file] = args;
+    const chat = activeConversation();
+    if (
+      chat !== null &&
+      !chatState.submitting &&
+      (text !== "" || file !== null) &&
+      (isGroup(chat) || chatState.activeBot)
+    ) {
+      setStoppedActivity(null);
+    }
+    return composer.sendMessage(...args);
+  };
 
   const bots = createBotActions({
     commands,
@@ -1491,6 +1509,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vault.reset();
     takeover.reset();
     runRuntime.resetSession();
+    reset();
     vendorsRead = false;
     setVendors([]);
   }

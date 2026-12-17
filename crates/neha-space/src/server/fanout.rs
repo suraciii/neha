@@ -367,7 +367,35 @@ impl ServerEventPublisher {
 
 impl crate::store::EventPublisher for ServerEventPublisher {
     fn publish(&self, events: &[Event], routing: Option<&Arc<crate::commit::CommitRoutingMeta>>) {
+        #[cfg(any(test, feature = "test-support"))]
+        test_bus::publish(events);
         publish_with_routing(&self.internal, &self.state, &self.fanout, events, routing);
+    }
+}
+
+/// A process-wide copy of every recorded event, for test waits.
+///
+/// Integration tests run one process per test under `nextest`; a wait helper
+/// can therefore subscribe here and re-read its view when the event that
+/// settles it arrives instead of sleeping and polling.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_bus {
+    use std::sync::LazyLock;
+
+    use neha::record::Event;
+    use tokio::sync::broadcast;
+
+    static EVENTS: LazyLock<broadcast::Sender<Event>> =
+        LazyLock::new(|| broadcast::channel(1024).0);
+
+    pub(crate) fn publish(events: &[Event]) {
+        for event in events {
+            let _ = EVENTS.send(event.clone());
+        }
+    }
+
+    pub(crate) fn subscribe() -> broadcast::Receiver<Event> {
+        EVENTS.subscribe()
     }
 }
 

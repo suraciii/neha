@@ -76,7 +76,7 @@
     padding: 10px 8px;
     border-radius: var(--r-sm);
     text-align: start;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .task-list__row:hover {

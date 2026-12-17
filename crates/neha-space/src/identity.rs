@@ -5,6 +5,7 @@
 //! plus Computer pairing and ticket state.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -44,6 +45,13 @@ pub use pairing::{
 pub(crate) fn database<E: std::fmt::Display>(error: E) -> IdentityError {
     IdentityError::Database(error.to_string())
 }
+
+/// Test fixtures trade crash durability for speed; production keeps the
+/// normal synchronous setting.
+#[cfg(any(test, feature = "test-support"))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Off;
+#[cfg(not(any(test, feature = "test-support")))]
+const SQLITE_SYNCHRONOUS: SqliteSynchronous = SqliteSynchronous::Normal;
 
 /// One claimed local ticket and the User it admits.
 pub type LocalTicketClaim = (Id, [u8; 32]);
@@ -98,24 +106,68 @@ impl Identity {
         }
     }
 
-    /// Opens the Membership and pairing tables in a home.
-    pub async fn open(home: &Home) -> Result<Self, IdentityError> {
-        let options = SqliteConnectOptions::new()
-            .filename(home.db_path())
+    fn connect_options(db_path: &Path) -> SqliteConnectOptions {
+        SqliteConnectOptions::new()
+            .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(SQLITE_SYNCHRONOUS)
             // Pairing writes are short transactions, but two of them can meet
             // on the writer lock (a claim, a reconciliation, two machines
             // starting at once). Wait for the other side like the record store
             // does instead of surfacing SQLITE_BUSY as a 500.
-            .busy_timeout(Duration::from_secs(5));
-        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .busy_timeout(Duration::from_secs(5))
+    }
+
+    async fn connect_and_migrate(db_path: &Path) -> Result<sqlx::SqliteConnection, IdentityError> {
+        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
             .await
             .map_err(crate::identity::database)?;
-        schema::migrate(&mut connection).await?;
+        if !schema::verify_current_reader(&mut connection).await? {
+            schema::migrate(&mut connection).await?;
+        }
+        Ok(connection)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    async fn connect_from_template(
+        db_path: &Path,
+    ) -> Result<sqlx::SqliteConnection, IdentityError> {
+        let mut connection = sqlx::SqliteConnection::connect_with(&Self::connect_options(db_path))
+            .await
+            .map_err(crate::identity::database)?;
+        crate::schema::sqlite_template::verify_copy(&mut connection).await?;
+        Ok(connection)
+    }
+
+    /// Opens the Membership and pairing tables in a home.
+    pub async fn open(home: &Home) -> Result<Self, IdentityError> {
+        let db_path = home.db_path();
+        // Test fixtures start from a pre-migrated template when one is
+        // available; a damaged copy falls back to the real cold migration.
+        #[cfg(any(test, feature = "test-support"))]
+        let used_template = if db_path.exists() {
+            false
+        } else {
+            crate::schema::sqlite_template::copy_to(&db_path).await
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        let connection = if used_template {
+            match Self::connect_from_template(&db_path).await {
+                Ok(connection) => connection,
+                Err(_) => {
+                    crate::schema::sqlite_template::remove_database_files(&db_path);
+                    Self::connect_and_migrate(&db_path).await?
+                }
+            }
+        } else {
+            Self::connect_and_migrate(&db_path).await?
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let connection = Self::connect_and_migrate(&db_path).await?;
         drop(connection);
 
+        let options = Self::connect_options(&db_path);
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(options)
@@ -701,5 +753,44 @@ pub mod test_support {
         ) -> Result<bool, IdentityError> {
             self.reserve_pairing_at(now, code, owner, computer).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{SCHEMA_VERSION, SchemaError};
+
+    #[tokio::test]
+    async fn identity_open_refuses_a_newer_min_reader_version_at_current_schema() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let _initial = Identity::open(&home).await.unwrap();
+
+        let mut connection =
+            sqlx::SqliteConnection::connect_with(&Identity::connect_options(&home.db_path()))
+                .await
+                .unwrap();
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind((SCHEMA_VERSION + 1).to_string())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+
+        let error = match Identity::open(&home).await {
+            Ok(_) => panic!("Identity::open must refuse a newer min_reader_version"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(
+                error,
+                IdentityError::Schema(SchemaError::ReaderTooNew {
+                    found,
+                    supported,
+                }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+            ),
+            "expected ReaderTooNew, got {error:?}"
+        );
     }
 }

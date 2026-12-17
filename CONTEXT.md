@@ -12,7 +12,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, execution policy), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
-| Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
+| Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (durable state and Event stream), File bytes |
 | Identity | Supporting | Who may enter a Deployment and what they may do in each Space | Identity: Account (Authenticator), Account invitation, Space invitation, Session, Membership, Local ticket, Pairing code |
 | Library | Supporting | Keeping and reading reference Files and produced Pages for a Bot or Board | Library: Page (versions); a Bot's Library and a Board's Library list Pages and Space-held Files |
 | Vault | Supporting | Letting a Bot use a credential without seeing it | Vault: Vault entry; MCP server credentials are held the same way |
@@ -46,7 +46,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
 | Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
-| Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
+| Plugin | Space / Record, Vault | Depends: Plugin installation writes to the Record; MCP credentials live in the Vault |
 | Plugin | Messaging | Depends: an MCP tool stages an `app` Card on a Message and receives `app_context` from the next Message through the application layer; Messaging carries `app` Cards and `app_context` as opaque payloads without depending on Plugin |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
@@ -128,11 +128,11 @@ The internal control process that creates, starts, stops, resets, and removes a 
 _Avoid_: agent, orchestrator, daemon, manager (as the Supervisor), Worker Provider
 
 **Record**:
-The history of Events the Space keeps. A File's bytes, a Vault's values, and a Computer's Workspace live outside it.
+The durable business state and ordered Event stream a Space keeps. The Space's durable state is authoritative, while committed Events drive real-time delivery and bounded catch-up. A File's bytes, a Vault's values, and a Computer's Workspace live outside it.
 _Avoid_: database, state, storage
 
 **Event**:
-An occurrence the Space keeps in the Record: a kind, which names what happened and belongs to the Kernel, the kind's version, an author, and data. Once in the Record, an Event does not change, and a caller receives only the Events its Account may read.
+A committed change recorded in the Space's ordered Event stream: a kind belonging to the Kernel, its version, an author, and data. While retained, an Event does not change and a caller receives only the Events its Account may read; older Events may be pruned without affecting authoritative state.
 _Avoid_: log line, record (as the unit)
 
 **Command surface**:

@@ -112,8 +112,8 @@
     cursor: pointer;
     flex: none;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .vault-group__count {
@@ -193,7 +193,7 @@
     color: inherit;
     text-align: start;
     cursor: pointer;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .vault-entry__button:hover {
@@ -427,7 +427,7 @@
     font-size: var(--text-md);
     text-align: start;
     cursor: pointer;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .vault-detail__action:hover {
@@ -548,11 +548,9 @@
 
 @layer pages {
   .vault-add__pop {
-    /* The hairline is painted inside the panel: the menu's 4px inset + 12px
-       row padding is the whole 16px track from the panel edge to its icons. */
-    box-shadow:
-      inset 0 0 0 1px var(--line),
-      var(--shadow-pop);
+    /* The menu's 4px inset + 12px row padding is the whole 16px track from the
+       panel edge to its icons. */
+    box-shadow: var(--elev-popover);
     border-radius: var(--r-xl);
   }
 

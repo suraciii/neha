@@ -1,6 +1,7 @@
 import { For } from "solid-js";
 import { type Locale, locale, SUPPORTED_LOCALES, setLocale, t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import "./LocaleSwitch.css";
 
 // A scalable language dropdown for standalone entry headers: the native select
 // fills the entire pill so clicking the globe, text, caret, or padding opens

@@ -1,5 +1,10 @@
 import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
+
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import Spinner from "@/shared/ui/Spinner";
+import "./IconButton.css";
 
 // One square or round icon target. A 28px square handles dense row triggers,
 // a 32px square is the desktop page Back, dialog Close, and row action, and
@@ -10,66 +15,147 @@ export interface IconButtonProps {
   label: string;
   size?: "sm" | "md" | "lg";
   shape?: "square" | "circle";
-  variant?: "ghost" | "outline";
+  variant?: "ghost" | "outline" | "primary" | "soft";
   tone?: "neutral" | "danger";
+  loading?: boolean;
+  ariaBusy?: boolean;
+  id?: string;
+  href?: string;
+  target?: string;
+  rel?: string;
   type?: "button" | "submit" | "reset";
   disabled?: boolean;
   class?: string;
   ref?: (element: HTMLButtonElement) => void;
+  anchorRef?: (element: HTMLAnchorElement) => void;
   ariaPressed?: boolean;
   ariaExpanded?: boolean;
   ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];
   ariaControls?: string;
+  ariaDescribedBy?: string;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLButtonElement, KeyboardEvent>;
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
-function dataAttrs(props: IconButtonProps): Record<string, string | boolean | undefined> {
-  const result: Record<string, string | boolean | undefined> = {};
-  for (const key of Object.keys(props)) {
-    if (key.startsWith("data-")) {
-      Object.defineProperty(result, key, {
-        enumerable: true,
-        get: () => props[key as `data-${string}`],
-      });
-    }
+function iconButtonClass(props: IconButtonProps): string {
+  return [
+    "icon-btn",
+    props.size === "sm" ? "icon-btn--sm" : "",
+    props.size === "lg" ? "icon-btn--lg" : "",
+    props.shape === "circle" ? "icon-btn--circle" : "",
+    props.variant === "outline" ? "icon-btn--outline" : "",
+    props.variant === "primary" ? "icon-btn--primary" : "",
+    props.variant === "soft" ? "icon-btn--soft" : "",
+    props.tone === "danger" ? "icon-btn--danger" : "",
+    props.class ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function pressBlocked(props: IconButtonProps): boolean {
+  return Boolean(props.disabled || props.loading);
+}
+
+function callClick(
+  props: IconButtonProps,
+  event: MouseEvent & { currentTarget: HTMLAnchorElement; target: Element },
+): void {
+  const handler = props.onClick;
+  if (handler === undefined) return;
+  if (Array.isArray(handler)) {
+    const bound = handler as unknown as [(data: unknown, event: MouseEvent) => void, unknown];
+    bound[0].call(event.currentTarget, bound[1], event);
+  } else {
+    (handler as unknown as (event: MouseEvent) => void).call(event.currentTarget, event);
   }
-  return result;
+}
+
+function callKeyDown(
+  props: IconButtonProps,
+  event: KeyboardEvent & { currentTarget: HTMLAnchorElement; target: Element },
+): void {
+  const handler = props.onKeyDown;
+  if (handler === undefined) return;
+  if (Array.isArray(handler)) {
+    const bound = handler as unknown as [(data: unknown, event: KeyboardEvent) => void, unknown];
+    bound[0].call(event.currentTarget, bound[1], event);
+  } else {
+    (handler as unknown as (event: KeyboardEvent) => void).call(event.currentTarget, event);
+  }
+}
+
+function iconContent(props: IconButtonProps): JSX.Element {
+  return (
+    <Show when={props.loading} fallback={<Icon name={props.icon} size="sm" />}>
+      <Spinner size="sm" />
+    </Show>
+  );
 }
 
 export default function IconButton(props: IconButtonProps) {
+  const busy = () => Boolean(props.loading || props.ariaBusy);
+  const pressed = () =>
+    props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false";
+  const expanded = () =>
+    props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false";
+
   return (
-    <button
-      {...dataAttrs(props)}
-      ref={(element) => props.ref?.(element)}
-      class={[
-        "icon-btn",
-        props.size === "sm" ? "icon-btn--sm" : "",
-        props.size === "lg" ? "icon-btn--lg" : "",
-        props.shape === "circle" ? "icon-btn--circle" : "",
-        props.variant === "outline" ? "icon-btn--outline" : "",
-        props.tone === "danger" ? "icon-btn--danger" : "",
-        props.class ?? "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-      type={props.type ?? "button"}
-      aria-label={props.label}
-      title={props.label}
-      aria-pressed={
-        props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+    <Show
+      when={props.href !== undefined}
+      fallback={
+        <button
+          {...dataAttrs(props)}
+          ref={(element) => props.ref?.(element)}
+          id={props.id}
+          class={iconButtonClass(props)}
+          type={props.type ?? "button"}
+          aria-label={props.label}
+          title={props.label}
+          aria-pressed={pressed()}
+          aria-expanded={expanded()}
+          aria-haspopup={props.ariaHasPopup}
+          aria-controls={props.ariaControls}
+          aria-describedby={props.ariaDescribedBy}
+          aria-busy={busy() ? "true" : undefined}
+          disabled={pressBlocked(props)}
+          onClick={props.onClick}
+          onKeyDown={props.onKeyDown}
+        >
+          {iconContent(props)}
+        </button>
       }
-      aria-expanded={
-        props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
-      }
-      aria-haspopup={props.ariaHasPopup}
-      aria-controls={props.ariaControls}
-      disabled={props.disabled}
-      onClick={props.onClick}
-      onKeyDown={props.onKeyDown}
     >
-      <Icon name={props.icon} size="sm" />
-    </button>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
+      <a
+        {...dataAttrs(props)}
+        ref={(element) => props.anchorRef?.(element)}
+        id={props.id}
+        class={iconButtonClass(props)}
+        href={props.href}
+        target={props.target}
+        rel={props.rel}
+        aria-label={props.label}
+        title={props.label}
+        aria-pressed={pressed()}
+        aria-expanded={expanded()}
+        aria-haspopup={props.ariaHasPopup}
+        aria-controls={props.ariaControls}
+        aria-describedby={props.ariaDescribedBy}
+        aria-busy={busy() ? "true" : undefined}
+        aria-disabled={pressBlocked(props) ? "true" : undefined}
+        onClick={(event) => {
+          if (pressBlocked(props)) {
+            event.preventDefault();
+            return;
+          }
+          callClick(props, event);
+        }}
+        onKeyDown={(event) => callKeyDown(props, event)}
+      >
+        {iconContent(props)}
+      </a>
+    </Show>
   );
 }

@@ -3,7 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
-import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 
 afterEach(() => {
   forgetShortcutLayers();
@@ -220,5 +220,24 @@ describe("the menu panel", () => {
     expect(item().tagName).toBe("BUTTON");
     expect(item().className).toContain("action-menu__item--danger");
     expect(item().textContent).toBe("Docs");
+  });
+
+  it("renders a separator between menu groups without entering the item walk", async () => {
+    render(() => (
+      <MenuPanel open={true} label="Actions" onClose={() => undefined}>
+        <MenuItem label="Rename" />
+        <MenuSeparator />
+        <MenuItem label="Delete" danger />
+      </MenuPanel>
+    ));
+    await settle();
+    const separator = document.querySelector<HTMLElement>('[role="separator"]');
+    if (!separator) throw new Error("no separator");
+    expect(separator.tagName).toBe("HR");
+    expect(separator.className).toBe("action-menu__sep");
+    // The keyboard walk moves from the first action straight to the last.
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Delete");
   });
 });

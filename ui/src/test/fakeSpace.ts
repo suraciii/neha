@@ -4847,6 +4847,8 @@ export class FakeCommands {
           client_id: string;
           client_secret?: string | null;
           scopes?: string | null;
+          auth_method?: "none" | "client_secret_basic" | "client_secret_post";
+          send_resource?: boolean;
         };
         space.sent.push(asked);
         if (!space.account.is_admin) {
@@ -4861,10 +4863,13 @@ export class FakeCommands {
           asked.client_secret !== null &&
           asked.client_secret !== undefined &&
           asked.client_secret !== "";
+        const auth_method = asked.auth_method ?? (has_secret ? "client_secret_basic" : "none");
+        const send_resource = asked.send_resource ?? true;
         const client: NonNullable<McpServer["oauth_client"]> = {
           client_id: asked.client_id,
           has_secret,
-          auth_method: has_secret ? "client_secret_basic" : "none",
+          auth_method,
+          send_resource,
           source: "space",
           ...(asked.scopes === null || asked.scopes === undefined || asked.scopes === ""
             ? {}
@@ -4878,6 +4883,7 @@ export class FakeCommands {
           client_id: client.client_id,
           has_secret,
           auth_method: client.auth_method,
+          send_resource: client.send_resource,
           ...(client.scopes === undefined ? {} : { scopes: client.scopes }),
           source: "space",
           cleared: false,

@@ -754,6 +754,8 @@ describe("OAuth client settings", () => {
       client_id: "client-123",
       client_secret: "client-secret-xyz",
       scopes: "read write",
+      auth_method: "client_secret_basic",
+      send_resource: true,
     });
     // The secret leaves the field before the answer arrives and no later read
     // can show it again.
@@ -848,6 +850,7 @@ describe("OAuth client settings", () => {
     expect(view.container.textContent).toContain("OAuth discovery is unavailable");
 
     type(element<HTMLInputElement>(view, 'input[name="oauth_client_id_s2"]'), "manual-client");
+    click(button(view, "No secret"));
     flush(() => fireEvent.submit(element(view, '[data-form="oauth-client-s2"]')));
     await waitFor(() => expect(space.asked).toContain("mcp_oauth_client_set"));
     expect(space.frames.find((frame) => frame.name === "mcp_oauth_client_set")?.args).toEqual({
@@ -855,6 +858,8 @@ describe("OAuth client settings", () => {
       client_id: "manual-client",
       client_secret: null,
       scopes: null,
+      auth_method: "none",
+      send_resource: true,
     });
   });
 
@@ -863,6 +868,7 @@ describe("OAuth client settings", () => {
       client_id: "deployed-client",
       has_secret: true,
       auth_method: "client_secret_basic",
+      send_resource: true,
       source: "deployment",
     };
     space.servers = space.servers.map((server) =>

@@ -203,11 +203,16 @@ struct ResetFinishGuard {
     key: ComputerKey,
     generation: u64,
     finished: bool,
+    // Held inside the guard so `ResetFinishGuard::drop` settles the generation
+    // before Rust drops this field and releases the per-Computer lock, even if
+    // the spawned task is aborted before its first poll.
+    _operation: Operation,
 }
 
 impl ResetFinishGuard {
     fn new(
         supervisor: &Arc<Supervisor>,
+        operation: Operation,
         computer: &str,
         space_id: Option<&str>,
         generation: u64,
@@ -217,6 +222,7 @@ impl ResetFinishGuard {
             key: (space_id.map(str::to_owned), computer.to_owned()),
             generation,
             finished: false,
+            _operation: operation,
         }
     }
 
@@ -933,10 +939,10 @@ impl Supervisor {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
         let generation = self.begin_reset(computer, space_id)?;
-        // The guard exists before the task is spawned and moves into the task
-        // future, so even a task aborted before its first poll still drops it
-        // and settles the generation instead of leaving `Running` behind.
-        let finish = ResetFinishGuard::new(self, computer, space_id, generation);
+        // The guard owns the per-Computer lock before the task is spawned and
+        // moves into the task future, so even a task aborted before its first
+        // poll settles the generation before releasing the lock.
+        let finish = ResetFinishGuard::new(self, operation, computer, space_id, generation);
         #[cfg(all(test, unix))]
         let gate = self.reset_gate.lock().unwrap().take();
         #[cfg(not(all(test, unix)))]
@@ -946,14 +952,7 @@ impl Supervisor {
         let space_id = space_id.map(str::to_owned);
         let completion = tokio::spawn(async move {
             supervisor
-                .run_worker_reset(
-                    operation,
-                    &computer,
-                    space_id.as_deref(),
-                    existing,
-                    gate,
-                    finish,
-                )
+                .run_worker_reset(&computer, space_id.as_deref(), existing, gate, finish)
                 .await
         });
         Ok(StartedReset {
@@ -964,23 +963,17 @@ impl Supervisor {
 
     /// Clears one reset generation on the background task.
     ///
-    /// [`ResetFinishGuard`] records `Failed` on any exit that does not reach
-    /// the end — an error, a panic, or an abort — and `Complete` only after
-    /// the body succeeded.
+    /// [`ResetFinishGuard`] holds the per-Computer lock and records `Failed`
+    /// on any exit that does not reach the end — an error, a panic, or an
+    /// abort — and `Complete` only after the body succeeded.
     async fn run_worker_reset(
         &self,
-        operation: Operation,
         computer: &str,
         space_id: Option<&str>,
         existing: Option<Value>,
         gate: ResetGate,
         finish: ResetFinishGuard,
     ) -> Result<(), Error> {
-        let _operation = operation;
-        // The guard is shadowed after the operation lock so it always drops
-        // first: the generation settles before another lifecycle operation can
-        // take the Computer lock, on success, error, panic, or task abort.
-        let finish = finish;
         let generation = finish.generation;
         wait_for_reset_gate(gate).await;
         let result = match &self.settings.storage {
@@ -4529,10 +4522,26 @@ mod tests {
             "the spawned task has not been polled yet"
         );
         // Abort without yielding first: the task future never runs its body,
-        // so only a guard already created and captured before spawn can settle
-        // the generation.
+        // so only a guard already owning the operation lock before spawn can
+        // settle the generation before releasing the lock.
+        let finish = supervisor.arm_finish_gate();
+        let lock_check = {
+            let supervisor = Arc::clone(&supervisor);
+            std::thread::spawn(move || {
+                finish.entered.recv().unwrap();
+                assert!(
+                    matches!(
+                        supervisor.locks.computer(None, COMPUTER),
+                        Err(Error::Conflict(_))
+                    ),
+                    "a pre-first-poll abort must keep the Computer lock held until the generation settles"
+                );
+                finish.release.send(()).unwrap();
+            })
+        };
         started.completion.abort();
         assert!(started.completion.await.unwrap_err().is_cancelled());
+        lock_check.join().unwrap();
         assert_eq!(
             supervisor.reset_status(COMPUTER, None).unwrap(),
             (ResetState::Failed, 1),

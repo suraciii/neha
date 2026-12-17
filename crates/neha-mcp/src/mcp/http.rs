@@ -94,8 +94,8 @@ pub struct McpClient {
     next_id: u64,
     /// The session the server named in its `initialize` answer.
     session_id: Option<String>,
-    /// Whether the handshake settled the protocol revision.
-    negotiated: bool,
+    /// The protocol revision the handshake settled on, once it has.
+    protocol_version: Option<&'static str>,
     /// Whether the server declared the tools capability.
     tools_supported: bool,
     /// Whether the handshake completed.
@@ -164,7 +164,7 @@ impl McpClient {
             http,
             next_id: 1,
             session_id: None,
-            negotiated: false,
+            protocol_version: None,
             tools_supported: false,
             opened: false,
             server_info: None,
@@ -215,11 +215,8 @@ impl McpClient {
             ACCEPT,
             HeaderValue::from_static("application/json, text/event-stream"),
         );
-        if self.negotiated {
-            headers.insert(
-                PROTOCOL_VERSION_HEADER,
-                HeaderValue::from_static(PROTOCOL_VERSION),
-            );
+        if let Some(version) = self.protocol_version {
+            headers.insert(PROTOCOL_VERSION_HEADER, HeaderValue::from_static(version));
         }
         if let Some(session) = &self.session_id
             && let Ok(value) = HeaderValue::from_str(session)
@@ -278,7 +275,7 @@ impl McpClient {
         if self.opened {
             return Ok(OpenDetails {
                 server_info: self.server_info.clone().unwrap_or_default(),
-                protocol_version: PROTOCOL_VERSION.to_owned(),
+                protocol_version: self.protocol_version.unwrap_or(PROTOCOL_VERSION).to_owned(),
                 tools_supported: self.tools_supported,
             });
         }
@@ -291,13 +288,11 @@ impl McpClient {
             .get("protocolVersion")
             .and_then(Value::as_str)
             .ok_or_else(|| protocol_error(super::VERSION_MISSING))?;
-        if negotiated != PROTOCOL_VERSION {
-            return Err(protocol_error(super::VERSION_MISMATCH));
-        }
-        let protocol_version = negotiated.to_owned();
+        let protocol_version = super::supported_protocol_version(negotiated)
+            .ok_or_else(|| protocol_error(super::VERSION_MISMATCH))?;
         let server_info = server_info_from(&answer.result);
         self.session_id = answer.session_id;
-        self.negotiated = true;
+        self.protocol_version = Some(protocol_version);
         self.tools_supported = answer
             .result
             .get("capabilities")
@@ -308,7 +303,7 @@ impl McpClient {
         self.server_info = Some(server_info.clone());
         Ok(OpenDetails {
             server_info,
-            protocol_version,
+            protocol_version: protocol_version.to_owned(),
             tools_supported: self.tools_supported,
         })
     }

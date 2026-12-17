@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import type { Bot, Group, User } from "@/shared/api";
 import Avatar from "../Avatar";
 import BotAvatar from "../BotAvatar";
+import "./MemberPictures.css";
 
 interface MemberPicturesProps {
   group: Group;

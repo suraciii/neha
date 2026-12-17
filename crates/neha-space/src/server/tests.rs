@@ -1098,3 +1098,102 @@ async fn request_origin_follows_each_served_origin_and_falls_back_to_browser_ori
     );
     drop(hosted);
 }
+
+#[tokio::test]
+async fn the_client_metadata_route_serves_a_stateless_document_on_a_public_https_origin() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header::HOST};
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut options = super::SpaceOptions::from_env(crate::home::Home::open(home.path()).unwrap())
+        .expect("test options");
+    options.public_url = None;
+    options.external_origin = Some("https://remote.neha.test".to_owned());
+    options.proxy = crate::proxy::ProxyConfig::local_for_test();
+    options.workers = crate::config::WorkerPlan::LocalOnly;
+    options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+    options.delegated = None;
+    let local = crate::OpeningSpace::open(options).await.unwrap();
+    let browser_host = local.server().browser_host.clone();
+    let app = local.server().router();
+    let key = crate::oauth::issuer_key("https://auth.example");
+    let request =
+        |path: String, host: String| {
+            let mut request = Request::builder()
+                .uri(path)
+                .header(HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([127, 0, 0, 1], 12345)),
+            ));
+            request
+        };
+    let origin = "https://remote.neha.test";
+
+    let response = app
+        .clone()
+        .oneshot(request(
+            format!("/.well-known/neha-oauth-client/{key}.json"),
+            "remote.neha.test".to_owned(),
+        ))
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        document["client_id"],
+        format!("{origin}/.well-known/neha-oauth-client/{key}.json")
+    );
+    assert_eq!(document["client_name"], "Neha");
+    assert_eq!(document["client_uri"], origin);
+    assert_eq!(
+        document["redirect_uris"],
+        json!([format!("{origin}/api/mcp/signin/{key}/callback")])
+    );
+    assert_eq!(
+        document["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(document["response_types"], json!(["code"]));
+    assert_eq!(document["token_endpoint_auth_method"], "none");
+
+    // The loopback browser origin is HTTP, so it serves no client metadata.
+    let response = app
+        .clone()
+        .oneshot(request(
+            format!("/.well-known/neha-oauth-client/{key}.json"),
+            browser_host,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // The key is a fixed public issuer key; anything else is not a document.
+    for bad in [
+        "not-a-key.json",
+        &format!("{}.json", key.to_uppercase()),
+        key.as_str(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                format!("/.well-known/neha-oauth-client/{bad}"),
+                "remote.neha.test".to_owned(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{bad}");
+    }
+}

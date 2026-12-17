@@ -164,7 +164,7 @@ struct StartGates {
     /// Scripted create answers per Computer: `1` answers the Local image-pull
     /// wait, `2` answers the coded pull failure, and anything else accepts.
     create_modes: Arc<Mutex<std::collections::HashMap<String, u8>>>,
-    /// The Retry-After the pull-wait answer carries.
+    /// The Retry-After the pull-wait answer carries, in milliseconds.
     create_retry_after: Arc<std::sync::atomic::AtomicU64>,
     /// A delete waits here before answering, keeping one Supervisor call in
     /// flight while a manager pass queues behind the lifecycle lock.
@@ -241,7 +241,7 @@ async fn fake_supervisor_with_reset(
         stops_answered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         creates_failing: Arc::new(Mutex::new(std::collections::HashSet::new())),
         create_modes: Arc::new(Mutex::new(std::collections::HashMap::new())),
-        create_retry_after: Arc::new(std::sync::atomic::AtomicU64::new(2)),
+        create_retry_after: Arc::new(std::sync::atomic::AtomicU64::new(20)),
         release_delete: Arc::new(tokio::sync::Notify::new()),
         delete_blocks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         start_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -293,10 +293,18 @@ async fn fake_supervisor_with_reset(
                         }
                         match gates.create_modes.lock().unwrap().get(&computer).copied() {
                             Some(1) => {
-                                let retry_after = gates
+                                let retry_after_ms = gates
                                     .create_retry_after
-                                    .load(std::sync::atomic::Ordering::SeqCst)
-                                    .to_string();
+                                    .load(std::sync::atomic::Ordering::SeqCst);
+                                let retry_after = if retry_after_ms.is_multiple_of(1000) {
+                                    (retry_after_ms / 1000).to_string()
+                                } else {
+                                    format!(
+                                        "{}.{:03}",
+                                        retry_after_ms / 1000,
+                                        retry_after_ms % 1000
+                                    )
+                                };
                                 return (
                                     axum::http::StatusCode::SERVICE_UNAVAILABLE,
                                     [(axum::http::header::RETRY_AFTER, retry_after)],
@@ -3989,7 +3997,7 @@ async fn a_demand_burst_during_an_image_pull_waits_for_retry_after() {
     let computer = Id::new();
     gates
         .create_retry_after
-        .store(60, std::sync::atomic::Ordering::SeqCst);
+        .store(60_000, std::sync::atomic::Ordering::SeqCst);
     gates
         .create_modes
         .lock()

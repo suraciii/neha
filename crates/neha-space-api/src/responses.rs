@@ -3397,6 +3397,10 @@ pub struct McpOAuthClientResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auth_method: Option<neha::record::OAuthTokenAuthMethod>,
+    /// Whether the configured client sends the RFC 8707 `resource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub send_resource: Option<bool>,
     /// The scope the configured client asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

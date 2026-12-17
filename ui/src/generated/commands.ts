@@ -1709,6 +1709,10 @@ has_secret: boolean,
  */
 auth_method?: OAuthTokenAuthMethod,
 /**
+ * Whether the configured client sends the RFC 8707 `resource`.
+ */
+send_resource?: boolean,
+/**
  * The scope the configured client asks for.
  */
 scopes?: string,

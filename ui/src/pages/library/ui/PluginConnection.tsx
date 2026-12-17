@@ -4,7 +4,8 @@ import { t } from "@/shared/i18n";
 import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import type { ServerOAuthInfo } from "../model/library";
+import Switch from "@/shared/ui/Switch";
+import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import { serverConnection } from "../model/selectors";
 import ConnectionMark from "./ConnectionMark";
 
@@ -25,12 +26,20 @@ export interface PluginConnectionProps {
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
+    authMethod: OAuthAuthMethod,
+    sendResource: boolean,
   ) => Promise<boolean>;
   onOAuthClientClear: (server: string) => Promise<boolean>;
 }
 
 function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
+}
+
+function authMethodLabel(method: OAuthAuthMethod): string {
+  if (method === "none") return t("plugins.connection.oauth.method.none");
+  if (method === "client_secret_post") return t("plugins.connection.oauth.method.post");
+  return t("plugins.connection.oauth.method.basic");
 }
 
 // A package's MCP connections. Every signed-in member may attach their own
@@ -46,6 +55,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [oauthClientId, setOAuthClientId] = createSignal("");
   const [oauthSecret, setOAuthSecret] = createSignal("");
   const [oauthScopes, setOAuthScopes] = createSignal("");
+  const [oauthAuthMethod, setOAuthAuthMethod] =
+    createSignal<OAuthAuthMethod>("client_secret_basic");
+  const [oauthSendResource, setOAuthSendResource] = createSignal(true);
   const [clearArmed, setClearArmed] = createSignal(false);
   let redirectCode: HTMLElement | undefined;
   const copyFeedback = createCopyFeedback({
@@ -65,8 +77,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
   // its client, matching the command's authority.
   const oauthSettings = (server: McpServer) =>
     (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
-  // A sign-in can only start when discovery registers the client or an Admin
-  // configured one. Until the settings are read the hint stays away.
+  // A sign-in can only start when discovery registers the client, an Admin
+  // configured one, or the server accepts a Client ID Metadata Document on a
+  // public HTTPS origin. Until the settings are read the hint stays away.
   const needsClient = (server: string) => {
     const info = oauthInfo();
     return (
@@ -77,6 +90,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
       info.reason === "client_required"
     );
   };
+  // A confidential client needs its secret submitted with every save: the
+  // Space stores the whole configuration at once, so an empty field is a
+  // public client, never "keep the stored secret".
+  const needsSecret = () => oauthAuthMethod() !== "none" && oauthSecret() === "";
 
   createEffect(
     () => props.servers,
@@ -119,6 +136,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
     setOAuthLoading(true);
     setOAuthClientId(server.oauth_client?.client_id ?? "");
     setOAuthScopes(server.oauth_client?.scopes ?? "");
+    setOAuthAuthMethod(server.oauth_client?.auth_method ?? "client_secret_basic");
+    setOAuthSendResource(server.oauth_client?.send_resource ?? true);
     void loadOAuthInfo(server.server);
   }
 
@@ -140,8 +159,11 @@ export default function PluginConnection(props: PluginConnectionProps) {
     if (props.busy) return;
     const clientId = oauthClientId().trim();
     if (clientId === "") return;
+    if (needsSecret()) return;
     const secret = oauthSecret();
     const scopes = oauthScopes().trim();
+    const authMethod = oauthAuthMethod();
+    const sendResource = oauthSendResource();
     // The secret never outlives the submit: no signal keeps it, so no retry,
     // re-render, or later read can show it again.
     setOAuthSecret("");
@@ -150,10 +172,14 @@ export default function PluginConnection(props: PluginConnectionProps) {
       clientId,
       secret === "" ? null : secret,
       scopes === "" ? null : scopes,
+      authMethod,
+      sendResource,
     );
     if (!saved) return;
     setOAuthClientId("");
     setOAuthScopes("");
+    setOAuthAuthMethod("client_secret_basic");
+    setOAuthSendResource(true);
     void loadOAuthInfo(server.server, true);
   }
 
@@ -165,7 +191,20 @@ export default function PluginConnection(props: PluginConnectionProps) {
     setOAuthSecret("");
     setOAuthClientId("");
     setOAuthScopes("");
+    setOAuthAuthMethod("client_secret_basic");
+    setOAuthSendResource(true);
     void loadOAuthInfo(server.server, true);
+  }
+
+  function chooseAuthMethod(method: OAuthAuthMethod) {
+    setOAuthAuthMethod(method);
+    if (method === "none") setOAuthSecret("");
+  }
+
+  function secretHint(): string {
+    return needsSecret()
+      ? t("plugins.connection.oauth.secretRequired")
+      : t("plugins.connection.oauth.clientSecretHint");
   }
 
   function selectRedirect() {
@@ -353,6 +392,18 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         </span>
                       </div>
                       <div class="fact">
+                        <span class="fact__label">{t("plugins.connection.oauth.authMethod")}</span>
+                        <span class="fact__value">{authMethodLabel(client().auth_method)}</span>
+                      </div>
+                      <div class="fact">
+                        <span class="fact__label">{t("plugins.connection.oauth.resource")}</span>
+                        <span class="fact__value">
+                          {client().send_resource
+                            ? t("plugins.connection.oauth.resource.sent")
+                            : t("plugins.connection.oauth.resource.notSent")}
+                        </span>
+                      </div>
+                      <div class="fact">
                         <span class="fact__label">{t("plugins.connection.oauth.scopes")}</span>
                         <span class="fact__value mono">
                           {client().scopes ?? t("plugins.connection.oauth.scopesDiscovery")}
@@ -465,13 +516,50 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         name={`oauth_client_secret_${server.server}`}
                         type="password"
                         autocomplete="off"
+                        disabled={oauthAuthMethod() === "none"}
                         value={oauthSecret()}
                         onInput={(event) => setOAuthSecret(event.currentTarget.value)}
                       />
-                      <span class="field__hint">
-                        {t("plugins.connection.oauth.clientSecretHint")}
+                      <span class={needsSecret() ? "field__hint field__hint--warn" : "field__hint"}>
+                        {secretHint()}
                       </span>
                     </label>
+                  </div>
+                  <div class="field">
+                    <span class="field__label">{t("plugins.connection.oauth.authMethod")}</span>
+                    <SegmentedControl<OAuthAuthMethod>
+                      label={t("plugins.connection.oauth.authMethod")}
+                      value={oauthAuthMethod()}
+                      disabled={props.busy}
+                      items={[
+                        {
+                          value: "none",
+                          label: t("plugins.connection.oauth.method.short.none"),
+                        },
+                        {
+                          value: "client_secret_basic",
+                          label: t("plugins.connection.oauth.method.short.basic"),
+                        },
+                        {
+                          value: "client_secret_post",
+                          label: t("plugins.connection.oauth.method.short.post"),
+                        },
+                      ]}
+                      onChange={chooseAuthMethod}
+                    />
+                    <span class="field__hint">{t("plugins.connection.oauth.authMethodHint")}</span>
+                  </div>
+                  <div class="field">
+                    <span class="field__label">{t("plugins.connection.oauth.sendResource")}</span>
+                    <Switch
+                      checked={oauthSendResource()}
+                      disabled={props.busy}
+                      ariaLabel={t("plugins.connection.oauth.sendResource")}
+                      onChange={setOAuthSendResource}
+                    />
+                    <span class="field__hint">
+                      {t("plugins.connection.oauth.sendResourceHint")}
+                    </span>
                   </div>
                   <label class="field">
                     <span class="field__label">{t("plugins.connection.oauth.scopes")}</span>
@@ -488,7 +576,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     <button
                       class="btn btn--quiet"
                       type="submit"
-                      disabled={props.busy || oauthClientId().trim() === ""}
+                      disabled={props.busy || oauthClientId().trim() === "" || needsSecret()}
                     >
                       {props.busy ? t("common.working") : t("plugins.connection.oauth.save")}
                     </button>

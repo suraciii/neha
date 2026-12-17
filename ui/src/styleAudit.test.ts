@@ -2,7 +2,7 @@
 // breakpoints, no uppercase kickers, shared foundation load order, Chinese
 // typography in the overrides layer, and no orphan stylesheets.
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
@@ -50,6 +50,105 @@ describe("the static style audit", () => {
     expect(rules.every((rule) => layerOf(rule) === "overrides")).toBe(true);
     // The reset layer is too early: a page's own tracking would reopen the gap.
     expect(findRules(/^html\[lang="zh-CN"\]/, { path: "shared/styles/reset.css" })).toEqual([]);
+  });
+
+  it("co-locates the shared primitives in their component sheets", () => {
+    const moved: [string, string][] = [
+      ["Icon/Icon.css", ".icon"],
+      ["Field/Field.css", ".field"],
+      ["SearchInput/SearchInput.css", ".search-input"],
+      ["Button/Button.css", ".btn"],
+      ["Badge/Badge.css", ".badge"],
+      ["FilterChip/FilterChip.css", ".chip"],
+      ["TabBar/TabBar.css", ".tab-pill"],
+      ["Banner/Banner.css", ".banner"],
+      ["Brand/Brand.css", ".brand"],
+      ["MemberPictures/MemberPictures.css", ".member-pictures"],
+      ["DialogShell/DialogShell.css", ".dialog"],
+      ["LocaleSwitch/LocaleSwitch.css", ".locale-switch"],
+      ["CheckRow/CheckRow.css", ".check-row"],
+      ["Checkbox/Checkbox.css", ".check"],
+      ["Radio/Radio.css", ".radio"],
+      ["Switch/Switch.css", ".switch"],
+      ["EmptyState/EmptyState.css", ".empty-state"],
+      ["Avatar/Avatar.css", ".avatar"],
+      ["DetailRow/DetailRow.css", ".detail-row"],
+      ["UsageCounts/UsageCounts.css", ".usage-counts"],
+      ["InlineConfirm/InlineConfirm.css", ".inline-confirm"],
+      ["Menu/Menu.css", ".action-menu"],
+      ["IconButton/IconButton.css", ".icon-btn"],
+      ["StatePill/StatePill.css", ".state-pill"],
+      ["SegmentedControl/SegmentedControl.css", ".segmented"],
+      ["Popover/Popover.css", ".popover"],
+      ["PageHeader/PageHeader.css", ".page__head"],
+    ];
+    for (const [file, selector] of moved) {
+      expect(
+        findRules(selector, { path: `shared/ui/${file}` }).length,
+        `${file} defines ${selector}`,
+      ).toBeGreaterThan(0);
+      expect(
+        findRules(selector, { path: "shared/styles/primitives.css" }),
+        `${selector} still lives in primitives.css`,
+      ).toEqual([]);
+    }
+  });
+
+  it("keeps the raw-class primitive sheets imported by the standalone entry shells", () => {
+    // The main entry reaches every primitive through its component module; the
+    // Console, desktop, and spaces entries are separate bundles whose own
+    // markup and shared views write these classes raw. Each page shell imports
+    // the sheets its pages use, so losing one import silently drops styling.
+    const requirements: { shell: string; sheets: string[] }[] = [
+      {
+        shell: "pages/console/ui/ConsoleApp.tsx",
+        sheets: [
+          "shared/ui/Badge/Badge.css",
+          "shared/ui/Banner/Banner.css",
+          "shared/ui/Checkbox/Checkbox.css",
+          "shared/ui/DetailRow/DetailRow.css",
+          "shared/ui/Field/Field.css",
+        ],
+      },
+      {
+        shell: "pages/desktop-launcher/ui/DesktopLauncher.tsx",
+        sheets: [
+          "shared/ui/Banner/Banner.css",
+          "shared/ui/Field/Field.css",
+          "shared/ui/FilterChip/FilterChip.css",
+          "shared/ui/Switch/Switch.css",
+        ],
+      },
+      {
+        shell: "pages/spaces/ui/SpacesMenu.tsx",
+        sheets: ["shared/ui/Field/Field.css", "shared/ui/Switch/Switch.css"],
+      },
+    ];
+    const srcRoot = resolve(process.cwd(), "src");
+    const known = new Set(all.map(({ path }) => path));
+    for (const { shell, sheets } of requirements) {
+      const file = resolve(srcRoot, shell);
+      const source = readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+      const imported = new Set<string>();
+      for (const match of source.matchAll(
+        /\bimport\s+(?:[^"'`]+?\s+from\s+)?["']([^"']+\.css)["']/g,
+      )) {
+        const specifier = match[1];
+        if (!specifier) continue;
+        const target = specifier.startsWith("@/")
+          ? resolve(srcRoot, specifier.slice(2))
+          : specifier.startsWith(".")
+            ? resolve(dirname(file), specifier)
+            : null;
+        if (target !== null) imported.add(relative(srcRoot, target).split(sep).join("/"));
+      }
+      for (const sheet of sheets) {
+        expect(known.has(sheet), `${sheet} exists`).toBe(true);
+        expect(imported.has(sheet), `${shell} imports ${sheet}`).toBe(true);
+      }
+    }
   });
 
   it("imports every stylesheet in src from at least one production module", () => {

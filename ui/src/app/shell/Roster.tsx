@@ -1016,7 +1016,7 @@ export default function Roster(props: RosterProps) {
                           <Show when={isPrimary()}>
                             <span class="roster__primary-mark" data-primary-bot={bot.id}>
                               <Icon name="star" size="sm" />
-                              <span class="roster__sr">{t("roster.primary")}</span>
+                              <span class="sr-only">{t("roster.primary")}</span>
                             </span>
                           </Show>
                         </span>

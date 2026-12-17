@@ -676,6 +676,7 @@ mod tests {
             tool: tool.to_owned(),
             server: None,
             status,
+            in_progress: None,
             summary: summary.to_owned(),
             result_hint: None,
             arguments: TraceText {

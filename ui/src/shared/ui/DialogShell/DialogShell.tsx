@@ -1,11 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
-import { createEffect, createUniqueId, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 
 import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
+import "./DialogShell.css";
 
 // The one modal shell: a compact (440px), medium (520px), or wide (1000x720)
 // dialog with a 52px head and a foot whose Cancel stays left of the primary or
@@ -17,6 +18,12 @@ export interface DialogShellProps {
   titleId?: string;
   ariaLabel?: string;
   closeLabel: string;
+  /** Show the header's expand/collapse control. */
+  expandable?: boolean;
+  /** Accessible label of the expand control (defaults to neutral English). */
+  expandLabel?: string;
+  /** Accessible label of the collapse control (defaults to neutral English). */
+  collapseLabel?: string;
   size?: DialogSize;
   // A confirmation that interrupts the surface underneath may announce itself
   // as an alert dialog; every other surface keeps the dialog role.
@@ -68,10 +75,25 @@ export default function DialogShell(props: DialogShellProps) {
   const titleId = () => props.titleId ?? generatedTitleId;
   const formId = createUniqueId();
   const closeDisabled = () => props.closeDisabled ?? props.busy;
+  const [expanded, setExpanded] = createSignal(false);
   let layer: HTMLDivElement | undefined;
   let panel: HTMLDivElement | undefined;
   // Captured during render, before focus moves into the dialog.
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+  // Expansions belong to one opening: a close request clears the local choice so
+  // a caller that keeps the shell mounted reopens it collapsed.
+  const close = () => {
+    setExpanded(false);
+    props.onClose();
+  };
+
+  createEffect(
+    () => props.expandable,
+    (expandable) => {
+      if (!expandable) setExpanded(false);
+    },
+  );
 
   // A modal takes the keyboard when it opens and gives it back to the control
   // that opened it when it closes. `onSettled` runs once the Portal has
@@ -129,7 +151,7 @@ export default function DialogShell(props: DialogShellProps) {
             releaseLayer = openShortcutLayer(shortcutLayer);
             return;
           }
-          props.onClose();
+          close();
         },
       };
       releaseLayer = openShortcutLayer(shortcutLayer);
@@ -148,7 +170,7 @@ export default function DialogShell(props: DialogShellProps) {
         ref={layer}
         class={["dialog-layer", props.layerClass ?? ""].filter(Boolean).join(" ")}
         onPointerDown={(event) => {
-          if (event.target === event.currentTarget && !props.busy) props.onClose();
+          if (event.target === event.currentTarget && !props.busy) close();
         }}
       >
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is the caller's (dialog or alertdialog), and both support aria-modal, aria-labelledby and aria-describedby. */}
@@ -157,7 +179,12 @@ export default function DialogShell(props: DialogShellProps) {
             panel = element;
             props.panelRef?.(element);
           }}
-          class={["dialog", `dialog--${props.size ?? "md"}`, props.class ?? ""]
+          class={[
+            "dialog",
+            `dialog--${props.size ?? "md"}`,
+            props.expandable && expanded() ? "dialog--expanded" : "",
+            props.class ?? "",
+          ]
             .filter(Boolean)
             .join(" ")}
           role={props.role ?? "dialog"}
@@ -182,6 +209,20 @@ export default function DialogShell(props: DialogShellProps) {
               {(renderHeader) => <>{renderHeader()()}</>}
             </Show>
             {props.headerActions}
+            <Show when={props.expandable}>
+              <IconButton
+                icon={expanded() ? "collapse" : "expand"}
+                label={
+                  expanded()
+                    ? (props.collapseLabel ?? "Collapse dialog")
+                    : (props.expandLabel ?? "Expand dialog")
+                }
+                class="dialog__expand"
+                shape="square"
+                ariaExpanded={expanded()}
+                onClick={() => setExpanded((value) => !value)}
+              />
+            </Show>
             <IconButton
               ref={(element) => props.closeRef?.(element)}
               icon="x"
@@ -190,7 +231,7 @@ export default function DialogShell(props: DialogShellProps) {
               shape="square"
               disabled={closeDisabled()}
               onClick={() => {
-                if (!closeDisabled()) props.onClose();
+                if (!closeDisabled()) close();
               }}
             />
           </header>

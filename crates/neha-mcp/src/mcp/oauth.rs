@@ -20,7 +20,7 @@
 //! query or user information enters one.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -38,6 +38,16 @@ use crate::SecurityPolicy;
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
 
 use super::{PROTOCOL_VERSION, header_class};
+
+/// The path prefix of the Space's stateless Client ID Metadata Documents.
+///
+/// A client's `client_id` is
+/// `https://<origin>/.well-known/neha-oauth-client/<issuer_key>.json`. The
+/// Space serves the document at that address without authentication, and the
+/// authorization server fetches it to learn the redirect URI and the public
+/// client's properties. The path carries only the public issuer key: no query,
+/// no secret, and no per-flow state.
+pub const CLIENT_METADATA_PATH: &str = "/.well-known/neha-oauth-client";
 
 /// How long one metadata request may wait for its answer.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
@@ -182,8 +192,16 @@ impl std::fmt::Debug for SignInPlan {
 ///
 /// It decides which credential a later refresh may present: a Space client's
 /// Vault secret, a Deployment client's configuration secret, or no secret for
-/// a dynamically registered public client. The Vault lives outside this crate,
-/// so the value only names the source.
+/// a dynamically registered public client or a Client ID Metadata Document
+/// client. The Vault lives outside this crate, so the value only names the
+/// source.
+///
+/// A Client ID Metadata Document client stores [`Dynamic`](Self::Dynamic): its
+/// `client_id` is the public metadata document URL and it has no secret, so a
+/// refresh presents the stored `client_id` with `token_endpoint_auth_method:
+/// none` exactly as it does for a dynamically registered public client. Reusing
+/// the value keeps every credential an older Space wrote decodable and lets an
+/// older Space refresh a CIMD credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OAuthClientSource {
@@ -191,7 +209,8 @@ pub enum OAuthClientSource {
     Space,
     /// The Deployment Operator's configuration supplies it.
     Deployment,
-    /// The Space registered it dynamically.
+    /// The Space registered it dynamically, or its client identifier is a
+    /// Client ID Metadata Document; either way the client has no secret.
     Dynamic,
 }
 
@@ -225,6 +244,16 @@ pub struct OAuthClientChoice {
     /// Where the client came from, stored on the envelope so a refresh uses
     /// the same kind of credential.
     pub client_source: OAuthClientSource,
+    /// The public HTTPS origin that serves this Space's Client ID Metadata
+    /// Documents, when this flow may use one.
+    ///
+    /// `None` keeps the flow on a configured client or dynamic registration:
+    /// loopback command line flows and Spaces without a public HTTPS origin
+    /// cannot be fetched by an authorization server. When the authorization
+    /// server advertises `client_id_metadata_document_supported: true` and
+    /// publishes no registration endpoint, the flow's `client_id` becomes
+    /// [`client_metadata_document_url`] at this origin.
+    pub client_metadata_origin: Option<String>,
 }
 
 /// The Space-level client one sign-in was planned with.
@@ -254,6 +283,7 @@ impl OAuthClientChoice {
             send_resource: true,
             space_client: None,
             client_source: OAuthClientSource::Dynamic,
+            client_metadata_origin: None,
         }
     }
 }
@@ -272,6 +302,7 @@ impl std::fmt::Debug for OAuthClientChoice {
             .field("auth_method", &self.auth_method)
             .field("scopes", &self.scopes)
             .field("send_resource", &self.send_resource)
+            .field("client_metadata_origin", &self.client_metadata_origin)
             .finish()
     }
 }
@@ -317,6 +348,9 @@ pub struct AuthorizationInfo {
     pub token_endpoint: String,
     /// Whether the authorization server registers clients dynamically.
     pub registration_supported: bool,
+    /// Whether the authorization server accepts a Client ID Metadata Document
+    /// as the client identifier.
+    pub client_id_metadata_document_supported: bool,
     /// The scopes the authorization server advertises.
     pub scopes_supported: Vec<String>,
     /// The issuer-bound redirect URI a preconfigured client must register.
@@ -350,8 +384,9 @@ pub struct RefreshRequest<'a> {
 }
 
 pub struct OAuthClient {
-    /// The one connection pool every request of a sign-in shares.
-    http: std::sync::Arc<reqwest::Client>,
+    /// The one connection pool every request of a sign-in shares, built on
+    /// first use so a Space that never signs in does not build a TLS pool.
+    http: OnceLock<std::sync::Arc<reqwest::Client>>,
     /// The outbound address policy this deployment enforces on OAuth endpoints.
     security: SecurityPolicy,
     /// The public clients registered for one issuer and redirect URI.
@@ -444,18 +479,30 @@ impl OAuthClient {
     /// loopback reach a local MCP server needs.
     #[must_use]
     pub fn with_policy(security: SecurityPolicy) -> Self {
-        Self::with_http(std::sync::Arc::new(build_http_client(&security)), security)
+        Self {
+            http: OnceLock::new(),
+            security,
+            registrations: Mutex::new(RegistrationCache::new()),
+            nonces: crate::auth_state::local(),
+        }
     }
 
     /// Builds OAuth state around an existing connection pool.
     #[must_use]
     pub fn with_http(http: std::sync::Arc<reqwest::Client>, security: SecurityPolicy) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(http);
         Self {
-            http,
+            http: cell,
             security,
             registrations: Mutex::new(RegistrationCache::new()),
             nonces: crate::auth_state::local(),
         }
+    }
+
+    fn http(&self) -> &std::sync::Arc<reqwest::Client> {
+        self.http
+            .get_or_init(|| std::sync::Arc::new(build_http_client(&self.security)))
     }
 
     /// Replaces the transient nonce backend.
@@ -466,7 +513,7 @@ impl OAuthClient {
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &std::sync::Arc<reqwest::Client> {
-        &self.http
+        self.http()
     }
 
     /// Remembers the browser binding for one pending sign-in.
@@ -564,9 +611,10 @@ impl OAuthClient {
     /// in, without registering a client or starting a flow.
     ///
     /// The answer names the issuer, the endpoints, whether a client can be
-    /// registered dynamically, the scopes the authorization server advertises,
-    /// and the issuer-bound redirect URI a preconfigured client must register.
-    /// `redirect_base` follows [`begin`](OAuthClient::begin)'s rule.
+    /// registered dynamically, whether it accepts a Client ID Metadata Document,
+    /// the scopes the authorization server advertises, and the issuer-bound
+    /// redirect URI a preconfigured client must register. `redirect_base`
+    /// follows [`begin`](OAuthClient::begin)'s rule.
     ///
     /// # Errors
     ///
@@ -607,6 +655,7 @@ impl OAuthClient {
             authorization_endpoint: discovery.authorize_endpoint.to_string(),
             token_endpoint: discovery.token_endpoint.to_string(),
             registration_supported: discovery.registration_endpoint.is_some(),
+            client_id_metadata_document_supported: discovery.client_id_metadata_document_supported,
             scopes_supported,
             redirect_uri: discovery.redirect_uri,
         })
@@ -627,30 +676,44 @@ impl OAuthClient {
         let Ok(target) = Target::parse(mcp_url, &self.security) else {
             return false;
         };
-        let Ok(url) = protected_resource_metadata_url(&target.url) else {
+        let Ok(addresses) = protected_resource_metadata_urls(&target.url) else {
             return false;
         };
         let fetch = async {
-            let response = self
-                .http
-                .get(url)
-                .headers(configured_headers(headers))
-                .send()
-                .await
-                .ok()?;
-            if !response.status().is_success() {
-                return None;
+            for url in addresses {
+                let response = match self
+                    .http()
+                    .get(url)
+                    .headers(configured_headers(headers))
+                    .send()
+                    .await
+                {
+                    Ok(response) if response.status().is_success() => response,
+                    _ => continue,
+                };
+                let Ok(body) = read_body(response).await else {
+                    continue;
+                };
+                let Ok(document) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
+                // The document must describe this resource and name an
+                // authorization server; anything else is not an advertisement
+                // for this server's tools.
+                if document.get("resource").and_then(Value::as_str) != Some(&target.resource) {
+                    continue;
+                }
+                let Some(servers) = document
+                    .get("authorization_servers")
+                    .and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                if !servers.is_empty() {
+                    return Some(());
+                }
             }
-            let body = read_body(response).await.ok()?;
-            let document: Value = serde_json::from_slice(&body).ok()?;
-            // The document must describe this resource and name an
-            // authorization server; anything else is not an advertisement for
-            // this server's tools.
-            if document.get("resource").and_then(Value::as_str) != Some(&target.resource) {
-                return None;
-            }
-            let servers = document.get("authorization_servers")?.as_array()?;
-            (!servers.is_empty()).then_some(())
+            None
         };
         // A listing asks this for every anonymous server, so the check cannot
         // wait the full metadata budget behind a server that stalls.
@@ -718,12 +781,17 @@ impl OAuthClient {
                 };
                 (client_id.to_owned(), client_secret, choice.auth_method)
             }
-            None => {
-                let Some(registration_endpoint) = discovery.registration_endpoint.clone() else {
-                    return Err(protocol_error(
-                        "the authorization server does not support dynamic registration",
-                    ));
-                };
+            // Dynamic registration is preferred whenever the authorization
+            // server publishes a registration endpoint: it keeps command line
+            // loopback flows and anonymous Spaces working without a public
+            // origin. A Client ID Metadata Document is the fallback when the
+            // server advertises it and registers no clients (for example
+            // `mcp.tldraw.com`).
+            None if discovery.registration_endpoint.is_some() => {
+                let registration_endpoint = discovery
+                    .registration_endpoint
+                    .clone()
+                    .expect("the branch checked a registration endpoint");
                 // A registration is reused only for the scope it was
                 // registered with: a client registered for another scope may
                 // not be allowed to ask for this one.
@@ -749,6 +817,38 @@ impl OAuthClient {
                             client_id
                         }
                     };
+                (client_id, None, OAuthTokenAuthMethod::None)
+            }
+            None => {
+                if !discovery.client_id_metadata_document_supported {
+                    return Err(protocol_error(
+                        "the authorization server does not support dynamic registration or a client \
+                         metadata document",
+                    ));
+                }
+                let Some(origin) = choice
+                    .client_metadata_origin
+                    .as_deref()
+                    .and_then(public_https_origin)
+                else {
+                    return Err(protocol_error(
+                        "the authorization server requires a client metadata document, which needs \
+                         a public HTTPS Space origin",
+                    ));
+                };
+                // The document the Space serves names the callback on that same
+                // origin; a redirect base elsewhere would not match its
+                // `redirect_uris`.
+                let redirect_origin = reqwest::Url::parse(redirect_base)
+                    .ok()
+                    .map(|url| url.origin().ascii_serialization());
+                if redirect_origin.as_deref() != Some(origin.as_str()) {
+                    return Err(protocol_error(
+                        "the authorization server requires a client metadata document, which needs \
+                         a public HTTPS Space origin",
+                    ));
+                }
+                let client_id = client_metadata_document_url(&origin, &discovery.issuer);
                 (client_id, None, OAuthTokenAuthMethod::None)
             }
         };
@@ -801,39 +901,40 @@ impl OAuthClient {
         // The published protected resource metadata is then the only OAuth
         // advertisement, so discovery falls back to the standard well-known
         // address instead of requiring a 401 challenge.
-        let metadata_url = match &challenge {
-            Some(challenge) => match &challenge.resource_metadata {
-                Some(address) => address.clone(),
-                None => protected_resource_metadata_url(&target.url)?,
-            },
-            None => protected_resource_metadata_url(&target.url)?,
-        };
-        let protected = match self
-            .metadata(&metadata_url, "the protected resource metadata")
-            .await
-        {
-            Ok(protected) => protected,
-            // With no challenge the server merely answered an anonymous
-            // handshake: an absent metadata document means it advertises no
-            // authorization server at all, and the private address stays out
-            // of the answer.
-            Err(_) if challenge.is_none() => {
-                return Err(protocol_error(
-                    "the MCP server advertises no authorization server",
-                ));
+        let protected = match &challenge {
+            // A challenge-named metadata address is authoritative: an answer
+            // that is missing or wrong ends the discovery and is never retried
+            // at another address.
+            Some(challenge) if challenge.resource_metadata.is_some() => {
+                let address = challenge
+                    .resource_metadata
+                    .clone()
+                    .expect("the branch checked a challenge-named address");
+                self.protected_resource(&address, target).await?
             }
-            Err(error) => return Err(error),
+            _ => {
+                // RFC 9728 permits a server to publish only the origin-root
+                // document. The path-scoped document is tried first; when it is
+                // unavailable or does not describe this resource, the root
+                // document is tried once.
+                let mut addresses = protected_resource_metadata_urls(&target.url)?;
+                let path_address = addresses.remove(0);
+                match self.protected_resource(&path_address, target).await {
+                    Ok(protected) => protected,
+                    Err(path_error) => {
+                        let Some(root_address) = addresses.first() else {
+                            return Err(no_authorization_server(path_error, challenge.as_ref()));
+                        };
+                        match self.protected_resource(root_address, target).await {
+                            Ok(protected) => protected,
+                            Err(error) => {
+                                return Err(no_authorization_server(error, challenge.as_ref()));
+                            }
+                        }
+                    }
+                }
+            }
         };
-
-        let resource = protected
-            .get("resource")
-            .and_then(Value::as_str)
-            .ok_or_else(|| protocol_error("the protected resource metadata names no resource"))?;
-        if resource != target.resource {
-            return Err(protocol_error(
-                "the protected resource metadata names another resource",
-            ));
-        }
 
         let issuer_text = protected
             .get("authorization_servers")
@@ -863,6 +964,7 @@ impl OAuthClient {
         // field is not read.
         let iss_required = authorization_response_iss_parameter_supported(&metadata)?;
         let registration_endpoint = registration_endpoint(&metadata, &self.security)?;
+        let client_id_metadata_document_supported = advertises_client_metadata_documents(&metadata);
         // Bind the redirect to the issuer before any client registration: the
         // redirect URI is issuer-specific, so a registration for another
         // issuer's callback can never receive this flow's authorization
@@ -882,6 +984,7 @@ impl OAuthClient {
             authorize_endpoint: authorization_endpoint,
             token_endpoint,
             registration_endpoint,
+            client_id_metadata_document_supported,
             issuer: canonical_issuer,
             redirect_uri,
             iss_required,
@@ -1005,7 +1108,7 @@ impl OAuthClient {
             },
         });
         let response = self
-            .http
+            .http()
             .post(url.clone())
             .header(ACCEPT, "application/json, text/event-stream")
             .headers(configured_headers(headers))
@@ -1061,7 +1164,7 @@ impl OAuthClient {
         require_secure_url(url, what, &self.security)?;
         let answer = tokio::time::timeout(METADATA_TIMEOUT, async {
             let response = self
-                .http
+                .http()
                 .get(url.clone())
                 .send()
                 .await
@@ -1083,6 +1186,38 @@ impl OAuthClient {
         }
         serde_json::from_slice(&body)
             .map_err(|_| protocol_error(format!("{what} is not valid JSON")))
+    }
+
+    /// Fetches one protected resource metadata document and requires it to
+    /// describe this MCP server and name at least one authorization server.
+    async fn protected_resource(
+        &self,
+        url: &reqwest::Url,
+        target: &Target,
+    ) -> Result<Value, OAuthError> {
+        let protected = self
+            .metadata(url, "the protected resource metadata")
+            .await?;
+        let resource = protected
+            .get("resource")
+            .and_then(Value::as_str)
+            .ok_or_else(|| protocol_error("the protected resource metadata names no resource"))?;
+        if resource != target.resource {
+            return Err(protocol_error(
+                "the protected resource metadata names another resource",
+            ));
+        }
+        if !protected
+            .get("authorization_servers")
+            .and_then(Value::as_array)
+            .is_some_and(|servers| !servers.is_empty())
+        {
+            return Err(protocol_error(
+                "the protected resource metadata names no authorization server",
+            ));
+        }
+
+        Ok(protected)
     }
 
     /// Registers one public client for the redirect URI and the scope the flow
@@ -1109,7 +1244,7 @@ impl OAuthClient {
             request["scope"] = Value::String(scope.to_owned());
         }
         let response = self
-            .http
+            .http()
             .post(endpoint.clone())
             .json(&request)
             .send()
@@ -1175,7 +1310,7 @@ impl OAuthClient {
         form: &[(&str, &str)],
         basic: Option<(&str, &str)>,
     ) -> Result<OAuthTokenResponse, OAuthError> {
-        let mut request = self.http.post(endpoint).form(form);
+        let mut request = self.http().post(endpoint).form(form);
         if let Some((client_id, secret)) = basic {
             request = request.header(AUTHORIZATION, basic_authorization(client_id, secret)?);
         }
@@ -1385,6 +1520,146 @@ pub(crate) fn protected_resource_metadata_url(
     let path = if path == "/" { "" } else { path };
     base.join(&format!("/.well-known/oauth-protected-resource{path}"))
         .map_err(|_| protocol_error("the protected resource metadata address is not valid"))
+}
+
+/// The RFC 9728 metadata addresses for one MCP server, in the order discovery
+/// tries them: the path-scoped document, then the origin-root document when it
+/// is another address.
+///
+/// RFC 9728 lets a server publish its metadata either under the path of the
+/// resource or at the origin root; a server that publishes only the root
+/// document is discovered through the second address. A resource at the origin
+/// root has one address, so it is fetched once.
+fn protected_resource_metadata_urls(
+    resource: &reqwest::Url,
+) -> Result<Vec<reqwest::Url>, OAuthError> {
+    let path = protected_resource_metadata_url(resource)?;
+    let mut addresses = vec![path.clone()];
+    let mut origin = resource.clone();
+    origin.set_query(None);
+    origin.set_fragment(None);
+    origin.set_path("/");
+    let root = origin
+        .join("/.well-known/oauth-protected-resource")
+        .map_err(|_| protocol_error("the protected resource metadata address is not valid"))?;
+    if root != path {
+        addresses.push(root);
+    }
+
+    Ok(addresses)
+}
+
+/// The error a failed derived-metadata discovery reports.
+///
+/// With no challenge the MCP server merely answered an anonymous handshake: an
+/// absent metadata document means it advertises no authorization server at all,
+/// and the private address stays out of the answer.
+fn no_authorization_server(error: OAuthError, challenge: Option<&Challenge>) -> OAuthError {
+    if challenge.is_some() {
+        error
+    } else {
+        protocol_error("the MCP server advertises no authorization server")
+    }
+}
+
+/// The `client_id` URL of one issuer's Client ID Metadata Document at one Space
+/// origin.
+///
+/// The URL is public and deterministic: the origin serving the document, the
+/// fixed metadata path, and the issuer's public key. It carries no query and no
+/// secret.
+#[must_use]
+pub fn client_metadata_document_url(origin: &str, issuer: &str) -> String {
+    format!(
+        "{}{CLIENT_METADATA_PATH}/{}.json",
+        origin.trim_end_matches('/'),
+        issuer_key(issuer)
+    )
+}
+
+/// The public HTTPS origin one Space serves Client ID Metadata Documents at.
+///
+/// An authorization server fetches the document from the client's public
+/// address, so only an HTTPS origin that is neither loopback nor a literal
+/// private address can be one. Returns the canonical origin: lowercase scheme
+/// and host, no default port, and no trailing slash. A hostname that resolves to
+/// a private address cannot be detected here; the deployment owns that
+/// resolution.
+#[must_use]
+pub fn public_https_origin(text: &str) -> Option<String> {
+    let url = reqwest::Url::parse(text.trim()).ok()?;
+    if url.scheme() != "https"
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    if !host_is_public(host) {
+        return None;
+    }
+
+    Some(url.origin().ascii_serialization())
+}
+
+/// Whether a URL host names a public internet address rather than the local
+/// machine or a private network.
+fn host_is_public(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(address)) => {
+            let [first, second, ..] = address.octets();
+            !(first == 0
+                || first == 10
+                || first == 127
+                || first >= 224
+                || (first == 100 && (64..=127).contains(&second))
+                || (first == 169 && second == 254)
+                || (first == 172 && (16..=31).contains(&second))
+                || (first == 192 && second == 168))
+        }
+        Ok(std::net::IpAddr::V6(address)) => {
+            let segments = address.segments();
+            let ipv4_mapped = segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff;
+            if ipv4_mapped {
+                let mapped = std::net::Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    segments[6] as u8,
+                    (segments[7] >> 8) as u8,
+                    segments[7] as u8,
+                );
+                return host_is_public(&mapped.to_string());
+            }
+            !(segments == [0, 0, 0, 0, 0, 0, 0, 1]
+                || segments == [0; 8]
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+        }
+        Err(_) => true,
+    }
+}
+
+/// Whether one authorization server's metadata advertises Client ID Metadata
+/// Documents.
+///
+/// The field is optional and defaults to false. Only a JSON boolean `true`
+/// enables the capability: a missing field or a value of another type is not an
+/// advertisement, so a server that publishes a malformed optional field keeps
+/// its other client options.
+fn advertises_client_metadata_documents(metadata: &Value) -> bool {
+    metadata
+        .get("client_id_metadata_document_supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// The RFC 8414 metadata URL for one issuer: the well-known suffix sits between
@@ -1839,6 +2114,8 @@ struct Discovery {
     token_endpoint: reqwest::Url,
     /// The dynamic client registration endpoint, when one is published.
     registration_endpoint: Option<reqwest::Url>,
+    /// Whether the authorization server accepts a Client ID Metadata Document.
+    client_id_metadata_document_supported: bool,
     /// The validated issuer identifier.
     issuer: String,
     /// The issuer-bound redirect URI a client registers.

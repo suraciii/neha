@@ -94,9 +94,9 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .browse__more:hover {
@@ -155,7 +155,7 @@
   .browse__section-head h2 {
     font-size: var(--text-lg);
     font-weight: 600;
-    letter-spacing: -0.005em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .browse__reset {
@@ -177,7 +177,7 @@
     min-width: 0;
     min-height: 68px;
     isolation: isolate;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   /* Hover tints the row itself; there is no card edge to lift. */
@@ -187,7 +187,7 @@
     inset: 0 -10px;
     border-radius: var(--r-lg);
     background: transparent;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
     z-index: -1;
   }
 
@@ -241,7 +241,7 @@
     font-size: var(--text-md);
     font-weight: 600;
     line-height: 1.4;
-    letter-spacing: -0.012em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .browse__description {
@@ -320,7 +320,7 @@
   .browse__directory-copy h2 {
     font-size: var(--text-lg);
     font-weight: 600;
-    letter-spacing: -0.005em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .browse__directory-hint {

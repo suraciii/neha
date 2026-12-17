@@ -1,511 +1,206 @@
-//! Bot creation, pictures, and listing.
+//! Bot picture validation: d20 bounds and the built-in avatar catalogue.
+//!
+//! Wire shapes and engine tags are covered at their owning layer in
+//! `neha::surface::tests`; create/update persistence and the older-client
+//! gummy-to-dice projection are covered by `commands::bots` and
+//! `server::socket` unit tests.
 
-use super::*;
+use std::collections::BTreeSet;
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_created_bot_keeps_the_chosen_picture() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: Some(neha::surface::BotPicture::Dice {
-                colour: neha::surface::BotPictureColour::Violet,
-                value: 20,
-            }),
-
-            instructions: None,
-        }),
-    )
-    .await;
-
-    assert_eq!(
-        created["bot"]["picture"],
-        serde_json::json!({"engine": "dice", "colour": "violet", "value": 20})
-    );
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let scout = listed
-        .as_array()
-        .unwrap()
+use neha::surface::{
+    BotPicture, BotPictureColour, CatCoatsId, CatEarsId, GrokbotGaze, GrokbotShape, GummyMaterial,
+    PixelGuildCompanion, PixelGuildVariant,
+};
+fn wire_names<T: serde::Serialize + Copy>(values: &[T]) -> BTreeSet<String> {
+    values
         .iter()
-        .find(|entry| entry["name"] == "Scout")
-        .expect("Scout is listed");
-    assert_eq!(
-        scout["picture"],
-        serde_json::json!({"engine": "dice", "colour": "violet", "value": 20})
-    );
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
+        .map(|value| {
+            serde_json::to_value(value)
+                .unwrap()
+                .as_str()
+                .expect("a catalogue name is a wire string")
+                .to_owned()
+        })
+        .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_created_without_a_picture_gets_a_persisted_gummy_die() {
-    let (_dir, running, invite) = running().await;
-    let (mut legacy_socket, token) = admin(&running, &invite).await;
-    let mut socket = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
-    )
-    .await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: None,
-
-            instructions: None,
-        }),
-    )
-    .await;
-    let picture = &created["bot"]["picture"];
+fn assert_catalogue<T: serde::Serialize + Copy>(values: &[T], expected: &[&str]) {
+    let names = wire_names(values);
     assert_eq!(
-        picture["engine"],
-        serde_json::json!("gummy"),
-        "the Space defaults to the gummy engine: {picture}"
+        names,
+        expected.iter().map(|name| (*name).to_owned()).collect(),
+        "the avatar catalogue enumerates exactly its entries"
     );
-    let material = picture["material"]
-        .as_str()
-        .expect("the Space stores a gummy material");
-    assert!(
-        matches!(
-            material,
-            "raspberry" | "sea_salt" | "galaxy" | "lime" | "amber" | "peach"
-        ),
-        "unexpected gummy material: {material}"
+    assert_eq!(
+        names.len(),
+        values.len(),
+        "no avatar catalogue entry repeats"
     );
-
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let scout = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|bot| bot["id"] == created["bot"]["id"])
-        .expect("Scout is listed");
-    assert_eq!(scout["picture"], *picture, "the result survives the list");
-
-    // An older client without `bot_picture_gummy` reads the same Bot as a
-    // compatible dice picture instead of the closed `gummy` variant.
-    let legacy_listed = command(&mut legacy_socket, Id::new(), CommandCall::BotList).await;
-    let legacy_scout = legacy_listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|bot| bot["id"] == created["bot"]["id"])
-        .expect("Scout is listed for legacy client");
-    assert_eq!(legacy_scout["picture"]["engine"], serde_json::json!("dice"));
-    assert_eq!(legacy_scout["picture"]["value"], serde_json::json!(1));
-
-    legacy_socket.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_picture_result_outside_the_d20_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    for value in [0, 21] {
-        let refused = try_command(
-            &mut socket,
-            Id::new(),
-            CommandCall::BotCreate(BotCreate {
-                description: None,
-                name: "Scout".to_owned(),
-                computer: None,
-                thinking: None,
-                model: None,
-                picture: Some(neha::surface::BotPicture::Dice {
-                    colour: neha::surface::BotPictureColour::Violet,
-                    value,
-                }),
+#[test]
+fn every_bot_picture_engine_enumerates_its_catalogue_and_enforces_d20_bounds() {
+    assert_catalogue(
+        &GummyMaterial::ALL,
+        &["raspberry", "sea_salt", "galaxy", "lime", "amber", "peach"],
+    );
+    assert_catalogue(
+        &BotPictureColour::ALL,
+        &[
+            "black", "blue", "brown", "cyan", "gray", "green", "magenta", "orange", "red",
+            "violet", "yellow",
+        ],
+    );
+    assert_catalogue(
+        &GrokbotShape::ALL,
+        &[
+            "blob", "pebble", "squircle", "tablet", "wedge", "hex", "cloud", "teardrop",
+        ],
+    );
+    assert_catalogue(&GrokbotGaze::ALL, &["up", "left"]);
+    assert_catalogue(
+        &CatEarsId::ALL,
+        &[
+            "listen", "side", "grin", "wink", "perch", "hello", "nap", "wonder",
+        ],
+    );
+    assert_catalogue(
+        &CatCoatsId::ALL,
+        &[
+            "calico",
+            "tuxedo",
+            "marmalade",
+            "siamese",
+            "silver",
+            "peach",
+            "butter",
+            "snow",
+        ],
+    );
+    assert_catalogue(
+        &PixelGuildCompanion::ALL,
+        &[
+            "die",
+            "cat",
+            "kingfisher",
+            "mage",
+            "botanist",
+            "tinker",
+            "ghost",
+            "rabbit",
+            "crafter",
+            "bear",
+            "owl",
+            "dragon",
+            "penguin",
+            "jelly",
+            "fox",
+            "shroom",
+        ],
+    );
+    assert_catalogue(&PixelGuildVariant::ALL, &["a", "b"]);
 
-                instructions: None,
-            }),
-        )
-        .await;
+    let mut pictures = Vec::new();
+    for material in GummyMaterial::ALL {
+        pictures.push(BotPicture::Gummy { material });
+    }
+    for colour in BotPictureColour::ALL {
+        pictures.push(BotPicture::Dice { colour, value: 20 });
+    }
+    for value in 1..20 {
+        pictures.push(BotPicture::Dice {
+            colour: BotPictureColour::Violet,
+            value,
+        });
+    }
+    for shape in GrokbotShape::ALL {
+        pictures.push(BotPicture::Grokbot {
+            shape,
+            gaze: GrokbotGaze::Left,
+            colour: BotPictureColour::Blue,
+        });
+    }
+    for gaze in GrokbotGaze::ALL {
+        pictures.push(BotPicture::Grokbot {
+            shape: GrokbotShape::Cloud,
+            gaze,
+            colour: BotPictureColour::Red,
+        });
+    }
+    for colour in BotPictureColour::ALL {
+        pictures.push(BotPicture::Grokbot {
+            shape: GrokbotShape::Blob,
+            gaze: GrokbotGaze::Up,
+            colour,
+        });
+    }
+    for cat in CatEarsId::ALL {
+        for colour in BotPictureColour::ALL {
+            pictures.push(BotPicture::CatEars { cat, colour });
+        }
+    }
+    for cat in CatCoatsId::ALL {
+        pictures.push(BotPicture::CatCoats { cat });
+    }
+    for companion in PixelGuildCompanion::ALL {
+        for variant in PixelGuildVariant::ALL {
+            pictures.push(BotPicture::PixelGuild { companion, variant });
+        }
+    }
+
+    let mut engines = BTreeSet::new();
+    let mut encoded_pictures = BTreeSet::new();
+    for picture in &pictures {
         assert!(
-            matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+            picture.validate().is_ok(),
+            "a built-in avatar is valid: {picture:?}"
+        );
+        let encoded = serde_json::to_value(picture).unwrap();
+        let engine = encoded["engine"]
+            .as_str()
+            .expect("a picture carries its engine tag")
+            .to_owned();
+        engines.insert(engine);
+        assert!(
+            encoded_pictures.insert(encoded.to_string()),
+            "the engine catalogue generated a duplicate picture: {encoded}"
+        );
+        let decoded: BotPicture = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(&decoded, picture, "a picture round trips: {encoded}");
+    }
+    assert_eq!(
+        engines,
+        BTreeSet::from([
+            "gummy".to_owned(),
+            "dice".to_owned(),
+            "grokbot".to_owned(),
+            "cat_ears".to_owned(),
+            "cat_coats".to_owned(),
+            "pixel_guild".to_owned(),
+        ]),
+        "every built-in engine is enumerated"
+    );
+
+    for value in 1..=20u8 {
+        assert!(
+            BotPicture::Dice {
+                colour: BotPictureColour::Violet,
+                value,
+            }
+            .validate()
+            .is_ok(),
+            "a d20 result of {value} is a face"
+        );
+    }
+    for value in [0, 21] {
+        assert!(
+            BotPicture::Dice {
+                colour: BotPictureColour::Violet,
+                value,
+            }
+            .validate()
+            .is_err(),
             "a d20 result of {value} is not a face"
         );
     }
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    // Create a Bot directly with a Grok Bot picture.
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Grok".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: Some(neha::surface::BotPicture::Grokbot {
-                shape: neha::surface::GrokbotShape::Cloud,
-                gaze: neha::surface::GrokbotGaze::Left,
-                colour: neha::surface::BotPictureColour::Blue,
-            }),
-            instructions: None,
-        }),
-    )
-    .await;
-
-    assert_eq!(
-        created["bot"]["picture"],
-        serde_json::json!({
-            "engine": "grokbot",
-            "shape": "cloud",
-            "gaze": "left",
-            "colour": "blue"
-        })
-    );
-
-    // Create a default Bot on a baseline socket (without `bot_picture_gummy`,
-    // so it reads back as compatible dice) and switch it to Grok Bot via bot_update.
-    let default_bot = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Switch".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: None,
-            instructions: None,
-        }),
-    )
-    .await;
-    assert_eq!(
-        default_bot["bot"]["picture"]["engine"],
-        serde_json::json!("dice")
-    );
-    let bot_id: Id = serde_json::from_value(default_bot["bot"]["id"].clone()).unwrap();
-
-    let updated = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            bot: bot_id,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            picture: Some(neha::surface::BotPicture::Grokbot {
-                shape: neha::surface::GrokbotShape::Teardrop,
-                gaze: neha::surface::GrokbotGaze::Up,
-                colour: neha::surface::BotPictureColour::Orange,
-            }),
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-
-    let expected = serde_json::json!({
-        "engine": "grokbot",
-        "shape": "teardrop",
-        "gaze": "up",
-        "colour": "orange"
-    });
-    assert_eq!(updated["picture"], expected);
-
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let switched = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == default_bot["bot"]["id"])
-        .expect("Switch is listed");
-    assert_eq!(switched["picture"], expected);
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_can_create_and_switch_between_cat_engines() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Mochi".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: Some(neha::surface::BotPicture::CatCoats {
-                cat: neha::surface::CatCoatsId::Calico,
-            }),
-            instructions: None,
-        }),
-    )
-    .await;
-    assert_eq!(
-        created["bot"]["picture"],
-        serde_json::json!({ "engine": "cat_coats", "cat": "calico" })
-    );
-    let bot_id: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let updated = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            bot: bot_id,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            picture: Some(neha::surface::BotPicture::CatEars {
-                cat: neha::surface::CatEarsId::Wink,
-                colour: neha::surface::BotPictureColour::Magenta,
-            }),
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    let expected = serde_json::json!({
-        "engine": "cat_ears",
-        "cat": "wink",
-        "colour": "magenta"
-    });
-    assert_eq!(updated["picture"], expected);
-
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let mochi = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == created["bot"]["id"])
-        .expect("Mochi is listed");
-    assert_eq!(mochi["picture"], expected);
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Guild".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: Some(neha::surface::BotPicture::PixelGuild {
-                companion: neha::surface::PixelGuildCompanion::Dragon,
-                variant: neha::surface::PixelGuildVariant::A,
-            }),
-            instructions: None,
-        }),
-    )
-    .await;
-    assert_eq!(
-        created["bot"]["picture"],
-        serde_json::json!({ "engine": "pixel_guild", "companion": "dragon", "variant": "a" })
-    );
-    let bot_id: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let updated = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            bot: bot_id,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            picture: Some(neha::surface::BotPicture::PixelGuild {
-                companion: neha::surface::PixelGuildCompanion::Fox,
-                variant: neha::surface::PixelGuildVariant::B,
-            }),
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    let expected = serde_json::json!({
-        "engine": "pixel_guild",
-        "companion": "fox",
-        "variant": "b"
-    });
-    assert_eq!(updated["picture"], expected);
-
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let guild = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == created["bot"]["id"])
-        .expect("Guild is listed");
-    assert_eq!(guild["picture"], expected);
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_can_create_and_update_a_gummy_picture() {
-    let (_dir, running, invite) = running().await;
-    let (mut legacy_socket, token) = admin(&running, &invite).await;
-    let mut socket = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
-    )
-    .await;
-
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            description: None,
-            name: "Amber".to_owned(),
-            computer: None,
-            thinking: None,
-            model: None,
-            picture: Some(neha::surface::BotPicture::Gummy {
-                material: neha::surface::GummyMaterial::SeaSalt,
-            }),
-            instructions: None,
-        }),
-    )
-    .await;
-    assert_eq!(
-        created["bot"]["picture"],
-        serde_json::json!({ "engine": "gummy", "material": "sea_salt" })
-    );
-    let bot_id: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-
-    let updated = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            bot: bot_id,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            picture: Some(neha::surface::BotPicture::Gummy {
-                material: neha::surface::GummyMaterial::Amber,
-            }),
-            response_mode: None,
-            manage_bots: None,
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
-    let expected = serde_json::json!({
-        "engine": "gummy",
-        "material": "amber"
-    });
-    assert_eq!(updated["picture"], expected);
-
-    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let bot = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == created["bot"]["id"])
-        .expect("Amber is listed");
-    assert_eq!(bot["picture"], expected);
-
-    let legacy_listed = command(&mut legacy_socket, Id::new(), CommandCall::BotList).await;
-    let legacy_bot = legacy_listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == created["bot"]["id"])
-        .expect("Amber is listed for legacy client");
-    assert_eq!(
-        legacy_bot["picture"],
-        serde_json::json!({"engine": "dice", "colour": "orange", "value": 1})
-    );
-
-    legacy_socket.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
 }

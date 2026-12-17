@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
+import "./Switch.css";
 
 export interface SwitchProps {
   checked: boolean;
@@ -11,6 +12,8 @@ export interface SwitchProps {
   embedded?: boolean;
   class?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  title?: string;
   children?: JSX.Element;
 }
 
@@ -31,6 +34,8 @@ export default function Switch(props: SwitchProps) {
             checked={props.checked}
             disabled={props.disabled}
             aria-label={props.ariaLabel}
+            aria-describedby={props.ariaDescribedBy}
+            title={props.title}
             onChange={(event) => props.onChange(event.currentTarget.checked)}
           />
           <span class="switch__track" aria-hidden="true">
@@ -51,6 +56,8 @@ export default function Switch(props: SwitchProps) {
           checked={props.checked}
           disabled={props.disabled}
           aria-label={props.ariaLabel}
+          aria-describedby={props.ariaDescribedBy}
+          title={props.title}
           onChange={(event) => props.onChange(event.currentTarget.checked)}
         />
         <span class="switch__track" aria-hidden="true">

@@ -162,6 +162,9 @@ pub(crate) const RESET_POLL_MAX: Duration = Duration::from_millis(500);
 /// Demand and Computer channel changes wake it sooner; this is the floor that
 /// still retries a failed idle stop and re-reads the clock without an event.
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+/// The test reconcile interval: tests only need the manager's first decision.
+#[cfg(any(test, feature = "test-support"))]
+const TEST_RECONCILE_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The least time between `start` retries for a running Worker whose channel
 /// is not up yet.
@@ -318,7 +321,7 @@ impl WorkerConfig {
             desktops_per_space: 10,
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
-            reconcile_interval: RECONCILE_INTERVAL,
+            reconcile_interval: TEST_RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::for_test(),
             workspace_archive: WorkspaceArchiveTimings::production(),
         }

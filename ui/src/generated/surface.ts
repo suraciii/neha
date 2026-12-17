@@ -1067,7 +1067,16 @@ client_secret?: string | null,
 /**
  * The scope the client asks for; absent asks for what discovery names.
  */
-scopes?: string | null, } } | { "name": "mcp_oauth_client_clear", "args": {
+scopes?: string | null,
+/**
+ * How the client authenticates at the token endpoint; absent defaults
+ * to `client_secret_basic` when a secret is given, else `none`.
+ */
+auth_method?: OAuthTokenAuthMethod | null,
+/**
+ * Whether the client sends the RFC 8707 `resource`; absent stays on.
+ */
+send_resource?: boolean | null, } } | { "name": "mcp_oauth_client_clear", "args": {
 /**
  * The server.
  */
@@ -1774,6 +1783,13 @@ has_secret: boolean,
  * How the client authenticates at the token endpoint.
  */
 auth_method: OAuthTokenAuthMethod,
+/**
+ * Whether the client sends the RFC 8707 `resource`.
+ *
+ * Absent in an answer from a reader that predates the switch, which kept
+ * the standard exchange.
+ */
+send_resource: boolean,
 /**
  * The scope the client asks for; absent asks for what discovery names.
  */
@@ -3643,6 +3659,11 @@ server?: string,
  * How it ended; unknown until it finishes.
  */
 status: ActionStatus,
+/**
+ * Whether this action is still executing (no `ActionFinished` recorded yet
+ * while its Run is active). Omitted once the action or Run ends.
+ */
+in_progress?: boolean,
 /**
  * The one-line summary of the call: a scrubbed intent phrase when the
  * Model supplied one, otherwise a deterministic rule or the tool name.

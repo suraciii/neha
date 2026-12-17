@@ -198,12 +198,26 @@ afterEach(() => {
 });
 
 describe("RunDetailsView", () => {
-  it("shows Unknown instead of $0.00 for an entirely unpriced Run", async () => {
+  it("labels an entirely unpriced Run instead of showing $0.00 or Unknown", async () => {
     const initial = trace({
       run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
     });
     const { view } = setup(initial);
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Unknown"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Unpriced"));
+    expect(view.baseElement.textContent).not.toContain("Unknown");
+    expect(view.baseElement.textContent).not.toContain("$0.00");
+  });
+
+  it("localizes an entirely unpriced Run's cost label", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() =>
+      expect(element(view.baseElement, ".run-details__meta").textContent).toContain("未定价"),
+    );
+    expect(element(view.baseElement, ".run-details__meta").textContent).not.toContain("未知");
     expect(view.baseElement.textContent).not.toContain("$0.00");
   });
 
@@ -213,6 +227,26 @@ describe("RunDetailsView", () => {
     });
     const { view } = setup(initial);
     await waitFor(() => expect(view.baseElement.textContent).toContain("$2.50+"));
+    expect(view.baseElement.textContent).not.toContain("Unpriced");
+  });
+
+  it("keeps a priced Provider's zero cost visible", async () => {
+    const initial = trace({
+      run: runItem({ cost_micro_usd: 0, provider_scope: "space" }),
+    });
+    const { view } = setup(initial);
+    await waitFor(() =>
+      expect(element(view.baseElement, ".run-details__meta").textContent).toContain("$0.00"),
+    );
+  });
+
+  it("omits the duration dash when an active Run has no duration", async () => {
+    const initial = trace({ run: runItem({ status: "running" }) });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain("Running"),
+    );
+    expect(element(h.view.baseElement, ".run-details__meta").textContent).not.toContain("—");
   });
 
   it("offers Models settings when a Run failed on its Provider", async () => {
@@ -302,6 +336,57 @@ describe("RunDetailsView", () => {
     // An MCP call or record operation runs on no Computer, so it claims none.
     const record = element<HTMLElement>(h.view.baseElement, '[data-action="a3"]');
     expect(record.querySelector(".run-details__computer")).toBeNull();
+  });
+
+  it("shows a running action only while in_progress is true", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", status: "unknown", in_progress: true }),
+            action({ action: "a2", status: "unknown" }),
+            action({ action: "a3", status: "failed", in_progress: false }),
+            action({ action: "a4", status: "succeeded" }),
+            action({ action: "a5", status: "unknown", in_progress: false }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a4"]')).toBeTruthy(),
+    );
+    const status = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"] .run-details__status`)
+        .textContent;
+    expect(status("a1")).toBe("Running");
+    expect(status("a2")).toBe("Unknown");
+    expect(status("a3")).toBe("Failed");
+    expect(status("a4")).toBe("Succeeded");
+    expect(status("a5")).toBe("Unknown");
+  });
+
+  it("localizes an in-progress action as Running in Chinese", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", status: "unknown", in_progress: true }),
+            action({ action: "a2", status: "unknown" }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(
+        element(h.view.baseElement, '[data-action="a1"] .run-details__status').textContent,
+      ).toBe("进行中"),
+    );
+    expect(element(h.view.baseElement, '[data-action="a2"] .run-details__status').textContent).toBe(
+      "未知",
+    );
   });
 
   it("opens failed actions, caches their large fields, and retries a failed read", async () => {
@@ -1039,14 +1124,30 @@ describe("RunDetailsView", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelector(".run-details__tokens")).toBeTruthy(),
     );
+    const head = element<HTMLElement>(h.view.baseElement, ".run-details__head");
+    const tray = element<HTMLElement>(h.view.baseElement, ".run-details__head-tray");
+    const usagePanel = element<HTMLElement>(tray, ".run-details__usage");
+    expect(head.querySelector(".run-details__usage")).toBeNull();
+    expect(h.view.baseElement.querySelector(".page__titles .run-details__usage")).toBeNull();
+    expect(tray.previousElementSibling).toBe(head);
+    expect(tray.nextElementSibling?.classList.contains("run-details__body")).toBe(true);
     expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0);
     expect(h.view.baseElement.textContent).not.toContain("Cache read");
     const toggle = element<HTMLButtonElement>(h.view.baseElement, ".run-details__tokens");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe(usagePanel.id);
+    expect(usagePanel.id).not.toBe("");
+    expect(tray.getAttribute("data-open")).toBeNull();
+    expect(usagePanel.getAttribute("data-open")).toBeNull();
     expect(toggle.textContent).toContain("1,297 tokens");
     expect(toggle.querySelector(".run-details__tokens-chev")).toBeTruthy();
+    expect(toggle.querySelector(".run-details__tokens-chev use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-chevron-down",
+    );
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(tray.getAttribute("data-open")).toBe("true");
+    expect(usagePanel.getAttribute("data-open")).toBe("true");
     const rows = [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__usage-row")];
     expect(rows.map((row) => row.dataset.counter)).toEqual([
       "uncached_input",
@@ -1080,6 +1181,8 @@ describe("RunDetailsView", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0),
     );
+    expect(tray.getAttribute("data-open")).toBeNull();
+    expect(usagePanel.getAttribute("data-open")).toBeNull();
   });
 
   it("offers Stop while the Run is active and updates its state after run_stop", async () => {
@@ -1129,6 +1232,12 @@ describe("RunDetailsView", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelector(".run-details__stop-error")).toBeTruthy(),
     );
+    const error = element<HTMLElement>(h.view.baseElement, ".run-details__stop-error");
+    const tray = element<HTMLElement>(h.view.baseElement, ".run-details__head-tray");
+    expect(element(h.view.baseElement, ".run-details__head").contains(error)).toBe(false);
+    expect(h.view.baseElement.querySelector(".page__titles .run-details__stop-error")).toBeNull();
+    expect(tray.contains(error)).toBe(true);
+    expect(tray.getAttribute("data-error")).toBe("true");
     expect(stop.disabled).toBe(false);
     fireEvent.click(stop);
     await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
@@ -1239,10 +1348,142 @@ describe("RunDetailsView", () => {
     expect(text("a2")).toBe("此电脑上的终端命令");
     expect(text("a2").match(/终端命令/g)).toHaveLength(1);
     expect(text("a3")).toContain("printf hi");
-    expect(text("a3")).toContain("exit 2");
+    expect(text("a3")).toContain("退出码 2");
+    expect(text("a3")).not.toContain("exit 2");
     expect(text("a3").match(/终端命令/g)).toHaveLength(1);
     expect(text("a4")).toBe("GitHub / search · issues");
     expect(text("a4").match(/issues/g)).toHaveLength(1);
+  });
+
+  it("keeps English result hints and screen action fallbacks as written", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({
+              action: "a1",
+              tool: "shell",
+              summary: "check deploy",
+              result_hint: "exit 1",
+            }),
+            action({ action: "a2", tool: "screen_act", summary: "click → type → key" }),
+            action({
+              action: "a3",
+              tool: "space_list_computers",
+              summary: "space_list_computers",
+              result_hint: "3 computers",
+            }),
+            action({
+              action: "a4",
+              tool: "search",
+              server: "s1",
+              summary: "GitHub / search · issues",
+              result_hint: "issues",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a4"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("a1")).toBe("Shell command·check deploy·exit 1");
+    expect(text("a2")).toBe("Screen actions·click → type → key");
+    expect(text("a3")).toBe("List Computers·3 computers");
+    expect(text("a4")).toBe("GitHub / search · issues");
+    expect(text("a4").match(/issues/g)).toHaveLength(1);
+  });
+
+  it("localizes result hints and screen action fallbacks in Chinese without repeating them", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({
+              action: "a1",
+              tool: "shell",
+              summary: "check deploy",
+              result_hint: "exit 1",
+            }),
+            action({ action: "a2", tool: "screen_act", summary: "click → type → key" }),
+            action({ action: "a3", tool: "screen_act", summary: "检查设置页面" }),
+            action({
+              action: "a4",
+              tool: "space_list_computers",
+              summary: "space_list_computers",
+              result_hint: "3 computers",
+            }),
+            action({
+              action: "a5",
+              tool: "read_file",
+              summary: "notes.txt",
+              result_hint: "12 entries",
+            }),
+            action({
+              action: "a6",
+              tool: "read_file",
+              summary: "notes.txt",
+              result_hint: "2 bots",
+            }),
+            action({
+              action: "a7",
+              tool: "shell",
+              summary: "config.toml · exit 2",
+              result_hint: "exit 2",
+            }),
+            action({
+              action: "a8",
+              tool: "search",
+              server: "s1",
+              summary: "GitHub / search · issues",
+              result_hint: "issues",
+            }),
+            action({
+              action: "a9",
+              tool: "screen_act",
+              server: "s1",
+              summary: "click → type",
+            }),
+            action({
+              action: "a10",
+              tool: "shell",
+              summary: "退出码 2",
+              result_hint: "exit 2",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a10"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("a1")).toBe("终端命令·check deploy·退出码 1");
+    expect(text("a2")).toBe("屏幕操作·点击 → 输入 → 按键");
+    expect(text("a2")).not.toContain("click");
+    expect(text("a3")).toBe("屏幕操作·检查设置页面");
+    expect(text("a4")).toBe("列出计算机·3 台计算机");
+    expect(text("a5")).toBe("读取文件·notes.txt·12 项");
+    expect(text("a6")).toBe("读取文件·notes.txt·2 个 Bot");
+    expect(text("a7")).toBe("终端命令·config.toml · exit 2");
+    expect(text("a8")).toBe("GitHub / search · issues");
+    expect(text("a9")).toBe("click → type");
+    expect(text("a9")).not.toContain("点击");
+    expect(text("a10")).toBe("终端命令·退出码 2");
+    expect(text("a10").match(/退出码 2/g)).toHaveLength(1);
   });
 
   it("labels a call's Step only inside its opened details when several Steps exist", async () => {

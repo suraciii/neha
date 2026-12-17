@@ -111,3 +111,13 @@
     flex: none;
   }
 }
+
+/* A row that opens an editor under itself wraps, and the editor takes the whole
+   width. A Vault entry opens its metadata or its value this way. It keeps the
+   primitives layer it had in the shared sheet. */
+@layer primitives {
+  .row--vault {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+}

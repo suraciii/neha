@@ -539,7 +539,7 @@ describe("SettingsDialog section boundaries", () => {
     });
     expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
-    expect(view.baseElement.querySelectorAll(".chip")).toHaveLength(3);
+    expect(view.baseElement.querySelectorAll(".badge")).toHaveLength(3);
     expect(view.baseElement.textContent).toContain("Loading…");
   });
 
@@ -579,7 +579,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
-      Array.from(view.baseElement.querySelectorAll(".chip")).map((chip) => chip.textContent),
+      Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
     ).toEqual(["On", "Running", "On"]);
     expect(view.baseElement.textContent).not.toContain("Loading…");
 
@@ -595,7 +595,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
-      Array.from(view.baseElement.querySelectorAll(".chip")).map((chip) => chip.textContent),
+      Array.from(view.baseElement.querySelectorAll(".badge")).map((badge) => badge.textContent),
     ).toEqual(["On", "Running", "On"]);
     expect(button(view.baseElement, "Try again")).toBeTruthy();
   });

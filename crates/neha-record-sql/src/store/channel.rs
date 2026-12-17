@@ -461,9 +461,11 @@ pub async fn begin_channel_inbound(
     if exec.execute(q).await? > 0 {
         return Ok(InboundClaim::Claimed);
     }
-    // The upsert changed nothing: the receipt already exists and is either a
-    // live `inflight` claim or finalized. Tell them apart so a caller never
-    // mistakes an undelivered message for a completed one.
+    // The upsert changed nothing: the receipt already existed during the upsert
+    // and is either a live `inflight` claim, finalized, or deleted by a
+    // concurrent `unmark_channel_inbound` rollback under `READ COMMITTED`.
+    // Only an observed non-`inflight` receipt is finalized; a missing row must
+    // be retried instead of treated as already delivered.
     let mut q = exec.sql();
     q.push("SELECT action FROM channel_inbound_messages WHERE ")
         .where_space()
@@ -472,10 +474,19 @@ pub async fn begin_channel_inbound(
         .push(" AND message_id = ")
         .bind(message_id);
     let action = exec.fetch_opt_str(q).await.map_err(StoreError::from)?;
-    Ok(match action.as_deref() {
-        Some("inflight") => InboundClaim::InflightPending,
-        _ => InboundClaim::Finalized,
-    })
+    Ok(classify_unclaimed_inbound(action.as_deref()))
+}
+
+/// Maps the follow-up `SELECT action` after a zero-row inbound claim upsert.
+///
+/// A missing row means the competing `inflight` claim was rolled back between
+/// statements, so the message was not delivered and must be retried rather
+/// than skipped.
+fn classify_unclaimed_inbound(action: Option<&str>) -> InboundClaim {
+    match action {
+        None | Some("inflight") => InboundClaim::InflightPending,
+        Some(_) => InboundClaim::Finalized,
+    }
 }
 
 /// Records that one external message was routed.
@@ -696,4 +707,31 @@ pub async fn delete_channel_connections_for_user(
         removed.push(id);
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use neha_record::store::InboundClaim;
+
+    use super::classify_unclaimed_inbound;
+
+    #[test]
+    fn a_missing_inbound_receipt_after_conflict_is_pending_not_finalized() {
+        assert_eq!(
+            classify_unclaimed_inbound(None),
+            InboundClaim::InflightPending
+        );
+        assert_eq!(
+            classify_unclaimed_inbound(Some("inflight")),
+            InboundClaim::InflightPending
+        );
+        assert_eq!(
+            classify_unclaimed_inbound(Some("routed")),
+            InboundClaim::Finalized
+        );
+        assert_eq!(
+            classify_unclaimed_inbound(Some("dropped")),
+            InboundClaim::Finalized
+        );
+    }
 }

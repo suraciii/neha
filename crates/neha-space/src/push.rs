@@ -8,9 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -281,7 +280,9 @@ pub(crate) struct Push {
     vapid: Mutex<Option<VapidKey>>,
     /// The VAPID contact URI: the public origin, or a local placeholder.
     contact: String,
-    client: Arc<reqwest::Client>,
+    /// Built on first delivery so a Space that never pushes does not build a
+    /// TLS connection pool at startup.
+    client: OnceLock<Arc<reqwest::Client>>,
     address_policy: AddressPolicy,
     /// Consecutive delivery failures by endpoint. This is deliberately not in
     /// `Store`: a restart forgets cooldowns and never creates a retry queue.
@@ -309,7 +310,7 @@ impl Push {
         secrets: Arc<Secrets>,
         contact: String,
     ) -> Arc<Self> {
-        Self::with_http(database, secrets, contact, Arc::new(build_http_client())).await
+        Self::open_with(database, secrets, contact, None).await
     }
 
     /// Loads this Space's push state around an existing connection pool.
@@ -319,6 +320,23 @@ impl Push {
         contact: String,
         client: Arc<reqwest::Client>,
     ) -> Arc<Self> {
+        Self::open_with(database, secrets, contact, Some(client)).await
+    }
+
+    async fn open_with(
+        database: Arc<dyn crate::store::RecordBackend>,
+        secrets: Arc<Secrets>,
+        contact: String,
+        client: Option<Arc<reqwest::Client>>,
+    ) -> Arc<Self> {
+        let client = match client {
+            Some(client) => {
+                let cell = OnceLock::new();
+                let _ = cell.set(client);
+                cell
+            }
+            None => OnceLock::new(),
+        };
         let legacy_pending = secrets.legacy_import_pending();
         if legacy_pending {
             tracing::warn!(
@@ -456,11 +474,21 @@ impl Push {
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
-        &self.client
+        self.http()
+    }
+
+    /// Returns the connection pool, building it on first use.
+    fn http(&self) -> &Arc<reqwest::Client> {
+        self.client.get_or_init(|| Arc::new(build_http_client()))
     }
 
     /// Returns the public key when push is configured.
-    pub(crate) fn status(&self) -> Option<Status> {
+    ///
+    /// Retries the initial load when a transient database failure left push
+    /// unloaded at Space start, so `GET /api/push` recovers as soon as the
+    /// database is reachable again.
+    pub(crate) async fn status(&self) -> Option<Status> {
+        self.ensure_loaded().await;
         if self.legacy_pending {
             return None;
         }
@@ -823,7 +851,7 @@ impl Push {
         let (parts, body) = request.into_parts();
         let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
             .unwrap_or(reqwest::Method::POST);
-        let mut outgoing = self.client.request(method, parts.uri.to_string());
+        let mut outgoing = self.http().request(method, parts.uri.to_string());
         for (name, value) in parts.headers.iter() {
             outgoing = outgoing.header(name.as_str(), value.as_bytes());
         }

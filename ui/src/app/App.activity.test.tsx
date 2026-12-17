@@ -58,6 +58,31 @@ function cardText(view: View): string {
   return view.container.querySelector(".activity")?.textContent ?? "";
 }
 
+function type(view: View, text: string) {
+  flush(() =>
+    fireEvent.input(element<HTMLTextAreaElement>(view, "textarea"), { target: { value: text } }),
+  );
+}
+
+function submit(view: View) {
+  fireEvent.submit(element(view, "form.composer"));
+}
+
+function botReply(id: string, run: string, text: string) {
+  space.messages.push({
+    id,
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text,
+    at: "2026-01-01T00:00:01.000Z",
+    seq: "3",
+    run,
+    file: null,
+  });
+  record("neha.message.added", { chat: "h1", message: id, text, file: null, run });
+}
+
 // The card's one line: what the Run works on now, or how it ended.
 function title(view: View): string {
   return view.container.querySelector(".activity__title")?.textContent ?? "";
@@ -133,7 +158,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi > a.txt" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi > a.txt…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi > a.txt…"));
     expect(cardText(view)).not.toContain("Step 1");
     await openCard(view);
     expect(flowRows(view).map((row) => row.textContent)).toEqual([
@@ -153,7 +178,7 @@ describe("App run activity", () => {
     await waitFor(() =>
       expect(element(view, ".activity__mark").getAttribute("aria-label")).toBe("Succeeded"),
     );
-    expect(title(view)).toBe("printf hi > a.txt · Thinking next…");
+    expect(title(view)).toBe("Shell command · printf hi > a.txt · Thinking next…");
 
     record("neha.run.step", { run: "r1", step: 2, usage: null, tool_calls: [] });
     record("neha.action.started", {
@@ -163,7 +188,7 @@ describe("App run activity", () => {
       tool: "write_file",
       arguments: { path: "notes/a.txt" },
     });
-    await waitFor(() => expect(title(view)).toBe("notes/a.txt…"));
+    await waitFor(() => expect(title(view)).toBe("Write file · notes/a.txt…"));
     expect(flowRows(view).map((row) => row.textContent)).toContain("Write file · notes/a.txt");
     record("neha.action.finished", {
       run: "r1",
@@ -274,10 +299,10 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
 
     flush(() => setLocale("zh-CN"));
-    expect(title(view)).toBe("正在printf hi…");
+    expect(title(view)).toBe("正在终端命令：printf hi…");
     expect(cardText(view)).not.toContain("正在处理");
     expect(cardText(view)).not.toContain("第 1 步");
     await openCard(view);
@@ -296,7 +321,7 @@ describe("App run activity", () => {
     await waitFor(() =>
       expect(element(view, ".activity__mark").getAttribute("aria-label")).toBe("成功"),
     );
-    expect(title(view)).toBe("已完成「printf hi」，正在思考下一步");
+    expect(title(view)).toBe("已完成「终端命令 · printf hi」，正在思考下一步");
   });
 
   it("opens itself with the reason when the Run fails", async () => {
@@ -311,7 +336,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
     await openCard(view);
     record("neha.action.finished", {
       run: "r1",
@@ -398,7 +423,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
     await openCard(view);
     expect(view.container.querySelector(".chat__live .activity__panel")).toBeTruthy();
 
@@ -428,7 +453,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
     await openCard(view);
     record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
     await waitFor(() =>
@@ -454,6 +479,122 @@ describe("App run activity", () => {
     expect(view.container.querySelector(".activity--completed")).toBeNull();
   });
 
+  it("anchors a completed panel above its Bot reply once the reply lands", async () => {
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs["r1"] = { status: "running" };
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    await openCard(view);
+    expect(view.container.querySelector(".chat__live .activity__panel")).toBeTruthy();
+
+    const row = element<HTMLButtonElement>(view, '.chat__live [data-action="act1"]');
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    // The Run ends before its reply lands: the open panel stays in the live
+    // strip above the composer for the moment it takes the reply to arrive.
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__live .activity--completed")).toBeTruthy(),
+    );
+    expect(view.container.querySelector(".chat__stream .activity--completed")).toBeNull();
+
+    // The reply lands: the frozen panel moves above that reply, stays expanded,
+    // is not duplicated, and keeps the reader's focus on the same control.
+    botReply("m2", "r1", "Done.");
+    const card = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        ".chat__stream > .activity--completed",
+      );
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(view.container.querySelector(".chat__live")).toBeNull();
+    expect(view.container.querySelectorAll(".activity--completed")).toHaveLength(1);
+    const replyRow = element(view, '[data-message="m2"]').closest(".chat-row");
+    expect(replyRow).toBeTruthy();
+    expect(card.nextElementSibling).toBe(replyRow);
+    expect(card.compareDocumentPosition(replyRow as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(card.querySelector(".activity__panel")).toBeTruthy();
+    expect(
+      element<HTMLButtonElement>(view, ".chat__stream .activity__head").getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe("true");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(card.querySelector('[data-action="act1"]')),
+    );
+
+    flush(() => fireEvent.click(element(view, ".chat__stream .activity__head")));
+    await waitFor(() => expect(view.container.querySelector(".activity--completed")).toBeNull());
+  });
+
+  it("anchors a completed panel when its reply is already in the stream", async () => {
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r7";
+    request.runs = ["r7"];
+    space.runs["r7"] = { status: "running" };
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r7", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r7",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    await openCard(view);
+    const row = element<HTMLButtonElement>(view, '.chat__live [data-action="act1"]');
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    // A reply already in the stream when the Run ends: the snapshot appears
+    // above it directly, without ever passing through the live strip.
+    botReply("m2", "r7", "Already answered.");
+    await waitFor(() =>
+      expect(element(view, '[data-message="m2"]').closest(".chat-row")).toBeTruthy(),
+    );
+    record("neha.run.finished", { run: "r7", status: "succeeded", reply: "m2", usage: null });
+    const card = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        ".chat__stream > .activity--completed",
+      );
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(view.container.querySelector(".chat__live")).toBeNull();
+    expect(view.container.querySelectorAll(".activity--completed")).toHaveLength(1);
+    expect(card.nextElementSibling).toBe(element(view, '[data-message="m2"]').closest(".chat-row"));
+    expect(card.querySelector(".activity__panel")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(card.querySelector('[data-action="act1"]')),
+    );
+
+    // The next Message the reader sends still retires the anchored panel.
+    type(view, "next question");
+    submit(view);
+    await waitFor(() => expect(view.container.querySelector(".activity--completed")).toBeNull());
+  });
+
   it("keeps a stopped Run in the stream and expands its work", async () => {
     workingChat();
     const view = await openChat();
@@ -466,7 +607,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
     await openCard(view);
 
     record("neha.run.finished", { run: "r1", status: "cancelled", reply: null, usage: null });
@@ -482,6 +623,231 @@ describe("App run activity", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".activity--stopped .activity__panel")).toBeNull(),
     );
+  });
+
+  it("retires the stopped row when the User sends the next message", async () => {
+    workingChat();
+    space.runs["r7"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r7";
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r7", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r7",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    const stop = element<HTMLButtonElement>(view, ".chat__stop");
+    flush(() => fireEvent.click(stop));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+
+    space.activeRuns["h1"] = null;
+    space.statuses["h1"] = "idle";
+    type(view, "next question");
+    submit(view);
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeNull(),
+    );
+    await waitFor(() => expect(space.sent).toContainEqual({ chat: "h1", text: "next question" }));
+    expect(view.container.querySelector(".activity--stopped")).toBeNull();
+
+    // The new Run's reply does not bring the old stop back beside it.
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBeTruthy());
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    botReply("m2", "r1", "A fresh answer.");
+    await waitFor(() =>
+      expect(element(view, '[data-message="m2"]').closest(".chat-row")).toBeTruthy(),
+    );
+    expect(view.container.querySelector(".activity--stopped")).toBeNull();
+  });
+
+  it("retires the stopped row when the next Run finishes on its own", async () => {
+    workingChat();
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    // The Space moves on to the next Run as it answers the stop.
+    space.activeRuns["h1"] = "r2";
+    space.statuses["h1"] = "working";
+    space.runs["r2"] = { status: "running" };
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+
+    // A new Run the page follows with no new Message: its own end retires the
+    // earlier stop's row.
+    record("neha.run.started", { chat: "h1", run: "r2", bot: "b1", command: "c2", message: "m1" });
+    await waitFor(() =>
+      expect(element(view, ".chat__live .activity__title").textContent).toBe("Thinking…"),
+    );
+    expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
+    space.runs["r2"] = { status: "succeeded" };
+    space.activeRuns["h1"] = null;
+    space.statuses["h1"] = "idle";
+    record("neha.run.finished", { run: "r2", status: "succeeded", reply: null, usage: null });
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
+  });
+
+  it("keeps a stopped predecessor's row until its queued successor finishes", async () => {
+    space.inFlightMode = "queue";
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r7";
+    request.runs = ["r7"];
+    space.runs["r7"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r7";
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r7", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r7",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+
+    // The reader queues a successor, then stops the working predecessor. The
+    // predecessor's quiet row must stay while the queued Run takes its turn.
+    type(view, "queue this next");
+    submit(view);
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+    space.activeRuns["h1"] = "r1";
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+    expect(element(view, ".composer__queue").textContent).toContain("Waiting");
+
+    const queued = space.runs["r1"];
+    if (!queued) throw new Error("the queued Run is not recorded");
+    queued.status = "running";
+    space.activeRuns["h1"] = "r1";
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c2", message: "m2" });
+    await waitFor(() =>
+      expect(element(view, ".chat__live .activity__title").textContent).toBe("Thinking…"),
+    );
+    expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
+    queued.status = "succeeded";
+    space.activeRuns["h1"] = null;
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
+  });
+
+  it("retires the stopped row when the next Run fails", async () => {
+    workingChat();
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    space.activeRuns["h1"] = "r2";
+    space.statuses["h1"] = "working";
+    space.runs["r2"] = { status: "running" };
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+
+    // The next Run's own failure ends the earlier stop's row too, leaving the
+    // failure as the one line of end.
+    record("neha.run.started", { chat: "h1", run: "r2", bot: "b1", command: "c2", message: "m1" });
+    await waitFor(() =>
+      expect(element(view, ".chat__live .activity__title").textContent).toBe("Thinking…"),
+    );
+    space.activeRuns["h1"] = null;
+    space.statuses["h1"] = "idle";
+    failRun("r2", { id: "m2", text: "I could not finish this." }, "the shell is not reachable");
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
+    await waitFor(() => expect(view.container.querySelector(".activity--failed")).toBeTruthy());
+  });
+
+  it("clears the old stop before the send answers without wiping a newer stop", async () => {
+    space.inFlightMode = "queue";
+    workingChat();
+    space.runs["r7"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r7";
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r7", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+
+    // The Space moves to r8 as it answers the stop of r7.
+    space.activeRuns["h1"] = "r8";
+    space.runs["r8"] = { status: "running" };
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+
+    // A new Run r8 works while r7's stop still reads. The reader sends a Message
+    // and the Space holds its answer: the old stop clears before the answer.
+    record("neha.run.started", { chat: "h1", run: "r8", bot: "b1", command: "c2", message: "m1" });
+    await waitFor(() => expect(element(view, ".chat__live .activity").textContent).toBeTruthy());
+    space.holdSendAck();
+    type(view, "queue this next");
+    submit(view);
+    await waitFor(() => expect(space.sends).toBe(1));
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
+
+    // While the send's answer is still on its way, the working r8 is stopped.
+    space.activeRuns["h1"] = "r1";
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
+    );
+    space.releaseSendAck();
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    // The send's late answer must not erase the stop that landed meanwhile.
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+    expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
+
+    // Once the queued Run it now follows finishes, the stop retires.
+    const queued = space.runs["r1"];
+    if (!queued) throw new Error("the queued Run is not recorded");
+    queued.status = "running";
+    space.activeRuns["h1"] = "r1";
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c3", message: "m2" });
+    await waitFor(() =>
+      expect(element(view, ".chat__live .activity__title").textContent).toBe("Thinking…"),
+    );
+    expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
+    queued.status = "succeeded";
+    space.activeRuns["h1"] = null;
+    space.statuses["h1"] = "idle";
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
   });
 
   it("shows a plan's progress in the L0 line and lists its entries in L1", async () => {
@@ -535,7 +901,7 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(title(view)).toBe("printf hi…"));
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
 
     await openCard(view);
     expect(planRows(view)).toEqual([

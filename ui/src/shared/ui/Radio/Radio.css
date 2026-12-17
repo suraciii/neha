@@ -1,0 +1,59 @@
+@layer primitives {
+  .radio {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    min-width: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    font-size: var(--text-md);
+    cursor: pointer;
+  }
+
+  .radio input {
+    appearance: none;
+    display: grid;
+    place-content: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    flex: none;
+    border: 1.5px solid var(--control-line);
+    border-radius: 50%;
+    background: var(--raised);
+    cursor: pointer;
+    transition: border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .radio input::before {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ink);
+    content: "";
+    transform: scale(0);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .radio:hover input:not(:disabled):not(:checked) {
+    border-color: var(--ink-3);
+  }
+
+  .radio input:checked {
+    border-color: var(--ink);
+  }
+
+  .radio input:checked::before {
+    transform: scale(1);
+  }
+
+  .radio:has(input:disabled) {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .radio input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

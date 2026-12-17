@@ -26,6 +26,12 @@ HTTP address is `https`, or `http` on the Space's own loopback.
 
 A server that needs no credential can be connected without one.
 
+The Space offers MCP protocol revision `2025-06-18` in its handshake and
+accepts a server's negotiated `2025-03-26`, `2025-06-18`, or `2025-11-25`. Every
+request after the handshake names the negotiated revision in
+`MCP-Protocol-Version`. A server that names no revision, or a revision outside
+that window, is refused.
+
 Only an Admin connects a server for the Space. `--scope user` connects it for
 the signed-in User alone: a Bot owner may add one for themselves, or connect an
 existing Space server with their own credential.
@@ -76,8 +82,8 @@ Space could launch it, whether or not its process is running.
 ## OAuth clients
 
 Most remote MCP servers register Neha's client dynamically, so sign-in needs no
-configuration. A provider that refuses dynamic registration needs an OAuth
-client instead.
+configuration. A provider that refuses dynamic registration may accept a Client
+ID Metadata Document (below), or need a preconfigured OAuth client instead.
 
 An Admin configures the Space's client for one server:
 
@@ -86,6 +92,14 @@ NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set <server> --client-id <
 target/debug/neha mcp oauth show <server>
 target/debug/neha mcp oauth clear <server>
 ```
+
+`mcp oauth set` takes `--auth-method none|client-secret-basic|client-secret-post`
+and `--send-resource true|false`. An omitted method uses
+`client_secret_basic` when a secret is supplied and `none` otherwise, and
+`send_resource` defaults to true. A confidential method requires a non-empty
+secret from `NEHA_MCP_OAUTH_SECRET`; `none` refuses one. The same options are
+in the OAuth client settings for an HTTP server in the Plugins page, and
+`mcp oauth show` reports the chosen method and resource switch.
 
 `mcp oauth show` prints the client's public metadata and the exact Redirect URI
 to register at the provider. The client secret comes from
@@ -133,11 +147,15 @@ Console or CLI first copies the seed clients into the override, so one edit
 does not drop the rest.
 
 Neha uses a Space's client first, then the Operator's client for the same
-server URL, then dynamic registration. A public client needs no
+server URL, then dynamic registration, and only when the server publishes no
+registration endpoint does it use a Client ID Metadata Document (below). A
+public client needs no
 `client_secret_env`; a confidential one presents its secret with
 `client_secret_basic` unless `auth_method = "client_secret_post"` says
 otherwise. A provider that rejects the RFC 8707 `resource` parameter can turn
-it off with `send_resource = false` on its entry.
+it off with `send_resource = false` on its entry. A Space client offers the
+same method and resource choices; changing either drops the stored credential
+the same way changing the client does.
 
 Changing or clearing the client drops every stored OAuth credential for the
 server, so each person signs in again.
@@ -145,7 +163,48 @@ server, so each person signs in again.
 Some providers accept dynamic registration only for loopback redirect URIs.
 A Local Space serves the browser callback on a loopback address, so its sign-in
 works without configuration. A Space served from a public HTTPS address needs a
-preconfigured client whose Redirect URI the provider accepts.
+preconfigured client whose Redirect URI the provider accepts, unless its
+authorization server accepts a Client ID Metadata Document.
+
+## Client ID Metadata Documents
+
+An authorization server that advertises
+`client_id_metadata_document_supported: true` and publishes no
+`registration_endpoint` can sign in without a preconfigured client. Neha uses
+its own Client ID Metadata Document as the `client_id`: the authorization server
+fetches it to learn the public client's redirect URI.
+
+A Space serves the document without authentication at
+
+```
+https://<origin>/.well-known/neha-oauth-client/{issuer_key}.json
+```
+
+where `{issuer_key}` is the same public issuer-bound path segment the browser
+callback uses. The document names its own URL as `client_id`, the Space origin
+as `client_uri`, `Neha` as `client_name`, exactly the issuer-keyed callback
+`https://<origin>/api/mcp/signin/{issuer_key}/callback` as `redirect_uris`, and
+`token_endpoint_auth_method: "none"` with the authorization-code and refresh
+grants. It is built from the request origin the rest of the Space uses, carries
+no per-flow state, secret, or query string, and is refused on an HTTP, loopback,
+or private origin: the authorization server could not fetch it there, so such a
+Space keeps the existing requirement for a configured client.
+
+PKCE S256 and the RFC 8707 `resource` behave as in any other sign-in. The stored
+credential records the metadata document URL as its `client_id` with no client
+secret; a refresh presents that `client_id` with no authentication, so a token
+that expires or is refused renews without a registered client or secret.
+
+## Protected resource metadata
+
+Discovery reads the RFC 9728 document for the MCP server at
+`/.well-known/oauth-protected-resource{path}`. When that path-scoped document
+is unavailable or does not describe the server, and the `401` challenge named no
+`resource_metadata` URL, discovery falls back to the origin-root
+`/.well-known/oauth-protected-resource`. Both addresses are fetched without
+following redirects under the deployment's outbound policy and must name the
+server as their `resource`. A metadata URL the challenge names is authoritative:
+discovery fetches only that address and never falls back.
 
 ## Plugin servers
 

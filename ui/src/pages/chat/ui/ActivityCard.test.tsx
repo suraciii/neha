@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Computer,
   FileSummary,
@@ -9,14 +9,23 @@ import type {
   ToolAction,
   Usage,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import ActivityCard, { visibleActionCount } from "./ActivityCard";
+
+function useLocale(locale: "en-US" | "zh-CN") {
+  flush(() => setLocale(locale));
+}
+
+beforeEach(() => {
+  useLocale("en-US");
+});
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  useLocale("en-US");
 });
 
 function activity(overrides: Partial<RunActivity> = {}): RunActivity {
@@ -210,13 +219,17 @@ describe("ActivityCard L0 phrase", () => {
     );
   });
 
-  it("joins a finished action with the next thought, using its summary or tool", () => {
+  it("joins a finished action with the next thought, keeping the tool for an object summary", () => {
     const withSummary = renderCard(
       activity({
         actions: [toolAction({ tool: "read_file", status: "succeeded", summary: "notes.md" })],
       }),
     );
-    expect(titleOf(withSummary.view)).toBe(t("chat.activity.afterAction", { summary: "notes.md" }));
+    expect(titleOf(withSummary.view)).toBe(
+      t("chat.activity.afterAction", {
+        summary: `${toolDisplayName("read_file")} · notes.md`,
+      }),
+    );
 
     const withoutSummary = renderCard(
       activity({ actions: [toolAction({ tool: "read_file", status: "succeeded" })] }),
@@ -272,6 +285,408 @@ describe("ActivityCard L0 phrase", () => {
   });
 });
 
+describe("ActivityCard localized L0 phrases", () => {
+  it("keeps the tool verb for path and object summaries in both languages", () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      useLocale(locale);
+      const running = renderCard(
+        activity({
+          actions: [toolAction({ tool: "read_file", status: "running", summary: "config.toml" })],
+        }),
+      );
+      expect(titleOf(running.view)).toBe(
+        t("chat.activity.workingToolTarget", {
+          tool: toolDisplayName("read_file"),
+          target: "config.toml",
+        }),
+      );
+      expect(titleOf(running.view)).not.toContain("正在config.toml");
+      expect(titleOf(running.view).startsWith("config.toml")).toBe(false);
+
+      const finished = renderCard(
+        activity({
+          actions: [toolAction({ tool: "read_file", status: "succeeded", summary: "config.toml" })],
+        }),
+      );
+      expect(titleOf(finished.view)).toBe(
+        t("chat.activity.afterAction", {
+          summary: `${toolDisplayName("read_file")} · config.toml`,
+        }),
+      );
+      expect(titleOf(finished.view)).not.toContain("已完成「config.toml」");
+
+      const writing = renderCard(
+        activity({
+          actions: [toolAction({ tool: "write_file", status: "running", summary: "notes/a.txt" })],
+        }),
+      );
+      expect(titleOf(writing.view)).toBe(
+        t("chat.activity.workingToolTarget", {
+          tool: toolDisplayName("write_file"),
+          target: "notes/a.txt",
+        }),
+      );
+    }
+  });
+
+  it("keeps the tool prefix for an external MCP summary", () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      useLocale(locale);
+      const live = renderCard(
+        activity({
+          actions: [
+            toolAction({
+              tool: "search",
+              server: "s1",
+              status: "running",
+              summary: "search · release notes",
+            }),
+          ],
+        }),
+      );
+      expect(titleOf(live.view)).toBe(
+        t("chat.activity.workingToolTarget", {
+          tool: toolDisplayName("search", true),
+          target: "release notes",
+        }),
+      );
+      expect(titleOf(live.view)).not.toContain("search · search");
+
+      const named = renderCard(
+        activity({
+          actions: [
+            toolAction({
+              tool: "read_issue",
+              server: "s1",
+              status: "running",
+              summary: "owner/repo",
+            }),
+          ],
+        }),
+      );
+      expect(titleOf(named.view)).toBe(
+        t("chat.activity.workingToolTarget", {
+          tool: toolDisplayName("read_issue", true),
+          target: "owner/repo",
+        }),
+      );
+      expect(titleOf(named.view)).toContain(toolDisplayName("read_issue", true));
+
+      const finished = renderCard(
+        activity({
+          actions: [
+            toolAction({
+              tool: "read_issue",
+              server: "s1",
+              status: "succeeded",
+              summary: "owner/repo",
+            }),
+          ],
+        }),
+      );
+      expect(titleOf(finished.view)).toBe(
+        t("chat.activity.afterAction", {
+          summary: `${toolDisplayName("read_issue", true)} · owner/repo`,
+        }),
+      );
+    }
+  });
+
+  it("dedupes a leading 正在 on a free intent and keeps plan/afterAction priority", () => {
+    useLocale("zh-CN");
+    const running = renderCard(
+      activity({
+        actions: [toolAction({ tool: "shell", status: "running", summary: "正在检查部署配置" })],
+      }),
+    );
+    expect(titleOf(running.view)).toBe(
+      t("chat.activity.workingIntent", { intent: "检查部署配置" }),
+    );
+    expect(titleOf(running.view)).not.toContain("正在正在");
+
+    const finished = renderCard(
+      activity({
+        actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
+      }),
+    );
+    expect(titleOf(finished.view)).toBe(
+      t("chat.activity.afterAction", { summary: "检查部署配置" }),
+    );
+
+    const planned = renderCard(
+      activity({
+        plan: [{ title: "整理结果", state: "doing" }],
+        actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
+      }),
+    );
+    expect(titleOf(planned.view)).toBe(
+      t("chat.activity.planDoing", { title: "整理结果", done: 0, total: 1 }),
+    );
+
+    const processStart = renderCard(
+      activity({
+        actions: [
+          toolAction({ tool: "process_start", status: "running", summary: "正在启动服务" }),
+        ],
+      }),
+    );
+    expect(titleOf(processStart.view)).toBe(
+      t("chat.activity.workingIntent", { intent: "启动服务" }),
+    );
+
+    useLocale("en-US");
+    const english = renderCard(
+      activity({
+        actions: [
+          toolAction({ tool: "shell", status: "running", summary: "Check deployment config" }),
+        ],
+      }),
+    );
+    expect(titleOf(english.view)).toBe(
+      t("chat.activity.workingIntent", { intent: "Check deployment config" }),
+    );
+  });
+
+  it("uses the tool verb for shell command fallbacks instead of a bare intent", () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      useLocale(locale);
+      for (const command of [
+        "pytest",
+        "pytest -q",
+        "echo deploy-a",
+        "sleep 14",
+        "git status",
+        "./deploy.sh",
+      ]) {
+        const { view } = renderCard(
+          activity({
+            actions: [toolAction({ tool: "shell", status: "running", summary: command })],
+          }),
+        );
+        expect(titleOf(view)).toBe(
+          t("chat.activity.workingToolTarget", {
+            tool: toolDisplayName("shell"),
+            target: command,
+          }),
+        );
+        expect(titleOf(view)).not.toBe(`正在${command}…`);
+        expect(titleOf(view)).not.toBe(`${command}…`);
+        expect(titleOf(view)).toContain(toolDisplayName("shell"));
+      }
+    }
+  });
+
+  it("uses the object form for skill and screen fallback chains, and the intent form for model phrases", () => {
+    useLocale("zh-CN");
+    const skillFallback = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "run_skill_script",
+            status: "running",
+            summary: "weekly-report / collect.sh",
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(skillFallback.view)).toBe(
+      t("chat.activity.workingToolTarget", {
+        tool: toolDisplayName("run_skill_script"),
+        target: "weekly-report / collect.sh",
+      }),
+    );
+    const skillIntent = renderCard(
+      activity({
+        actions: [toolAction({ tool: "run_skill_script", status: "running", summary: "收集周报" })],
+      }),
+    );
+    expect(titleOf(skillIntent.view)).toBe(
+      t("chat.activity.workingIntent", { intent: "收集周报" }),
+    );
+
+    const screenFallback = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "screen_act",
+            status: "running",
+            summary: "click → type → key",
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(screenFallback.view)).toBe(
+      t("chat.activity.workingToolTarget", {
+        tool: toolDisplayName("screen_act"),
+        target: "点击 → 输入 → 按键",
+      }),
+    );
+    expect(titleOf(screenFallback.view)).not.toContain("正在点击");
+    const screenIntent = renderCard(
+      activity({
+        actions: [toolAction({ tool: "screen_act", status: "running", summary: "点击登录按钮" })],
+      }),
+    );
+    expect(titleOf(screenIntent.view)).toBe(
+      t("chat.activity.workingIntent", { intent: "点击登录按钮" }),
+    );
+    const screenDone = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "screen_act",
+            status: "succeeded",
+            summary: "click → type → key",
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(screenDone.view)).toBe(
+      t("chat.activity.afterAction", {
+        summary: `${toolDisplayName("screen_act")} · 点击 → 输入 → 按键`,
+      }),
+    );
+  });
+});
+
+describe("ActivityCard localized hints and row labels", () => {
+  it("localizes single-row result hints and screen fallback labels, and drops hints from merged rows", () => {
+    useLocale("zh-CN");
+    const value = activity({
+      actions: [
+        toolAction({
+          action: "a1",
+          tool: "screen_act",
+          status: "succeeded",
+          summary: "click → type → key",
+        }),
+        toolAction({
+          action: "a2",
+          tool: "list_files",
+          status: "succeeded",
+          summary: "notes",
+          resultHint: "12 entries",
+        }),
+        toolAction({
+          action: "a3",
+          tool: "shell",
+          status: "succeeded",
+          summary: "检查部署",
+          resultHint: "exit 1",
+        }),
+        toolAction({
+          action: "a4",
+          tool: "list_computers",
+          status: "succeeded",
+          summary: "computers",
+          resultHint: "3 computers",
+        }),
+        toolAction({
+          action: "a5",
+          tool: "space_list_bots",
+          status: "succeeded",
+          summary: "bots",
+          resultHint: "2 bots",
+        }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(5);
+    expect(rows[0]?.textContent).toContain(`${toolDisplayName("screen_act")} · 点击 → 输入 → 按键`);
+    expect(rows[0]?.textContent).not.toContain("click → type");
+    expect(rows[1]?.textContent).toContain(t("chat.activity.hint.entries", { count: 12 }));
+    expect(rows[1]?.textContent).not.toContain("12 entries");
+    expect(rows[2]?.textContent).toContain(t("chat.activity.hint.exit", { code: 1 }));
+    expect(rows[2]?.textContent).not.toContain("exit 1");
+    expect(rows[3]?.textContent).toContain(t("chat.activity.hint.computers", { count: 3 }));
+    expect(rows[4]?.textContent).toContain(t("chat.activity.hint.bots", { count: 2 }));
+
+    const merged = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "m1",
+            tool: "shell",
+            status: "succeeded",
+            summary: "Write deploy notes",
+            resultHint: "exit 1",
+          }),
+          toolAction({
+            action: "m2",
+            tool: "shell",
+            status: "succeeded",
+            summary: "Write deploy notes",
+            resultHint: "exit 1",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const mergedRow = merged.view.container.querySelector('[data-action="m1"]');
+    expect(mergedRow?.getAttribute("data-count")).toBe("2");
+    expect(mergedRow?.textContent).toContain("×2");
+    expect(mergedRow?.textContent).not.toContain("exit 1");
+    expect(mergedRow?.textContent).not.toContain("退出码 1");
+
+    // The merge key holds the raw English kind chain, so equal calls merge
+    // even while the row label is localized.
+    const screenMerged = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "s1",
+            tool: "screen_act",
+            status: "succeeded",
+            summary: "click → type",
+          }),
+          toolAction({
+            action: "s2",
+            tool: "screen_act",
+            status: "succeeded",
+            summary: "click → type",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const screenRow = screenMerged.view.container.querySelector('[data-action="s1"]');
+    expect(screenRow?.getAttribute("data-count")).toBe("2");
+    expect(screenRow?.textContent).toContain(`${toolDisplayName("screen_act")} · 点击 → 输入 ×2`);
+  });
+
+  it("does not repeat a result hint that the row summary already states", () => {
+    useLocale("zh-CN");
+    const { view } = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "d1",
+            tool: "shell",
+            status: "succeeded",
+            summary: "exit 3",
+            resultHint: "exit 3",
+          }),
+          toolAction({
+            action: "d2",
+            tool: "shell",
+            status: "succeeded",
+            summary: "退出码 2",
+            resultHint: "exit 2",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("exit 3");
+    expect(rows[0]?.textContent).not.toContain("退出码 3");
+    expect(rows[1]?.textContent).toContain("退出码 2");
+    expect(rows[1]?.textContent?.match(/退出码 2/g)).toHaveLength(1);
+  });
+});
+
 describe("ActivityCard details affordance", () => {
   it("is not clickable when only Usage is non-zero, and renders no Usage figures", () => {
     const usage: Usage = {
@@ -314,8 +729,10 @@ describe("ActivityCard details affordance", () => {
     expect(
       view.container.querySelector("button.activity__head")?.getAttribute("aria-expanded"),
     ).toBe("true");
+    // One fixed chevron-down symbol; CSS rotates it from aria-expanded. jsdom
+    // cannot prove sprite pixels, so the browser pass verifies the drawing.
     expect(view.container.querySelector(".activity__chev use")?.getAttribute("href")).toContain(
-      "chevron-up",
+      "chevron-down",
     );
   });
 });
@@ -466,8 +883,73 @@ describe("ActivityCard action stream", () => {
     const merged = view.container.querySelector<HTMLElement>('[data-action="a1"]');
     expect(merged?.dataset.count).toBe("3");
     expect(cardText(view)).toContain("×3");
+    expect(cardText(view)).toContain(`${toolDisplayName("read_file")} · notes.md ×3`);
     expect(cardText(view)).toContain("notes.md");
     expect(view.container.querySelector('[data-action="a4"]')).not.toBeNull();
+  });
+
+  it("does not merge consecutive actions with different summaries or Computers", () => {
+    const value = activity({
+      actions: [
+        toolAction({
+          action: "a1",
+          tool: "shell",
+          computer: "c1",
+          summary: "Write deploy notes",
+        }),
+        toolAction({
+          action: "a2",
+          tool: "shell",
+          computer: "c1",
+          summary: "Write deploy notes",
+        }),
+        toolAction({
+          action: "a3",
+          tool: "shell",
+          computer: "c1",
+          summary: "Check deployment config",
+        }),
+        toolAction({
+          action: "a4",
+          tool: "shell",
+          computer: "c2",
+          summary: "Write deploy notes",
+        }),
+        toolAction({
+          action: "a5",
+          tool: "shell",
+          computer: "c2",
+          summary: "Write deploy notes",
+        }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows.map((row) => row.dataset.action)).toEqual(["a1", "a3", "a4"]);
+    expect(view.container.querySelector('[data-action="a1"]')?.getAttribute("data-count")).toBe(
+      "2",
+    );
+    expect(
+      view.container.querySelector('[data-action="a3"]')?.getAttribute("data-count"),
+    ).toBeNull();
+    expect(view.container.querySelector('[data-action="a4"]')?.getAttribute("data-count")).toBe(
+      "2",
+    );
+    expect(cardText(view)).toContain(`${toolDisplayName("shell")} · Write deploy notes ×2`);
+    expect(cardText(view)).toContain(`${toolDisplayName("shell")} · Check deployment config`);
+  });
+
+  it("does not merge the same tool and summary across servers", () => {
+    const value = activity({
+      actions: [
+        toolAction({ action: "a1", tool: "search", server: "s1", summary: "release notes" }),
+        toolAction({ action: "a2", tool: "search", server: "s2", summary: "release notes" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(2);
+    expect(rows.some((row) => row.dataset.count !== undefined)).toBe(false);
   });
 
   it("never merges a failed action and lets it break its neighbours", () => {
@@ -567,6 +1049,88 @@ describe("ActivityCard action stream", () => {
     expect(onOpenRun.mock.calls[0]?.[0]).toBe("sub-ok");
     expect(onOpenRun.mock.calls[0]?.[1]).toBeInstanceOf(HTMLElement);
     expect(onOpenRun.mock.calls[0]?.[2]).toBeUndefined();
+  });
+
+  it("keeps the opened earlier list when new actions arrive and folds it only on another Run", () => {
+    const [value, setValue] = createSignal(activity({ actions: manyActions(7) }));
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded={true}
+        onExpandChange={() => {}}
+        botName="Scout"
+        files={{}}
+        failed={false}
+        stopped={false}
+      />
+    ));
+    flush();
+    expect(flowRows(view)).toHaveLength(6);
+    fireEvent.click(view.container.querySelector(".activity__earlier") as HTMLButtonElement);
+    flush();
+    expect(flowRows(view)).toHaveLength(7);
+
+    setValue({ ...value(), actions: manyActions(8) });
+    flush();
+    expect(flowRows(view)).toHaveLength(8);
+    expect(view.container.querySelector(".activity__earlier")).toBeNull();
+
+    setValue(activity({ run: "r2", actions: manyActions(7) }));
+    flush();
+    expect(flowRows(view)).toHaveLength(6);
+    expect(view.container.querySelector(".activity__earlier")?.textContent).toBe(
+      t("chat.activity.earlier.one", { count: 1 }),
+    );
+  });
+
+  it("draws action-row chevrons with the one fixed chevron-down symbol", () => {
+    const value = activity({ actions: [toolAction({ status: "running" })] });
+    const { view } = renderCard(value, { expanded: true, onOpenRun: vi.fn() });
+    const href = view.container.querySelector(".activity__row-chev use")?.getAttribute("href");
+    expect(href).toContain("chevron-down");
+    const hrefs = Array.from(view.container.querySelectorAll("use")).map(
+      (element) => element.getAttribute("href") ?? "",
+    );
+    expect(
+      hrefs.some((known) => known.includes("chevron-up") || known.includes("chevron-right")),
+    ).toBe(false);
+    // jsdom cannot prove sprite pixels; the rotation is CSS on this stable
+    // symbol, and the real-browser dark-mode pass verifies the drawn chevrons.
+  });
+});
+
+describe("ActivityCard plan states", () => {
+  it("weakens a leftover doing entry once the Run is completed", () => {
+    for (const locale of ["en-US", "zh-CN"] as const) {
+      useLocale(locale);
+      const completed = renderCard(
+        activity({
+          completed: true,
+          plan: [
+            { title: "Collect facts", state: "done" },
+            { title: "Summarize", state: "doing" },
+            { title: "Deliver", state: "pending" },
+          ],
+        }),
+        { expanded: true },
+      );
+      expect(cardText(completed.view)).toContain(t("chat.activity.plan.stale"));
+      expect(cardText(completed.view)).not.toContain(t("chat.activity.plan.doing"));
+      expect(completed.view.container.querySelector(".activity__plan-entry--stale")).not.toBeNull();
+      expect(completed.view.container.querySelector(".activity__plan-entry--doing")).toBeNull();
+      expect(completed.view.container.querySelector(".activity__plan-entry--done")).not.toBeNull();
+      expect(
+        completed.view.container.querySelector(".activity__plan-entry--pending"),
+      ).not.toBeNull();
+
+      const working = renderCard(activity({ plan: [{ title: "Summarize", state: "doing" }] }), {
+        expanded: true,
+      });
+      expect(cardText(working.view)).toContain(t("chat.activity.plan.doing"));
+      expect(cardText(working.view)).not.toContain(t("chat.activity.plan.stale"));
+      expect(working.view.container.querySelector(".activity__plan-entry--doing")).not.toBeNull();
+      expect(working.view.container.querySelector(".activity__plan-entry--stale")).toBeNull();
+    }
   });
 });
 

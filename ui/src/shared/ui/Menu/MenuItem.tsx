@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { useMenu } from "./MenuPanel";
 
@@ -21,19 +22,6 @@ export interface MenuItemProps {
   rel?: string;
   onSelect?: () => void;
   [key: `data-${string}`]: string | boolean | undefined;
-}
-
-function dataAttrs(props: MenuItemProps): Record<string, string | boolean | undefined> {
-  const result: Record<string, string | boolean | undefined> = {};
-  for (const key of Object.keys(props)) {
-    if (key.startsWith("data-")) {
-      Object.defineProperty(result, key, {
-        enumerable: true,
-        get: () => props[key as `data-${string}`],
-      });
-    }
-  }
-  return result;
 }
 
 function MenuItemContent(props: MenuItemProps) {

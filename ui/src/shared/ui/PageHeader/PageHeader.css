@@ -1,0 +1,152 @@
+@layer primitives {
+  /* The Bot page and the Settings surface: one header, then the panels that hold
+     what the owner changes. The shell and its panels are the Chat's and the
+     setup steps', so a management page reads as the same product. */
+  .page__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: var(--h-head-page);
+    padding: 8px var(--gutter-page);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+
+  .page__head--inline {
+    min-height: var(--h-ctl-md);
+    padding: 0 0 var(--sp-3);
+    background: transparent;
+  }
+
+  /* A page head centres one measurable inner column; the wide measure is the
+     list and master-detail step. */
+  .page__head-inner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: min(100%, var(--measure-read));
+    min-width: 0;
+    margin-inline: auto;
+  }
+
+  .page__head-inner--wide {
+    width: min(100%, var(--measure-wide));
+  }
+
+  .page__head-inner--full {
+    width: 100%;
+  }
+
+  /* The details pane's identity wrapper exists for the phone's floating pill;
+     above the narrow breakpoint it generates no box, and the head keeps the
+     compact line it always drew. */
+  .page__identity {
+    display: contents;
+  }
+
+  .page__back {
+    display: inline-grid;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    place-items: center;
+    flex: none;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .page__back:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  /* A press reads the same wherever it lands: every control gives one pixel. */
+  .page__back:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .page__titles {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .page__title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .page__title-row > h1,
+  .page__title-row > h2 {
+    min-width: 0;
+  }
+
+  .page__titles h1,
+  .page__titles h2 {
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-xl);
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: var(--tracking-tight);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page__sub {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 2px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .page__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  @media (max-width: 900px) {
+    /* A management page's head carries the Back action, and a viewport that shows
+       one surface at a time has nothing else to reach it by. */
+    .page__head:not(.page__head--inline) {
+      gap: 10px;
+      padding-top: 10px;
+      padding-inline: var(--gutter-page);
+    }
+
+    /* The page Back stays a square on a phone, matching its shape prop; it
+       grows to the 40px touch floor with the raised ground the old circle had. */
+    .page__back {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      border: 1px solid var(--line);
+      border-radius: var(--r-sm);
+      background: var(--raised);
+      color: var(--ink);
+    }
+
+    .page__back .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .page__back:hover:not(:disabled) {
+      border-color: var(--line-strong);
+      background: var(--sunken);
+      color: var(--ink);
+    }
+  }
+}

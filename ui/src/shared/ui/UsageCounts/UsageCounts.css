@@ -1,0 +1,37 @@
+@layer primitives {
+  /* Token Usage keeps one quiet label-value shape in a Run's expanded card and
+     in each of the Bot's retained-Run groups. The numbers are data, so they use
+     tabular figures and the reader's locale grouping. */
+  .usage-counts {
+    display: grid;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .usage-counts__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--sp-3);
+    align-items: baseline;
+    padding: 6px 0;
+    border-top: 1px solid var(--line-soft);
+    font-size: var(--text-sm);
+  }
+
+  .usage-counts__row:first-child {
+    border-top: 0;
+  }
+
+  .usage-counts dt {
+    min-width: 0;
+    color: var(--ink-3);
+  }
+
+  .usage-counts dd {
+    margin: 0;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+}
