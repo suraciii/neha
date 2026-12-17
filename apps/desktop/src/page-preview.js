@@ -1,0 +1,506 @@
+// Renders Page previews for the Local Space.
+//
+// The Space never renders HTML itself. While the Local Space runs, this poller
+// asks it for pending previews, fetches each Page's HTML through the default
+// session (so the User's own cookie authorizes the read), renders it in a
+// hidden sandboxed Electron window, and POSTs the PNG back. The renderer runs
+// in a dedicated session that blocks every request except inline `data:` URLs,
+// never gets Node or a preload bridge, and is always destroyed before a poll
+// continues.
+
+/** The in-memory Electron partition the preview renderer runs in. */
+const PARTITION = "neha-page-preview";
+/** How often the poller asks the Local Space for pending previews. */
+const POLL_INTERVAL_MS = 1_000;
+/** How long one Page may take to fetch, render, and upload. */
+const RENDER_TIMEOUT_MS = 5_000;
+/** How long one pending-list read may take. */
+const POLL_TIMEOUT_MS = 4_000;
+/** A short paint settle before the page is captured. */
+const SETTLE_MS = 100;
+/** One failed Page version waits this long before it is rendered again. */
+const FAILURE_BACKOFF_MS = 30_000;
+/** The fixed CSS-pixel width and height one preview renders at. */
+const VIEW_WIDTH = 1080;
+const VIEW_HEIGHT = 1350;
+/** The largest HTML document a Page may carry, matching the Space's Page cap. */
+const MAX_HTML_BYTES = 2 * 1024 * 1024;
+/** The largest PNG preview the Space accepts. */
+const MAX_PNG_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Stops a hidden window without letting a teardown error escape the poller.
+ * @param {any} window
+ */
+function destroyWindow(window) {
+  if (!window) return;
+  try {
+    window.webContents?.stop?.();
+  } catch {}
+  try {
+    if (typeof window.isDestroyed === "function" && window.isDestroyed()) return;
+    window.destroy?.();
+  } catch {}
+}
+
+/**
+ * Rejects as soon as `signal` aborts, so a hung navigation or capture cannot
+ * outlive the one-Page timeout.
+ * @param {AbortSignal} signal
+ */
+function abortPromise(signal) {
+  return new Promise((_, reject) => {
+    const fail = () => reject(new Error("the Page preview timed out"));
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    signal.addEventListener("abort", fail, { once: true });
+  });
+}
+
+/**
+ * Runs one promise against the render deadline.
+ * @param {Promise<any>} promise
+ * @param {AbortSignal} signal
+ */
+async function withAbort(promise, signal) {
+  if (signal.aborted) throw new Error("the Page preview timed out");
+  return Promise.race([promise, abortPromise(signal)]);
+}
+
+/**
+ * Waits for the paint settle unless the render deadline arrives first.
+ * @param {number} milliseconds
+ * @param {AbortSignal} signal
+ * @param {any} timers
+ * @returns {Promise<void>}
+ */
+function settle(milliseconds, signal, timers) {
+  if (milliseconds <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error("the Page preview timed out"));
+      return;
+    }
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) timers.clearTimeout(timer);
+      reject(new Error("the Page preview timed out"));
+    };
+    timer = timers.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(undefined);
+    }, milliseconds);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Keeps only well-formed pending rows from the Space.
+ * @param {any} body
+ */
+function pendingPages(body) {
+  if (!body || !Array.isArray(body.pages)) return [];
+  return body.pages.filter(
+    (item) =>
+      item &&
+      typeof item.page === "string" &&
+      item.page !== "" &&
+      Number.isInteger(item.version) &&
+      item.version >= 0 &&
+      typeof item.content_url === "string",
+  );
+}
+
+/**
+ * Creates a Local Space Page preview poller.
+ *
+ * @param {any} [options]
+ * @returns {any}
+ */
+function createPagePreviewPoller(options = {}) {
+  const {
+    origin,
+    session = null,
+    BrowserWindow = null,
+    createWindow = null,
+    log = () => {},
+  } = options;
+  if (typeof origin !== "string" || origin === "") {
+    throw new Error("Page previews need a Local Space origin");
+  }
+  const base = new URL(origin);
+  if (base.protocol !== "http:" && base.protocol !== "https:") {
+    throw new Error("Page previews need an HTTP Local Space origin");
+  }
+  const originUrl = base.origin;
+  const fetch =
+    options.fetch ?? session?.defaultSession?.fetch?.bind(session.defaultSession);
+  if (typeof fetch !== "function") {
+    throw new Error("Page previews need a fetch function");
+  }
+  const makeWindow =
+    typeof createWindow === "function"
+      ? createWindow
+      : typeof BrowserWindow === "function"
+        ? (windowOptions) => new BrowserWindow(windowOptions)
+        : null;
+  const timers = {
+    setTimeout: options.setTimeout ?? globalThis.setTimeout,
+    clearTimeout: options.clearTimeout ?? globalThis.clearTimeout,
+    setInterval: options.setInterval ?? globalThis.setInterval,
+    clearInterval: options.clearInterval ?? globalThis.clearInterval,
+  };
+  const now = options.now ?? (() => Date.now());
+  const pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+  const renderTimeoutMs = options.renderTimeoutMs ?? RENDER_TIMEOUT_MS;
+  const pollTimeoutMs = options.pollTimeoutMs ?? POLL_TIMEOUT_MS;
+  const settleMs = options.settleMs ?? SETTLE_MS;
+  const backoffMs = options.backoffMs ?? FAILURE_BACKOFF_MS;
+  const maxHtmlBytes = options.maxHtmlBytes ?? MAX_HTML_BYTES;
+  const maxPngBytes = options.maxPngBytes ?? MAX_PNG_BYTES;
+  const width = options.width ?? VIEW_WIDTH;
+  const height = options.height ?? VIEW_HEIGHT;
+  const AbortControllerImpl = options.AbortController ?? globalThis.AbortController;
+
+  let previewSession = null;
+  let running = false;
+  let stopped = false;
+  let interval = null;
+  let inFlight = false;
+  let activeRender = null;
+  /** Failure times by `page:version`, pruned as each backoff window passes. */
+  const failures = new Map();
+
+  /** Creates and fences the one preview session on first use. */
+  function previewSessionFor() {
+    if (previewSession) return previewSession;
+    if (typeof session?.fromPartition !== "function") {
+      throw new Error("the preview session is unavailable");
+    }
+    const created = session.fromPartition(PARTITION);
+    if (typeof created?.webRequest?.onBeforeRequest !== "function") {
+      throw new Error("the preview session cannot block network requests");
+    }
+    // The preview is untrusted Page HTML: grant it no device permissions.
+    if (typeof created.setPermissionRequestHandler === "function") {
+      created.setPermissionRequestHandler((_contents, _permission, callback) => {
+        callback(false);
+      });
+    }
+    if (typeof created.setPermissionCheckHandler === "function") {
+      created.setPermissionCheckHandler(() => false);
+    }
+    // Everything this renderer may load lives inline in the data: document.
+    // Any attempt to reach the network, the filesystem, or another scheme is
+    // cancelled before it leaves the process.
+    created.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
+      const url = typeof details?.url === "string" ? details.url : "";
+      callback({ cancel: !url.startsWith("data:") });
+    });
+    previewSession = created;
+    return previewSession;
+  }
+
+  /** Options every hidden preview window is built with. */
+  function windowOptions(preview) {
+    return {
+      show: false,
+      width,
+      height,
+      frame: false,
+      useContentSize: true,
+      backgroundColor: "#ffffff",
+      paintWhenInitiallyHidden: true,
+      webPreferences: {
+        session: preview,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: true,
+        backgroundThrottling: false,
+        webSecurity: true,
+      },
+    };
+  }
+
+  function pruneFailures() {
+    const at = now();
+    for (const [key, failedAt] of failures) {
+      if (at - failedAt >= backoffMs) failures.delete(key);
+    }
+  }
+
+  /** Starts the one render deadline; the window teardown lives in `finally`. */
+  function beginRender() {
+    const controller = new AbortControllerImpl();
+    const render = { controller, timer: null };
+    render.timer = timers.setTimeout(() => {
+      try {
+        controller.abort();
+      } catch {}
+    }, renderTimeoutMs);
+    activeRender = render;
+    return render;
+  }
+
+  function endRender(render) {
+    if (render.timer !== null) {
+      timers.clearTimeout(render.timer);
+      render.timer = null;
+    }
+    if (activeRender === render) activeRender = null;
+  }
+
+  /** Fetches a pending Page's HTML and renders it to a PNG. */
+  async function renderPage(item, render) {
+    const signal = render.controller.signal;
+    const target = new URL(item.content_url, originUrl);
+    if (target.origin !== originUrl) {
+      throw new Error("the Page preview content is outside the Local Space");
+    }
+    if (
+      target.pathname !== `/api/pages/${item.page}/content` ||
+      target.searchParams.get("v") !== String(item.version)
+    ) {
+      throw new Error("the Page preview content does not match its Page version");
+    }
+    const response = await fetch(target.href, {
+      method: "GET",
+      redirect: "error",
+      signal,
+    });
+    if (!response || !response.ok) {
+      throw new Error(`the Page content was refused (${response?.status ?? "no response"})`);
+    }
+    const html = await withAbort(response.text(), signal);
+    if (Buffer.byteLength(html, "utf8") > maxHtmlBytes) {
+      throw new Error("the Page content is too large");
+    }
+    let hidden = null;
+    try {
+      const preview = previewSessionFor();
+      hidden = makeWindow(windowOptions(preview));
+      if (!hidden || !hidden.webContents) {
+        throw new Error("the Page preview window is unavailable");
+      }
+      const contents = hidden.webContents;
+      if (typeof contents.setWindowOpenHandler === "function") {
+        contents.setWindowOpenHandler(() => ({ action: "deny" }));
+      }
+      const loaded = new Promise((resolve, reject) => {
+        contents.once("did-finish-load", resolve);
+        contents.once(
+          "did-fail-load",
+          (_event, _code, _description, _url, isMainFrame) => {
+            if (isMainFrame === false) return;
+            reject(new Error("the Page failed to load"));
+          },
+        );
+        contents.once("render-process-gone", () =>
+          reject(new Error("the Page renderer exited")),
+        );
+      });
+      loaded.catch(() => {});
+      const dataUrl = `data:text/html;charset=utf-8;base64,${Buffer.from(html, "utf8").toString("base64")}`;
+      const loading = contents.loadURL(dataUrl);
+      await withAbort(Promise.all([loading, loaded]), signal);
+      await settle(settleMs, signal, timers);
+      if (signal.aborted) throw new Error("the Page preview timed out");
+      const image = await withAbort(
+        contents.capturePage({ x: 0, y: 0, width, height }),
+        signal,
+      );
+      if (!image || typeof image.toPNG !== "function") {
+        throw new Error("the Page preview returned no image");
+      }
+      let png = Buffer.from(image.toPNG());
+      if (png.length > maxPngBytes) {
+        if (typeof image.resize !== "function") {
+          throw new Error("the Page preview image is too large");
+        }
+        // One lower-resolution retry keeps dense Pages usable.
+        const smaller = image.resize({ width: Math.max(1, Math.floor(width / 2)) });
+        png = Buffer.from(smaller.toPNG());
+      }
+      if (png.length === 0) {
+        throw new Error("the Page preview image is empty");
+      }
+      if (png.length > maxPngBytes) {
+        throw new Error("the Page preview image is too large");
+      }
+      return png;
+    } finally {
+      destroyWindow(hidden);
+    }
+  }
+
+  /** Returns one rendered PNG to the Space for the pending Page version. */
+  async function uploadPreview(item, png, signal) {
+    const url = `${originUrl}/api/page-previews/${encodeURIComponent(item.page)}?version=${encodeURIComponent(String(item.version))}`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: png,
+      redirect: "error",
+      signal,
+    });
+    if (!response || !response.ok) {
+      throw new Error(`the Page preview upload was refused (${response?.status ?? "no response"})`);
+    }
+  }
+
+  async function renderAndUpload(item) {
+    const render = beginRender();
+    try {
+      const png = await renderPage(item, render);
+      await uploadPreview(item, png, render.controller.signal);
+    } finally {
+      endRender(render);
+    }
+  }
+
+  /** Asks the Space for pending previews and renders each one in turn. */
+  async function pollOnce() {
+    if (inFlight || stopped) return false;
+    inFlight = true;
+    try {
+      pruneFailures();
+      const deadline = new AbortControllerImpl();
+      let timer = null;
+      timer = timers.setTimeout(() => {
+        try {
+          deadline.abort();
+        } catch {}
+      }, pollTimeoutMs);
+      let body;
+      try {
+        const response = await fetch(`${originUrl}/api/page-previews/pending`, {
+          method: "GET",
+          headers: { accept: "application/json" },
+          redirect: "error",
+          signal: deadline.signal,
+        });
+        if (!response || !response.ok) return false;
+        body = await response.json();
+      } catch (error) {
+        log(`Page previews are unavailable: ${error?.message ?? error}`);
+        return false;
+      } finally {
+        if (timer !== null) timers.clearTimeout(timer);
+      }
+      for (const item of pendingPages(body)) {
+        if (stopped) break;
+        const key = `${item.page}:${item.version}`;
+        if (failures.has(key)) continue;
+        try {
+          await renderAndUpload(item);
+          failures.delete(key);
+        } catch (error) {
+          failures.set(key, now());
+          log(`Page preview failed for ${item.page}: ${error?.message ?? error}`);
+        }
+      }
+      return true;
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  function start() {
+    if (running) return api;
+    stopped = false;
+    running = true;
+    pollQuietly();
+    interval = timers.setInterval(() => {
+      pollQuietly();
+    }, pollIntervalMs);
+    return api;
+  }
+
+  function pollQuietly() {
+    pollOnce().catch((error) => {
+      log(`Page preview polling failed: ${error?.message ?? error}`);
+    });
+  }
+
+  function stop() {
+    stopped = true;
+    running = false;
+    if (interval !== null) {
+      timers.clearInterval(interval);
+      interval = null;
+    }
+    if (activeRender) {
+      const render = activeRender;
+      activeRender = null;
+      if (render.timer !== null) {
+        timers.clearTimeout(render.timer);
+        render.timer = null;
+      }
+      try {
+        render.controller.abort();
+      } catch {}
+    }
+  }
+
+  const api = {
+    start,
+    stop,
+    pollOnce,
+    available: true,
+    get running() {
+      return running;
+    },
+  };
+  return api;
+}
+
+/**
+ * Starts Page preview polling for one Local Space origin.
+ *
+ * Returns an inert handle when the shell has no Electron session or window to
+ * render with, so headless tests and non-Electron contexts stay quiet.
+ *
+ * @param {string} origin
+ * @param {any} [deps]
+ * @returns {any}
+ */
+function startPagePreviews(origin, deps = {}) {
+  const fetch = deps.fetch ?? deps.session?.defaultSession?.fetch;
+  const ready =
+    typeof origin === "string" &&
+    origin !== "" &&
+    typeof fetch === "function" &&
+    typeof deps.session?.fromPartition === "function" &&
+    (typeof deps.createWindow === "function" || typeof deps.BrowserWindow === "function");
+  if (!ready) {
+    return {
+      start() {
+        return this;
+      },
+      stop() {},
+      pollOnce: async () => false,
+      available: false,
+      running: false,
+    };
+  }
+  const poller = createPagePreviewPoller({ ...deps, origin });
+  poller.start();
+  return poller;
+}
+
+module.exports = {
+  FAILURE_BACKOFF_MS,
+  MAX_HTML_BYTES,
+  MAX_PNG_BYTES,
+  PARTITION,
+  POLL_INTERVAL_MS,
+  RENDER_TIMEOUT_MS,
+  SETTLE_MS,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
+  createPagePreviewPoller,
+  startPagePreviews,
+};

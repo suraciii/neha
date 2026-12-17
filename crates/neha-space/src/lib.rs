@@ -95,8 +95,10 @@ pub use neha_mcp::stdio;
 pub mod workers;
 
 // Tier 3 (app): cross-context coordination, command handlers, HTTP/WebSocket delivery, and isolated leaves.
+pub(crate) mod assist_llm;
 pub mod commands;
 mod dispatch;
+mod page_preview;
 pub mod server;
 mod space;
 // Isolated Tier 3 leaves: no imports from sibling Tier 3 modules (enforced by scripts/check_arch.py).

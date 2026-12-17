@@ -408,6 +408,9 @@ struct ChannelPatchBody<'a> {
     /// The new sync mode, when the change names one.
     #[serde(skip_serializing_if = "Option::is_none")]
     sync_mode: Option<&'a str>,
+    /// Whether to clear the target and follow the Primary Bot again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_primary: Option<bool>,
 }
 
 /// Returns a request client whose deadline bounds one channel API exchange.
@@ -481,6 +484,7 @@ pub async fn channel_auth_poll(credential: &Credential, auth: Id) -> Result<Chan
 pub async fn channel_patch(
     credential: &Credential,
     target_bot: Option<Id>,
+    follow_primary: Option<bool>,
     sync_mode: Option<&str>,
 ) -> Result<ChannelSummary> {
     let url = credential.url.trim_end_matches('/');
@@ -490,6 +494,7 @@ pub async fn channel_patch(
         .json(&ChannelPatchBody {
             target_bot_id: target_bot,
             sync_mode,
+            follow_primary,
         })
         .send()
         .await
@@ -1713,6 +1718,28 @@ fn hello_capabilities() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{BotSession, hello_capabilities, write_private};
+
+    #[test]
+    fn a_channel_patch_body_serializes_only_the_named_settings() {
+        let body = super::ChannelPatchBody {
+            target_bot_id: None,
+            sync_mode: None,
+            follow_primary: Some(true),
+        };
+        assert_eq!(
+            serde_json::to_value(body).unwrap(),
+            serde_json::json!({"follow_primary": true})
+        );
+        let body = super::ChannelPatchBody {
+            target_bot_id: Some(neha::id::Id::new()),
+            sync_mode: Some("smart"),
+            follow_primary: None,
+        };
+        let value = serde_json::to_value(body).unwrap();
+        assert!(value.get("target_bot_id").is_some());
+        assert_eq!(value.get("sync_mode"), Some(&serde_json::json!("smart")));
+        assert!(value.get("follow_primary").is_none());
+    }
 
     #[test]
     fn the_cli_hello_names_the_entity_description_capability() {

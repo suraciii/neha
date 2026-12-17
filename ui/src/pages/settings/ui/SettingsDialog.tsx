@@ -1113,7 +1113,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
             <ChannelsSection
               shown={shown() === "channels"}
-              bots={props.state.bots}
               onHead={setChannelsHead}
             />
 

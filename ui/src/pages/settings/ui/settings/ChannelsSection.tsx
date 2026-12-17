@@ -2,18 +2,15 @@ import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
 import {
   api,
-  type Bot,
   type ChannelAuthPoll,
   type ChannelAuthStarted,
   type ChannelSummary,
   type ChannelSyncMode,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
@@ -35,7 +32,6 @@ interface Scan {
   authId: string;
   content: string;
   status: ChannelAuthPoll["status"];
-  targetBotId: string | null;
 }
 
 function pillOf(connection: ChannelSummary): { label: string; state: PillState } {
@@ -87,13 +83,49 @@ function windowNoticeOf(connection: ChannelSummary): "first" | "asleep" | null {
   return connection.proactive_window_active ? null : "asleep";
 }
 
+// The connection follows the User's Primary Bot unless another target was
+// chosen outside this page. The section reports which Bot is talking and lets
+// the User return to the Primary Bot, but it never offers a target chooser.
+function targetOf(connection: ChannelSummary): {
+  kind: "following" | "missing" | "chosen" | "legacy";
+  text: string;
+  hint: string | null;
+} {
+  const name = connection.target_bot_name ?? t("settings.channels.target.none");
+  if (connection.target_follows_primary === true) {
+    if (connection.target_bot_id === null) {
+      return {
+        kind: "missing",
+        text: t("settings.channels.target.missing"),
+        hint: t("settings.channels.target.missing.note"),
+      };
+    }
+    return {
+      kind: "following",
+      text: t("settings.channels.target.following", { name }),
+      hint: null,
+    };
+  }
+  if (connection.target_follows_primary === false && connection.target_bot_id !== null) {
+    return {
+      kind: "chosen",
+      text: t("settings.channels.target.chosen", { name }),
+      hint: null,
+    };
+  }
+  return {
+    kind: "legacy",
+    text: name,
+    hint: t("settings.channels.target.note"),
+  };
+}
+
 // Settings → Personal → Channels. One WeChat account is the User's own trust
-// zone: the connection posts to one Bot, and the target and sync mode change
+// zone: the connection posts to the Bot it follows, and the sync mode changes
 // without another scan. The component owns the channel read and QR poll because
 // both belong to this one section and stop when it leaves the screen.
 export default function ChannelsSection(props: {
   shown: boolean;
-  bots: Bot[];
   /** Names the open QR scan in the Settings head instead of a nested dialog. */
   onHead?: (head: SettingsSectionHead | null) => void;
 }) {
@@ -261,12 +293,11 @@ export default function ChannelsSection(props: {
 
   // One answer from `auth/start` becomes the visible code and its poll. Both the
   // first scan and a refresh end here, so they cannot drift apart.
-  function showScan(started: ChannelAuthStarted, targetBotId: string | null) {
+  function showScan(started: ChannelAuthStarted) {
     setScan({
       authId: started.auth_id,
       content: started.qrcode_content,
       status: "wait",
-      targetBotId,
     });
     deadline = Date.now() + qrLifetimeMs(started.expires_in);
     startPolling(started.auth_id);
@@ -318,7 +349,7 @@ export default function ChannelsSection(props: {
     }
   }
 
-  async function beginAuth(targetBotId: string | null = null) {
+  async function beginAuth() {
     if (connecting() || busy()) return;
     const trigger = scanTrigger;
     closeScan();
@@ -328,13 +359,11 @@ export default function ChannelsSection(props: {
     setConnecting(true);
     setActionError(null);
     try {
-      const started = await api.startChannelAuth(
-        targetBotId === null ? {} : { target_bot_id: targetBotId },
-      );
+      const started = await api.startChannelAuth();
       // A disconnect or another scan may win while the POST is in flight; a
       // hidden pane never starts a poll it would not show.
       if (operation !== authOperation || !mounted || !props.shown) return;
-      showScan(started, targetBotId);
+      showScan(started);
     } catch {
       if (mounted && operation === authOperation) {
         setActionError(t("settings.channels.error.connect"));
@@ -347,7 +376,7 @@ export default function ChannelsSection(props: {
   // A refresh keeps the dialog and the User's place. The expired code stays on
   // screen while the footer shows the request in flight, and the new code
   // replaces it in place; a refused request leaves the retry visible.
-  async function refreshAuth(targetBotId: string | null) {
+  async function refreshAuth() {
     if (connecting() || busy()) return;
     const operation = ++authOperation;
     readGeneration += 1;
@@ -357,11 +386,9 @@ export default function ChannelsSection(props: {
     setConnecting(true);
     setActionError(null);
     try {
-      const started = await api.startChannelAuth(
-        targetBotId === null ? {} : { target_bot_id: targetBotId },
-      );
+      const started = await api.startChannelAuth();
       if (operation !== authOperation || !mounted || !props.shown) return;
-      showScan(started, targetBotId);
+      showScan(started);
     } catch {
       if (mounted && operation === authOperation) {
         setActionError(t("settings.channels.error.connect"));
@@ -371,7 +398,7 @@ export default function ChannelsSection(props: {
     }
   }
 
-  async function patchChannel(values: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) {
+  async function patchChannel(values: { sync_mode?: ChannelSyncMode; follow_primary?: boolean }) {
     const current = connection();
     if (!current || busy() || connecting()) return;
     readGeneration += 1;
@@ -409,16 +436,6 @@ export default function ChannelsSection(props: {
     }
   }
 
-  const targetId = () => connection()?.target_bot_id ?? null;
-  const targetInList = () => props.bots.some((bot) => bot.id === targetId());
-  const targetName = () => connection()?.target_bot_name ?? t("settings.channels.target.none");
-  // A named target outside the list can repeat a listed Bot's name; the marker
-  // says why it has no peer row. Without a name there is nothing to repeat.
-  const staleTargetName = () =>
-    connection()?.target_bot_name ? t("bot.notInList", { name: targetName() }) : targetName();
-  // The section never reads Computers, so two same-named Bots fall back to the
-  // shortest ID tail that tells them apart; the option value stays the ID.
-  const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
   const statusText = (current: Scan) =>
     current.status === "scanned"
       ? t("settings.channels.scan.scanned")
@@ -539,38 +556,45 @@ export default function ChannelsSection(props: {
 
                           <div class="row">
                             <div class="row__text">
-                              <span class="row__name">{t("settings.channels.target.label")}</span>
-                              <span class="row__meta">{t("settings.channels.target.note")}</span>
+                              <Show
+                                when={targetOf(current()).kind !== "legacy"}
+                                fallback={
+                                  <>
+                                    <span class="row__name">
+                                      {t("settings.channels.target.label")}
+                                    </span>
+                                    <span class="row__meta">
+                                      {t("settings.channels.target.note")}
+                                    </span>
+                                  </>
+                                }
+                              >
+                                <span class="row__name">{targetOf(current()).text}</span>
+                                <Show when={targetOf(current()).hint}>
+                                  {(hint) => <span class="row__meta">{hint()}</span>}
+                                </Show>
+                              </Show>
                             </div>
                             <Show
-                              when={props.bots.length > 0}
-                              fallback={<span class="channels-section__value">{targetName()}</span>}
+                              when={targetOf(current()).kind === "legacy"}
+                              fallback={
+                                <Show when={targetOf(current()).kind === "chosen"}>
+                                  <div class="row__actions">
+                                    <button
+                                      class="btn btn--quiet btn--sm"
+                                      type="button"
+                                      disabled={busy() || connecting()}
+                                      onClick={() => void patchChannel({ follow_primary: true })}
+                                    >
+                                      {t("settings.channels.target.follow")}
+                                    </button>
+                                  </div>
+                                </Show>
+                              }
                             >
-                              <Select
-                                class="channels-section__target"
-                                name="channel_target_bot"
-                                ariaLabel={t("settings.channels.target.label")}
-                                value={targetId() ?? ""}
-                                disabled={busy() || connecting()}
-                                onChange={(event) => {
-                                  const chosen = event.currentTarget.value;
-                                  if (chosen !== "" && chosen !== targetId()) {
-                                    void patchChannel({ target_bot_id: chosen });
-                                  }
-                                }}
-                              >
-                                <Show when={targetId() === null}>
-                                  <option value="">
-                                    {t("settings.channels.target.placeholder")}
-                                  </option>
-                                </Show>
-                                <Show when={targetId() !== null && !targetInList()}>
-                                  <option value={targetId() ?? ""}>{staleTargetName()}</option>
-                                </Show>
-                                <For each={props.bots}>
-                                  {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
-                                </For>
-                              </Select>
+                              <span class="channels-section__value">
+                                {targetOf(current()).text}
+                              </span>
                             </Show>
                           </div>
 
@@ -583,7 +607,7 @@ export default function ChannelsSection(props: {
                                 disabled={busy() || connecting()}
                                 onClick={(event) => {
                                   scanTrigger = event.currentTarget;
-                                  void beginAuth(current().target_bot_id ?? null);
+                                  void beginAuth();
                                 }}
                               >
                                 {connecting()
@@ -712,7 +736,7 @@ export default function ChannelsSection(props: {
                   <Button
                     variant="primary"
                     disabled={connecting()}
-                    onClick={() => void refreshAuth(current().targetBotId)}
+                    onClick={() => void refreshAuth()}
                   >
                     {connecting()
                       ? t("settings.channels.scan.connecting")

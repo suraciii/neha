@@ -1,0 +1,516 @@
+// The Local Space Page preview poller: rendering and returning a PNG from a
+// hidden, network-blocked Electron window without ever needing a real Electron.
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const { test } = require("node:test");
+
+const {
+  FAILURE_BACKOFF_MS,
+  MAX_PNG_BYTES,
+  POLL_INTERVAL_MS,
+  createPagePreviewPoller,
+  startPagePreviews,
+} = require("../src/page-preview");
+
+const ORIGIN = "http://neha-abc.localhost:7337";
+const SLOW_PAGE = "0190a0a0-0000-7000-8000-00000000000a";
+const NEXT_PAGE = "0190a0a0-0000-7000-8000-00000000000b";
+const HEALTHY_PAGE = "0190a0a0-0000-7000-8000-00000000000c";
+const PNG = Buffer.from("\x89PNG\r\n\x1a\npreview");
+const SHRUNK_PNG = Buffer.from("\x89PNG\r\n\x1a\nsmall");
+const HTML = "<h1>Weekly report</h1>";
+
+function item(page, version = 1, title = "Page") {
+  return {
+    page,
+    version,
+    title,
+    content_url: `/api/pages/${page}/content?v=${version}`,
+  };
+}
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function textResponse(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+function emptyResponse(status) {
+  return new Response(null, { status });
+}
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function until(predicate) {
+  for (let turn = 0; turn < 50; turn += 1) {
+    if (predicate()) return;
+    await flush();
+  }
+  throw new Error("test condition was not reached");
+}
+
+/** A deterministic timer clock; advancing runs every due callback in order. */
+function fakeClock() {
+  let now = 0;
+  let nextId = 1;
+  const timeouts = new Map();
+  const intervals = new Map();
+  return {
+    now: () => now,
+    setTimeout(callback, delay = 0) {
+      const id = nextId++;
+      timeouts.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimeout(id) {
+      timeouts.delete(id);
+    },
+    setInterval(callback, delay = 0) {
+      const id = nextId++;
+      intervals.set(id, { callback, at: now + delay, delay });
+      return id;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+    timeoutCount: () => timeouts.size,
+    intervalCount: () => intervals.size,
+    advance(milliseconds) {
+      const end = now + milliseconds;
+      for (;;) {
+        const due = [];
+        for (const [id, task] of timeouts) {
+          if (task.at <= end) due.push({ kind: "timeout", id, task });
+        }
+        for (const [id, task] of intervals) {
+          if (task.at <= end) due.push({ kind: "interval", id, task });
+        }
+        if (due.length === 0) break;
+        due.sort((left, right) => left.task.at - right.task.at);
+        const next = due[0];
+        now = next.task.at;
+        if (next.kind === "timeout") timeouts.delete(next.id);
+        else next.task.at += next.task.delay || 1;
+        next.task.callback();
+      }
+      now = end;
+    },
+  };
+}
+
+/** The fake Electron session, recording the renderer partition and requests. */
+function makeSession(handler) {
+  const calls = [];
+  const partitions = [];
+  const fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    return handler(String(url), options);
+  };
+  return {
+    calls,
+    partitions,
+    defaultSession: { fetch },
+    fromPartition(name) {
+      const webRequest = {
+        handlers: [],
+        onBeforeRequest(filter, listener) {
+          webRequest.handlers.push({ filter, listener });
+        },
+      };
+      const partition = { name, webRequest };
+      partitions.push(partition);
+      return partition;
+    },
+  };
+}
+
+/** Fake hidden windows; behavior selects a load or capture failure per window. */
+function windowFactory(behavior = {}) {
+  const windows = [];
+  function createWindow(options) {
+    const spec = typeof behavior === "function" ? behavior(windows.length) : behavior;
+    const contents = new EventEmitter();
+    contents.urls = [];
+    contents.captures = [];
+    contents.resizes = [];
+    contents.loadURL = (url) => {
+      contents.urls.push(url);
+      if (spec.load === "hang") return new Promise(() => {});
+      if (spec.load === "fail") {
+        setImmediate(() => contents.emit("did-fail-load", {}, -2, "failed", url, true));
+        return Promise.reject(new Error("load failed"));
+      }
+      setImmediate(() => contents.emit("did-finish-load"));
+      return Promise.resolve();
+    };
+    contents.capturePage = (rect) => {
+      contents.captures.push(rect);
+      if (spec.capture === "hang") return new Promise(() => {});
+      if (spec.capture === "shrink") {
+        return Promise.resolve({
+          toPNG: () => Buffer.alloc(MAX_PNG_BYTES + 1, 7),
+          resize: ({ width }) => {
+            contents.resizes.push(width);
+            return { toPNG: () => SHRUNK_PNG };
+          },
+        });
+      }
+      if (spec.capture === "oversize") {
+        return Promise.resolve({
+          toPNG: () => Buffer.alloc(MAX_PNG_BYTES + 1, 7),
+          resize: ({ width }) => {
+            contents.resizes.push(width);
+            return { toPNG: () => Buffer.alloc(MAX_PNG_BYTES + 1, 8) };
+          },
+        });
+      }
+      return Promise.resolve({ toPNG: () => spec.png ?? PNG });
+    };
+    contents.stop = () => {};
+    const window = {
+      options,
+      webContents: contents,
+      destroyed: 0,
+      isDestroyed() {
+        return this.destroyed > 0;
+      },
+      destroy() {
+        this.destroyed += 1;
+      },
+    };
+    windows.push(window);
+    return window;
+  }
+  return { windows, createWindow };
+}
+
+function posts(calls) {
+  return calls.filter((call) => call.options.method === "POST");
+}
+
+function contentCalls(calls, page, version = 1) {
+  return calls.filter((call) => call.url === `${ORIGIN}/api/pages/${page}/content?v=${version}`);
+}
+
+/** One poller wired to fake Electron parts and the deterministic clock. */
+function makePoller({ handler, behavior = {}, clock = fakeClock(), options = {} } = {}) {
+  const session = makeSession(handler);
+  const windows = windowFactory(behavior);
+  const logs = [];
+  const poller = createPagePreviewPoller({
+    origin: ORIGIN,
+    session,
+    createWindow: windows.createWindow,
+    log: (message) => logs.push(message),
+    settleMs: 0,
+    renderTimeoutMs: 100,
+    pollTimeoutMs: 100,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    setInterval: clock.setInterval,
+    clearInterval: clock.clearInterval,
+    now: clock.now,
+    ...options,
+  });
+  return { poller, session, windows: windows.windows, logs, clock };
+}
+
+test("an idle Space creates no window and no renderer session", async () => {
+  const { poller, session, windows, logs, clock } = makePoller({
+    handler: (url) => {
+      assert.equal(url, `${ORIGIN}/api/page-previews/pending`);
+      return jsonResponse({ pages: [] });
+    },
+  });
+
+  assert.equal(await poller.pollOnce(), true);
+  assert.equal(session.calls.length, 1);
+  assert.equal(session.calls[0].options.method, "GET");
+  assert.equal(session.partitions.length, 0);
+  assert.equal(windows.length, 0);
+  assert.deepEqual(logs, []);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("a pending Page renders in a locked-down hidden window and uploads its PNG", async () => {
+  const { poller, session, windows, logs, clock } = makePoller({
+    handler: (url, options) => {
+      if (url === `${ORIGIN}/api/page-previews/pending`) {
+        return jsonResponse({ pages: [item(SLOW_PAGE, 3, "Report")] });
+      }
+      if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=3`) {
+        return textResponse(HTML);
+      }
+      if (url === `${ORIGIN}/api/page-previews/${SLOW_PAGE}?version=3`) {
+        assert.equal(options.method, "POST");
+        return emptyResponse(204);
+      }
+      throw new Error(`unexpected request ${url}`);
+    },
+  });
+
+  assert.equal(await poller.pollOnce(), true);
+  assert.deepEqual(logs, []);
+  assert.equal(windows.length, 1);
+
+  const window = windows[0];
+  assert.equal(window.options.show, false);
+  assert.equal(window.options.width, 1080);
+  assert.equal(window.options.height, 1350);
+  assert.equal(window.options.paintWhenInitiallyHidden, true);
+  assert.equal(window.options.webPreferences.sandbox, true);
+  assert.equal(window.options.webPreferences.contextIsolation, true);
+  assert.equal(window.options.webPreferences.nodeIntegration, false);
+  assert.equal(window.options.webPreferences.javascript, true);
+  assert.equal(window.options.webPreferences.backgroundThrottling, false);
+  assert.equal(session.partitions.length, 1);
+  assert.equal(session.partitions[0].name, "neha-page-preview");
+  assert.equal(window.options.webPreferences.session, session.partitions[0]);
+
+  const interceptor = session.partitions[0].webRequest.handlers;
+  assert.equal(interceptor.length, 1);
+  assert.deepEqual(interceptor[0].filter, { urls: ["<all_urls>"] });
+  const answers = [];
+  for (const url of [
+    "data:text/html;charset=utf-8,hello",
+    "https://example.com/steal",
+    "http://127.0.0.1:7337/api/me",
+    "file:///etc/passwd",
+  ]) {
+    interceptor[0].listener({ url }, (answer) => answers.push(answer));
+  }
+  assert.deepEqual(answers, [
+    { cancel: false },
+    { cancel: true },
+    { cancel: true },
+    { cancel: true },
+  ]);
+
+  assert.equal(window.webContents.urls.length, 1);
+  assert.ok(window.webContents.urls[0].startsWith("data:text/html;charset=utf-8;base64,"));
+  const loaded = Buffer.from(
+    window.webContents.urls[0].slice("data:text/html;charset=utf-8;base64,".length),
+    "base64",
+  ).toString("utf8");
+  assert.equal(loaded, HTML);
+  assert.deepEqual(window.webContents.captures, [
+    { x: 0, y: 0, width: 1080, height: 1350 },
+  ]);
+  assert.equal(window.destroyed, 1);
+
+  const requests = session.calls.map((call) => `${call.options.method ?? "GET"} ${call.url}`);
+  assert.deepEqual(requests, [
+    `GET ${ORIGIN}/api/page-previews/pending`,
+    `GET ${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=3`,
+    `POST ${ORIGIN}/api/page-previews/${SLOW_PAGE}?version=3`,
+  ]);
+  const content = session.calls[1];
+  assert.equal(content.options.redirect, "error");
+  assert.ok(content.options.signal instanceof AbortSignal, "content fetch carries an abort signal");
+  const upload = posts(session.calls)[0];
+  assert.deepEqual(upload.options.headers, { "content-type": "image/png" });
+  assert.equal(upload.options.redirect, "error");
+  assert.deepEqual(upload.options.body, PNG);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("a failed Page posts nothing, backs off, and polling still renders other Pages", async () => {
+  const clock = fakeClock();
+  let pending = [item(SLOW_PAGE)];
+  let failingStatus = 500;
+  const { poller, session, windows, logs } = makePoller({
+    clock,
+    handler: (url, options) => {
+      if (url === `${ORIGIN}/api/page-previews/pending`) return jsonResponse({ pages: pending });
+      if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) {
+        return textResponse("not right now", failingStatus);
+      }
+      if (url === `${ORIGIN}/api/pages/${HEALTHY_PAGE}/content?v=1`) {
+        return textResponse(HTML);
+      }
+      if (options.method === "POST" && url.startsWith(`${ORIGIN}/api/page-previews/`)) {
+        return emptyResponse(204);
+      }
+      throw new Error(`unexpected request ${url}`);
+    },
+  });
+
+  await poller.pollOnce();
+  assert.equal(windows.length, 0, "a failed content read never creates a window");
+  assert.equal(posts(session.calls).length, 0);
+  assert.match(logs.join("\n"), /Page preview failed/);
+
+  // The same Page version is backed off: it is not fetched again.
+  await poller.pollOnce();
+  assert.equal(contentCalls(session.calls, SLOW_PAGE).length, 1);
+
+  // Another Page still renders while the failed version waits.
+  pending = [item(HEALTHY_PAGE)];
+  await poller.pollOnce();
+  assert.equal(windows.length, 1);
+  assert.equal(posts(session.calls).length, 1);
+  assert.equal(
+    posts(session.calls)[0].url,
+    `${ORIGIN}/api/page-previews/${HEALTHY_PAGE}?version=1`,
+  );
+
+  // After the backoff window the failed version is retried and uploaded.
+  failingStatus = 200;
+  pending = [item(SLOW_PAGE)];
+  clock.advance(FAILURE_BACKOFF_MS);
+  await poller.pollOnce();
+  assert.equal(contentCalls(session.calls, SLOW_PAGE).length, 2);
+  assert.equal(posts(session.calls).length, 2);
+  assert.equal(windows.length, 2);
+  assert.equal(windows[1].destroyed, 1);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("a timed-out capture destroys its window, uploads nothing, and polling continues", async () => {
+  const clock = fakeClock();
+  let pending = [item(SLOW_PAGE)];
+  const { poller, session, windows, logs } = makePoller({
+    clock,
+    behavior: (index) => (index === 0 ? { capture: "hang" } : {}),
+    handler: (url, options) => {
+      if (url === `${ORIGIN}/api/page-previews/pending`) return jsonResponse({ pages: pending });
+      if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
+      if (url === `${ORIGIN}/api/pages/${NEXT_PAGE}/content?v=1`) return textResponse(HTML);
+      if (options.method === "POST" && url.startsWith(`${ORIGIN}/api/page-previews/`)) {
+        return emptyResponse(204);
+      }
+      throw new Error(`unexpected request ${url}`);
+    },
+  });
+
+  const timed = poller.pollOnce();
+  await until(() => windows.length === 1 && windows[0].webContents.captures.length === 1);
+  clock.advance(100);
+  assert.equal(await timed, true);
+  assert.equal(windows[0].destroyed, 1);
+  assert.equal(posts(session.calls).length, 0);
+  assert.match(logs.join("\n"), /Page preview failed/);
+  assert.equal(clock.timeoutCount(), 0);
+
+  pending = [item(NEXT_PAGE)];
+  await poller.pollOnce();
+  assert.equal(windows.length, 2);
+  assert.equal(windows[1].destroyed, 1);
+  assert.equal(posts(session.calls).length, 1);
+  assert.equal(posts(session.calls)[0].url, `${ORIGIN}/api/page-previews/${NEXT_PAGE}?version=1`);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("an oversized screenshot is retried at half width and uploaded", async () => {
+  const { poller, session, windows, clock } = makePoller({
+    behavior: { capture: "shrink" },
+    handler: (url, options) => {
+      if (url === `${ORIGIN}/api/page-previews/pending`) {
+        return jsonResponse({ pages: [item(SLOW_PAGE)] });
+      }
+      if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
+      if (options.method === "POST") return emptyResponse(204);
+      throw new Error(`unexpected request ${url}`);
+    },
+  });
+
+  await poller.pollOnce();
+  assert.equal(windows.length, 1);
+  assert.deepEqual(windows[0].webContents.resizes, [540]);
+  assert.equal(posts(session.calls).length, 1);
+  assert.deepEqual(posts(session.calls)[0].options.body, SHRUNK_PNG);
+  assert.equal(windows[0].destroyed, 1);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("a screenshot that stays over the limit is abandoned without upload", async () => {
+  const { poller, session, windows, logs, clock } = makePoller({
+    behavior: { capture: "oversize" },
+    handler: (url, options) => {
+      if (url === `${ORIGIN}/api/page-previews/pending`) {
+        return jsonResponse({ pages: [item(SLOW_PAGE)] });
+      }
+      if (url === `${ORIGIN}/api/pages/${SLOW_PAGE}/content?v=1`) return textResponse(HTML);
+      if (options.method === "POST") return emptyResponse(204);
+      throw new Error(`unexpected request ${url}`);
+    },
+  });
+
+  await poller.pollOnce();
+  assert.deepEqual(windows[0].webContents.resizes, [540]);
+  assert.equal(posts(session.calls).length, 0);
+  assert.match(logs.join("\n"), /too large/);
+  assert.equal(windows[0].destroyed, 1);
+  assert.equal(clock.timeoutCount(), 0);
+});
+
+test("stop clears the poll interval and halts polling", async () => {
+  const clock = fakeClock();
+  const { poller, session, logs } = makePoller({
+    clock,
+    handler: () => jsonResponse({ pages: [] }),
+  });
+
+  poller.start();
+  assert.equal(poller.running, true);
+  assert.equal(clock.intervalCount(), 1);
+  await until(() => session.calls.length === 1);
+  await flush();
+  await flush();
+  poller.stop();
+  assert.equal(poller.running, false);
+  assert.equal(clock.intervalCount(), 0);
+
+  clock.advance(POLL_INTERVAL_MS * 4);
+  await flush();
+  assert.equal(session.calls.length, 1, "no poll runs after stop");
+  assert.equal(await poller.pollOnce(), false);
+  assert.equal(session.calls.length, 1);
+  assert.equal(clock.timeoutCount(), 0);
+  assert.deepEqual(logs, []);
+});
+
+test("startPagePreviews stays inert without a renderer session", async () => {
+  const poller = startPagePreviews(ORIGIN, {
+    session: { defaultSession: { fetch: async () => jsonResponse({ pages: [] }) } },
+    log() {},
+  });
+  assert.equal(poller.available, false);
+  assert.equal(poller.running, false);
+  await poller.pollOnce();
+  poller.stop();
+});
+
+test("startPagePreviews starts polling through the default session fetch", async () => {
+  const clock = fakeClock();
+  const session = makeSession(() => jsonResponse({ pages: [] }));
+  const poller = startPagePreviews(ORIGIN, {
+    session,
+    createWindow: windowFactory().createWindow,
+    setInterval: clock.setInterval,
+    clearInterval: clock.clearInterval,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    log() {},
+  });
+  try {
+    assert.equal(poller.available, true);
+    assert.equal(poller.running, true);
+    await until(() => session.calls.length === 1);
+    assert.equal(session.calls[0].url, `${ORIGIN}/api/page-previews/pending`);
+  } finally {
+    poller.stop();
+    await flush();
+  }
+  assert.equal(clock.intervalCount(), 0);
+});

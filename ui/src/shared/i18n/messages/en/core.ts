@@ -147,7 +147,6 @@ const core = {
   "bot.model.meta.tools": "tools",
   "bot.model.readsImages": "Reads images",
   "bot.model.thinking.supported": "Supports thinking levels",
-  "bot.notInList": "{name} (not in this list)",
   "bot.picture.cancel": "Cancel",
   "bot.picture.catCoats.butter": "Cream fold",
   "bot.picture.catCoats.calico": "Calico",

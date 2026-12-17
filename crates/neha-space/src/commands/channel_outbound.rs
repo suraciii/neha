@@ -11,12 +11,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
     ApprovalReason, ApprovalRequested, ApprovalScope, Caution, Event, EventKind, NotificationScope,
-    QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason, RunWaiting,
-    VaultRequested,
+    PAGE_CARD_KIND, PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus,
+    RunWaitReason, RunWaiting, StandingTrigger, TaskState, TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -24,13 +25,15 @@ use neha_channel::{ChannelError, MediaKind, OutboundMedia};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
+use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::blobs::BlobStream;
+use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
-use crate::channel::{LONG_RUN_US, TYPING_INTERVAL, now_micros};
+use crate::channel::{LONG_RUN_US, PROACTIVE_WINDOW_US, TYPING_INTERVAL, now_micros};
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
 use crate::server::SpaceServer;
-use crate::state::FileView;
+use crate::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
 
 /// The largest File body one channel message carries.
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
@@ -38,6 +41,38 @@ const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 const ERROR_TEXT_LIMIT: usize = 500;
 /// The longest approval summary a channel card carries.
 const SUMMARY_TEXT_LIMIT: usize = 500;
+/// The longest summary or question text one merged batch line carries.
+const BATCH_SUMMARY_LIMIT: usize = 80;
+/// The longest tool name one merged batch line carries.
+const BATCH_TOOL_LIMIT: usize = 40;
+/// The longest Board Task title a channel message carries.
+const TASK_TITLE_LIMIT: usize = 60;
+/// The longest Board Task failure reason a channel message carries.
+const TASK_REASON_LIMIT: usize = 120;
+/// The longest generated terminal summary accepted from the assist Model.
+const TERMINAL_SUMMARY_LIMIT: usize = 500;
+/// The longest deterministic terminal fallback before send_text paginates.
+const TERMINAL_FALLBACK_LIMIT: usize = 3500;
+/// The longest Page title a channel message carries.
+const PAGE_TITLE_LIMIT: usize = 60;
+/// The longest HTML-derived Page summary a channel fallback carries.
+const PAGE_SUMMARY_LIMIT: usize = 80;
+/// The largest Page preview image the channel sends.
+const PAGE_PREVIEW_LIMIT: u64 = 2 * 1024 * 1024;
+/// How often the outbound loop flushes due batches.
+const BATCH_TICK: Duration = Duration::from_millis(500);
+/// How often the outbound loop checks the 24-hour window.
+const KEEPALIVE_TICK: Duration = Duration::from_secs(60);
+/// How long before the 24-hour window closes a reminder may start.
+const KEEPALIVE_REMIND_MIN_US: i64 = 90 * 60 * 1_000_000;
+/// How long before the window closes a reminder stops being due.
+const KEEPALIVE_REMIND_MAX_US: i64 = 150 * 60 * 1_000_000;
+/// The one calm reminder a nearly expired 24-hour window sends.
+pub(crate) const KEEPALIVE_TEXT: &str =
+    "微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。";
+/// The static prompt prefix for a merged Board Task result summary.
+const TERMINAL_ASSIST_SYSTEM: &str =
+    "用中文 1-2 句人话汇报这些看板任务结果，无 Markdown、无内部黑话、不编造。";
 
 /// Begins following the Record after `cursor` and delivering channel notices.
 ///
@@ -54,9 +89,12 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     }
     tokio::spawn(async move {
         let mut receiver = server.events.subscribe();
-        catch_up(&server, &mut cursor).await;
+        let mut outbound = OutboundState::default();
+        catch_up(&server, &mut cursor, &mut outbound).await;
         let mut typing = TypingState::default();
         let mut heartbeat = tokio::time::interval(TYPING_INTERVAL);
+        let mut batch_tick = tokio::time::interval(BATCH_TICK);
+        let mut keepalive_interval = tokio::time::interval(KEEPALIVE_TICK);
         loop {
             tokio::select! {
                 received = receiver.recv() => match received {
@@ -68,7 +106,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                         // later sequence may arrive first. Drain the ordered record
                         // instead of advancing the cursor over the missing event.
                         if cursor.next() != Some(event.seq) {
-                            catch_up(&server, &mut cursor).await;
+                            catch_up(&server, &mut cursor, &mut outbound).await;
                             continue;
                         }
                         let mut batch = vec![event];
@@ -95,21 +133,43 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                             }
                         }
-                        process_batch(&server, batch, &mut cursor).await;
+                        process_batch(&server, batch, &mut cursor, &mut outbound).await;
                         if recover {
-                            catch_up(&server, &mut cursor).await;
+                            catch_up(&server, &mut cursor, &mut outbound).await;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor).await,
+                    Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor, &mut outbound).await,
                     Err(RecvError::Closed) => break,
                 },
                 _ = heartbeat.tick() => typing_tick(&server, &mut typing).await,
+                _ = batch_tick.tick() => {
+                    let now = now_micros();
+                    flush_waiting(&server, &mut outbound.waiting, now).await;
+                    flush_terminal(&server, &mut outbound.terminal, now).await;
+                }
+                _ = keepalive_interval.tick() => {
+                    keepalive_tick(&server, &mut outbound.keepalive, now_micros()).await;
+                }
             }
         }
     })
 }
 
-async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &mut Seq) {
+/// The buffered work one outbound task keeps across events.
+#[derive(Default)]
+struct OutboundState {
+    waiting: WaitingBatch<WaitingEntry>,
+    terminal: TerminalBatch<TerminalEntry>,
+    /// The `last_inbound_at` window each connection was last reminded in.
+    keepalive: HashMap<Id, i64>,
+}
+
+async fn process_batch(
+    server: &Arc<SpaceServer>,
+    events: Vec<Event>,
+    cursor: &mut Seq,
+    outbound: &mut OutboundState,
+) {
     let Some(last) = events.last().map(|event| event.seq) else {
         return;
     };
@@ -118,11 +178,11 @@ async fn process_batch(server: &Arc<SpaceServer>, events: Vec<Event>, cursor: &m
     }
     *cursor = last;
     for event in &events {
-        deliver_event(server, event).await;
+        deliver_event(server, event, outbound).await;
     }
 }
 
-async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
+async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq, outbound: &mut OutboundState) {
     let reader = server.store.reader();
     loop {
         let before = *cursor;
@@ -145,7 +205,7 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
             Err(_) => return,
         };
         if !page.events.is_empty() {
-            process_batch(server, page.events, cursor).await;
+            process_batch(server, page.events, cursor, outbound).await;
         }
         if page.next <= before {
             return;
@@ -154,7 +214,7 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
     }
 }
 
-async fn deliver_event(server: &Arc<SpaceServer>, event: &Event) {
+async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut OutboundState) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
@@ -169,7 +229,14 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event) {
         | EventKind::QuestionRequested
         | EventKind::VaultRequested
         | EventKind::RunWaiting => {
-            let _ = deliver_waiting(server, event).await;
+            let now = now_micros();
+            flush_waiting(server, &mut outbound.waiting, now).await;
+            enqueue_waiting(server, event, &mut outbound.waiting).await;
+        }
+        EventKind::TaskStateChanged => {
+            let now = now_micros();
+            flush_terminal(server, &mut outbound.terminal, now).await;
+            enqueue_terminal(server, event, &mut outbound.terminal).await;
         }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}
@@ -354,8 +421,9 @@ pub(crate) fn typing_due(status: RunStatus, origin: Option<Id>) -> Option<Id> {
 pub(crate) enum WaitingCard {
     /// An action waits for allow or deny.
     Approval {
-        /// The Bot's display name.
-        bot_name: String,
+        /// The source label inside `[...]`: the Bot's name in a Chat, or
+        /// `Board · Task` / `Group · topic` in a shared container.
+        source: String,
         /// The card's short number, such as `#A2`.
         tag: String,
         /// The tool that asks.
@@ -375,9 +443,16 @@ pub(crate) enum WaitingCard {
         single: bool,
         /// The reply comes from a connection whose target Bot changed.
         cross_bot: bool,
+        /// The card lives in a shared Group or Board, so every reply must name
+        /// its tag and a lasting answer is never offered.
+        shared: bool,
     },
     /// A Question with its optional numbered choices and supporting detail.
     Question {
+        /// The source label shown before the title when the card is tagged.
+        source: String,
+        /// The deterministic `#Q<8hex>` tag; absent on an untagged Chat card.
+        tag: Option<String>,
         text: String,
         options: Vec<String>,
         detail: Option<String>,
@@ -392,7 +467,7 @@ pub(crate) enum WaitingCard {
 pub(crate) fn waiting_text(card: &WaitingCard) -> String {
     match card {
         WaitingCard::Approval {
-            bot_name,
+            source,
             tag,
             tool,
             summary,
@@ -402,8 +477,9 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             pending,
             single,
             cross_bot,
+            shared,
         } => {
-            let mut out = format!("[{bot_name}] 审批请求 ({tag})");
+            let mut out = format!("[{source}] 审批请求 ({tag})");
             if !tool.trim().is_empty() {
                 out.push_str(&format!("\n工具：{}", tool.trim()));
             }
@@ -421,7 +497,13 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                     .join("；");
                 out.push_str(&format!("\n注意：{labels}"));
             }
-            if *cross_bot || !*single {
+            if *shared {
+                // A Group or Board card never invites a bare number or a
+                // Chat-wide allow-all, and never offers a lasting rule.
+                out.push_str(&format!(
+                    "\n请带编号回复：1 {tag} 允许一次、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                ));
+            } else if *cross_bot || !*single {
                 // A bare number or 全部允许 would be read against the current
                 // target Bot, not this card's Bot; the tag is the only safe
                 // address. A mixed waiting set is the same: do not let a bare
@@ -455,13 +537,20 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             out
         }
         WaitingCard::Question {
+            source,
+            tag,
             text,
             options,
             detail,
         } => {
             let mut out = String::new();
+            if let Some(tag) = tag {
+                out.push_str(&format!("[{source}] 提问 ({tag})\n"));
+            }
             if options.is_empty() {
-                out.push_str("提问\n");
+                if tag.is_none() {
+                    out.push_str("提问\n");
+                }
                 out.push_str(text.trim());
                 if let Some(detail) = detail
                     .as_deref()
@@ -470,9 +559,16 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                 {
                     out.push_str(&format!("\n说明：{detail}"));
                 }
-                out.push_str("\n回复文字；/skip 跳过。");
+                match tag {
+                    Some(tag) => out.push_str(&format!("\n回复回答内容 {tag}；/skip {tag} 跳过。")),
+                    None => out.push_str("\n回复文字；/skip 跳过。"),
+                }
             } else {
-                out.push_str(&format!("提问（{} 个选项）\n", options.len()));
+                if tag.is_none() {
+                    out.push_str(&format!("提问（{} 个选项）\n", options.len()));
+                } else {
+                    out.push_str(&format!("{} 个选项\n", options.len()));
+                }
                 out.push_str(text.trim());
                 if let Some(detail) = detail
                     .as_deref()
@@ -485,7 +581,12 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                 for (index, option) in options.iter().enumerate() {
                     out.push_str(&format!("{}. {option}\n", index + 1));
                 }
-                out.push_str("回复编号或文字；/skip 跳过。");
+                match tag {
+                    Some(tag) => {
+                        out.push_str(&format!("回复编号或回答内容 {tag}；/skip {tag} 跳过。"))
+                    }
+                    None => out.push_str("回复编号或文字；/skip 跳过。"),
+                }
             }
             out
         }
@@ -512,6 +613,171 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             }
         }
     }
+}
+
+/// One card inside a merged four-second batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BatchCard {
+    /// An Approval waiting with its persisted tag.
+    Approval {
+        source: String,
+        tag: String,
+        tool: String,
+        summary: String,
+        cross_bot: bool,
+    },
+    /// A Question waiting with its deterministic tag.
+    Question {
+        source: String,
+        tag: String,
+        text: String,
+        cross_bot: bool,
+    },
+    /// A credential request (Chat only).
+    Credential {
+        source: String,
+        label: String,
+        cross_bot: bool,
+    },
+    /// A takeover request (Chat only).
+    Takeover {
+        source: String,
+        text: String,
+        cross_bot: bool,
+    },
+}
+
+/// Collapses whitespace in one Card or summary line.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Truncates one collapsed field to `limit` characters.
+pub(crate) fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// Returns one collapsed field capped at `limit` characters, or `None` when
+/// the field is empty.
+pub(crate) fn short_field(text: &str, limit: usize) -> Option<String> {
+    let collapsed = one_line(text);
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&collapsed, limit))
+    }
+}
+
+/// Renders several blocking cards that arrived in one connection's four-second
+/// window as one WeChat message.
+pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
+    let mut out = format!("有 {} 条待处理请求：", cards.len());
+    let mut approvals = Vec::new();
+    let mut questions = Vec::new();
+    let mut credential = false;
+    let mut takeover = false;
+    for card in cards {
+        match card {
+            BatchCard::Approval {
+                source,
+                tag,
+                tool,
+                summary,
+                cross_bot,
+            } => {
+                approvals.push(tag.clone());
+                let tool = short_field(tool, BATCH_TOOL_LIMIT).unwrap_or_default();
+                let summary = short_field(summary, BATCH_SUMMARY_LIMIT).unwrap_or_default();
+                let mut line = format!("[{source}] 审批 ({tag})");
+                if !tool.is_empty() {
+                    line.push_str(&format!(" 工具：{tool}"));
+                }
+                if !summary.is_empty() {
+                    line.push_str(&format!(" 摘要：{summary}"));
+                }
+                if *cross_bot {
+                    line.push_str("（来自另一个 Bot，请带编号回复）");
+                }
+                out.push('\n');
+                out.push_str(&line);
+            }
+            BatchCard::Question {
+                source,
+                tag,
+                text,
+                cross_bot,
+            } => {
+                questions.push(tag.clone());
+                out.push('\n');
+                if *cross_bot {
+                    out.push_str(&format!(
+                        "[{source}] 提问 ({tag}) 请在 Neha 客户端查看并回答"
+                    ));
+                } else {
+                    let text = short_field(text, BATCH_SUMMARY_LIMIT).unwrap_or_default();
+                    out.push_str(&format!("[{source}] 提问 ({tag})"));
+                    if !text.is_empty() {
+                        out.push_str(&format!(" {text}"));
+                    }
+                }
+            }
+            BatchCard::Credential {
+                source,
+                label,
+                cross_bot,
+            } => {
+                credential |= !*cross_bot;
+                out.push('\n');
+                if *cross_bot {
+                    out.push_str(&format!("[{source}] 凭据请求 请在 Neha 客户端查看并填写"));
+                } else {
+                    let label = short_field(label, BATCH_SUMMARY_LIMIT).unwrap_or_default();
+                    out.push_str(&format!("[{source}] 凭据请求"));
+                    if !label.is_empty() {
+                        out.push_str(&format!("：{label}"));
+                    }
+                }
+            }
+            BatchCard::Takeover {
+                source,
+                text,
+                cross_bot,
+            } => {
+                takeover |= !*cross_bot;
+                out.push('\n');
+                if *cross_bot {
+                    out.push_str(&format!("[{source}] 接管请求 请在 Neha 客户端查看并处理"));
+                } else {
+                    let text = short_field(text, BATCH_SUMMARY_LIMIT).unwrap_or_default();
+                    out.push_str(&format!("[{source}] 接管请求"));
+                    if !text.is_empty() {
+                        out.push_str(&format!("：{text}"));
+                    }
+                }
+            }
+        }
+    }
+    let mut guide = Vec::new();
+    for tag in approvals {
+        guide.push(format!("审批：1 {tag} 允许一次，0 {tag} 拒绝"));
+    }
+    for tag in questions {
+        guide.push(format!("提问：回答内容 {tag}，或 /skip {tag} 跳过"));
+    }
+    if credential {
+        guide.push("凭据：请打开 Neha 客户端填写；回复 0 拒绝".to_owned());
+    }
+    if takeover {
+        guide.push("接管：回复 0 暂不".to_owned());
+    }
+    if !guide.is_empty() {
+        out.push_str("\n回复指引：");
+        for line in guide {
+            out.push('\n');
+            out.push_str(&line);
+        }
+    }
+    out
 }
 
 /// Words one approval caution as the User reads it, mirroring the client.
@@ -596,6 +862,16 @@ struct FinishedRun {
     automation: bool,
     reply_text: Option<String>,
     reply_file: Option<FileView>,
+    /// The last Page Card the Run's reply Messages carried, when one did.
+    page: Option<FinishedRunPage>,
+}
+
+/// One Page Card a finished Run's reply showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FinishedRunPage {
+    pub(crate) page: Id,
+    pub(crate) title: String,
+    pub(crate) version: u32,
 }
 
 /// Chooses the connection that answers one notice.
@@ -670,17 +946,19 @@ async fn deliver_finished_result(
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
-    let Some(run) = finished_run(server, data).await else {
+    let Some(run) = finished_run(server, data, Some(event.seq)).await else {
         return;
     };
-    let Some(connection_id) = reply_connection_id(
-        origin,
+    let acting_connection = server.state.read().ok().and_then(|state| {
         server
             .channels
             .connection_for(run.acting)
-            .map(|connection| (connection.id, connection.target_bot_id)),
-        run.bot,
-    ) else {
+            .map(|connection| {
+                let target = connection.target_bot(&state);
+                (connection.id, target)
+            })
+    });
+    let Some(connection_id) = reply_connection_id(origin, acting_connection, run.bot) else {
         tracing::debug!(
             target: "neha::channel",
             event = "channel.delivery_skipped",
@@ -701,21 +979,27 @@ async fn deliver_finished_result(
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
+    let (target_bot, muted) = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        (
+            connection.target_bot(&state),
+            state.notification_muted(
+                run.acting,
+                NotificationScope::Bot { bot: run.bot },
+                Some(run.bot),
+            ),
+        )
+    };
     // The refresh may have observed a target change made while the earlier
     // lookup was in flight. Re-check the refreshed row, not the stale one.
-    if origin.is_none() && connection.target_bot_id != Some(run.bot) {
+    if origin.is_none() && target_bot != Some(run.bot) {
         return;
     }
     let suppressed = server
         .presence
         .suppresses(run.acting, NoticeKind::Result, run.chat);
-    let muted = server.state.read().is_ok_and(|state| {
-        state.notification_muted(
-            run.acting,
-            NotificationScope::Bot { bot: run.bot },
-            Some(run.bot),
-        )
-    });
     // A desktop User Run follows the long-run rule; an Automation Run is
     // pushed however short it ran, and a Run this channel started skips the
     // matrix entirely.
@@ -775,7 +1059,7 @@ async fn deliver_finished_result(
     };
     // A Run whose Bot is not the connection's target still answers, marked so
     // the User knows which Bot replied after a target switch.
-    let text = if connection.target_bot_id != Some(run.bot) {
+    let text = if target_bot != Some(run.bot) {
         format!(
             "{}{text}",
             cross_bot_prefix(bot_display_name(server, run.bot).as_deref())
@@ -801,6 +1085,16 @@ async fn deliver_finished_result(
     );
     if let Some(file) = run.reply_file {
         deliver_file(server, &connection, &file).await;
+    }
+    if let Some(page) = run.page {
+        // A preview waits up to six seconds for an offline Desktop shell, so
+        // Page delivery runs off the outbound loop and never delays a waiting
+        // card window or the next event.
+        let server = Arc::clone(server);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            deliver_page(&server, &connection, &page).await;
+        });
     }
 }
 
@@ -828,7 +1122,11 @@ fn channel_container_allowed(server: &SpaceServer, chat: Id) -> bool {
 /// Hot state evicts a terminal Run with every Message and File after each
 /// commit, so the projection is the only source still holding them when the
 /// event is delivered.
-async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<FinishedRun> {
+async fn finished_run(
+    server: &SpaceServer,
+    data: &RunFinished,
+    upper: Option<Seq>,
+) -> Option<FinishedRun> {
     let reader = server.store.reader();
     let run = reader.run_by_id(data.run).await.ok().flatten()?;
     // A quiet Watcher check and a Subagent's own Run are not User-facing work.
@@ -849,6 +1147,7 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
         Some(file) => reader.file_by_id(file).await.ok().flatten(),
         None => None,
     };
+    let page = finished_run_page(server, &run, upper).await;
     Some(FinishedRun {
         chat: run.chat,
         bot: run.bot,
@@ -857,6 +1156,7 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
         automation: run.origin == RunOrigin::StandingWork || run.standing_work.is_some(),
         reply_text: message.map(|message| message.text),
         reply_file,
+        page,
     })
 }
 
@@ -903,43 +1203,345 @@ async fn deliver_file(server: &Arc<SpaceServer>, connection: &ChannelConnection,
         media_type: file.media_type.clone(),
         bytes,
     };
+    let _ = send_media_message(server, connection, &media, "file").await;
+}
+
+/// Sends one outbound media item through the protocol client.
+///
+/// A stale token retires the connection; every failure is logged and returns
+/// `false` so the caller can fall back or leave earlier delivery untouched.
+async fn send_media_message(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    media: &OutboundMedia,
+    notice: &'static str,
+) -> bool {
+    if connection.last_context_token.trim().is_empty() {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.delivery_failed",
+            notice = notice,
+            error_kind = "context_token",
+            "an outbound media message has no context token to answer with"
+        );
+        return false;
+    }
     let Ok(client) = server.channels.client(connection) else {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
-            notice = "file",
+            notice = notice,
             error_kind = "token",
-            "a Reply File has no usable bot token"
+            "an outbound media message has no usable bot token"
         );
-        return;
+        return false;
     };
     match client
         .send_media(
             &connection.external_user_id,
             &connection.last_context_token,
-            &media,
+            media,
         )
         .await
     {
-        Ok(()) => tracing::debug!(
-            target: "neha::channel",
-            event = "channel.delivery_sent",
-            notice = "file",
-            "a Reply File reached the phone"
-        ),
+        Ok(()) => {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_sent",
+                notice = notice,
+                "an outbound media message reached the phone"
+            );
+            true
+        }
         Err(ChannelError::StaleToken) => {
             server
                 .channels
                 .mark_reauthorization(connection.id, connection.token_generation, "stale token")
                 .await;
+            false
         }
-        Err(_) => tracing::warn!(
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = notice,
+                error_kind = "protocol",
+                "an outbound media message could not be sent"
+            );
+            false
+        }
+    }
+}
+
+/// Returns the Page Card reference of one Message, when it carries one.
+fn page_card_reference(message: &MessageView) -> Option<PageCardReference> {
+    let card = message.card.as_ref()?;
+    if card.kind != PAGE_CARD_KIND {
+        return None;
+    }
+    serde_json::from_value(card.input.clone()?).ok()
+}
+
+/// Finds the last Page Card one finished Run's Messages carried.
+///
+/// The hot collection is read first; when it was evicted at commit, the
+/// projection is paged after the Run's queue cursor up to the terminal event.
+async fn finished_run_page(
+    server: &SpaceServer,
+    run: &RunView,
+    upper: Option<Seq>,
+) -> Option<FinishedRunPage> {
+    let mut reference = None;
+    {
+        let Ok(state) = server.state.read() else {
+            return None;
+        };
+        if let Ok(messages) = state.messages.try_iter() {
+            for message in messages {
+                if message.run == Some(run.id)
+                    && let Some(card) = page_card_reference(message)
+                {
+                    reference = Some(card);
+                }
+            }
+        }
+    }
+    if reference.is_none() {
+        let reader = server.store.reader();
+        let mut cursor = run.seq;
+        'pages: loop {
+            let Ok(page) = reader
+                .message_page(crate::store::read::MessagePageQuery {
+                    chat: run.chat,
+                    thread: None,
+                    roots_only: false,
+                    after: Some(cursor),
+                    before: None,
+                    message: None,
+                    limit: 256,
+                })
+                .await
+            else {
+                break;
+            };
+            if page.messages.is_empty() {
+                break;
+            }
+            let mut last = cursor;
+            for message in &page.messages {
+                if upper.is_some_and(|upper| message.seq >= upper) {
+                    break 'pages;
+                }
+                last = message.seq;
+                if message.run == Some(run.id)
+                    && let Some(card) = page_card_reference(message)
+                {
+                    reference = Some(card);
+                }
+            }
+            if !page.has_more || last <= cursor {
+                break;
+            }
+            cursor = last;
+        }
+    }
+    let reference = reference?;
+    let title = {
+        let from_state = server.state.read().ok().and_then(|state| {
+            state
+                .pages
+                .get(&reference.page)
+                .map(|record| record.view.title.clone())
+        });
+        match from_state {
+            Some(title) => Some(title),
+            None => server
+                .store
+                .reader()
+                .page_by_id(reference.page)
+                .await
+                .ok()
+                .flatten()
+                .map(|view| view.title),
+        }
+    };
+    Some(FinishedRunPage {
+        page: reference.page,
+        title: title
+            .and_then(|title| short_field(&title, PAGE_TITLE_LIMIT))
+            .unwrap_or_else(|| "页面".to_owned()),
+        version: reference.version,
+    })
+}
+
+/// Delivers one Run Page Card after its text and File.
+///
+/// A public HTTPS origin gets a short link; otherwise the Space asks the
+/// Desktop shell for a PNG preview and sends it as an image, falling back to a
+/// plain text line with an HTML-derived summary. Every failure only warns.
+async fn deliver_page(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    page: &FinishedRunPage,
+) {
+    if !server.channels.enabled()
+        || matches!(
+            connection.status,
+            ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+        )
+    {
+        return;
+    }
+    if let Some(origin) = deep_link_origin(server) {
+        let text = page_link_text(origin.trim_end_matches('/'), page);
+        if let Err(error) = send_text(server, connection, &text).await {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_failed",
+                notice = "page",
+                error = %error,
+                "a Page link could not be sent"
+            );
+        }
+        return;
+    }
+    if let Some(bytes) = server.page_previews.preview(server, page.page).await
+        && !bytes.is_empty()
+        && bytes.len() as u64 <= PAGE_PREVIEW_LIMIT
+    {
+        let media = OutboundMedia {
+            kind: MediaKind::Image,
+            name: format!("page-{}.png", page.page),
+            media_type: "image/png".to_owned(),
+            bytes: bytes.to_vec(),
+        };
+        if send_media_message(server, connection, &media, "page").await {
+            return;
+        }
+    }
+    let summary = page_summary(server, page.page).await;
+    let text = page_fallback_text(&page.title, summary.as_deref());
+    if let Err(error) = send_text(server, connection, &text).await {
+        tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
-            notice = "file",
-            error_kind = "protocol",
-            "a Reply File could not be sent"
-        ),
+            notice = "page",
+            error = %error,
+            "a Page fallback line could not be sent"
+        );
+    }
+}
+
+/// Returns the text that opens one Page by its public HTTPS origin.
+pub(crate) fn page_link_text(origin: &str, page: &FinishedRunPage) -> String {
+    format!(
+        "页面：{}\n{}/api/pages/{}/content?v={}",
+        page.title,
+        origin.trim_end_matches('/'),
+        page.page,
+        page.version
+    )
+}
+
+/// Returns the plain-text fallback line for one Page.
+pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
+    match summary.map(str::trim).filter(|summary| !summary.is_empty()) {
+        Some(summary) => format!("已生成页面：{title}（{summary}），请打开 Neha 客户端查看。"),
+        None => format!("已生成页面：{title}，请打开 Neha 客户端查看。"),
+    }
+}
+
+/// Reads a short plain-text summary of the Page's current HTML body.
+async fn page_summary(server: &SpaceServer, page: Id) -> Option<String> {
+    let sha256 = {
+        let from_state = server.state.read().ok().and_then(|state| {
+            state
+                .pages
+                .get(&page)
+                .map(|record| record.view.sha256.clone())
+        });
+        match from_state {
+            Some(sha256) => sha256,
+            None => {
+                server
+                    .store
+                    .reader()
+                    .page_by_id(page)
+                    .await
+                    .ok()
+                    .flatten()?
+                    .sha256
+            }
+        }
+    };
+    let bytes = server.blobs.get(&sha256).await.ok()?;
+    let html = std::str::from_utf8(&bytes).ok()?;
+    html_summary(html, PAGE_SUMMARY_LIMIT)
+}
+
+/// Strips tags and script/style bodies from one HTML document, collapses
+/// whitespace, and returns at most `limit` characters of readable text.
+pub(crate) fn html_summary(html: &str, limit: usize) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut text = String::new();
+    let mut index = 0;
+    while index < html.len() {
+        let Some(relative) = html[index..].find('<') else {
+            text.push_str(&html[index..]);
+            break;
+        };
+        let tag_start = index + relative;
+        text.push_str(&html[index..tag_start]);
+        // One tag boundary separates adjacent block text such as
+        // `</h1><p>`; whitespace collapsing trims the extra space later.
+        text.push(' ');
+        if lower[tag_start..].starts_with("<!--") {
+            match html[tag_start + 4..].find("-->") {
+                Some(end) => {
+                    index = tag_start + 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let Some(relative_end) = html[tag_start..].find('>') else {
+            break;
+        };
+        let tag_end = tag_start + relative_end;
+        let inner = lower[tag_start + 1..tag_end].trim_start();
+        let name = inner
+            .trim_start_matches('/')
+            .split(|character: char| character.is_whitespace() || character == '/')
+            .next()
+            .unwrap_or_default();
+        if name == "script" || name == "style" {
+            let closing = format!("</{name}");
+            let Some(end_relative) = lower[tag_end + 1..].find(&closing) else {
+                break;
+            };
+            let closing_start = tag_end + 1 + end_relative;
+            match html[closing_start..].find('>') {
+                Some(close_end) => {
+                    index = closing_start + close_end + 1;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        index = tag_end + 1;
+    }
+    let decoded = text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    let collapsed = one_line(&decoded);
+    if collapsed.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&collapsed, limit))
     }
 }
 
@@ -1075,12 +1677,35 @@ fn deep_link_origin(server: &SpaceServer) -> Option<String> {
         .or_else(|| phone_origin(&server.browser_origin()))
 }
 
-/// One waiting card before the connection that carries it (and so its short
-/// tag) is known.
+/// One parsed waiting event before a connection recipient is chosen.
+#[derive(Clone)]
+struct WaitingPayload {
+    run: Id,
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    source: String,
+    card: PendingCard,
+}
+
+impl WaitingPayload {
+    /// Returns the stable identifier this card's deduplication uses.
+    fn key(&self) -> Id {
+        match &self.card {
+            PendingCard::Approval { approval, .. } => *approval,
+            PendingCard::Question { question, .. } => *question,
+            PendingCard::Credential { request, .. } => *request,
+            PendingCard::Takeover { request, .. } => *request,
+        }
+    }
+}
+
+/// What one waiting event asks, with the identifiers its permission and
+/// answerability rules read.
+#[derive(Clone)]
 enum PendingCard {
     Approval {
         approval: Id,
-        bot_name: String,
         tool: String,
         summary: String,
         cwd: Option<String>,
@@ -1088,75 +1713,321 @@ enum PendingCard {
         lasting_scope: Option<String>,
     },
     Question {
+        question: Id,
         text: String,
         options: Vec<String>,
         detail: Option<String>,
     },
     Credential {
+        request: Id,
         label: String,
         purpose: String,
     },
     Takeover {
+        request: Id,
         text: String,
     },
 }
 
-/// One waiting event's fields, with the card still unaddressed.
-struct WaitingPayload {
+/// One card buffered for one connection recipient.
+#[derive(Clone)]
+struct WaitingEntry {
+    user: Id,
+    payload: WaitingPayload,
+}
+
+/// One waiting card resolved against current state at flush time.
+struct ReadyWaiting {
     run: Id,
     chat: Id,
     bot: Id,
-    acting: Id,
+    user: Id,
+    container: ContainerKind,
+    source: String,
+    muted: bool,
+    cross_bot: bool,
+    approval_tag: Option<String>,
     card: PendingCard,
 }
 
-/// Delivers one waiting Event to the channel.
-///
-/// Returns whether the Event passed the channel's own container gate. A Group,
-/// Board, or unknown Conversation is refused before any connection is read;
-/// the tests ask this entry point instead of repeating its parts.
-async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) -> bool {
-    let Some(payload) = waiting_payload(server, event).await else {
-        return false;
-    };
-    // The channel is one User's private Chat with one Bot. Nothing shared or
-    // Board-shaped may leak into it.
-    if !channel_container_allowed(server, payload.chat) {
-        return false;
+/// Whether `user` may answer one waiting card, from the same authority the
+/// client's attention list reads.
+fn waiting_user_allowed(state: &State, payload: &WaitingPayload, user: Id) -> bool {
+    match &payload.card {
+        PendingCard::Approval { approval, .. } => {
+            let Some(view) = state
+                .approvals
+                .iter()
+                .find(|view| view.approval == *approval)
+            else {
+                return false;
+            };
+            if view.decided.is_some() || view.expired {
+                return false;
+            }
+            if state.is_threaded_container(payload.chat)
+                && !state.reads_container(payload.chat, user)
+            {
+                return false;
+            }
+            state
+                .approval_audience(view, user)
+                .is_some_and(|audience| audience.can_answer)
+        }
+        PendingCard::Question { question, .. } => {
+            let Some(view) = state.questions.get(question) else {
+                return false;
+            };
+            if !view.pending() {
+                return false;
+            }
+            let Some(run) = state.runs.get(&view.run) else {
+                return false;
+            };
+            if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+                return false;
+            }
+            state.question_refusal(view, user).is_none()
+        }
+        PendingCard::Credential { request, .. } => {
+            if state.container_kind(payload.chat) != Some(ContainerKind::Chat) {
+                return false;
+            }
+            let Some(view) = state.vault_requests.get(request) else {
+                return false;
+            };
+            if !view.pending() || view.acting != user {
+                return false;
+            }
+            state.credential_refusal(view, user).is_none()
+        }
+        PendingCard::Takeover { request, .. } => {
+            if state.container_kind(payload.chat) != Some(ContainerKind::Chat) {
+                return false;
+            }
+            let Some(run) = state.runs.get(&payload.run) else {
+                return false;
+            };
+            if run.status != RunStatus::Waiting || run.quiet || run.subagent.is_some() {
+                return false;
+            }
+            let Some(waiting) = &run.waiting else {
+                return false;
+            };
+            if waiting.reason != RunWaitReason::Takeover
+                || waiting.answer.is_some()
+                || waiting.request != Some(*request)
+            {
+                return false;
+            }
+            state.takeover_refusal(run, user).is_none()
+        }
     }
-    deliver_waiting_card(server, payload).await;
-    true
 }
 
-async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload) {
+/// Returns every User who may answer one waiting card.
+///
+/// A Chat delivers only to its acting User; a Group or Board enumerates the
+/// Users its Grants let answer. Credential and Takeover cards stay in private
+/// Chats.
+fn waiting_recipients(state: &State, payload: &WaitingPayload) -> Vec<Id> {
+    match state.container_kind(payload.chat) {
+        Some(ContainerKind::Chat) => {
+            if waiting_user_allowed(state, payload, payload.acting) {
+                vec![payload.acting]
+            } else {
+                Vec::new()
+            }
+        }
+        Some(ContainerKind::Group | ContainerKind::Board) => match &payload.card {
+            PendingCard::Approval { .. } | PendingCard::Question { .. } => state
+                .users
+                .keys()
+                .copied()
+                .filter(|user| waiting_user_allowed(state, payload, *user))
+                .collect(),
+            PendingCard::Credential { .. } | PendingCard::Takeover { .. } => Vec::new(),
+        },
+        None => Vec::new(),
+    }
+}
+
+/// The display label of one Conversation: a Bot's name in a Chat, `Board ·
+/// Task` in a standalone Board, or `Group · topic` in a Group.
+pub(crate) async fn container_source(server: &SpaceServer, chat: Id, run: Id, bot: Id) -> String {
+    let (container, label, bot_name, root) = {
+        let Ok(state) = server.state.read() else {
+            return "Bot".to_owned();
+        };
+        let container = state.container_kind(chat);
+        let bot_name = state
+            .bots
+            .get(&bot)
+            .map(|bot| bot.name.clone())
+            .unwrap_or_else(|| "Bot".to_owned());
+        match container {
+            Some(ContainerKind::Chat) => (container, None, bot_name, None),
+            Some(ContainerKind::Board) => {
+                let label = state
+                    .boards
+                    .get(&chat)
+                    .map(|board| board.name.clone())
+                    .unwrap_or_else(|| "看板".to_owned());
+                let root = board_task_root(&state, chat, run);
+                (container, Some(label), bot_name, root)
+            }
+            Some(ContainerKind::Group) => {
+                let label = state
+                    .groups
+                    .get(&chat)
+                    .map(|group| group.name.clone())
+                    .unwrap_or_else(|| "群".to_owned());
+                let root = state
+                    .runs
+                    .get(&run)
+                    .map(|run| run.thread_id.unwrap_or(run.message));
+                (container, Some(label), bot_name, root)
+            }
+            None => (None, None, bot_name, None),
+        }
+    };
+    match container {
+        Some(ContainerKind::Chat) => bot_name,
+        Some(ContainerKind::Board) => {
+            let title = message_title(server, chat, root, TASK_TITLE_LIMIT)
+                .await
+                .unwrap_or_else(|| "任务".to_owned());
+            format!("{} · {title}", label.unwrap_or_else(|| "看板".to_owned()))
+        }
+        Some(ContainerKind::Group) => {
+            let title = message_title(server, chat, root, TASK_TITLE_LIMIT)
+                .await
+                .unwrap_or(bot_name);
+            format!("{} · {title}", label.unwrap_or_else(|| "群".to_owned()))
+        }
+        None => "Bot".to_owned(),
+    }
+}
+
+/// Finds the root Message of the Task one Run works in a Board, when it names
+/// one.
+fn board_task_root(state: &State, chat: Id, run: Id) -> Option<Id> {
+    state
+        .tasks
+        .values()
+        .find(|task| task.group == chat && task.active_run == Some(run))
+        .or_else(|| {
+            let thread = state.runs.get(&run).and_then(|run| run.thread_id);
+            thread.and_then(|thread| {
+                state
+                    .tasks
+                    .values()
+                    .find(|task| task.group == chat && task.thread == thread)
+            })
+        })
+        .map(|task| task.root_message)
+        .or_else(|| {
+            state
+                .runs
+                .get(&run)
+                .map(|run| run.thread_id.unwrap_or(run.message))
+        })
+}
+
+/// Reads one Message's collapsed title from Hot state or the projection.
+async fn message_title(
+    server: &SpaceServer,
+    chat: Id,
+    root: Option<Id>,
+    limit: usize,
+) -> Option<String> {
+    let root = root?;
+    let from_state = server.state.read().ok().and_then(|state| {
+        state
+            .message(root, chat)
+            .map(|message| message.text.clone())
+    });
+    let text = match from_state {
+        Some(text) => Some(text),
+        None => server
+            .store
+            .reader()
+            .message_by_id(root)
+            .await
+            .ok()
+            .flatten()
+            .map(|message| message.text),
+    };
+    text.and_then(|text| short_field(&text, limit))
+}
+
+/// Buffers one waiting Event for every connection whose User may answer it.
+async fn enqueue_waiting(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    batch: &mut WaitingBatch<WaitingEntry>,
+) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
-    let WaitingPayload {
-        run,
-        chat,
-        bot,
-        acting,
-        card,
-    } = payload;
-    let origin = server.store.channel_run_origin(run).await.ok().flatten();
-    let Some(connection_id) = reply_connection_id(
-        origin,
-        server
-            .channels
-            .connection_for(acting)
-            .map(|connection| (connection.id, connection.target_bot_id)),
-        bot,
-    ) else {
-        tracing::debug!(
-            target: "neha::channel",
-            event = "channel.delivery_skipped",
-            notice = "waiting",
-            reason = "target_bot",
-            "a waiting card has no channel connection bound to its Bot"
-        );
+    let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
+    let recipients = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        waiting_recipients(&state, &payload)
+    };
+    if recipients.is_empty() {
+        return;
+    }
+    let source = container_source(server, payload.chat, payload.run, payload.bot).await;
+    let payload = WaitingPayload { source, ..payload };
+    let key = payload.key();
+    let now = now_micros();
+    for connection in server.channels.connections() {
+        if recipients.contains(&connection.user_id) {
+            batch.push(
+                connection.id,
+                key,
+                WaitingEntry {
+                    user: connection.user_id,
+                    payload: payload.clone(),
+                },
+                now,
+            );
+        }
+    }
+}
+
+/// Flushes every connection's four-second window that has elapsed.
+async fn flush_waiting(
+    server: &Arc<SpaceServer>,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    now: i64,
+) {
+    for (connection_id, entries) in batch.due(now) {
+        deliver_waiting_connection(server, connection_id, entries, now).await;
+    }
+}
+
+/// Resolves current state and delivers one connection's due waiting cards as
+/// one message.
+///
+/// Each entry is re-checked against current state: an answered or expired
+/// card, a lost permission, a mute, a viewing lease, or a closed matrix drops
+/// it. A channel-origin Chat card still answers through `Origin`; every other
+/// card follows the proactive matrix.
+async fn deliver_waiting_connection(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<WaitingEntry>,
+    now: i64,
+) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
     if server
         .channels
         .refresh_connection(connection_id)
@@ -1168,76 +2039,122 @@ async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
-    if origin.is_none() && connection.target_bot_id != Some(bot) {
+    let mut ready = Vec::new();
+    {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        let target_bot = connection.target_bot(&state);
+        for entry in entries {
+            if entry.user != connection.user_id {
+                continue;
+            }
+            if !waiting_user_allowed(&state, &entry.payload, entry.user) {
+                continue;
+            }
+            let Some(container) = state.container_kind(entry.payload.chat) else {
+                continue;
+            };
+            if let Some(ready_entry) =
+                ready_waiting(&state, &entry.payload, entry.user, container, target_bot)
+            {
+                ready.push(ready_entry);
+            }
+        }
+    }
+    if ready.is_empty() {
         return;
     }
-    let muted = server.state.read().ok().is_some_and(|state| {
-        state.notification_muted(acting, NotificationScope::Bot { bot }, Some(bot))
-    });
-    let suppressed = server
-        .presence
-        .suppresses(acting, NoticeKind::Waiting, chat);
-    let decision = delivery_decision(DeliveryInput {
-        origin: origin.is_some(),
-        kind: DeliveryKind::Waiting,
-        suppressed,
-        muted,
-        mode: connection.sync_mode,
-        window_open: connection.proactive_window_open(now_micros()),
-        active: connection.status == ChannelStatus::Active,
-    });
-    if decision == Delivery::Skip {
-        tracing::debug!(
-            target: "neha::channel",
-            event = "channel.delivery_skipped",
-            notice = "waiting",
-            reason = if muted {
-                "muted"
-            } else if suppressed {
-                "presence"
-            } else if connection.sync_mode == SyncMode::WechatOnly {
-                "wechat_only"
-            } else if connection.status != ChannelStatus::Active {
-                "inactive"
-            } else {
-                "window_closed"
-            },
-            "a waiting card did not reach the phone"
-        );
+    let mut deliverable = Vec::new();
+    for entry in ready {
+        let origin = if entry.container == ContainerKind::Chat {
+            server
+                .store
+                .channel_run_origin(entry.run)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        // A Chat waiting card from another Bot is not this connection's
+        // delivery unless the channel started its Run: keep the one-to-one
+        // Chat rule. A Board or Group card is addressed by its answerable User
+        // instead, whatever Bot asked.
+        if entry.cross_bot && origin != Some(connection.id) {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "waiting",
+                reason = "target_bot",
+                "a Chat waiting card from another Bot did not reach the phone"
+            );
+            continue;
+        }
+        if origin == Some(connection.id) {
+            if connection.last_context_token.trim().is_empty() {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.delivery_skipped",
+                    notice = "waiting",
+                    reason = "no_context_token",
+                    "a channel-started waiting card has no context token to answer with"
+                );
+                continue;
+            }
+        } else {
+            let suppressed =
+                server
+                    .presence
+                    .suppresses(entry.user, NoticeKind::Waiting, entry.chat);
+            let decision = delivery_decision(DeliveryInput {
+                origin: false,
+                kind: DeliveryKind::Waiting,
+                suppressed,
+                muted: entry.muted,
+                mode: connection.sync_mode,
+                window_open: connection.proactive_window_open(now),
+                active: connection.status == ChannelStatus::Active,
+            });
+            if decision == Delivery::Skip {
+                tracing::debug!(
+                    target: "neha::channel",
+                    event = "channel.delivery_skipped",
+                    notice = "waiting",
+                    reason = waiting_skip_reason(entry.muted, &connection, suppressed),
+                    "a waiting card did not reach the phone"
+                );
+                continue;
+            }
+        }
+        deliverable.push(entry);
+    }
+    if deliverable.is_empty() {
         return;
     }
-    if origin.is_some() && connection.last_context_token.trim().is_empty() {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_skipped",
-            notice = "waiting",
-            reason = "no_context_token",
-            "a channel-started waiting card has no context token to answer with"
-        );
+    // Approval tags are persisted for this connection when the card flushes.
+    let mut cards = Vec::with_capacity(deliverable.len());
+    for mut entry in deliverable {
+        if let PendingCard::Approval { approval, .. } = &entry.card {
+            let Some(tag) = server
+                .channels
+                .tag_for_approval(connection.id, *approval)
+                .await
+            else {
+                continue;
+            };
+            entry.approval_tag = Some(tag);
+        }
+        cards.push(entry);
+    }
+    if cards.is_empty() {
         return;
     }
-    let cross_bot = connection.target_bot_id != Some(bot);
-    let single = waiting_total(server, chat) == 1;
-    let Some(card) = addressed_card(server, &connection, chat, card, single, cross_bot).await
-    else {
-        return;
-    };
-    let mut text = if cross_bot && !matches!(card, WaitingCard::Approval { .. }) {
-        // A Question, Credential, or takeover card cannot be answered safely
-        // against another Bot's target; send the User to the client instead of
-        // inviting a reply the channel would route elsewhere.
-        "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+    let mut text = if cards.len() == 1 {
+        single_waiting_text(server, &cards[0])
     } else {
-        waiting_text(&card)
+        merged_waiting_text(&cards)
     };
-    // An Approval names its Bot in the title; the other cards do not, so a
-    // reply that switched its target Bot still says which Bot is waiting.
-    if !matches!(card, WaitingCard::Approval { .. }) && connection.target_bot_id != Some(bot) {
-        text = format!(
-            "{}{text}",
-            cross_bot_prefix(bot_display_name(server, bot).as_deref())
-        );
-    }
     if let Some(origin) = deep_link_origin(server) {
         text.push('\n');
         text.push_str(&origin);
@@ -1259,51 +2176,257 @@ async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload
     }
 }
 
-/// Fills in the fields a card needs from the connection and the live state.
-async fn addressed_card(
-    server: &SpaceServer,
-    connection: &ChannelConnection,
-    chat: Id,
-    card: PendingCard,
-    single: bool,
-    cross_bot: bool,
-) -> Option<WaitingCard> {
-    Some(match card {
+/// Resolves one buffered card against current state and the connection's
+/// effective target Bot.
+fn ready_waiting(
+    state: &State,
+    payload: &WaitingPayload,
+    user: Id,
+    container: ContainerKind,
+    target_bot: Option<Id>,
+) -> Option<ReadyWaiting> {
+    let cross_bot = container == ContainerKind::Chat && target_bot != Some(payload.bot);
+    let muted = match container {
+        ContainerKind::Chat => state.notification_muted(
+            user,
+            NotificationScope::Bot { bot: payload.bot },
+            Some(payload.bot),
+        ),
+        ContainerKind::Group => state.notification_muted(
+            user,
+            NotificationScope::Group {
+                group: payload.chat,
+            },
+            Some(payload.bot),
+        ),
+        ContainerKind::Board => state.notification_muted(
+            user,
+            NotificationScope::Board {
+                board: payload.chat,
+            },
+            Some(payload.bot),
+        ),
+    };
+    let card = match &payload.card {
         PendingCard::Approval {
             approval,
-            bot_name,
+            lasting_scope,
+            ..
+        } => {
+            let view = state
+                .approvals
+                .iter()
+                .find(|view| view.approval == *approval)?;
+            let audience = state.approval_audience(view, user)?;
+            if !audience.can_answer {
+                return None;
+            }
+            PendingCard::Approval {
+                approval: *approval,
+                tool: audience.tool,
+                summary: truncate_summary(&audience.summary),
+                cwd: audience.cwd,
+                cautions: audience.cautions,
+                lasting_scope: if container == ContainerKind::Chat && user == payload.acting {
+                    lasting_scope.clone()
+                } else {
+                    None
+                },
+            }
+        }
+        PendingCard::Question { question, .. } => {
+            let view = state.questions.get(question)?;
+            if !view.pending() {
+                return None;
+            }
+            let run = state.runs.get(&view.run)?;
+            if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+                return None;
+            }
+            if state.question_refusal(view, user).is_some() {
+                return None;
+            }
+            PendingCard::Question {
+                question: *question,
+                text: view.input.text.clone(),
+                options: view.input.options.clone().unwrap_or_default(),
+                detail: view.input.detail.clone(),
+            }
+        }
+        PendingCard::Credential {
+            request,
+            label,
+            purpose,
+        } => {
+            if container != ContainerKind::Chat {
+                return None;
+            }
+            PendingCard::Credential {
+                request: *request,
+                label: label.clone(),
+                purpose: purpose.clone(),
+            }
+        }
+        PendingCard::Takeover { request, text } => {
+            if container != ContainerKind::Chat {
+                return None;
+            }
+            PendingCard::Takeover {
+                request: *request,
+                text: text.clone(),
+            }
+        }
+    };
+    Some(ReadyWaiting {
+        run: payload.run,
+        chat: payload.chat,
+        bot: payload.bot,
+        user,
+        container,
+        source: payload.source.clone(),
+        muted,
+        cross_bot,
+        approval_tag: None,
+        card,
+    })
+}
+
+/// Renders one card that arrived alone in a connection's batch.
+fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
+    let shared = card.container != ContainerKind::Chat;
+    let cross_bot = card.cross_bot;
+    let mut text = match &card.card {
+        PendingCard::Approval {
             tool,
             summary,
             cwd,
             cautions,
             lasting_scope,
-        } => WaitingCard::Approval {
-            bot_name,
-            tag: server
-                .channels
-                .tag_for_approval(connection.id, approval)
-                .await?,
-            tool,
-            summary: truncate_summary(&summary),
-            cwd,
-            cautions,
-            lasting_scope,
-            pending: pending_approvals_in_chat(server, chat),
-            single,
-            cross_bot,
-        },
+            ..
+        } => {
+            let pending = pending_approvals_in_chat(server, card.chat);
+            let single = !shared && !cross_bot && waiting_total(server, card.chat) == 1;
+            waiting_text(&WaitingCard::Approval {
+                source: card.source.clone(),
+                tag: card
+                    .approval_tag
+                    .clone()
+                    .unwrap_or_else(|| "#A?".to_owned()),
+                tool: tool.clone(),
+                summary: summary.clone(),
+                cwd: cwd.clone(),
+                cautions: cautions.clone(),
+                lasting_scope: lasting_scope.clone(),
+                pending,
+                single,
+                cross_bot,
+                shared,
+            })
+        }
         PendingCard::Question {
+            question,
             text,
             options,
             detail,
-        } => WaitingCard::Question {
-            text,
-            options,
-            detail,
-        },
-        PendingCard::Credential { label, purpose } => WaitingCard::Credential { label, purpose },
-        PendingCard::Takeover { text } => WaitingCard::Takeover { text },
-    })
+        } => {
+            if cross_bot {
+                let tag = question_tag(*question);
+                format!(
+                    "有一条待处理请求，请在 Neha 客户端查看并回答。提问编号 {tag}；也可回复 回答内容 {tag} 或 /skip {tag}。"
+                )
+            } else {
+                let tag = (shared || cross_bot).then(|| question_tag(*question));
+                waiting_text(&WaitingCard::Question {
+                    source: card.source.clone(),
+                    tag,
+                    text: text.clone(),
+                    options: options.clone(),
+                    detail: detail.clone(),
+                })
+            }
+        }
+        PendingCard::Credential { label, purpose, .. } => {
+            if cross_bot {
+                "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+            } else {
+                waiting_text(&WaitingCard::Credential {
+                    label: label.clone(),
+                    purpose: purpose.clone(),
+                })
+            }
+        }
+        PendingCard::Takeover { text, .. } => {
+            if cross_bot {
+                "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+            } else {
+                waiting_text(&WaitingCard::Takeover { text: text.clone() })
+            }
+        }
+    };
+    // An Approval names its Bot in the title; the other cards do not, so a
+    // reply that switched its target Bot still says which Bot is waiting.
+    if cross_bot && !matches!(card.card, PendingCard::Approval { .. }) {
+        text = format!(
+            "{}{text}",
+            cross_bot_prefix(bot_display_name(server, card.bot).as_deref())
+        );
+    }
+    text
+}
+
+/// Renders several cards from one connection's four-second window.
+fn merged_waiting_text(cards: &[ReadyWaiting]) -> String {
+    let batch = cards
+        .iter()
+        .map(|card| match &card.card {
+            PendingCard::Approval { tool, summary, .. } => BatchCard::Approval {
+                source: card.source.clone(),
+                tag: card
+                    .approval_tag
+                    .clone()
+                    .unwrap_or_else(|| "#A?".to_owned()),
+                tool: tool.clone(),
+                summary: summary.clone(),
+                cross_bot: card.cross_bot,
+            },
+            PendingCard::Question { question, text, .. } => BatchCard::Question {
+                source: card.source.clone(),
+                tag: question_tag(*question),
+                text: text.clone(),
+                cross_bot: card.cross_bot,
+            },
+            PendingCard::Credential { label, .. } => BatchCard::Credential {
+                source: card.source.clone(),
+                label: label.clone(),
+                cross_bot: card.cross_bot,
+            },
+            PendingCard::Takeover { text, .. } => BatchCard::Takeover {
+                source: card.source.clone(),
+                text: text.clone(),
+                cross_bot: card.cross_bot,
+            },
+        })
+        .collect::<Vec<_>>();
+    batch_waiting_text(&batch)
+}
+
+/// A short reason for one skipped waiting delivery, for the log only.
+fn waiting_skip_reason(
+    muted: bool,
+    connection: &ChannelConnection,
+    suppressed: bool,
+) -> &'static str {
+    if muted {
+        "muted"
+    } else if suppressed {
+        "presence"
+    } else if connection.sync_mode == SyncMode::WechatOnly {
+        "wechat_only"
+    } else if connection.status != ChannelStatus::Active {
+        "inactive"
+    } else {
+        "window_closed"
+    }
 }
 
 /// Returns whether a Run's wait is an unanswered takeover request that counts
@@ -1384,10 +2507,9 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 chat: data.chat,
                 bot: data.bot,
                 acting: data.acting,
+                source: String::new(),
                 card: PendingCard::Approval {
                     approval: data.approval,
-                    bot_name: bot_display_name(server, data.bot)
-                        .unwrap_or_else(|| "Bot".to_owned()),
                     tool: data.tool,
                     summary: data.summary,
                     cwd: data.cwd,
@@ -1409,7 +2531,9 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 chat: data.chat,
                 bot: data.bot,
                 acting: data.acting,
+                source: String::new(),
                 card: PendingCard::Question {
+                    question: data.question,
                     text: data.input.text,
                     options: data.input.options.unwrap_or_default(),
                     detail: data.input.detail,
@@ -1429,7 +2553,9 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 chat: data.chat,
                 bot: data.bot,
                 acting: data.acting,
+                source: String::new(),
                 card: PendingCard::Credential {
+                    request: data.request,
                     label: data.label,
                     purpose: data.purpose,
                 },
@@ -1439,12 +2565,10 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             let data = serde_json::from_value::<RunWaiting>(event.data.clone()).ok()?;
             // Only a pending takeover request with a request id asks the User
             // for an answer; a control wait says the User already holds the screen.
-            if data.reason != RunWaitReason::Takeover
-                || data.answer.is_some()
-                || data.request.is_none()
-            {
+            if data.reason != RunWaitReason::Takeover || data.answer.is_some() {
                 return None;
             }
+            let request = data.request?;
             let state = server.state.read().ok()?;
             let run = state.runs.get(&data.run)?;
             if run.quiet || run.subagent.is_some() {
@@ -1464,7 +2588,9 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 chat: run.chat,
                 bot: run.bot,
                 acting: run.acting,
+                source: String::new(),
                 card: PendingCard::Takeover {
+                    request,
                     text: data.text.unwrap_or_default(),
                 },
             })
@@ -1476,18 +2602,26 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
 /// The delivery one finished Run would produce, for the channel's tests.
 #[cfg(feature = "test-support")]
 pub async fn finished_run_for_test(server: &SpaceServer, data: &RunFinished) -> Option<(Id, Id)> {
-    finished_run(server, data)
+    finished_run(server, data, None)
         .await
         .map(|run| (run.chat, run.bot))
 }
 
 /// Drives the real waiting delivery entry point for the channel's tests.
 ///
-/// A false answer is the container gate's refusal: no connection, card,
-/// approval tag, or external send is reached for that Event.
+/// A true answer means the Event passed the permission gate: at least one
+/// User in the Space may answer its card. A false answer is a stale, unknown,
+/// or unauthorised Event. With no channel connection loaded, the gate still
+/// answers from state, so a test proves the permission rule without sending.
 #[cfg(feature = "test-support")]
 pub async fn deliver_waiting_for_test(server: &Arc<SpaceServer>, event: &Event) -> bool {
-    deliver_waiting(server, event).await
+    let Some(payload) = waiting_payload(server, event).await else {
+        return false;
+    };
+    let Ok(state) = server.state.read() else {
+        return false;
+    };
+    !waiting_recipients(&state, &payload).is_empty()
 }
 
 /// Returns whether the Approval the event named still waits for an answer.
@@ -1504,10 +2638,12 @@ fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
 /// Returns whether the Question the event named still waits for an answer.
 fn question_pending(server: &SpaceServer, question: Id) -> bool {
     server.state.read().is_ok_and(|state| {
-        state
-            .questions
-            .get(&question)
-            .is_some_and(|view| view.pending())
+        state.questions.get(&question).is_some_and(|view| {
+            view.pending()
+                && state.runs.get(&view.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting && run.question == Some(view.question)
+                })
+        })
     })
 }
 
@@ -1519,6 +2655,475 @@ fn vault_request_pending(server: &SpaceServer, request: Id) -> bool {
             .get(&request)
             .is_some_and(|view| view.pending())
     })
+}
+
+/// How one Board Task ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalOutcome {
+    Completed,
+    Failed,
+}
+
+/// One Board Task terminal result buffered for its owner's connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TerminalEntry {
+    board: Id,
+    board_name: String,
+    task: Id,
+    title: String,
+    outcome: TerminalOutcome,
+    reason: Option<String>,
+    bot: Option<Id>,
+}
+
+/// Buffers one Board Task terminal event for its owner's connection.
+async fn enqueue_terminal(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    batch: &mut TerminalBatch<TerminalEntry>,
+) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
+    let Ok(data) = serde_json::from_value::<TaskStateChanged>(event.data.clone()) else {
+        return;
+    };
+    let outcome = match data.state {
+        TaskState::Completed => TerminalOutcome::Completed,
+        TaskState::Failed => TerminalOutcome::Failed,
+        // A canceled Task is the User's own action and never pushes.
+        _ => return,
+    };
+    let snapshot = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        let Some(task) = state.tasks.get(&data.task) else {
+            return;
+        };
+        if !state.reads_conversation(task.group, task.owner) {
+            return;
+        }
+        let Some(board) = state.boards.get(&task.group) else {
+            return;
+        };
+        let bot = data.bot.or(task.claimed_by).or(task.assignee);
+        let muted = state.notification_muted(
+            task.owner,
+            NotificationScope::Board { board: task.group },
+            bot,
+        );
+        (
+            task.owner,
+            task.group,
+            board.name.clone(),
+            task.root_message,
+            bot,
+            muted,
+        )
+    };
+    let (owner, board, board_name, root, bot, muted) = snapshot;
+    let Some(connection) = server.channels.connection_for(owner) else {
+        return;
+    };
+    let now = now_micros();
+    if connection.status != ChannelStatus::Active
+        || connection.sync_mode != SyncMode::Smart
+        || !connection.proactive_window_open(now)
+        || muted
+        || server.presence.viewing(owner, board)
+    {
+        return;
+    }
+    let title = {
+        let from_state = server.state.read().ok().and_then(|state| {
+            state
+                .message(root, board)
+                .map(|message| message.text.clone())
+        });
+        let text = match from_state {
+            Some(text) => Some(text),
+            None => server
+                .store
+                .reader()
+                .message_by_id(root)
+                .await
+                .ok()
+                .flatten()
+                .map(|message| message.text),
+        };
+        text.and_then(|text| short_field(&text, TASK_TITLE_LIMIT))
+            .unwrap_or_else(|| "任务".to_owned())
+    };
+    let reason = match outcome {
+        TerminalOutcome::Failed => data
+            .reason
+            .as_deref()
+            .and_then(|reason| short_field(reason, TASK_REASON_LIMIT)),
+        TerminalOutcome::Completed => None,
+    };
+    batch.push(
+        connection.id,
+        data.task,
+        TerminalEntry {
+            board,
+            board_name,
+            task: data.task,
+            title,
+            outcome,
+            reason,
+            bot,
+        },
+        now,
+    );
+}
+
+/// Flushes every connection's Board Task window whose sliding deadline passed.
+async fn flush_terminal(
+    server: &Arc<SpaceServer>,
+    batch: &mut TerminalBatch<TerminalEntry>,
+    now: i64,
+) {
+    for (connection_id, entries) in batch.due(now) {
+        deliver_terminal_connection(server, connection_id, entries, now).await;
+    }
+}
+
+/// Re-checks delivery conditions and sends one connection's Board Task results
+/// as a single message.
+async fn deliver_terminal_connection(
+    server: &Arc<SpaceServer>,
+    connection_id: Id,
+    entries: Vec<TerminalEntry>,
+    now: i64,
+) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
+    if server
+        .channels
+        .refresh_connection(connection_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let Some(connection) = server.channels.connection(connection_id) else {
+        return;
+    };
+    let owner = connection.user_id;
+    if connection.status != ChannelStatus::Active
+        || connection.sync_mode != SyncMode::Smart
+        || !connection.proactive_window_open(now)
+    {
+        return;
+    }
+    let live: Vec<TerminalEntry> = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        live_terminal_entries(&state, &server.presence, owner, entries)
+    };
+    if live.is_empty() {
+        return;
+    }
+    if live.len() > 1 {
+        // The assist call can wait four seconds for a Model; send the merged
+        // summary off the outbound loop so it cannot delay a waiting-card batch.
+        let server = Arc::clone(server);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            let text = terminal_batch_text(&server, owner, &live).await;
+            send_terminal_text(&server, &connection, &text).await;
+        });
+        return;
+    }
+    send_terminal_text(server, &connection, &terminal_single_text(&live[0])).await;
+}
+
+/// Sends one Board Task result message and logs its outcome.
+async fn send_terminal_text(server: &Arc<SpaceServer>, connection: &ChannelConnection, text: &str) {
+    match send_text(server, connection, text).await {
+        Ok(()) => tracing::debug!(
+            target: "neha::channel",
+            event = "channel.delivery_sent",
+            notice = "terminal",
+            "a Board Task result reached the phone"
+        ),
+        Err(error) => tracing::warn!(
+            target: "neha::channel",
+            event = "channel.delivery_failed",
+            notice = "terminal",
+            error = %error,
+            "a Board Task result could not be sent"
+        ),
+    }
+}
+
+/// Filters one connection's Board Task entries against current access, mute,
+/// and desktop viewing: a Board being viewed suppresses all of its entries.
+fn live_terminal_entries(
+    state: &State,
+    presence: &crate::presence::Presence,
+    owner: Id,
+    entries: Vec<TerminalEntry>,
+) -> Vec<TerminalEntry> {
+    let viewing: HashSet<Id> = entries
+        .iter()
+        .map(|entry| entry.board)
+        .filter(|board| presence.viewing(owner, *board))
+        .collect();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            state.reads_conversation(entry.board, owner)
+                && !state.notification_muted(
+                    owner,
+                    NotificationScope::Board { board: entry.board },
+                    entry.bot,
+                )
+                && !viewing.contains(&entry.board)
+        })
+        .collect()
+}
+
+/// The deterministic short line for one Board Task result.
+fn terminal_single_text(entry: &TerminalEntry) -> String {
+    match entry.outcome {
+        TerminalOutcome::Completed => format!("「完成」{} · {}", entry.board_name, entry.title),
+        TerminalOutcome::Failed => match entry
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+        {
+            Some(reason) => format!("「失败」{} · {}：{reason}", entry.board_name, entry.title),
+            None => format!("「失败」{} · {}", entry.board_name, entry.title),
+        },
+    }
+}
+
+/// Builds the redacted JSON input of the merged summary.
+///
+/// Only a Board name, Task title, terminal state, and optional failure reason
+/// enter: no Message body, File content, or Vault value.
+fn terminal_assist_input(entries: &[TerminalEntry]) -> String {
+    let items = entries
+        .iter()
+        .map(|entry| {
+            let mut item = serde_json::Map::new();
+            item.insert("board".to_owned(), serde_json::json!(entry.board_name));
+            item.insert("task".to_owned(), serde_json::json!(entry.title));
+            item.insert(
+                "state".to_owned(),
+                serde_json::json!(match entry.outcome {
+                    TerminalOutcome::Completed => "completed",
+                    TerminalOutcome::Failed => "failed",
+                }),
+            );
+            if let Some(reason) = &entry.reason {
+                item.insert("reason".to_owned(), serde_json::json!(reason));
+            }
+            serde_json::Value::Object(item)
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// Accepts a generated summary only when it is short, non-empty, and plain
+/// text without a code fence.
+pub(crate) fn valid_terminal_summary(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("```")
+        || trimmed.chars().count() > TERMINAL_SUMMARY_LIMIT
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// The deterministic Board-grouped fallback for a merged Task result.
+fn terminal_fallback_text(entries: &[TerminalEntry]) -> String {
+    let mut lines = Vec::new();
+    let mut boards: Vec<(&str, Vec<&TerminalEntry>)> = Vec::new();
+    for entry in entries {
+        match boards
+            .iter_mut()
+            .find(|(name, _)| *name == entry.board_name.as_str())
+        {
+            Some((_, list)) => list.push(entry),
+            None => boards.push((entry.board_name.as_str(), vec![entry])),
+        }
+    }
+    for (board, list) in boards {
+        for entry in list {
+            let outcome = match entry.outcome {
+                TerminalOutcome::Completed => "完成",
+                TerminalOutcome::Failed => "失败",
+            };
+            lines.push(format!("{board}：{}（{outcome}）", entry.title));
+        }
+    }
+    let text = lines.join("\n");
+    if text.chars().count() > TERMINAL_FALLBACK_LIMIT {
+        truncate_chars(&text, TERMINAL_FALLBACK_LIMIT)
+    } else {
+        text
+    }
+}
+
+/// Summarizes several Board Task results with one assist call, falling back to
+/// the deterministic list when the Model is unavailable or invalid.
+async fn terminal_batch_text(server: &SpaceServer, owner: Id, entries: &[TerminalEntry]) -> String {
+    let prompt = AssistPrompt::new(
+        AssistKind::WechatBatch,
+        TERMINAL_ASSIST_SYSTEM,
+        terminal_assist_input(entries),
+    );
+    let summary = server
+        .assist
+        .complete(&server.review_source(), owner, prompt)
+        .await;
+    terminal_summary_result(summary.as_deref(), entries)
+}
+
+/// Picks the Model's valid summary or the deterministic fallback list.
+fn terminal_summary_result(output: Option<&str>, entries: &[TerminalEntry]) -> String {
+    output
+        .and_then(valid_terminal_summary)
+        .unwrap_or_else(|| terminal_fallback_text(entries))
+}
+
+/// Whether a connection's 24-hour window is near enough to expiry to remind.
+pub(crate) fn keepalive_window_due(now: i64, last_inbound_at: Option<i64>) -> bool {
+    let Some(last) = last_inbound_at else {
+        return false;
+    };
+    let remaining = last.saturating_add(PROACTIVE_WINDOW_US).saturating_sub(now);
+    (KEEPALIVE_REMIND_MIN_US..=KEEPALIVE_REMIND_MAX_US).contains(&remaining)
+}
+
+/// Whether one unfinished Run keeps the User's window worth reminding.
+pub(crate) fn keepalive_run_qualifies(
+    status: RunStatus,
+    started_at_us: Option<i64>,
+    standing: bool,
+    now: i64,
+) -> bool {
+    if !matches!(
+        status,
+        RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
+    ) {
+        return false;
+    }
+    standing || started_at_us.is_some_and(|started| now.saturating_sub(started) > LONG_RUN_US)
+}
+
+/// Whether one Standing Work item is an upcoming Schedule due in the next day.
+pub(crate) fn keepalive_schedule_qualifies(
+    owner_matches: bool,
+    paused: bool,
+    done: bool,
+    is_schedule: bool,
+    next_due_us: Option<i64>,
+    now: i64,
+) -> bool {
+    owner_matches
+        && !paused
+        && !done
+        && is_schedule
+        && next_due_us
+            .is_some_and(|due| due >= now && due <= now.saturating_add(PROACTIVE_WINDOW_US))
+}
+
+/// Returns whether the User or their Bot has work that justifies a reminder.
+fn keepalive_has_work(state: &State, user: Id, bot: Option<Id>, now: i64) -> bool {
+    let runs = state.runs.values().any(|run| {
+        if run.acting != user || run.quiet || run.subagent.is_some() {
+            return false;
+        }
+        let standing = run.origin == RunOrigin::StandingWork || run.standing_work.is_some();
+        let started = run.started_at.map(Timestamp::as_microseconds).or_else(|| {
+            state
+                .run_activity
+                .get(&run.id)
+                .map(|at| at.as_microseconds())
+        });
+        keepalive_run_qualifies(run.status, started, standing, now)
+    });
+    if runs {
+        return true;
+    }
+    state.standing_work.values().any(|work| {
+        keepalive_schedule_qualifies(
+            work.creator == user || bot.is_some_and(|bot| work.bot == bot),
+            work.paused,
+            work.done,
+            matches!(work.trigger, StandingTrigger::Schedule(_)),
+            work.next_due.map(Timestamp::as_microseconds),
+            now,
+        )
+    })
+}
+
+/// Returns whether this exact 24-hour window was already reminded.
+fn keepalive_already_reminded(
+    reminded: &HashMap<Id, i64>,
+    connection: Id,
+    last_inbound_at: i64,
+) -> bool {
+    reminded.get(&connection) == Some(&last_inbound_at)
+}
+
+/// Sends at most one calm reminder per 24-hour window and connection.
+async fn keepalive_tick(server: &Arc<SpaceServer>, reminded: &mut HashMap<Id, i64>, now: i64) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
+    let connections = server.channels.connections();
+    let live: HashSet<Id> = connections.iter().map(|connection| connection.id).collect();
+    reminded.retain(|connection, _| live.contains(connection));
+    for connection in connections {
+        if connection.status != ChannelStatus::Active {
+            continue;
+        }
+        let Some(last) = connection.last_inbound_at else {
+            continue;
+        };
+        if !keepalive_window_due(now, Some(last)) {
+            continue;
+        }
+        if keepalive_already_reminded(reminded, connection.id, last) {
+            continue;
+        }
+        let has_work = {
+            let Ok(state) = server.state.read() else {
+                continue;
+            };
+            let bot = connection.target_bot(&state);
+            keepalive_has_work(&state, connection.user_id, bot, now)
+        };
+        if !has_work {
+            continue;
+        }
+        match send_text(server, &connection, KEEPALIVE_TEXT).await {
+            Ok(()) => {
+                reminded.insert(connection.id, last);
+                tracing::debug!(
+                    target: "neha::channel",
+                    event = "channel.keepalive_sent",
+                    "a nearly expired WeChat window reminder reached the phone"
+                );
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::channel",
+                event = "channel.keepalive_failed",
+                error = %error,
+                "a 24-hour window reminder could not be sent"
+            ),
+        }
+    }
 }
 
 /// The typing state one channel task keeps across heartbeats.
@@ -1857,7 +3462,7 @@ mod tests {
 
     fn approval_card(lasting_scope: Option<&str>, pending: usize) -> WaitingCard {
         WaitingCard::Approval {
-            bot_name: "Ada".to_owned(),
+            source: "Ada".to_owned(),
             tag: "#A2".to_owned(),
             tool: "shell".to_owned(),
             summary: "run git status".to_owned(),
@@ -1867,6 +3472,7 @@ mod tests {
             pending,
             single: pending == 1,
             cross_bot: false,
+            shared: false,
         }
     }
 
@@ -1984,6 +3590,8 @@ mod tests {
     #[test]
     fn waiting_cards_number_every_question_option_and_detail() {
         let question = waiting_text(&WaitingCard::Question {
+            source: "Ada".to_owned(),
+            tag: None,
             text: "Which one?".to_owned(),
             options: vec!["First".to_owned(), "Second".to_owned()],
             detail: Some("The deploy target".to_owned()),
@@ -1996,6 +3604,8 @@ mod tests {
         assert!(question.contains("回复编号或文字；/skip 跳过。"));
 
         let open = waiting_text(&WaitingCard::Question {
+            source: "Ada".to_owned(),
+            tag: None,
             text: "Say something".to_owned(),
             options: Vec::new(),
             detail: None,
@@ -2180,5 +3790,1107 @@ mod tests {
             "a Board never reaches the phone"
         );
         assert!(!private_chat(&state, Id::new()));
+    }
+
+    fn card_approval(shared: bool, lasting_scope: Option<&str>) -> WaitingCard {
+        WaitingCard::Approval {
+            source: if shared {
+                "Launch · ship it".to_owned()
+            } else {
+                "Ada".to_owned()
+            },
+            tag: "#A2".to_owned(),
+            tool: "shell".to_owned(),
+            summary: "run git status".to_owned(),
+            cwd: Some("/work/neha".to_owned()),
+            cautions: vec![Caution::NotUndoable],
+            lasting_scope: lasting_scope.map(str::to_owned),
+            pending: 1,
+            single: !shared,
+            cross_bot: false,
+            shared,
+        }
+    }
+
+    #[test]
+    fn a_board_or_group_approval_always_requires_its_tag() {
+        let text = waiting_text(&card_approval(true, Some("以“git”开头的 shell 命令")));
+        assert!(text.contains("[Launch · ship it] 审批请求 (#A2)"));
+        assert!(text.contains("1 #A2 允许一次"));
+        assert!(text.contains("0 #A2 拒绝"));
+        assert!(!text.contains("本 Chat"));
+        assert!(!text.contains("总是允许"));
+        assert!(!text.contains("全部允许"));
+        assert!(!text.contains("回复 1 允许一次"));
+    }
+
+    #[test]
+    fn a_board_or_group_question_shows_its_deterministic_tag() {
+        let text = waiting_text(&WaitingCard::Question {
+            source: "Launch · ship it".to_owned(),
+            tag: Some("#Q1a2b3c4d".to_owned()),
+            text: "Which region?".to_owned(),
+            options: vec!["EU".to_owned(), "US".to_owned()],
+            detail: None,
+        });
+        assert!(text.contains("[Launch · ship it] 提问 (#Q1a2b3c4d)"));
+        assert!(text.contains("回复编号或回答内容 #Q1a2b3c4d；/skip #Q1a2b3c4d 跳过。"));
+        assert!(!text.contains("提问（2 个选项）"));
+    }
+
+    #[test]
+    fn a_merged_batch_lists_every_card_and_one_reply_guide() {
+        let text = batch_waiting_text(&[
+            BatchCard::Approval {
+                source: "Launch · ship it".to_owned(),
+                tag: "#A1".to_owned(),
+                tool: "shell".to_owned(),
+                summary: "run git status".to_owned(),
+                cross_bot: false,
+            },
+            BatchCard::Question {
+                source: "Team · deploy".to_owned(),
+                tag: "#Q1a2b3c4d".to_owned(),
+                text: "Which region?".to_owned(),
+                cross_bot: false,
+            },
+            BatchCard::Approval {
+                source: "Ada".to_owned(),
+                tag: "#A9".to_owned(),
+                tool: "write_file".to_owned(),
+                summary: "x".repeat(200),
+                cross_bot: true,
+            },
+        ]);
+        assert!(text.starts_with("有 3 条待处理请求："));
+        assert!(text.contains("[Launch · ship it] 审批 (#A1) 工具：shell 摘要：run git status"));
+        assert!(text.contains("[Team · deploy] 提问 (#Q1a2b3c4d) Which region?"));
+        assert!(text.contains("[Ada] 审批 (#A9)"));
+        // Long summaries are capped in a batch line.
+        assert!(text.chars().count() < 500);
+        assert!(text.contains("审批：1 #A1 允许一次，0 #A1 拒绝"));
+        assert!(text.contains("审批：1 #A9 允许一次，0 #A9 拒绝"));
+        assert!(text.contains("提问：回答内容 #Q1a2b3c4d，或 /skip #Q1a2b3c4d 跳过"));
+        assert!(!text.contains("全部允许"));
+        assert!(!text.contains("本 Chat"));
+    }
+
+    struct PermissionFixture {
+        state: State,
+        owner: Id,
+        post: Id,
+        read: Id,
+        outsider: Id,
+        bot: Id,
+        board: Id,
+        group: Id,
+        board_run: Id,
+        board_approval: Id,
+        group_run: Id,
+        group_approval: Id,
+        question_run: Id,
+        question: Id,
+    }
+
+    fn group_member(
+        id: Id,
+        role: neha::record::GroupRole,
+        bot: bool,
+    ) -> crate::state::GroupMemberView {
+        crate::state::GroupMemberView {
+            member: if bot {
+                neha::record::GroupMemberRef::Bot { id }
+            } else {
+                neha::record::GroupMemberRef::User { id }
+            },
+            added_by: None,
+            role,
+            subscription: None,
+        }
+    }
+
+    fn approval_view(
+        approval: Id,
+        run: Id,
+        chat: Id,
+        bot: Id,
+        acting: Id,
+        summary: &str,
+    ) -> crate::state::ApprovalView {
+        crate::state::ApprovalView {
+            approval,
+            run,
+            bot,
+            computer: Id::new(),
+            transfer_from: None,
+            chat,
+            thread: None,
+            subagent_title: None,
+            acting,
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "call-1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "ls"}),
+            summary: summary.to_owned(),
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: Some(ApprovalScope::Shell {
+                prefix: "git".to_owned(),
+            }),
+            lasting_scope_display: Some(ApprovalScope::Shell {
+                prefix: "git".to_owned(),
+            }),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: Some("/secret/board".to_owned()),
+            path_style: Some(neha::folder::PathStyle::Posix),
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: vec![Caution::NotUndoable],
+            decided: None,
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: Seq::from_i64(1).unwrap(),
+        }
+    }
+
+    fn permission_fixture() -> PermissionFixture {
+        use crate::commands::fixtures::{bot_view, run_view};
+        use crate::state::{QuestionView, UserView};
+        use neha::record::QuestionInput;
+        let owner = Id::new();
+        let post = Id::new();
+        let read = Id::new();
+        let outsider = Id::new();
+        let bot = Id::new();
+        let board = Id::new();
+        let group = Id::new();
+        let board_run = Id::new();
+        let board_approval = Id::new();
+        let group_run = Id::new();
+        let group_approval = Id::new();
+        let question_run = Id::new();
+        let question = Id::new();
+        let mut state = State::default();
+        for user in [owner, post, read, outsider] {
+            state.users.insert(
+                user,
+                UserView {
+                    id: user,
+                    display_name: format!("User {user}"),
+                    role: neha::role::Role::Member,
+                    authenticator: false,
+                },
+            );
+        }
+        let mut bot_view = bot_view();
+        bot_view.id = bot;
+        bot_view.owner = owner;
+        bot_view.name = "Scout".to_owned();
+        state.bots.insert(bot, bot_view);
+        let members = vec![
+            group_member(post, neha::record::GroupRole::Post, false),
+            group_member(read, neha::record::GroupRole::Read, false),
+            group_member(bot, neha::record::GroupRole::Post, true),
+        ];
+        state.boards.insert(
+            board,
+            BoardView {
+                description: None,
+                board,
+                owner,
+                name: "Launch".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: members.clone(),
+                everyone: None,
+                archived: false,
+                canvas: None,
+                canvas_present: Some(false),
+                deleted_bots: Vec::new(),
+            },
+        );
+        state.groups.insert(
+            group,
+            GroupView {
+                description: None,
+                id: group,
+                owner,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members,
+                everyone: None,
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                background: None,
+                canvas: None,
+                canvas_present: None,
+                last_message_preview: None,
+            },
+        );
+        for (run, chat, approval) in [
+            (board_run, board, Some(board_approval)),
+            (group_run, group, Some(group_approval)),
+            (question_run, board, None),
+        ] {
+            let mut view = run_view(None);
+            view.id = run;
+            view.chat = chat;
+            view.bot = bot;
+            view.acting = owner;
+            view.status = RunStatus::Waiting;
+            view.approval = approval;
+            view.question = (run == question_run).then_some(question);
+            state.runs.insert(run, view);
+        }
+        state.approvals.push(approval_view(
+            board_approval,
+            board_run,
+            board,
+            bot,
+            owner,
+            "shell: cd /secret/board",
+        ));
+        state.approvals.push(approval_view(
+            group_approval,
+            group_run,
+            group,
+            bot,
+            owner,
+            "shell: cd /secret/board",
+        ));
+        state.questions.insert(
+            question,
+            QuestionView {
+                question,
+                message: Id::new(),
+                run: question_run,
+                chat: board,
+                bot,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q".to_owned(),
+                input: QuestionInput {
+                    text: "Which region?".to_owned(),
+                    options: Some(vec!["EU".to_owned(), "US".to_owned()]),
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: Seq::from_i64(2).unwrap(),
+            },
+        );
+        PermissionFixture {
+            state,
+            owner,
+            post,
+            read,
+            outsider,
+            bot,
+            board,
+            group,
+            board_run,
+            board_approval,
+            group_run,
+            group_approval,
+            question_run,
+            question,
+        }
+    }
+
+    fn approval_payload(run: Id, chat: Id, bot: Id, acting: Id, approval: Id) -> WaitingPayload {
+        WaitingPayload {
+            run,
+            chat,
+            bot,
+            acting,
+            source: "Launch · ship it".to_owned(),
+            card: PendingCard::Approval {
+                approval,
+                tool: "shell".to_owned(),
+                summary: "shell: cd /secret/board".to_owned(),
+                cwd: Some("/secret/board".to_owned()),
+                cautions: vec![Caution::NotUndoable],
+                lasting_scope: Some("以“git”开头的 shell 命令".to_owned()),
+            },
+        }
+    }
+
+    fn question_payload(run: Id, chat: Id, bot: Id, acting: Id, question: Id) -> WaitingPayload {
+        WaitingPayload {
+            run,
+            chat,
+            bot,
+            acting,
+            source: "Launch · ship it".to_owned(),
+            card: PendingCard::Question {
+                question,
+                text: "Which region?".to_owned(),
+                options: vec!["EU".to_owned(), "US".to_owned()],
+                detail: None,
+            },
+        }
+    }
+
+    #[test]
+    fn board_and_group_approvals_reach_only_post_members_and_the_owner() {
+        let fixture = permission_fixture();
+        let board_payload = approval_payload(
+            fixture.board_run,
+            fixture.board,
+            fixture.bot,
+            fixture.owner,
+            fixture.board_approval,
+        );
+        let board = waiting_recipients(&fixture.state, &board_payload)
+            .into_iter()
+            .collect::<HashSet<_>>();
+        assert_eq!(board, HashSet::from([fixture.owner, fixture.post]));
+        assert!(!board.contains(&fixture.read));
+        assert!(!board.contains(&fixture.outsider));
+
+        let group_payload = approval_payload(
+            fixture.group_run,
+            fixture.group,
+            fixture.bot,
+            fixture.owner,
+            fixture.group_approval,
+        );
+        let group = waiting_recipients(&fixture.state, &group_payload)
+            .into_iter()
+            .collect::<HashSet<_>>();
+        assert_eq!(group, HashSet::from([fixture.owner, fixture.post]));
+        assert!(!group.contains(&fixture.read));
+        assert!(!group.contains(&fixture.outsider));
+    }
+
+    #[test]
+    fn a_board_question_reaches_post_members_and_hides_from_readers() {
+        let fixture = permission_fixture();
+        let payload = question_payload(
+            fixture.question_run,
+            fixture.board,
+            fixture.bot,
+            fixture.owner,
+            fixture.question,
+        );
+        let recipients = waiting_recipients(&fixture.state, &payload)
+            .into_iter()
+            .collect::<HashSet<_>>();
+        assert_eq!(recipients, HashSet::from([fixture.owner, fixture.post]));
+        assert!(!recipients.contains(&fixture.read));
+        assert!(!recipients.contains(&fixture.outsider));
+    }
+
+    #[test]
+    fn an_answered_or_expired_card_drops_from_the_permission_gate() {
+        let mut fixture = permission_fixture();
+        let payload = approval_payload(
+            fixture.board_run,
+            fixture.board,
+            fixture.bot,
+            fixture.owner,
+            fixture.board_approval,
+        );
+        assert!(!waiting_recipients(&fixture.state, &payload).is_empty());
+        {
+            let view = fixture
+                .state
+                .approvals
+                .iter_mut()
+                .find(|view| view.approval == fixture.board_approval)
+                .unwrap();
+            view.decided = Some(true);
+        }
+        assert!(waiting_recipients(&fixture.state, &payload).is_empty());
+        assert!(
+            ready_waiting(
+                &fixture.state,
+                &payload,
+                fixture.owner,
+                ContainerKind::Board,
+                Some(fixture.bot)
+            )
+            .is_none(),
+            "a flush drops a card decided while it waited"
+        );
+        {
+            let view = fixture
+                .state
+                .approvals
+                .iter_mut()
+                .find(|view| view.approval == fixture.board_approval)
+                .unwrap();
+            view.decided = None;
+            view.expired = true;
+        }
+        assert!(waiting_recipients(&fixture.state, &payload).is_empty());
+
+        let question = question_payload(
+            fixture.question_run,
+            fixture.board,
+            fixture.bot,
+            fixture.owner,
+            fixture.question,
+        );
+        assert!(!waiting_recipients(&fixture.state, &question).is_empty());
+        fixture
+            .state
+            .questions
+            .get_mut(&fixture.question)
+            .unwrap()
+            .decision = Some(neha::record::QuestionDecision::Skipped);
+        assert!(waiting_recipients(&fixture.state, &question).is_empty());
+        assert!(
+            ready_waiting(
+                &fixture.state,
+                &question,
+                fixture.owner,
+                ContainerKind::Board,
+                Some(fixture.bot)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn another_readers_board_card_hides_the_local_path_and_never_offers_always() {
+        let fixture = permission_fixture();
+        let payload = approval_payload(
+            fixture.board_run,
+            fixture.board,
+            fixture.bot,
+            fixture.owner,
+            fixture.board_approval,
+        );
+        let post_card = ready_waiting(
+            &fixture.state,
+            &payload,
+            fixture.post,
+            ContainerKind::Board,
+            Some(fixture.bot),
+        )
+        .expect("a Post member is a recipient");
+        let PendingCard::Approval {
+            summary,
+            cwd,
+            lasting_scope,
+            ..
+        } = post_card.card
+        else {
+            panic!("an approval card");
+        };
+        assert!(!summary.contains("/secret/board"));
+        assert_eq!(summary, "shell: ls");
+        assert_eq!(cwd, None);
+        assert_eq!(lasting_scope, None);
+
+        let owner_card = ready_waiting(
+            &fixture.state,
+            &payload,
+            fixture.owner,
+            ContainerKind::Board,
+            Some(fixture.bot),
+        )
+        .expect("the owner is a recipient");
+        let PendingCard::Approval { lasting_scope, .. } = owner_card.card else {
+            panic!("an approval card");
+        };
+        assert_eq!(
+            lasting_scope, None,
+            "a Board card never offers a lasting answer"
+        );
+    }
+
+    #[test]
+    fn credential_and_takeover_cards_never_extend_to_shared_containers() {
+        let fixture = permission_fixture();
+        for (chat, run) in [
+            (fixture.board, fixture.board_run),
+            (fixture.group, fixture.group_run),
+        ] {
+            let credential = WaitingPayload {
+                run,
+                chat,
+                bot: fixture.bot,
+                acting: fixture.owner,
+                source: String::new(),
+                card: PendingCard::Credential {
+                    request: Id::new(),
+                    label: "Deploy key".to_owned(),
+                    purpose: "release".to_owned(),
+                },
+            };
+            assert!(waiting_recipients(&fixture.state, &credential).is_empty());
+            let takeover = WaitingPayload {
+                run,
+                chat,
+                bot: fixture.bot,
+                acting: fixture.owner,
+                source: String::new(),
+                card: PendingCard::Takeover {
+                    request: Id::new(),
+                    text: "Sign in".to_owned(),
+                },
+            };
+            assert!(waiting_recipients(&fixture.state, &takeover).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_chat_card_reaches_only_its_acting_user() {
+        use crate::commands::fixtures::{bot_view, run_view};
+        let owner = Id::new();
+        let other = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let question = Id::new();
+        let mut state = State::default();
+        for user in [owner, other] {
+            state.users.insert(
+                user,
+                crate::state::UserView {
+                    id: user,
+                    display_name: format!("User {user}"),
+                    role: neha::role::Role::Member,
+                    authenticator: false,
+                },
+            );
+        }
+        let mut bot_view = bot_view();
+        bot_view.id = bot;
+        bot_view.owner = owner;
+        state.bots.insert(bot, bot_view);
+        state.chats.insert(
+            chat,
+            ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        let mut view = run_view(None);
+        view.id = run;
+        view.chat = chat;
+        view.bot = bot;
+        view.acting = owner;
+        view.status = RunStatus::Waiting;
+        view.question = Some(question);
+        state.runs.insert(run, view);
+        state.questions.insert(
+            question,
+            crate::state::QuestionView {
+                question,
+                message: Id::new(),
+                run,
+                chat,
+                bot,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "call-q".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Approve?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: Seq::from_i64(3).unwrap(),
+            },
+        );
+        let payload = question_payload(run, chat, bot, owner, question);
+        assert_eq!(waiting_recipients(&state, &payload), vec![owner]);
+    }
+
+    #[test]
+    fn a_terminal_result_text_names_the_outcome_and_reason() {
+        let entry = |outcome, reason: Option<&str>| TerminalEntry {
+            board: Id::new(),
+            board_name: "Launch".to_owned(),
+            task: Id::new(),
+            title: "Ship v1".to_owned(),
+            outcome,
+            reason: reason.map(str::to_owned),
+            bot: None,
+        };
+        assert_eq!(
+            terminal_single_text(&entry(TerminalOutcome::Completed, None)),
+            "「完成」Launch · Ship v1"
+        );
+        assert_eq!(
+            terminal_single_text(&entry(TerminalOutcome::Failed, Some("tests failed"))),
+            "「失败」Launch · Ship v1：tests failed"
+        );
+        assert_eq!(
+            terminal_single_text(&entry(TerminalOutcome::Failed, None)),
+            "「失败」Launch · Ship v1"
+        );
+    }
+
+    #[test]
+    fn the_terminal_assist_input_carries_only_redacted_task_fields() {
+        let entries = vec![
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: "Ship v1".to_owned(),
+                outcome: TerminalOutcome::Completed,
+                reason: None,
+                bot: None,
+            },
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: "Ship v2".to_owned(),
+                outcome: TerminalOutcome::Failed,
+                reason: Some("tests failed".to_owned()),
+                bot: None,
+            },
+        ];
+        let input: serde_json::Value =
+            serde_json::from_str(&terminal_assist_input(&entries)).unwrap();
+        let items = input.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["board"], "Launch");
+        assert_eq!(items[0]["task"], "Ship v1");
+        assert_eq!(items[0]["state"], "completed");
+        assert!(items[0].get("reason").is_none());
+        assert_eq!(items[1]["state"], "failed");
+        assert_eq!(items[1]["reason"], "tests failed");
+        for item in items {
+            let keys = item
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<HashSet<_>>();
+            assert!(
+                keys.iter()
+                    .all(|key| matches!(key.as_str(), "board" | "task" | "state" | "reason"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_generated_terminal_summary_must_be_plain_and_short() {
+        assert_eq!(
+            valid_terminal_summary("  看板任务都已完成。 "),
+            Some("看板任务都已完成。".to_owned())
+        );
+        assert_eq!(valid_terminal_summary("   "), None);
+        assert_eq!(valid_terminal_summary("```\ncode\n```"), None);
+        assert_eq!(valid_terminal_summary(&"字".repeat(501)), None);
+        assert!(valid_terminal_summary(&"字".repeat(500)).is_some());
+    }
+
+    #[test]
+    fn a_merged_terminal_batch_uses_a_valid_summary_or_the_fallback_list() {
+        let entries = vec![
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: "Ship v1".to_owned(),
+                outcome: TerminalOutcome::Completed,
+                reason: None,
+                bot: None,
+            },
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Ops".to_owned(),
+                task: Id::new(),
+                title: "Rotate key".to_owned(),
+                outcome: TerminalOutcome::Failed,
+                reason: Some("denied".to_owned()),
+                bot: None,
+            },
+        ];
+        assert_eq!(
+            terminal_summary_result(Some("两个看板任务已有结果。"), &entries),
+            "两个看板任务已有结果。"
+        );
+        let fallback = "Launch：Ship v1（完成）\nOps：Rotate key（失败）";
+        assert_eq!(terminal_summary_result(None, &entries), fallback);
+        assert_eq!(terminal_summary_result(Some(""), &entries), fallback);
+        assert_eq!(
+            terminal_summary_result(Some("```\ncode\n```"), &entries),
+            fallback
+        );
+    }
+
+    #[test]
+    fn the_terminal_fallback_groups_by_board_and_stays_bounded() {
+        let entries = vec![
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: "Ship v1".to_owned(),
+                outcome: TerminalOutcome::Completed,
+                reason: None,
+                bot: None,
+            },
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Ops".to_owned(),
+                task: Id::new(),
+                title: "Rotate key".to_owned(),
+                outcome: TerminalOutcome::Failed,
+                reason: Some("denied".to_owned()),
+                bot: None,
+            },
+            TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: "Ship v2".to_owned(),
+                outcome: TerminalOutcome::Failed,
+                reason: None,
+                bot: None,
+            },
+        ];
+        let text = terminal_fallback_text(&entries);
+        assert_eq!(
+            text,
+            "Launch：Ship v1（完成）\nLaunch：Ship v2（失败）\nOps：Rotate key（失败）"
+        );
+        let many = (0..300)
+            .map(|index| TerminalEntry {
+                board: Id::new(),
+                board_name: "Launch".to_owned(),
+                task: Id::new(),
+                title: format!("Task {index} {}", "x".repeat(20)),
+                outcome: TerminalOutcome::Completed,
+                reason: None,
+                bot: None,
+            })
+            .collect::<Vec<_>>();
+        assert!(terminal_fallback_text(&many).chars().count() <= TERMINAL_FALLBACK_LIMIT);
+    }
+
+    #[test]
+    fn a_window_reminder_is_due_only_in_the_last_two_hours() {
+        let last = 1_000_000_000_000_i64;
+        let deadline = last + PROACTIVE_WINDOW_US;
+        assert!(!keepalive_window_due(
+            deadline - 150 * 60 * 1_000_000 - 1,
+            Some(last)
+        ));
+        assert!(keepalive_window_due(
+            deadline - 150 * 60 * 1_000_000,
+            Some(last)
+        ));
+        assert!(keepalive_window_due(
+            deadline - 90 * 60 * 1_000_000,
+            Some(last)
+        ));
+        assert!(!keepalive_window_due(
+            deadline - 90 * 60 * 1_000_000 + 1,
+            Some(last)
+        ));
+        assert!(!keepalive_window_due(deadline + 1, Some(last)));
+        assert!(!keepalive_window_due(last, None));
+        let text = KEEPALIVE_TEXT;
+        assert!(text.contains("约 2 小时"));
+        assert!(text.contains("回复任意消息"));
+        assert!(!text.contains('!'));
+        assert!(!text.contains('！'));
+    }
+
+    #[test]
+    fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
+        let fixture = permission_fixture();
+        let clock = crate::presence::ManualClock::default();
+        let presence = crate::presence::Presence::with_clock(Box::new(clock));
+        let connection = Id::new();
+        presence.connect(fixture.owner, Id::new(), connection, None);
+        let entry = |board: Id, board_name: &str| TerminalEntry {
+            board,
+            board_name: board_name.to_owned(),
+            task: Id::new(),
+            title: "Ship".to_owned(),
+            outcome: TerminalOutcome::Completed,
+            reason: None,
+            bot: Some(fixture.bot),
+        };
+        let entries = || vec![entry(fixture.board, "Launch"), entry(fixture.group, "Team")];
+        // Viewing a Board suppresses every entry of that Board.
+        presence.report(fixture.owner, connection, true, Some(fixture.board));
+        let live = live_terminal_entries(&fixture.state, &presence, fixture.owner, entries());
+        assert_eq!(
+            live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
+            vec![fixture.group]
+        );
+
+        // A Board mute suppresses its entries even without a viewing lease.
+        presence.report(fixture.owner, connection, false, None);
+        let mut muted = fixture.state;
+        muted.notification_mutes.insert(
+            (
+                fixture.owner,
+                NotificationScope::Board {
+                    board: fixture.board,
+                },
+            ),
+            true,
+        );
+        let live = live_terminal_entries(&muted, &presence, fixture.owner, entries());
+        assert_eq!(
+            live.iter().map(|entry| entry.board).collect::<Vec<_>>(),
+            vec![fixture.group]
+        );
+    }
+
+    #[test]
+    fn a_reminder_is_sent_once_per_twenty_four_hour_window() {
+        let connection = Id::new();
+        let last = 42;
+        let mut reminded = HashMap::new();
+        assert!(!keepalive_already_reminded(&reminded, connection, last));
+        reminded.insert(connection, last);
+        assert!(keepalive_already_reminded(&reminded, connection, last));
+        // A new inbound Message starts a new window and may remind again.
+        assert!(!keepalive_already_reminded(&reminded, connection, last + 1));
+        // A different connection is independent.
+        assert!(!keepalive_already_reminded(&reminded, Id::new(), last));
+    }
+
+    #[test]
+    fn a_reminder_needs_the_users_own_active_or_scheduled_work() {
+        let fixture = permission_fixture();
+        let now = 1_700_000_000_000_000;
+        assert!(keepalive_has_work(
+            &fixture.state,
+            fixture.owner,
+            Some(fixture.bot),
+            now
+        ));
+        assert!(!keepalive_has_work(
+            &fixture.state,
+            fixture.outsider,
+            Some(fixture.bot),
+            now
+        ));
+    }
+
+    #[test]
+    fn a_reminder_needs_an_active_run_or_an_upcoming_schedule() {
+        let now = 1_000_000_000;
+        assert!(keepalive_run_qualifies(
+            RunStatus::Running,
+            Some(now - LONG_RUN_US - 1),
+            false,
+            now
+        ));
+        assert!(!keepalive_run_qualifies(
+            RunStatus::Running,
+            Some(now - LONG_RUN_US),
+            false,
+            now
+        ));
+        assert!(keepalive_run_qualifies(
+            RunStatus::Queued,
+            Some(now),
+            true,
+            now
+        ));
+        assert!(keepalive_run_qualifies(
+            RunStatus::Waiting,
+            Some(now),
+            true,
+            now
+        ));
+        assert!(!keepalive_run_qualifies(
+            RunStatus::Succeeded,
+            Some(now - LONG_RUN_US - 1),
+            true,
+            now
+        ));
+        assert!(keepalive_schedule_qualifies(
+            true,
+            false,
+            false,
+            true,
+            Some(now),
+            now
+        ));
+        assert!(keepalive_schedule_qualifies(
+            true,
+            false,
+            false,
+            true,
+            Some(now + PROACTIVE_WINDOW_US),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            true,
+            false,
+            false,
+            true,
+            Some(now - 1),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            true,
+            false,
+            false,
+            true,
+            Some(now + PROACTIVE_WINDOW_US + 1),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            true,
+            true,
+            false,
+            true,
+            Some(now),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            true,
+            false,
+            true,
+            true,
+            Some(now),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            true,
+            false,
+            false,
+            false,
+            Some(now),
+            now
+        ));
+        assert!(!keepalive_schedule_qualifies(
+            false,
+            false,
+            false,
+            true,
+            Some(now),
+            now
+        ));
+    }
+
+    #[test]
+    fn a_html_page_summary_strips_tags_scripts_and_styles() {
+        let html = "<html><head><style>body { color: red; }</style>\
+            <script>alert('x')</script></head>\
+            <body><h1>Deploy &amp; report</h1><p>All   green   today.</p>\
+            <!-- secret comment --></body></html>";
+        assert_eq!(
+            html_summary(html, 80),
+            Some("Deploy & report All green today.".to_owned())
+        );
+        assert!(!html_summary(html, 80).unwrap().contains("alert"));
+        assert!(!html_summary(html, 80).unwrap().contains("color"));
+        assert!(!html_summary(html, 80).unwrap().contains("secret"));
+        assert_eq!(html_summary("<style>only style</style>", 80), None);
+        let long = format!("<p>{}</p>", "字".repeat(100));
+        assert_eq!(html_summary(&long, 80).unwrap().chars().count(), 80);
+    }
+
+    #[test]
+    fn a_page_link_and_fallback_line_name_the_title_and_version() {
+        let page = FinishedRunPage {
+            page: Id::from_deterministic(1, &[b"page"]),
+            title: "Weekly report".to_owned(),
+            version: 3,
+        };
+        let link = page_link_text("https://neha.example.com/", &page);
+        assert!(link.starts_with("页面：Weekly report\nhttps://neha.example.com/api/pages/"));
+        assert!(link.ends_with("/content?v=3"));
+        assert_eq!(
+            page_fallback_text("Weekly report", Some("All green")),
+            "已生成页面：Weekly report（All green），请打开 Neha 客户端查看。"
+        );
+        assert_eq!(
+            page_fallback_text("Weekly report", None),
+            "已生成页面：Weekly report，请打开 Neha 客户端查看。"
+        );
+    }
+
+    #[test]
+    fn only_a_page_card_yields_a_page_reference() {
+        let page = Id::new();
+        let message = |kind: &str, input| MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: neha::record::Author::Bot(Id::new()),
+            acting: Some(Id::new()),
+            text: String::new(),
+            file: None,
+            card: Some(neha::record::CardData {
+                kind: kind.to_owned(),
+                file: None,
+                input: Some(input),
+                result: None,
+                csp: None,
+                server: None,
+                permissions: None,
+                question: None,
+                task: None,
+            }),
+            app_context: Vec::new(),
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        };
+        assert_eq!(
+            page_card_reference(&message(
+                PAGE_CARD_KIND,
+                serde_json::json!({"page": page, "version": 4})
+            )),
+            Some(PageCardReference { page, version: 4 })
+        );
+        assert_eq!(
+            page_card_reference(&message("app", serde_json::json!({"x": 1}))),
+            None
+        );
+        assert_eq!(
+            page_card_reference(&message(PAGE_CARD_KIND, serde_json::json!({"page": page}))),
+            None
+        );
     }
 }

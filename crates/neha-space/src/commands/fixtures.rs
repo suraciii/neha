@@ -110,6 +110,7 @@ impl TestSpace {
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();
         let config = SpaceConfig::default();
+        let model = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
         let ssh = crate::ssh::SshPool::new(
             secrets.clone(),
             crate::ssh::SshEgress::of(&config.policy.security),
@@ -126,6 +127,7 @@ impl TestSpace {
             local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets,
+            assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
             identity,
             links: Arc::new(if hosted_workers {
                 ComputerLinks::with_hosted_workers()
@@ -170,7 +172,7 @@ impl TestSpace {
             .install_host(crate::commands::bot_ports::weak_plane_host(&plane));
         let deps = crate::commands::bot_ports::run_deps(
             &plane,
-            Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
+            model,
             home_lock,
             neha_computer::local::DEFAULT_TIMEOUT,
         );

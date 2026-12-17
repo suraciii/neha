@@ -13,13 +13,6 @@
     color: var(--ink-3);
   }
 
-  /* The target Bot is one selectable value on a row. It takes the width it can
-     and never pushes the row past the pane at a narrow viewport. */
-
-  .channels-section__target {
-    width: min(100%, 240px);
-  }
-
   .channels-section__value {
     max-width: 100%;
     color: var(--ink-2);
@@ -98,11 +91,5 @@
 
   .channels-scan__loading {
     color: var(--ink-2);
-  }
-
-  @media (max-width: 560px) {
-    .channels-section__target {
-      width: 100%;
-    }
   }
 }

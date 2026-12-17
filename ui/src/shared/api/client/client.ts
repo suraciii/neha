@@ -667,7 +667,10 @@ export const api = {
     }),
   pollChannelAuth: (authId: string) =>
     apiRequest<ChannelAuthPoll>(`/api/channels/weixin/auth/${encodeURIComponent(authId)}`),
-  patchChannel: (kind: string, body: { target_bot_id?: string; sync_mode?: ChannelSyncMode }) =>
+  patchChannel: (
+    kind: string,
+    body: { target_bot_id?: string; sync_mode?: ChannelSyncMode; follow_primary?: boolean },
+  ) =>
     apiRequest<ChannelSummary>(`/api/channels/${encodeURIComponent(kind)}`, {
       method: "PATCH",
       body: JSON.stringify(body),

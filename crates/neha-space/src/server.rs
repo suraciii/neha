@@ -228,6 +228,8 @@ pub struct SpaceServer {
     /// The Space's external chat channels (WeChat ClawBot).
     #[doc(hidden)]
     pub channels: std::sync::Arc<crate::channel::Channels>,
+    /// Rendered Page previews the Desktop shell renders offscreen and returns.
+    pub(crate) page_previews: Arc<crate::page_preview::PagePreviews>,
     /// Serializes delegated Membership creation and its join-event repair.
     provisioning: tokio::sync::Mutex<()>,
 }
@@ -2512,8 +2514,9 @@ pub mod test_support {
 
     /// Seeds one active channel connection targeting one Bot.
     ///
-    /// A Bot deletion test checks that its retry still revokes the connection;
-    /// a real QR login would need the external service.
+    /// A Bot deletion test checks that its retry still clears an explicit
+    /// channel target while keeping the connection; a real QR login would need
+    /// the external service.
     pub async fn seed_channel_target_for_test(
         running: &super::Running,
         user: neha::id::Id,

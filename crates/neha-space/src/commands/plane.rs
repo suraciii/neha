@@ -86,6 +86,8 @@ pub struct CommandPlane {
     pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
+    /// The shared lightweight read-only LLM helper.
+    pub(crate) assist: crate::assist_llm::Assist,
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,
@@ -293,6 +295,17 @@ impl CommandPlane {
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(&self) -> Option<(Id, &Arc<dyn DelegatedModels>)> {
         Some((self.space_id.parse::<Id>().ok()?, self.models.as_ref()?))
+    }
+
+    /// Returns the handles Auto review Model resolution reads.
+    pub(crate) fn review_source(&self) -> crate::commands::bot_ports::ReviewSource<'_> {
+        crate::commands::bot_ports::ReviewSource {
+            state: &self.state,
+            approvals: &self.config.approvals,
+            secrets: &self.secrets,
+            store: self.store.as_ref(),
+            deployment: self.delegated_models(),
+        }
     }
 
     /// Reads the Deployment's current plugin settings and OAuth clients.

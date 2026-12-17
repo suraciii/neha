@@ -52,13 +52,19 @@ status: string,
  */
 sync_mode: string,
 /**
- * The Bot the connection posts to, when one is chosen.
+ * The Bot the connection currently posts to, when one is available:
+ * the explicit target while the User can still use it, otherwise the
+ * User's Primary Bot.
  */
 target_bot_id: string | null,
 /**
- * The target Bot's current name, when it still exists.
+ * The current target Bot's name, when it still exists.
  */
 target_bot_name: string | null,
+/**
+ * Whether the connection currently follows the User's Primary Bot.
+ */
+target_follows_primary: boolean,
 /**
  * Whether a proactive message may still reach WeChat.
  */

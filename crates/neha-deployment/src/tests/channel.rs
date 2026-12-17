@@ -428,6 +428,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     assert_eq!(listed["channels"][0]["status"], "active");
     assert_eq!(listed["channels"][0]["target_bot_id"], bot.to_string());
     assert_eq!(listed["channels"][0]["target_bot_name"], "WeChat Bot");
+    assert_eq!(listed["channels"][0]["target_follows_primary"], true);
     assert_eq!(listed["channels"][0]["proactive_window_active"], true);
 
     let patched = fixture
@@ -449,6 +450,325 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     assert_eq!(listed["channels"].as_array().map(Vec::len), Some(0));
 
     mock_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_a_bot_is_deleted() {
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
+    let (_ilink, mock_server) = start_mock_ilink().await;
+
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("a default Space")
+        .expect("the default Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the Space");
+    let host_account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await
+        .expect("the owner row")
+        .expect("the owner");
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .expect("the default Space is open");
+    let subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(space_id, host_account.id);
+    let owner = server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Owner identity")
+        .expect("the Owner joined the default Space");
+
+    // 1. A first connection without an explicit target follows the Primary
+    // Bot slot; with no usable Bot yet the summary names no target.
+    let started = fixture
+        .post("/api/channels/weixin/auth/start", Some(&cookie), json!({}))
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the started login");
+    let auth: Id = started["auth_id"]
+        .as_str()
+        .expect("an auth id")
+        .parse()
+        .expect("an auth id");
+    let confirmed = fixture
+        .get(&format!("/api/channels/weixin/auth/{auth}"), Some(&cookie))
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let confirmed: Value = confirmed.json().await.expect("the confirmed login");
+    assert_eq!(confirmed["status"], "confirmed");
+    assert_eq!(confirmed["connection"]["target_follows_primary"], true);
+    assert_eq!(confirmed["connection"]["target_bot_id"], Value::Null);
+    assert_eq!(confirmed["connection"]["target_bot_name"], Value::Null);
+    let connection = server
+        .channels
+        .connections()
+        .first()
+        .map(|connection| connection.id)
+        .expect("one confirmed connection");
+    assert!(
+        server
+            .channels
+            .connection(connection)
+            .expect("the live connection")
+            .target_bot_id
+            .is_none(),
+        "a first scan stores no explicit target"
+    );
+
+    // 2. Creating the Bots and naming the Primary Bot moves the follower
+    // without a new scan.
+    let mut bots = Vec::new();
+    for name in ["WeChat Bot", "Other Bot", "Third Bot"] {
+        let created = execute_test_command(
+            &server,
+            &owner,
+            CommandCall::BotCreate(BotCreate {
+                working_dir: None,
+                description: None,
+                name: name.to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            }),
+        )
+        .await
+        .expect("the Bot");
+        let bot: Id = created["bot"]["id"]
+            .as_str()
+            .expect("a Bot id")
+            .parse()
+            .expect("a Bot id");
+        bots.push(bot);
+    }
+    let (primary, other, third) = (bots[0], bots[1], bots[2]);
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::UserPrimaryBotSet { bot: Some(primary) },
+    )
+    .await
+    .expect("the Primary Bot");
+
+    let listed = fixture.get("/api/channels", Some(&cookie)).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed: Value = listed.json().await.expect("the channel list");
+    assert_eq!(listed["channels"][0]["target_follows_primary"], true);
+    assert_eq!(listed["channels"][0]["target_bot_id"], primary.to_string());
+    assert_eq!(listed["channels"][0]["target_bot_name"], "WeChat Bot");
+
+    // 3. A scan that names an explicit target chooses it.
+    let started = fixture
+        .post(
+            "/api/channels/weixin/auth/start",
+            Some(&cookie),
+            json!({"target_bot_id": other.to_string()}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the started login");
+    let auth: Id = started["auth_id"]
+        .as_str()
+        .expect("an auth id")
+        .parse()
+        .expect("an auth id");
+    let confirmed = fixture
+        .get(&format!("/api/channels/weixin/auth/{auth}"), Some(&cookie))
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let confirmed: Value = confirmed.json().await.expect("the confirmed login");
+    assert_eq!(confirmed["connection"]["target_follows_primary"], false);
+    assert_eq!(confirmed["connection"]["target_bot_id"], other.to_string());
+    assert_eq!(confirmed["connection"]["target_bot_name"], "Other Bot");
+
+    // 4. An explicit PATCH target wins over the Primary Bot and is not a
+    // follower.
+    let patched = fixture
+        .patch(
+            "/api/channels/weixin",
+            &cookie,
+            json!({"target_bot_id": third.to_string()}),
+        )
+        .await;
+    assert_eq!(patched.status(), StatusCode::OK);
+    let patched: Value = patched.json().await.expect("the patched channel");
+    assert_eq!(patched["target_follows_primary"], false);
+    assert_eq!(patched["target_bot_id"], third.to_string());
+    assert_eq!(patched["target_bot_name"], "Third Bot");
+
+    // A re-scan without an explicit target keeps the chosen override.
+    let rescanned = confirm_channel_login(&fixture, &cookie).await;
+    assert_eq!(rescanned["status"], "confirmed");
+    assert_eq!(rescanned["connection"]["target_follows_primary"], false);
+    assert_eq!(rescanned["connection"]["target_bot_id"], third.to_string());
+
+    // 5. Choosing a fixed target and following at once is refused, and a
+    // refused patch changes nothing.
+    let refused = fixture
+        .patch(
+            "/api/channels/weixin",
+            &cookie,
+            json!({"target_bot_id": other.to_string(), "follow_primary": true}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused: Value = refused.json().await.expect("the refusal");
+    assert_eq!(refused["code"], "invalid_argument");
+    let empty = fixture
+        .patch("/api/channels/weixin", &cookie, json!({}))
+        .await;
+    assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
+    let unchanged = fixture.get("/api/channels", Some(&cookie)).await;
+    let unchanged: Value = unchanged.json().await.expect("the channel list");
+    assert_eq!(unchanged["channels"][0]["target_follows_primary"], false);
+    assert_eq!(unchanged["channels"][0]["target_bot_id"], third.to_string());
+
+    // 6. `follow_primary: true` clears the override and follows the Primary
+    // Bot again.
+    let followed = fixture
+        .patch(
+            "/api/channels/weixin",
+            &cookie,
+            json!({"follow_primary": true}),
+        )
+        .await;
+    assert_eq!(followed.status(), StatusCode::OK);
+    let followed: Value = followed.json().await.expect("the followed channel");
+    assert_eq!(followed["target_follows_primary"], true);
+    assert_eq!(followed["target_bot_id"], primary.to_string());
+    assert_eq!(followed["target_bot_name"], "WeChat Bot");
+    assert!(
+        server
+            .channels
+            .connection(connection)
+            .expect("the live connection")
+            .target_bot_id
+            .is_none(),
+        "clearing the override stores a follower"
+    );
+
+    // A re-scan without an explicit target keeps following.
+    let rescanned = confirm_channel_login(&fixture, &cookie).await;
+    assert_eq!(rescanned["status"], "confirmed");
+    assert_eq!(rescanned["connection"]["target_follows_primary"], true);
+    assert_eq!(
+        rescanned["connection"]["target_bot_id"],
+        primary.to_string()
+    );
+
+    // 7. Deleting an explicitly targeted Bot keeps the connection and its
+    // sealed token, and the connection falls back to the Primary Bot.
+    let overridden = fixture
+        .patch(
+            "/api/channels/weixin",
+            &cookie,
+            json!({"target_bot_id": other.to_string()}),
+        )
+        .await;
+    assert_eq!(overridden.status(), StatusCode::OK);
+    execute_test_command(&server, &owner, CommandCall::BotDelete { bot: other })
+        .await
+        .expect("the explicit target is deleted");
+    let listed = fixture.get("/api/channels", Some(&cookie)).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed: Value = listed.json().await.expect("the channel list");
+    let channels = listed["channels"]
+        .as_array()
+        .expect("the channel list array");
+    assert_eq!(
+        channels.len(),
+        1,
+        "deleting the target keeps the connection"
+    );
+    assert_eq!(channels[0]["target_follows_primary"], true);
+    assert_eq!(channels[0]["target_bot_id"], primary.to_string());
+    assert_eq!(channels[0]["target_bot_name"], "WeChat Bot");
+    let kept = server
+        .channels
+        .connection(connection)
+        .expect("the connection survives its target's deletion");
+    assert!(kept.target_bot_id.is_none());
+    assert_eq!(
+        kept.token.as_deref(),
+        Some("mock-bot-token"),
+        "the sealed token survives its target's deletion"
+    );
+
+    // 8. Deleting the Primary Bot leaves the same connection following the
+    // next Primary Bot, with its credential intact.
+    execute_test_command(&server, &owner, CommandCall::BotDelete { bot: primary })
+        .await
+        .expect("the Primary Bot is deleted");
+    let listed = fixture.get("/api/channels", Some(&cookie)).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed: Value = listed.json().await.expect("the channel list");
+    let channels = listed["channels"]
+        .as_array()
+        .expect("the channel list array");
+    assert_eq!(
+        channels.len(),
+        1,
+        "deleting the Primary Bot keeps the connection"
+    );
+    assert_eq!(channels[0]["target_follows_primary"], true);
+    assert_eq!(channels[0]["target_bot_id"], third.to_string());
+    assert_eq!(channels[0]["target_bot_name"], "Third Bot");
+    assert_eq!(
+        server
+            .channels
+            .connection(connection)
+            .expect("the connection survives")
+            .token
+            .as_deref(),
+        Some("mock-bot-token"),
+        "the sealed token survives the Primary Bot's deletion"
+    );
+
+    mock_server.abort();
+}
+
+/// Confirms one QR login through the API and returns the poll body.
+async fn confirm_channel_login(fixture: &SingleFixture, cookie: &str) -> Value {
+    let started = fixture
+        .post("/api/channels/weixin/auth/start", Some(cookie), json!({}))
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the started login");
+    let auth: Id = started["auth_id"]
+        .as_str()
+        .expect("an auth id")
+        .parse()
+        .expect("an auth id");
+    let confirmed = fixture
+        .get(&format!("/api/channels/weixin/auth/{auth}"), Some(cookie))
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    confirmed.json().await.expect("the confirmed login")
 }
 
 /// Confirms one QR login against the mock iLink and returns the connection id.

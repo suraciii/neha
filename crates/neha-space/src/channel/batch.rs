@@ -1,0 +1,351 @@
+//! Deterministic batching state machines for channel delivery.
+//!
+//! Two pure buffers decide when a delivery waits:
+//!
+//! - A blocking Approval or Question card waits in a fixed four-second window
+//!   per connection so several cards that arrive together become one WeChat
+//!   message. A lone card still leaves at the end of that window.
+//! - A Board Task terminal transition waits in a sliding 60/90-second window
+//!   per connection so one task result is written once after a short quiet
+//!   period, and a burst of task results becomes one message.
+//!
+//! Neither type reads a clock or sleeps: callers pass `now` (Unix
+//! microseconds), which keeps every boundary a deterministic unit test.
+
+use std::collections::{BTreeMap, HashMap};
+
+use neha::id::Id;
+
+/// How long a connection collects blocking cards before sending them.
+pub(crate) const WAITING_BATCH_WINDOW_US: i64 = 4 * 1_000_000;
+/// How long a Board Task result waits after the latest entry.
+pub(crate) const TERMINAL_BATCH_QUIET_US: i64 = 60 * 1_000_000;
+/// The longest a Board Task result may wait after the first entry.
+pub(crate) const TERMINAL_BATCH_MAX_US: i64 = 90 * 1_000_000;
+/// How long a delivered Task terminal state stays deduplicated.
+pub(crate) const TERMINAL_SEEN_TTL_US: i64 = 300 * 1_000_000;
+
+/// One connection's blocking-card window.
+struct WaitingWindow<T> {
+    opened_at: i64,
+    entries: Vec<(Id, T)>,
+}
+
+/// Per-connection four-second windows for blocking Approval/Question cards.
+pub(crate) struct WaitingBatch<T> {
+    windows: BTreeMap<Id, WaitingWindow<T>>,
+}
+
+impl<T> Default for WaitingBatch<T> {
+    fn default() -> Self {
+        Self {
+            windows: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> WaitingBatch<T> {
+    /// Adds one card to a connection's current window, ignoring a repeat of
+    /// the same card key inside that window.
+    pub(crate) fn push(&mut self, connection: Id, key: Id, value: T, now: i64) {
+        let window = self
+            .windows
+            .entry(connection)
+            .or_insert_with(|| WaitingWindow {
+                opened_at: now,
+                entries: Vec::new(),
+            });
+        if !window.entries.iter().any(|(existing, _)| *existing == key) {
+            window.entries.push((key, value));
+        }
+    }
+
+    /// Removes and returns every window whose four seconds have elapsed.
+    ///
+    /// The caller flushes each returned connection once; a window with one card
+    /// is still returned so a lone card leaves at the end of the window.
+    pub(crate) fn due(&mut self, now: i64) -> Vec<(Id, Vec<T>)> {
+        let due: Vec<Id> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| now.saturating_sub(window.opened_at) >= WAITING_BATCH_WINDOW_US)
+            .map(|(connection, _)| *connection)
+            .collect();
+        due.into_iter()
+            .filter_map(|connection| {
+                self.windows.remove(&connection).map(|window| {
+                    (
+                        connection,
+                        window.entries.into_iter().map(|(_, value)| value).collect(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the number of open windows, for tests.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.windows.len()
+    }
+}
+
+/// One connection's Board Task terminal window.
+struct TerminalWindow<T> {
+    opened_at: i64,
+    last_at: i64,
+    entries: Vec<T>,
+}
+
+impl<T> TerminalWindow<T> {
+    fn deadline(&self) -> i64 {
+        self.opened_at
+            .saturating_add(TERMINAL_BATCH_MAX_US)
+            .min(self.last_at.saturating_add(TERMINAL_BATCH_QUIET_US))
+    }
+}
+
+/// Per-connection sliding windows for Board Task terminal results.
+pub(crate) struct TerminalBatch<T> {
+    windows: BTreeMap<Id, TerminalWindow<T>>,
+    /// `(connection, task)` pairs seen recently, so a redelivered terminal
+    /// transition never becomes a second message.
+    seen: HashMap<(Id, Id), i64>,
+}
+
+impl<T> Default for TerminalBatch<T> {
+    fn default() -> Self {
+        Self {
+            windows: BTreeMap::new(),
+            seen: HashMap::new(),
+        }
+    }
+}
+
+impl<T> TerminalBatch<T> {
+    /// Adds one terminal result to a connection's window.
+    ///
+    /// Returns `false` when the same Task already appeared for that connection
+    /// within the deduplication TTL. Callers flush due windows before pushing
+    /// a new entry so an entry never extends a window that already expired.
+    pub(crate) fn push(&mut self, connection: Id, task: Id, value: T, now: i64) -> bool {
+        self.seen
+            .retain(|_, seen_at| now.saturating_sub(*seen_at) <= TERMINAL_SEEN_TTL_US);
+        let key = (connection, task);
+        if self.seen.contains_key(&key) {
+            return false;
+        }
+        self.seen.insert(key, now);
+        let window = self
+            .windows
+            .entry(connection)
+            .or_insert_with(|| TerminalWindow {
+                opened_at: now,
+                last_at: now,
+                entries: Vec::new(),
+            });
+        window.last_at = now;
+        window.entries.push(value);
+        true
+    }
+
+    /// Removes and returns every window whose sliding deadline has passed.
+    pub(crate) fn due(&mut self, now: i64) -> Vec<(Id, Vec<T>)> {
+        let due: Vec<Id> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| now >= window.deadline())
+            .map(|(connection, _)| *connection)
+            .collect();
+        due.into_iter()
+            .filter_map(|connection| {
+                self.windows
+                    .remove(&connection)
+                    .map(|window| (connection, window.entries))
+            })
+            .collect()
+    }
+}
+
+/// Returns the lowercase eight-hex-digit suffix that addresses one Question.
+pub(crate) fn question_tag_hex(question: Id) -> String {
+    let text = question.to_string();
+    let tail: String = text
+        .chars()
+        .filter(|character| character.is_ascii_hexdigit())
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    tail.to_ascii_lowercase()
+}
+
+/// Returns the deterministic `#Q<8hex>` tag of one Question.
+pub(crate) fn question_tag(question: Id) -> String {
+    format!("#Q{}", question_tag_hex(question))
+}
+
+/// Parses a `#Q<8hex>` token, case-insensitively, into its lowercase hex tag.
+///
+/// The returned value has no `#Q` prefix so callers compare it with
+/// [`question_tag_hex`] directly.
+pub(crate) fn parse_question_tag_token(token: &str) -> Option<String> {
+    let lower = token.to_ascii_lowercase();
+    let hex = lower.strip_prefix("#q")?;
+    if hex.len() == 8 && hex.chars().all(|character| character.is_ascii_hexdigit()) {
+        Some(hex.to_owned())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection() -> Id {
+        Id::new()
+    }
+
+    #[test]
+    fn a_lone_waiting_card_leaves_only_at_the_four_second_boundary() {
+        let connection = connection();
+        let mut batch = WaitingBatch::default();
+        let card = Id::new();
+        batch.push(connection, card, "approval", 1_000);
+        assert!(batch.due(1_000 + WAITING_BATCH_WINDOW_US - 1).is_empty());
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            batch.due(1_000 + WAITING_BATCH_WINDOW_US),
+            vec![(connection, vec!["approval"])]
+        );
+        assert_eq!(batch.len(), 0);
+    }
+
+    #[test]
+    fn several_waiting_cards_in_one_window_merge_and_duplicates_drop() {
+        let connection = connection();
+        let mut batch = WaitingBatch::default();
+        let first = Id::new();
+        let second = Id::new();
+        batch.push(connection, first, "one", 1_000);
+        batch.push(connection, first, "duplicate", 2_000);
+        batch.push(connection, second, "two", 3_000);
+        assert_eq!(
+            batch.due(1_000 + WAITING_BATCH_WINDOW_US),
+            vec![(connection, vec!["one", "two"])]
+        );
+    }
+
+    #[test]
+    fn waiting_windows_are_separate_per_connection() {
+        let first_connection = connection();
+        let second_connection = connection();
+        let mut batch = WaitingBatch::default();
+        batch.push(first_connection, Id::new(), "first", 0);
+        batch.push(second_connection, Id::new(), "second", 1_000_000);
+        let due = batch.due(WAITING_BATCH_WINDOW_US);
+        assert_eq!(due, vec![(first_connection, vec!["first"])]);
+        assert_eq!(batch.len(), 1);
+    }
+
+    #[test]
+    fn a_lone_terminal_result_flushes_after_sixty_seconds() {
+        let connection = connection();
+        let task = Id::new();
+        let mut batch = TerminalBatch::default();
+        assert!(batch.push(connection, task, "completed", 1_000));
+        assert!(batch.due(1_000 + TERMINAL_BATCH_QUIET_US - 1).is_empty());
+        assert_eq!(
+            batch.due(1_000 + TERMINAL_BATCH_QUIET_US),
+            vec![(connection, vec!["completed"])]
+        );
+    }
+
+    #[test]
+    fn a_second_terminal_result_resets_the_quiet_deadline_within_ninety_seconds() {
+        let connection = connection();
+        let mut batch = TerminalBatch::default();
+        let first = Id::new();
+        let second = Id::new();
+        batch.push(connection, first, "first", 0);
+        // The second result moves the quiet deadline to 90s, which still equals
+        // the 90s cap from the first result.
+        batch.push(connection, second, "second", 30_000_000);
+        assert!(batch.due(89_999_999).is_empty());
+        assert_eq!(
+            batch.due(90_000_000),
+            vec![(connection, vec!["first", "second"])]
+        );
+    }
+
+    #[test]
+    fn the_maximum_window_caps_a_steady_stream_at_ninety_seconds() {
+        let connection = connection();
+        let mut batch = TerminalBatch::default();
+        batch.push(connection, Id::new(), "first", 0);
+        batch.push(connection, Id::new(), "second", 40_000_000);
+        batch.push(connection, Id::new(), "third", 70_000_000);
+        let deadline = TERMINAL_BATCH_MAX_US;
+        assert!(batch.due(deadline - 1).is_empty());
+        assert_eq!(
+            batch.due(deadline),
+            vec![(connection, vec!["first", "second", "third"])]
+        );
+    }
+
+    #[test]
+    fn terminal_duplicates_drop_inside_the_window_and_after_a_flush() {
+        let connection = connection();
+        let task = Id::new();
+        let mut batch = TerminalBatch::default();
+        assert!(batch.push(connection, task, "completed", 0));
+        assert!(!batch.push(connection, task, "failed", 10));
+        assert_eq!(
+            batch.due(TERMINAL_BATCH_QUIET_US),
+            vec![(connection, vec!["completed"])]
+        );
+        assert!(
+            !batch.push(connection, task, "failed", TERMINAL_BATCH_QUIET_US + 1),
+            "a recently delivered Task stays deduplicated"
+        );
+        assert!(batch.push(
+            connection,
+            task,
+            "failed",
+            TERMINAL_BATCH_QUIET_US + 1 + TERMINAL_SEEN_TTL_US + 1
+        ));
+    }
+
+    #[test]
+    fn a_question_tag_is_the_last_eight_hex_digits_of_its_id() {
+        let question = Id::from_deterministic(1_700_000_000_000, &[b"question"]);
+        let text = question.to_string();
+        let tail: String = text
+            .chars()
+            .filter(|character| character.is_ascii_hexdigit())
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let expected = format!("#Q{}", tail.to_ascii_lowercase());
+        assert_eq!(question_tag(question), expected);
+        assert_eq!(question_tag_hex(question), tail.to_ascii_lowercase());
+        assert_eq!(question_tag(question).len(), 10);
+        assert_eq!(
+            parse_question_tag_token(&expected.to_ascii_uppercase()),
+            Some(question_tag_hex(question))
+        );
+        assert_eq!(
+            parse_question_tag_token(&expected),
+            Some(question_tag_hex(question))
+        );
+        assert_eq!(parse_question_tag_token("#Q1234"), None);
+        assert_eq!(parse_question_tag_token("#Q1234567g"), None);
+        assert_eq!(parse_question_tag_token("#A12345678"), None);
+    }
+}
