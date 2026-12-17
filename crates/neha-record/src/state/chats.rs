@@ -101,6 +101,7 @@ pub(super) fn apply_created<S: StateAccess>(
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         },
     );
     state.insert_chat_runs(data.chat, ChatRuns::default());

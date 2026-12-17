@@ -1342,6 +1342,10 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
             conversation: group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;

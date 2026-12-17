@@ -1566,7 +1566,13 @@ async fn finish(socket: &mut Socket, chat: Id, queued: Value) -> Value {
     let messages = command(
         socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let reply = shown["reply"].clone();
@@ -1644,7 +1650,13 @@ async fn failed_send(socket: &mut Socket, chat: Id, text: &str, reason: &str) {
     let messages = command(
         socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let reply = messages.as_array().unwrap().last().unwrap()["text"]
@@ -2590,11 +2602,19 @@ async fn download(running: &Running, token: &str, file: Id) -> reqwest::Response
 }
 
 async fn file_list(socket: &mut Socket, chat: Id) -> Vec<Value> {
-    command(socket, Id::new(), CommandCall::FileList { chat })
-        .await
-        .as_array()
-        .cloned()
-        .unwrap()
+    command(
+        socket,
+        Id::new(),
+        CommandCall::FileList {
+            chat,
+            before_seq: None,
+            limit: None,
+        },
+    )
+    .await
+    .as_array()
+    .cloned()
+    .unwrap()
 }
 
 async fn sign_in(running: &Running, name: &str) -> String {
@@ -3783,7 +3803,13 @@ async fn last_message(socket: &mut Socket, chat: Id) -> Value {
     let messages = command(
         socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
 
@@ -6348,7 +6374,13 @@ async fn chat_texts(socket: &mut Socket, chat: Id) -> Vec<String> {
     let messages = command(
         socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     messages

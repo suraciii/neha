@@ -580,6 +580,9 @@ async fn messages(fixture: &Fixture) -> Vec<Value> {
         CommandCall::ChatRead {
             chat: fixture.local.chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await

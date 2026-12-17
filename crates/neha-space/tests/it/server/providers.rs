@@ -2047,7 +2047,13 @@ async fn removing_the_provider_of_the_default_model_leaves_no_default() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -2129,7 +2135,13 @@ async fn removing_a_provider_a_bot_uses_keeps_its_choice() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert!(

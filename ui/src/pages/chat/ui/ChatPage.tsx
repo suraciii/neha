@@ -89,6 +89,7 @@ export default function ChatPage(props: ChatPageProps) {
     cancelTakeover,
     refreshQuestions,
     refreshComputers,
+    loadEarlierMessages,
   } = page.actions;
   const {
     busy: notificationBusy,
@@ -487,6 +488,10 @@ export default function ChatPage(props: ChatPageProps) {
               <ChatView
                 conversationId={pane.id}
                 conversationLoaded={retiring() || chat.conversationLoaded}
+                hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
+                loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
+                onLoadEarlierMessages={retiring() ? undefined : loadEarlierMessages}
+                groupMessageVersion={retiring() ? 0 : chat.groupMessageVersion}
                 account={account()}
                 users={users()}
                 models={workspace() === "ready" ? models() : undefined}

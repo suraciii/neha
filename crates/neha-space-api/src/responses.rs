@@ -32,8 +32,8 @@ use std::collections::BTreeMap;
 use ts_rs::TS;
 
 use crate::state::{
-    ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, PageView, QuestionView,
-    RuleView, RunWaitView, StandingWorkView, UserView,
+    ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, MessageView, PageView,
+    QuestionView, RuleView, RunWaitView, StandingWorkView, UserView,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -153,8 +153,8 @@ macro_rules! with_command_results {
             "page_sharing" => $crate::responses::PageWriteResult,
             "page_rename" => $crate::responses::PageWriteResult,
             "page_delete" => $crate::responses::PageDeleteResult,
-            "chat_read" => ::std::vec::Vec<$crate::state::MessageView>,
-            "conversation_read" => ::std::vec::Vec<$crate::state::MessageView>,
+            "chat_read" => $crate::responses::MessagePage,
+            "conversation_read" => $crate::responses::MessagePage,
             "search" => ::neha::surface::SearchResults,
             "message_send" => ::neha::surface::MessageSendResult,
             "run_show" => $crate::responses::RunShowResult,
@@ -1194,6 +1194,21 @@ impl RunStopStatus {
             Self::Cancelled => "cancelled",
         }
     }
+}
+
+/// One page of Messages returned by `chat_read` and `conversation_read`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct MessagePage {
+    /// Messages in chronological ascending `seq` order.
+    pub messages: Vec<MessageView>,
+    /// Whether additional Messages exist beyond this page in the requested direction.
+    pub has_more: bool,
+    /// Cursor to pass as `before_seq` to fetch the next older page (present in
+    /// tail/backward mode when `has_more` is true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub older_cursor: Option<Seq>,
 }
 
 /// One Subagent as `subagent_list` answers it.

@@ -126,6 +126,7 @@ mod standing_work {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             },
         );
         (

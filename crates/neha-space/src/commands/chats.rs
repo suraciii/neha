@@ -801,6 +801,7 @@ pub(crate) async fn chat_open(
         plan: None,
         waiting: None,
         background: None,
+        last_message_preview: None,
     };
     let result = json!({"chat": view, "user": account.id, "created": true});
     let draft = EventDraft::new(
@@ -1010,13 +1011,17 @@ fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError>
     Ok(())
 }
 
-/// Lists every Chat the caller owns, with its Bot's current identity.
-pub(crate) fn chat_list(
+/// Lists every Chat the caller owns, with its Bot's current identity and latest Message preview.
+pub(crate) async fn chat_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let chats: Vec<ChatListEntry> = state
+    let mut chats: Vec<ChatListEntry> = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
             .chats
             .values()
             .filter(|chat| chat.owner == account.id)
@@ -1037,31 +1042,52 @@ pub(crate) fn chat_list(
                     bot_picture: bot.picture,
                     bot_usable: state.can_use_bot(chat.bot, account.id).is_some(),
                     background: Some(state.background_for_chat(chat.id, Some(account.id))),
+                    last_message_preview: None,
                 }
             })
-            .collect();
+            .collect()
+    };
+    let chat_ids = chats.iter().map(|chat| chat.id).collect::<Vec<_>>();
+    let mut previews = context
+        .store
+        .reader()
+        .last_message_previews(&chat_ids)
+        .await
+        .map_err(store_error)?;
+    for chat in &mut chats {
+        chat.last_message_preview = previews.remove(&chat.id);
+    }
+    read(context.state, |state| {
+        chats.retain(|chat| state.owned_chat(chat.id, account.id).is_some());
         serde_json::to_value(chats).map_err(json_error)
     })
 }
 
-/// Lists the caller's Chats and Groups as Conversations.
-pub(crate) fn conversation_list(
+/// Lists the caller's Chats and Groups as Conversations, with latest Message previews.
+pub(crate) async fn conversation_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
+    let (mut conversations, preview_ids) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let mut conversations = Vec::new();
+        let mut preview_ids = Vec::new();
         for chat in state.chats.values().filter(|chat| {
             chat.owner == account.id && state.can_use_bot(chat.bot, account.id).is_some()
         }) {
             let mut chat = chat.clone();
             chat.background = Some(state.background_for_chat(chat.id, Some(account.id)));
+            preview_ids.push(chat.id);
             conversations.push(ConversationView::Chat(chat));
         }
         for id in &state.group_order {
             if let Some(group) = state.reads_group(*id, account.id) {
                 let mut group = listed_group(group.clone());
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
+                preview_ids.push(group.id);
                 conversations.push(ConversationView::Group(group));
             }
         }
@@ -1072,17 +1098,49 @@ pub(crate) fn conversation_list(
                 )));
             }
         }
+        (conversations, preview_ids)
+    };
+    let mut previews = context
+        .store
+        .reader()
+        .last_message_previews(&preview_ids)
+        .await
+        .map_err(store_error)?;
+    for conversation in &mut conversations {
+        match conversation {
+            ConversationView::Chat(chat) => {
+                chat.last_message_preview = previews.remove(&chat.id);
+            }
+            ConversationView::Group(group) => {
+                group.last_message_preview = previews.remove(&group.id);
+            }
+            ConversationView::Board(_) => {}
+        }
+    }
+    read(context.state, |state| {
+        conversations.retain(|conversation| match conversation {
+            ConversationView::Chat(chat) => {
+                state.owned_chat(chat.id, account.id).is_some()
+                    && state.can_use_bot(chat.bot, account.id).is_some()
+            }
+            ConversationView::Group(group) => state.reads_group(group.id, account.id).is_some(),
+            ConversationView::Board(board) => state.reads_board(board.board, account.id).is_some(),
+        });
         serde_json::to_value(conversations).map_err(json_error)
     })
 }
 
-/// Lists the Groups the caller may read.
-pub(crate) fn group_list(
+/// Lists the Groups the caller may read, with latest Message previews.
+pub(crate) async fn group_list(
     context: &CommandContext<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    read(context.state, |state| {
-        let groups = state
+    let mut groups = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
             .group_order
             .iter()
             .filter_map(|id| state.reads_group(*id, account.id))
@@ -1091,7 +1149,20 @@ pub(crate) fn group_list(
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 group
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
+    let group_ids = groups.iter().map(|group| group.id).collect::<Vec<_>>();
+    let mut previews = context
+        .store
+        .reader()
+        .last_message_previews(&group_ids)
+        .await
+        .map_err(store_error)?;
+    for group in &mut groups {
+        group.last_message_preview = previews.remove(&group.id);
+    }
+    read(context.state, |state| {
+        groups.retain(|group| state.reads_group(group.id, account.id).is_some());
         serde_json::to_value(groups).map_err(json_error)
     })
 }
@@ -1694,16 +1765,33 @@ pub(crate) async fn group_threads_list(
     })
 }
 
-/// Lists the Files in a Conversation the caller may read.
+/// Lists the Files in a Conversation the caller may read (bounded newest-first window returned in ascending seq order).
 pub(crate) async fn file_list(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
+    before_seq: Option<Seq>,
+    limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
+    if limit == Some(0) {
+        return Err(ApiError::invalid_argument("limit must be at least 1"));
+    }
+    let effective_limit = limit
+        .unwrap_or(neha::surface::DEFAULT_FILE_LIST_LIMIT)
+        .min(neha::surface::MAX_FILE_LIST_LIMIT);
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(chat, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
     let files = context
         .store
         .reader()
-        .files_after(chat, Seq::ZERO)
+        .files_page(chat, before_seq, effective_limit)
         .await
         .map_err(store_error)?;
     read(context.state, |state| {
@@ -1714,19 +1802,132 @@ pub(crate) async fn file_list(
     })
 }
 
-/// Reads a Chat's Messages after the caller's cursor.
+fn validate_message_page_params(
+    from: Option<Seq>,
+    before_seq: Option<Seq>,
+    limit: Option<usize>,
+    thread: Option<Id>,
+    roots_only: bool,
+    message: Option<Id>,
+) -> Result<usize, ApiError> {
+    if limit == Some(0) {
+        return Err(ApiError::invalid_argument("limit must be at least 1"));
+    }
+    if from.is_some() && before_seq.is_some() {
+        return Err(ApiError::invalid_argument(
+            "from and before_seq are mutually exclusive",
+        ));
+    }
+    if roots_only && thread.is_some() {
+        return Err(ApiError::invalid_argument(
+            "roots_only and thread are mutually exclusive",
+        ));
+    }
+    if message.is_some()
+        && (from.is_some()
+            || before_seq.is_some()
+            || limit.is_some()
+            || thread.is_some()
+            || roots_only)
+    {
+        return Err(ApiError::invalid_argument(
+            "message cannot be combined with cursor or filter parameters",
+        ));
+    }
+    Ok(limit
+        .unwrap_or(neha::surface::DEFAULT_MESSAGE_PAGE_LIMIT)
+        .min(neha::surface::MAX_MESSAGE_PAGE_LIMIT))
+}
+
+#[derive(serde::Serialize)]
+struct BorrowedMessagePage<'a> {
+    messages: &'a [crate::state::MessageView],
+    has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    older_cursor: Option<Seq>,
+}
+
+fn borrowed_message_page<'a>(
+    messages: &'a [crate::state::MessageView],
+    has_more: bool,
+    forward: bool,
+    single_message: bool,
+) -> BorrowedMessagePage<'a> {
+    let older_cursor = (!forward && !single_message && has_more)
+        .then(|| messages.first().map(|m| m.seq))
+        .flatten();
+    BorrowedMessagePage {
+        messages,
+        has_more,
+        older_cursor,
+    }
+}
+
+/// Trims a Message page when oversized payloads would exceed the WebSocket
+/// command frame ceiling, keeping at least one Message and updating pagination
+/// metadata so the caller can fetch the rest cleanly. Runs outside any `State`
+/// lock and inspects borrowed slices without cloning `MessageView`s per iteration.
+fn build_message_page(
+    messages: Vec<crate::state::MessageView>,
+    mut has_more: bool,
+    forward: bool,
+    single_message: bool,
+) -> Result<serde_json::Value, ApiError> {
+    let mut start = 0usize;
+    let mut end = messages.len();
+    loop {
+        let slice = &messages[start..end];
+        let page = borrowed_message_page(slice, has_more, forward, single_message);
+        let encoded = serde_json::to_vec(&page).map_err(json_error)?;
+        if encoded.len() <= super::MAX_COMMAND_RESULT_BYTES || slice.len() <= 1 {
+            return serde_json::to_value(page).map_err(json_error);
+        }
+        let drop_count = (slice.len() / 2).max(1);
+        if forward {
+            end -= drop_count;
+        } else {
+            start += drop_count;
+        }
+        has_more = true;
+    }
+}
+
+/// Reads a bounded page (or one targeted Message) of a Chat's Messages.
 pub(crate) async fn chat_read(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
     from: Option<Seq>,
+    before_seq: Option<Seq>,
+    limit: Option<usize>,
+    message: Option<Id>,
 ) -> Result<Outcome, ApiError> {
-    let mut messages = context
+    let effective_limit =
+        validate_message_page_params(from, before_seq, limit, None, false, message)?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .owned_chat(chat, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Chat"))?;
+    }
+    let page = context
         .store
         .reader()
-        .messages_after(chat, None, from.unwrap_or(Seq::ZERO), None)
+        .message_page(neha_record::store::read::MessagePageQuery {
+            chat,
+            thread: None,
+            roots_only: false,
+            after: from,
+            before: before_seq,
+            message,
+            limit: effective_limit,
+        })
         .await
         .map_err(store_error)?;
+    let mut messages = page.messages;
     {
         let state = context
             .state
@@ -1737,22 +1938,48 @@ pub(crate) async fn chat_read(
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
     }
     fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
-    read(context.state, |state| {
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         state
             .owned_chat(chat, account.id)
             .ok_or_else(|| ApiError::not_found("no such Chat"))?;
-        serde_json::to_value(messages).map_err(json_error)
+    }
+    let result = build_message_page(messages, page.has_more, from.is_some(), message.is_some())?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }
 
-/// Reads a Conversation's Messages after the caller's cursor.
+/// Reads a bounded page (or one targeted Message) of a Conversation's Messages.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn conversation_read(
     context: &CommandContext<'_>,
     account: &Account,
     conversation: Id,
     from: Option<Seq>,
     thread: Option<Id>,
+    before_seq: Option<Seq>,
+    limit: Option<usize>,
+    roots_only: bool,
+    message: Option<Id>,
 ) -> Result<Outcome, ApiError> {
+    let effective_limit =
+        validate_message_page_params(from, before_seq, limit, thread, roots_only, message)?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(conversation, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
     let thread_exists = match thread {
         Some(thread) => context
             .store
@@ -1763,12 +1990,21 @@ pub(crate) async fn conversation_read(
             .is_some(),
         None => true,
     };
-    let mut messages = context
+    let page = context
         .store
         .reader()
-        .messages_after(conversation, thread, from.unwrap_or(Seq::ZERO), None)
+        .message_page(neha_record::store::read::MessagePageQuery {
+            chat: conversation,
+            thread,
+            roots_only,
+            after: from,
+            before: before_seq,
+            message,
+            limit: effective_limit,
+        })
         .await
         .map_err(store_error)?;
+    let mut messages = page.messages;
     {
         let state = context
             .state
@@ -1782,19 +2018,30 @@ pub(crate) async fn conversation_read(
         }
     }
     fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
-    read(context.state, |state| {
+    let is_threaded = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_container(conversation, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
         if thread.is_some() && !thread_exists {
             return Err(ApiError::not_found("no such Thread"));
         }
-        if state.is_threaded_container(conversation) {
-            for message in &mut messages {
-                message.compacted = None;
-                message.compacted_summary = None;
-            }
+        state.is_threaded_container(conversation)
+    };
+    if is_threaded {
+        for message in &mut messages {
+            message.compacted = None;
+            message.compacted_summary = None;
         }
-        serde_json::to_value(messages).map_err(json_error)
+    }
+    let result = build_message_page(messages, page.has_more, from.is_some(), message.is_some())?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }

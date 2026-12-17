@@ -1028,7 +1028,13 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages, json!([]), "a refused request adds no Message");

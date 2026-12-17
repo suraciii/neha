@@ -290,7 +290,7 @@ describe("App with Files", () => {
     expect(alertText(view)).toBe("文件上传失败，请重试。");
   });
 
-  it("keeps a live preview for an inactive Chat while previews load", async () => {
+  it("keeps a live preview for an inactive Chat while workspace previews load", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherMessages.push({
       id: "old",
@@ -303,12 +303,11 @@ describe("App with Files", () => {
       run: null,
       file: null,
     });
-    let release: (() => void) | undefined;
-    space.chatDelay = (chatId) =>
-      chatId === "h2" ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve();
+    const release = space.holdCommand("chat_list");
 
     const view = renderApp();
     await waitFor(() => expect(space.handlers).not.toBeNull());
+    await waitFor(() => expect(space.holds.chat_list).toHaveLength(0));
     // Another client's User Message: the row keeps its preview line, because
     // only a Bot reply takes the row's one state line.
     space.handlers?.onEvent?.({
@@ -320,14 +319,20 @@ describe("App with Files", () => {
       data: { chat: "h2", text: "new live", file: null, run: null },
     } as unknown as RecordEvent);
 
-    await waitFor(() => expect(release).toBeDefined());
-    release?.();
+    release();
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(view.baseElement.textContent).toContain("new live"));
     expect(view.baseElement.textContent).not.toContain("old preview");
+    expect(
+      space.frames.filter(
+        (frame) =>
+          frame.name === "chat_read" &&
+          (frame.args as { chat?: string } | undefined)?.chat === "h2",
+      ),
+    ).toHaveLength(0);
   });
 
-  it("keeps a live preview when a later load races an existing preview", async () => {
+  it("keeps a live preview when a later workspace list races an existing preview", async () => {
     space.chats = [space.chat, space.otherChat];
     space.otherMessages.push({
       id: "old",
@@ -342,16 +347,15 @@ describe("App with Files", () => {
     });
     const view = await openChat();
     await waitFor(() => expect(view.baseElement.textContent).toContain("old preview"));
+    expect(
+      space.frames.filter(
+        (frame) =>
+          frame.name === "chat_read" &&
+          (frame.args as { chat?: string } | undefined)?.chat === "h2",
+      ),
+    ).toHaveLength(0);
 
-    let release: (() => void) | undefined;
-    let h2Reads = 0;
-    space.chatDelay = (chatId) => {
-      if (chatId !== "h2") return Promise.resolve();
-      h2Reads += 1;
-      return h2Reads === 1
-        ? new Promise<void>((resolve) => (release = resolve))
-        : Promise.resolve();
-    };
+    const release = space.holdCommand("chat_list");
     space.handlers?.onEvent?.({
       seq: "3",
       kind: "neha.bot.created",
@@ -360,7 +364,7 @@ describe("App with Files", () => {
       author: { kind: "user", id: "u1" },
       data: { bot: "b1", chat: "h1", owner: "u1", computer: "p1" },
     } as unknown as RecordEvent);
-    await waitFor(() => expect(release).toBeDefined());
+    await waitFor(() => expect(space.holds.chat_list).toHaveLength(0));
     // Another client's User Message keeps the row's preview line; a Bot reply
     // would state the unread instead.
     space.handlers?.onEvent?.({
@@ -371,10 +375,17 @@ describe("App with Files", () => {
       author: { kind: "user", id: "u1" },
       data: { chat: "h2", text: "new live", file: null, run: null },
     } as unknown as RecordEvent);
-    release?.();
+    release();
 
     await waitFor(() => expect(view.baseElement.textContent).toContain("new live"));
     expect(view.baseElement.textContent).not.toContain("old preview");
+    expect(
+      space.frames.filter(
+        (frame) =>
+          frame.name === "chat_read" &&
+          (frame.args as { chat?: string } | undefined)?.chat === "h2",
+      ),
+    ).toHaveLength(0);
   });
 
   it("does not unlock the active Chat when another Run finishes", async () => {
@@ -826,6 +837,170 @@ describe("App with Files", () => {
     );
     flush(() => setLocale("zh-CN"));
     expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("已发送文件");
+  });
+
+  it("paginates a long Chat with Load earlier and keeps earlier pages across live refreshes", async () => {
+    for (let idx = 1; idx <= 65; idx += 1) {
+      space.messages.push({
+        id: `m${idx}`,
+        chat: "h1",
+        author: { kind: idx % 2 === 0 ? "bot" : "user", id: idx % 2 === 0 ? "b1" : "u1" },
+        acting: idx % 2 === 0 ? "u1" : null,
+        text: `History entry #${idx}`,
+        at: "2026-01-01T00:00:00.000Z",
+        seq: String(idx),
+        run: null,
+        file: null,
+      });
+    }
+    space.groups = [
+      {
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+        status: "idle",
+        active_runs: [],
+      },
+    ];
+    space.groupMessages = [
+      {
+        id: "gm1",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        acting: null,
+        text: "Group roster preview",
+        at: "2026-01-01T00:01:00.000Z",
+        seq: "100",
+        run: null,
+        file: null,
+      },
+    ];
+
+    const view = await openChat();
+    // Initial page renders only the newest 50 messages plus the Load earlier control,
+    // while the inactive Group shows its preview from `group_list` with 0 `conversation_read` calls.
+    expect(view.baseElement.textContent).toContain("Group roster preview");
+    expect(space.asked.filter((name) => name === "conversation_read")).toHaveLength(0);
+    expect(view.baseElement.textContent).toContain("History entry #65");
+    expect(view.baseElement.textContent).toContain("History entry #16");
+    expect(view.baseElement.textContent).not.toContain("History entry #15");
+    const loadEarlier = element<HTMLButtonElement>(view, ".chat__load-earlier-btn");
+    expect(loadEarlier.textContent).toBe("Load earlier messages");
+
+    // Verify Chinese copy on the Load earlier control too.
+    flush(() => setLocale("zh-CN"));
+    expect(loadEarlier.textContent).toBe("加载更早消息");
+    flush(() => setLocale("en-US"));
+
+    // Clicking Load earlier fetches the remaining 15 older messages and hides the control.
+    flush(() => fireEvent.click(loadEarlier));
+    await waitFor(() => expect(view.baseElement.querySelector('[data-message="m1"]')).toBeTruthy());
+    expect(view.baseElement.textContent).toContain("History entry #15");
+    expect(view.baseElement.querySelector(".chat__load-earlier-btn")).toBeNull();
+    expect(space.frames).toContainEqual({
+      name: "chat_read",
+      args: { chat: "h1", before_seq: "16", limit: 50 },
+    });
+
+    // A live refresh returning only the newest 50 messages keeps the already-loaded earlier page.
+    space.messages.push({
+      id: "m66",
+      chat: "h1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "Newest live entry #66",
+      at: "2026-01-01T00:02:00.000Z",
+      seq: "66",
+      run: null,
+      file: null,
+    });
+    record("neha.message.added", {
+      chat: "h1",
+      message: "m66",
+      text: "Newest live entry #66",
+      file: null,
+      run: null,
+    });
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Newest live entry #66"));
+    expect(view.baseElement.querySelector('[data-message="m1"]')).toBeTruthy();
+    expect(view.baseElement.querySelector(".chat__load-earlier-btn")).toBeNull();
+  });
+
+  it("keeps a newer Group Thread reply preview across a roots_only Group refresh", async () => {
+    space.groups = [
+      {
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+        status: "idle",
+        active_runs: [],
+      },
+    ];
+    space.groupMessages = [
+      {
+        id: "r1",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        acting: null,
+        text: "Older Group root",
+        at: "2026-01-01T00:01:00.000Z",
+        seq: "10",
+        run: null,
+        file: null,
+      },
+      {
+        id: "reply1",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        acting: null,
+        text: "Newer Thread reply preview",
+        at: "2026-01-01T00:05:00.000Z",
+        seq: "11",
+        thread_id: "r1",
+        reply_to: "r1",
+        run: null,
+        file: null,
+      },
+    ];
+
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Newer Thread reply preview"),
+    );
+
+    // Open the Group and trigger a live refresh; roots_only read returns only "Older Group root"
+    // but must NOT roll the Group's roster preview backwards.
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(
+          view,
+          '.roster__item [data-group-row="g1"], [data-group-row="g1"]',
+        ),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Older Group root"));
+    // Live reply targeting an older unloaded root carries only `reply_to` (no legacy `thread_id`);
+    // it must update the Group preview without leaking as a top-level root into `.chat__stream`.
+    record("neha.message.added", {
+      chat: "g1",
+      message: "reply2",
+      reply_to: "older-unloaded-root",
+      text: "Latest Thread reply preview",
+      file: null,
+      run: null,
+    });
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Latest Thread reply preview"),
+    );
+    await drain();
+    expect(view.baseElement.querySelector('.chat__stream [data-message="reply2"]')).toBeNull();
+    expect(
+      element<HTMLElement>(view, '[data-group-row="g1"] .roster__preview').textContent,
+    ).toContain("Latest Thread reply preview");
   });
 });
 

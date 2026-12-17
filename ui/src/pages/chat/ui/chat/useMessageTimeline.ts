@@ -315,6 +315,11 @@ export function createMessageTimeline(
     });
   }
 
+  function pauseFollowFoot() {
+    followFoot = false;
+    landed = true;
+  }
+
   return {
     rows,
     retiringRow,
@@ -327,6 +332,7 @@ export function createMessageTimeline(
     jumpToWait,
     hasWaitTarget: () => waitTarget() !== null,
     joinFoot,
+    pauseFollowFoot,
   };
 }
 

@@ -676,7 +676,15 @@ group?: string | null,
 /**
  * The Board, when a Board owns the list.
  */
-board?: string | null, } } | { "name": "task_show", "args": {
+board?: string | null,
+/**
+ * Keyset cursor returning Tasks strictly after this Task ID.
+ */
+after_task?: string,
+/**
+ * Maximum number of Tasks to return (clamped to [`MAX_TASK_LIST_LIMIT`]).
+ */
+limit?: number, } } | { "name": "task_show", "args": {
 /**
  * The Task.
  */
@@ -824,7 +832,15 @@ bot: string, } } | { "name": "file_list", "args": {
 /**
  * The Chat.
  */
-chat: string, } } | { "name": "page_show", "args": {
+chat: string,
+/**
+ * Keyset cursor returning Files strictly older than this sequence.
+ */
+before_seq?: string,
+/**
+ * Maximum number of Files to return (clamped to [`MAX_FILE_LIST_LIMIT`]).
+ */
+limit?: number, } } | { "name": "page_show", "args": {
 /**
  * The Page.
  */
@@ -858,21 +874,49 @@ page: string, } } | { "name": "chat_read", "args": {
  */
 chat: string,
 /**
- * Starts after this cursor.
+ * Starts after this cursor (forward catch-up; mutually exclusive with `before_seq`).
  */
-from?: string | null, } } | { "name": "conversation_read", "args": {
+from?: string,
+/**
+ * Reads older Messages strictly before this sequence (mutually exclusive with `from`).
+ */
+before_seq?: string,
+/**
+ * Maximum number of Messages to return (default 50, max 200).
+ */
+limit?: number,
+/**
+ * Reads one specific Message in this Chat by ID.
+ */
+message?: string, } } | { "name": "conversation_read", "args": {
 /**
  * The Conversation.
  */
 conversation: string,
 /**
- * Starts after this cursor.
+ * Starts after this cursor (forward catch-up; mutually exclusive with `before_seq`).
  */
-from?: string | null,
+from?: string,
 /**
  * Only this Thread's root and replies, when named.
  */
-thread?: string, } } | { "name": "search", "args": Search } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": {
+thread?: string,
+/**
+ * Reads older Messages strictly before this sequence (mutually exclusive with `from`).
+ */
+before_seq?: string,
+/**
+ * Maximum number of Messages to return (default 50, max 200).
+ */
+limit?: number,
+/**
+ * Reads only root Messages (omitting Thread replies; mutually exclusive with `thread`).
+ */
+roots_only?: boolean,
+/**
+ * Reads one specific Message in this Conversation by ID.
+ */
+message?: string, } } | { "name": "search", "args": Search } | { "name": "message_send", "args": MessageSend } | { "name": "run_show", "args": {
 /**
  * The run.
  */
@@ -884,7 +928,11 @@ run: string, } } | { "name": "run_list", "args": RunList } | { "name": "run_trac
 /**
  * The Chat or Group.
  */
-chat: string, } } | { "name": "subagent_show", "args": {
+chat: string,
+/**
+ * Maximum number of recent Subagent Runs to aggregate (clamped to [`MAX_SUBAGENT_LIST_LIMIT`]).
+ */
+limit?: number, } } | { "name": "subagent_show", "args": {
 /**
  * The Subagent.
  */
@@ -4094,4 +4142,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 38;
+export const PROTOCOL_VERSION = 39;

@@ -68,8 +68,11 @@ pub(super) async fn subagents(command: SubagentCommand) -> Result<()> {
             // A Subagent is scoped by its Conversation, so a Bot or the
             // Primary Bot default must resolve to one first.
             if let Some(chat) = conversation(&credential, chat.or(board), bot, group).await? {
-                let result: SubagentListResult =
-                    client::command_typed(&credential, CommandCall::SubagentList { chat }).await?;
+                let result: SubagentListResult = client::command_typed(
+                    &credential,
+                    CommandCall::SubagentList { chat, limit: None },
+                )
+                .await?;
                 if json {
                     println!(
                         "{}",

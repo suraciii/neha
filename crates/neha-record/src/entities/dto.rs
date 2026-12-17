@@ -315,7 +315,7 @@ copy_dto!(ChatDto, ChatView {
     active_run: Option<Id> = "Default::default",
     plan: Option<crate::state::PlanProgress> = "Default::default",
     waiting: Option<crate::state::RunWaitView> = "Default::default",
-} + failed: bool ; background);
+} + failed: bool ; background, last_message_preview);
 
 copy_dto!(GroupDto, GroupView {
     id: Id = "Default::default",
@@ -330,7 +330,7 @@ copy_dto!(GroupDto, GroupView {
     deleted_bots: Vec<crate::state::BotTombstone> = "Default::default",
     board_id: Option<Id> = "Default::default",
     canvas: Option<crate::state::CanvasView> = "Default::default",
-} + failed: bool ; background, canvas_present);
+} + failed: bool ; background, canvas_present, last_message_preview);
 
 copy_dto!(ProviderDto, ProviderView {
     id: Id = "Default::default",

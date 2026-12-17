@@ -99,6 +99,7 @@ fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         },
     );
     (

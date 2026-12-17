@@ -47,6 +47,14 @@ export interface ChatViewProps {
   conversationId: string;
   // The first authoritative Message and Card read has landed.
   conversationLoaded: boolean;
+  // Whether older Messages exist before the oldest loaded Message in this view.
+  hasEarlierMessages?: boolean;
+  // True while an older page of Messages is loading.
+  loadingEarlierMessages?: boolean;
+  // Fetches and prepends the next older page of Messages.
+  onLoadEarlierMessages?: () => Promise<boolean> | void;
+  // Monotonic tick bumped when a live Message lands in the active Conversation.
+  groupMessageVersion?: number;
   account: Account;
   // The Space's Users, so the Page viewer may offer the owner the people a
   // Page can be shared with.

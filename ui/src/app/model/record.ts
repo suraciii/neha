@@ -87,7 +87,6 @@ export interface RecordFeedDeps {
   ): Promise<void>;
   /** Opens a standalone Board from a notification or push deep link. */
   openBoard?: (board: string, thread?: string | null, message?: string | null) => void;
-  loadPreviews(conversations: Conversation[]): void;
 }
 
 export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
@@ -112,7 +111,6 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     remember,
     selectConversation,
     openBoard,
-    loadPreviews,
   } = deps;
 
   let following = false;
@@ -290,7 +288,6 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       // A link that a failed first read never consumed is still the page's
       // screen: the first successful read, even one an event triggered, opens it.
       if (!selectTarget && !(firstSuccess && hasRequest)) {
-        loadPreviews([...chats, ...groups]);
         if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());
         return;
       }
@@ -363,10 +360,6 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         // not reopen the Chat and clear the focus the deep link just set.
         if (selectTarget || (firstSuccess && hasRequest)) workspaceAgainSelect = false;
       }
-      // Previews fill in behind the initial surface. A slow history read for
-      // one Conversation must not hold the roster, a deep link, or the first
-      // Chat on the opening screen.
-      loadPreviews([...chats, ...groups]);
       // The store writes above are batched; entry work reads the store, so it
       // must run after the batch, not inside this turn.
       if (firstSuccess) queueMicrotask(() => void runWorkspaceReady());

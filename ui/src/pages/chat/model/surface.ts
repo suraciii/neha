@@ -175,6 +175,7 @@ export interface ChatPageSurface {
     cancelTakeover: ChatRuntime["cancelTakeover"];
     refreshQuestions: () => void;
     refreshComputers: ChatRuntime["refreshComputers"];
+    loadEarlierMessages: ChatRuntime["loadEarlierMessages"];
   };
 
   notifications: {
@@ -305,6 +306,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       cancelTakeover: runtime.cancelTakeover,
       refreshQuestions: runtime.refreshAttention,
       refreshComputers: runtime.refreshComputers,
+      loadEarlierMessages: runtime.loadEarlierMessages,
     },
     notifications: {
       busy: runtime.notificationBusy,

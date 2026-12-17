@@ -538,21 +538,7 @@ async fn start_subscription(
         .await
         .map(Some);
     }
-    match cursor {
-        Some(cursor) => recover_at(context, last_seq, cursor).await,
-        None => catch_up_checked(
-            context.reader,
-            context.out,
-            neha::seq::Seq::ZERO,
-            context.limit,
-            context.account,
-            context.capabilities,
-            context.visibility,
-            Some((context.server, context.account, context.session)),
-        )
-        .await
-        .map(Some),
-    }
+    recover_at(context, last_seq, cursor.unwrap_or(neha::seq::Seq::ZERO)).await
 }
 
 async fn recover_subscription(

@@ -345,6 +345,7 @@ fn a_group_list_stays_bounded_with_full_canvases() {
                 updated_by: Author::User(owner),
             }),
             canvas_present: None,
+            last_message_preview: None,
         })
         .collect();
     assert!(

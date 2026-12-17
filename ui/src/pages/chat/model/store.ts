@@ -63,6 +63,16 @@ export interface ChatState {
   // A Group is a distinct Conversation kind. Only one of these is open.
   activeGroup: Group | null;
   messages: Message[];
+  // Whether older Messages exist before the oldest loaded Message in the active Conversation.
+  hasEarlierMessages: boolean;
+  // Server cursor (`before_seq`) for fetching the next older page in the active Conversation.
+  olderCursor: string | null;
+  // True while an older page is being fetched for the active Conversation.
+  loadingEarlierMessages: boolean;
+  // Monotonic tick bumped when a live Message arrives in the active Conversation,
+  // allowing an open Group Thread to refresh without retaining non-root replies
+  // in the Group stream.
+  groupMessageVersion: number;
   // The first authoritative Message and Card read for the open Conversation has
   // landed. A deep link may release a missing target only after this point.
   conversationLoaded: boolean;
@@ -182,6 +192,10 @@ export function emptyChatState(): ChatState {
     activeChat: null,
     activeGroup: null,
     messages: [],
+    hasEarlierMessages: false,
+    olderCursor: null,
+    loadingEarlierMessages: false,
+    groupMessageVersion: 0,
     conversationLoaded: false,
     files: {},
     approvals: [],
@@ -259,6 +273,28 @@ export function setQuestionDraft(setChat: ChatSetter, question: string, draft: Q
   setChat((state) => {
     state.questionDrafts[question] = draft;
   });
+}
+
+const UTC_ISO_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z$/;
+
+// Compares two RFC3339 timestamps without losing sub-millisecond precision on
+// canonical UTC timestamps (falling back to Date.parse for non-UTC offsets).
+export function compareTimestamps(left: string, right: string): number {
+  const a = UTC_ISO_RE.exec(left);
+  const b = UTC_ISO_RE.exec(right);
+  if (a && b) {
+    const base = (a[1] ?? "").localeCompare(b[1] ?? "");
+    if (base !== 0) return base;
+    const fracA = (a[2] ?? "").padEnd(9, "0").slice(0, 9);
+    const fracB = (b[2] ?? "").padEnd(9, "0").slice(0, 9);
+    return fracA < fracB ? -1 : fracA > fracB ? 1 : 0;
+  }
+  const parsedA = Date.parse(left);
+  const parsedB = Date.parse(right);
+  if (!Number.isNaN(parsedA) && !Number.isNaN(parsedB)) {
+    return parsedA < parsedB ? -1 : parsedA > parsedB ? 1 : 0;
+  }
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export function setPreview(setChat: ChatSetter, chatId: string, next: Preview) {

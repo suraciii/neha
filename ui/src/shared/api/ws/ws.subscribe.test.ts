@@ -286,6 +286,7 @@ describe("record subscription", () => {
         "bot_working_dir",
         "computer_default_working_dir",
         "run_working_dir",
+        "message_pagination_v1",
       ],
     });
     await commands.close();
@@ -452,6 +453,7 @@ describe("record subscription", () => {
         "bot_working_dir",
         "computer_default_working_dir",
         "run_working_dir",
+        "message_pagination_v1",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

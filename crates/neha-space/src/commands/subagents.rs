@@ -15,16 +15,33 @@ use crate::commands::{
     CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error,
 };
 
-/// Lists the Subagents in one Conversation.
+/// Lists the Subagents in one Conversation (bounded recent Run scan).
 pub(crate) async fn list(
     context: &CommandContext<'_>,
     account: &Account,
     chat: Id,
+    limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
+    if limit == Some(0) {
+        return Err(ApiError::invalid_argument("limit must be at least 1"));
+    }
+    let effective_limit = limit
+        .unwrap_or(neha::surface::DEFAULT_SUBAGENT_LIST_LIMIT)
+        .min(neha::surface::MAX_SUBAGENT_LIST_LIMIT);
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_conversation(chat, account.id) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
     let batch = context
         .store
         .subagent_runs(SubagentQuery {
             chat: Some(chat),
+            limit: Some(effective_limit),
             ..SubagentQuery::default()
         })
         .await

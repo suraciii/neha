@@ -19,6 +19,7 @@ import type {
   VaultRequest,
   VaultSubmission,
 } from "@/shared/api";
+import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
@@ -32,6 +33,7 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { compareSeq } from "@/shared/lib/seq";
 import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
@@ -99,6 +101,9 @@ interface BoardThreadProps {
 // on are answered here, so a Board Task can finish without opening a Chat.
 export default function BoardThread(props: BoardThreadProps) {
   const [messages, setMessages] = createSignal<Message[]>([]);
+  const [hasEarlier, setHasEarlier] = createSignal(false);
+  const [olderCursor, setOlderCursor] = createSignal<string | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [draft, setDraft] = createSignal("");
@@ -125,11 +130,13 @@ export default function BoardThread(props: BoardThreadProps) {
   const pageOverlay = createBoardPageOverlay(() => `${props.board.board}:${props.task.thread}`);
   const narrow = createNarrowViewport();
   let generation = 0;
+  let visitGeneration = 0;
   let cardsGeneration = 0;
   let settled = false;
   let lastEvent = -1;
   let shownThread = "";
   let moreTrigger: HTMLButtonElement | undefined;
+  let bodyEl: HTMLDivElement | undefined;
 
   const archived = () => props.board.archived;
   // A standalone private Board with one human member (the reader) shares a
@@ -164,15 +171,76 @@ export default function BoardThread(props: BoardThreadProps) {
       const answer = await props.commands.command("conversation_read", {
         conversation: props.board.board,
         thread: props.task.thread,
+        limit: 50,
       });
       if (current !== generation) return;
       settled = true;
-      setMessages(Array.isArray(answer) ? answer : []);
+      const page = unpackMessagePage(answer);
+      const previous = messages();
+      const firstLatest = page.messages[0];
+      const latestIds = new Set(page.messages.map((message) => message.id));
+      const overlaps = previous.some((message) => latestIds.has(message.id));
+      if (page.has_more && overlaps && firstLatest !== undefined) {
+        const earlier = previous.filter(
+          (message) =>
+            message.seq !== "optimistic" &&
+            !latestIds.has(message.id) &&
+            compareSeq(message.seq, firstLatest.seq) < 0,
+        );
+        const merged = [...earlier, ...page.messages];
+        setMessages(merged);
+        if (earlier.length === 0) {
+          setHasEarlier(page.has_more);
+          setOlderCursor(page.older_cursor ?? null);
+        }
+      } else {
+        setMessages(page.messages);
+        setHasEarlier(page.has_more);
+        setOlderCursor(page.older_cursor ?? null);
+      }
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason));
     } finally {
       if (current === generation) setLoading(false);
+    }
+  }
+
+  async function loadEarlier(): Promise<void> {
+    const cursor = olderCursor();
+    if (!cursor || !hasEarlier() || loadingEarlier()) return;
+    const currentVisit = visitGeneration;
+    const el = bodyEl;
+    const beforeHeight = el?.scrollHeight ?? 0;
+    const beforeTop = el?.scrollTop ?? 0;
+    setLoadingEarlier(true);
+    try {
+      const answer = await props.commands.command("conversation_read", {
+        conversation: props.board.board,
+        thread: props.task.thread,
+        before_seq: cursor,
+        limit: 50,
+      });
+      if (currentVisit !== visitGeneration) return;
+      const page = unpackMessagePage(answer);
+      setMessages((previous) => {
+        const known = new Set(previous.map((message) => message.id));
+        const fresh = page.messages.filter((message) => !known.has(message.id));
+        if (fresh.length === 0) return previous;
+        return [...fresh, ...previous].sort((left, right) => compareSeq(left.seq, right.seq));
+      });
+      setHasEarlier(page.has_more);
+      setOlderCursor(page.older_cursor ?? null);
+      if (page.messages.length > 0 && el) {
+        queueMicrotask(() => {
+          const delta = el.scrollHeight - beforeHeight;
+          if (delta > 0) el.scrollTop = beforeTop + delta;
+        });
+      }
+    } catch (reason) {
+      if (currentVisit === visitGeneration) setError(messageFor(reason));
+    } finally {
+      if (currentVisit === visitGeneration) setLoadingEarlier(false);
     }
   }
 
@@ -209,8 +277,12 @@ export default function BoardThread(props: BoardThreadProps) {
         // A different Thread starts its own read; the open draft belongs to
         // the one the reader left.
         shownThread = key;
+        visitGeneration += 1;
         settled = false;
         setMessages([]);
+        setHasEarlier(false);
+        setOlderCursor(null);
+        setLoadingEarlier(false);
         setApprovals([]);
         setQuestions([]);
         setLoading(true);
@@ -253,6 +325,7 @@ export default function BoardThread(props: BoardThreadProps) {
 
   onCleanup(() => {
     generation += 1;
+    visitGeneration += 1;
     cardsGeneration += 1;
   });
 
@@ -863,7 +936,12 @@ export default function BoardThread(props: BoardThreadProps) {
         )}
       </Show>
 
-      <div class="board-thread__body">
+      <div
+        class="board-thread__body"
+        ref={(element) => {
+          bodyEl = element;
+        }}
+      >
         <Show when={error()}>
           {(said) => (
             <div class="board-thread__state">
@@ -1028,6 +1106,19 @@ export default function BoardThread(props: BoardThreadProps) {
             when={messages().length > 0}
             fallback={<p class="board-thread__empty">{t("boards.threadEmpty")}</p>}
           >
+            <Show when={hasEarlier()}>
+              <div class="board-thread__load-earlier">
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={loadingEarlier()}
+                  aria-busy={loadingEarlier() ? "true" : undefined}
+                  onClick={() => void loadEarlier()}
+                >
+                  {loadingEarlier() ? t("common.working") : t("chat.loadEarlier")}
+                </button>
+              </div>
+            </Show>
             <ol class="board-thread__messages">
               <For each={messages()}>
                 {(message) => (

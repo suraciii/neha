@@ -857,6 +857,7 @@ export class Commands {
             "bot_working_dir",
             "computer_default_working_dir",
             "run_working_dir",
+            "message_pagination_v1",
           ],
         };
         const release = pageRelease();

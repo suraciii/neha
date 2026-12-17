@@ -4,7 +4,7 @@
 //! current Hot ACL after this snapshot read and recheck resource presence before
 //! answering, so a deletion that won the race fails closed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -23,8 +23,8 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
-    StandingWorkFireView, State, StepView, TaskView, ThreadView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, LastMessagePreview,
+    MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
 };
 use neha::usage::Usage;
 
@@ -784,6 +784,42 @@ pub struct HistorySearchRequest {
     pub limit: usize,
 }
 
+/// Maximum UTF-8 byte length kept for a Conversation list's last-Message preview.
+pub const MAX_PREVIEW_TEXT_BYTES: usize = 512;
+
+/// Bounds a last-Message preview's text to a safe UTF-8 byte ceiling so
+/// conversation list responses stay well under `MAX_FRAME_BYTES`.
+#[must_use]
+pub fn truncate_preview_text(text: &str) -> String {
+    if text.len() <= MAX_PREVIEW_TEXT_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_PREVIEW_TEXT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Paginated or single-Message query against `proj_messages`.
+#[derive(Clone, Debug)]
+pub struct MessagePageQuery {
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub roots_only: bool,
+    pub after: Option<Seq>,
+    pub before: Option<Seq>,
+    pub message: Option<Id>,
+    pub limit: usize,
+}
+
+/// One bounded page of Messages from SQL before Run summaries are filled.
+#[derive(Clone, Debug)]
+pub struct MessagePageRows {
+    pub messages: Vec<MessageView>,
+    pub has_more: bool,
+}
+
 /// One contiguous window of one Conversation's history.
 #[derive(Clone, Debug)]
 pub struct HistoryWindowRequest {
@@ -1043,6 +1079,10 @@ pub enum ReadRequest {
         after: Seq,
         limit: Option<usize>,
     },
+    MessagePage(MessagePageQuery),
+    LastMessagePreviews {
+        chats: Vec<Id>,
+    },
     Threads {
         group: Id,
     },
@@ -1050,9 +1090,16 @@ pub enum ReadRequest {
         chat: Id,
         after: Seq,
     },
+    FilesPage {
+        chat: Id,
+        before: Option<Seq>,
+        limit: usize,
+    },
     Tasks {
         groups: Vec<Id>,
         ready_only: bool,
+        after_task: Option<Id>,
+        limit: Option<usize>,
     },
     Task {
         task: Id,
@@ -1081,6 +1128,10 @@ pub enum ReadRequest {
     },
     Page {
         page: Id,
+    },
+    PagesByIds {
+        ids: Vec<Id>,
+        limit: Option<usize>,
     },
     PageLibrary {
         bot: Id,
@@ -1186,6 +1237,8 @@ pub enum RunReadRequest {
 #[derive(Debug)]
 pub enum ReadResponse {
     Messages(Vec<MessageView>),
+    MessagePage(MessagePageRows),
+    LastMessagePreviews(BTreeMap<Id, LastMessagePreview>),
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
     Tasks(Vec<TaskView>),
@@ -1199,6 +1252,7 @@ pub enum ReadResponse {
     File(Option<FileView>),
     ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
+    Pages(Vec<PageView>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
@@ -1247,6 +1301,27 @@ impl ReadResponse {
         match self {
             Self::Messages(rows) => Ok(rows),
             _ => Err(Self::wrong_response("messages")),
+        }
+    }
+
+    pub fn message_page(self) -> Result<MessagePageRows, StoreError> {
+        match self {
+            Self::MessagePage(page) => Ok(page),
+            _ => Err(Self::wrong_response("message page")),
+        }
+    }
+
+    pub fn last_message_previews(self) -> Result<BTreeMap<Id, LastMessagePreview>, StoreError> {
+        match self {
+            Self::LastMessagePreviews(previews) => Ok(previews),
+            _ => Err(Self::wrong_response("last message previews")),
+        }
+    }
+
+    pub fn pages(self) -> Result<Vec<PageView>, StoreError> {
+        match self {
+            Self::Pages(pages) => Ok(pages),
+            _ => Err(Self::wrong_response("pages")),
         }
     }
 

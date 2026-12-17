@@ -7,11 +7,13 @@ import type {
   Group,
   GroupPrincipal,
   GroupRole,
+  Message,
   ThreadSummary,
 } from "@/shared/api";
 
 export interface GroupState {
   groups: Group[];
+  groupMessages: Message[];
   groupGrants: { group: string; principal: GroupPrincipal; role: GroupRole }[];
   groupSubscriptions: {
     group: string;
@@ -51,13 +53,30 @@ export function groupCommand(
     case "group_list":
       return JSON.parse(
         JSON.stringify(
-          state.groups.filter(
-            (group) =>
-              group.everyone !== undefined ||
-              group.members.some(
-                (member) => member.member.kind === "user" && member.member.id === account.id,
-              ),
-          ),
+          state.groups
+            .filter(
+              (group) =>
+                group.everyone !== undefined ||
+                group.members.some(
+                  (member) => member.member.kind === "user" && member.member.id === account.id,
+                ),
+            )
+            .map((group) => {
+              const latest = state.groupMessages
+                .filter((message) => message.chat === group.id)
+                .at(-1);
+              return latest
+                ? {
+                    ...group,
+                    last_message_preview: {
+                      text: latest.text,
+                      file: latest.file !== null,
+                      card: latest.card != null,
+                      at: latest.at,
+                    },
+                  }
+                : group;
+            }),
         ),
       ) satisfies CommandResultMap["group_list"];
     case "group_show": {

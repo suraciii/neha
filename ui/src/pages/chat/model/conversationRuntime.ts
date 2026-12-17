@@ -18,6 +18,7 @@ import type {
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
+import { prependEarlierMessages, unpackMessagePage } from "./messages";
 import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -54,6 +55,7 @@ export interface ConversationDeps {
   noteThreads(messages: Message[]): void;
   seedBackground(chat: string, background: Chat["background"] | undefined): void;
   seedChats(chats: Chat[]): void;
+  attachCards(messages: Message[]): Message[];
   withCards(chat: string, messages: Message[]): Message[];
   refreshOpenComputers(): Promise<void>;
   refreshBots(): Promise<boolean>;
@@ -146,6 +148,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
       activeChat: chat,
       activeGroup: group,
       messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+      loadingEarlierMessages: false,
       conversationLoaded: false,
       files: {},
       approvals: [],
@@ -177,6 +182,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
     deps.finishInitialOpen();
     try {
       let messages: Message[];
+      let hasMore = false;
+      let olderCursor: string | null = null;
       let approvals: GroupApproval[];
       let answered: Conversation;
       let files: FileSummary[] = [];
@@ -185,14 +192,21 @@ export function createConversationRuntime(deps: ConversationDeps) {
       let questions: QuestionView[] | null = null;
       if (isGroup(conversation)) {
         const [read, cards, shown, listed, asked, requests] = await Promise.all([
-          deps.commands.command("conversation_read", { conversation: conversation.id }),
+          deps.commands.command("conversation_read", {
+            conversation: conversation.id,
+            roots_only: true,
+            limit: 50,
+          }),
           deps.commands.command("approval_list", { chat: conversation.id }),
           deps.commands.command("group_show", { group: conversation.id }),
           deps.commands.command("file_list", { chat: conversation.id }),
           deps.readQuestions(conversation.id),
           deps.readChatVault(conversation.id),
         ]);
-        messages = read;
+        const page = unpackMessagePage(read);
+        messages = page.messages;
+        hasMore = page.has_more;
+        olderCursor = page.older_cursor ?? null;
         approvals = cards;
         answered = { ...conversation, ...shown };
         files = listed;
@@ -200,7 +214,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         vault = requests;
       } else {
         const [read, listed, cards, known, credentials, asked] = await Promise.all([
-          deps.commands.command("chat_read", { chat: conversation.id }),
+          deps.commands.command("chat_read", { chat: conversation.id, limit: 50 }),
           deps.commands.command("file_list", { chat: conversation.id }),
           deps.commands.command("approval_list", { chat: conversation.id }),
           conversation.bot_usable === false
@@ -209,7 +223,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
           deps.readChatVault(conversation.id),
           deps.readQuestions(conversation.id),
         ]);
-        messages = read;
+        const page = unpackMessagePage(read);
+        messages = page.messages;
+        hasMore = page.has_more;
+        olderCursor = page.older_cursor ?? null;
         files = listed;
         approvals = cards;
         bot = known;
@@ -222,13 +239,33 @@ export function createConversationRuntime(deps: ConversationDeps) {
       // The answer about the Bot names its Chat too, and it is the newest word
       // about what that Chat does: the page takes it over the list's copy, so
       // the header, the badge and the composer all read the same projection.
-      const shown = deps.withCards(conversation.id, messages);
+      let shown = deps.withCards(conversation.id, messages);
       if (isGroup(answered)) deps.noteThreads(shown);
       // The Conversation's answer names every Subagent working in it: the page
       // records those Runs and the titles their parents gave them before any
       // live event can refer to one.
       deps.seedBackground(answered.id, answered.background);
-      const linked = message ? shown.find((known) => known.id === message) : undefined;
+      let linked = message ? shown.find((known) => known.id === message) : undefined;
+      if (message && !linked) {
+        try {
+          const raw = isGroup(answered)
+            ? await deps.commands.command("conversation_read", {
+                conversation: answered.id,
+                message,
+              })
+            : await deps.commands.command("chat_read", { chat: answered.id, message });
+          if (generation !== deps.epochs.run()) return;
+          const found = unpackMessagePage(raw).messages.find((known) => known.id === message);
+          if (found) {
+            linked = found;
+            if (!isGroup(answered)) {
+              shown = prependEarlierMessages(shown, deps.attachCards([found]));
+            }
+          }
+        } catch {
+          // A missing deep-link target falls through cleanly without blocking the Conversation.
+        }
+      }
       const deepThread = thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
       if (deepThread && isGroup(answered)) {
         const state = {
@@ -245,6 +282,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.updateChat({
         ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),
         messages: shown,
+        hasEarlierMessages: hasMore,
+        olderCursor,
+        loadingEarlierMessages: false,
         approvals: !isGroup(answered)
           ? mergeApprovals(
               approvals.filter((card): card is Approval => !isAudienceApproval(card)),
@@ -363,6 +403,52 @@ export function createConversationRuntime(deps: ConversationDeps) {
     return selectConversation(group, focus, message);
   }
 
+  async function loadEarlierMessages(): Promise<boolean> {
+    const conversation = deps.activeConversation();
+    const cursor = deps.chat.olderCursor;
+    if (
+      !conversation ||
+      !cursor ||
+      !deps.chat.hasEarlierMessages ||
+      deps.chat.loadingEarlierMessages
+    ) {
+      return false;
+    }
+    const generation = deps.epochs.run();
+    deps.updateChat({ loadingEarlierMessages: true });
+    try {
+      const raw = isGroup(conversation)
+        ? await deps.commands.command("conversation_read", {
+            conversation: conversation.id,
+            roots_only: true,
+            before_seq: cursor,
+            limit: 50,
+          })
+        : await deps.commands.command("chat_read", {
+            chat: conversation.id,
+            before_seq: cursor,
+            limit: 50,
+          });
+      if (!deps.isCurrentChat(conversation, generation)) return false;
+      const page = unpackMessagePage(raw);
+      const earlier = deps.attachCards(page.messages);
+      if (isGroup(conversation)) deps.noteThreads(earlier);
+      deps.updateChat({
+        messages: prependEarlierMessages(deps.chat.messages, earlier),
+        hasEarlierMessages: page.has_more,
+        olderCursor: page.older_cursor ?? null,
+        loadingEarlierMessages: false,
+      });
+      return earlier.length > 0;
+    } catch (reason) {
+      if (deps.isCurrentChat(conversation, generation)) {
+        deps.updateChat({ loadingEarlierMessages: false });
+        deps.updateShell({ error: reason });
+      }
+      return false;
+    }
+  }
+
   function retireActiveChat() {
     // The deleted Bot's Chat stops being readable even when another shell
     // surface stays open. This retires the Conversation without changing the
@@ -376,6 +462,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
       activeChat: null,
       activeGroup: null,
       messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+      loadingEarlierMessages: false,
       files: {},
       approvals: [],
       credentials: [],
@@ -408,6 +497,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     selectConversation,
     selectChat,
     selectGroup,
+    loadEarlierMessages,
     retireActiveChat,
     backToList,
     closeChat,

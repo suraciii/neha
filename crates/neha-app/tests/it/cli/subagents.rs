@@ -42,7 +42,10 @@ async fn subagent_list_resolves_one_conversation_and_show_reads_its_detail() {
             "name": "Research Team",
             "members": [],
         }])),
-        CommandCall::SubagentList { chat: asked } if asked == chat => Ok(json!({
+        CommandCall::SubagentList {
+            chat: asked,
+            limit: None,
+        } if asked == chat => Ok(json!({
             "subagents": [{
                 "subagent": subagent,
                 "title": "Research",
@@ -50,7 +53,10 @@ async fn subagent_list_resolves_one_conversation_and_show_reads_its_detail() {
                 "runs": 1,
             }],
         })),
-        CommandCall::SubagentList { chat: asked } if asked == group => Ok(json!({"subagents": []})),
+        CommandCall::SubagentList {
+            chat: asked,
+            limit: None,
+        } if asked == group => Ok(json!({"subagents": []})),
         CommandCall::SubagentShow { subagent: asked } if asked == subagent => Ok(json!({
             "subagent": subagent,
             "title": "Research",
@@ -177,7 +183,7 @@ async fn subagent_list_resolves_one_conversation_and_show_reads_its_detail() {
     let lists = commands
         .iter()
         .filter_map(|command| match command {
-            CommandCall::SubagentList { chat } => Some(*chat),
+            CommandCall::SubagentList { chat, limit: None } => Some(*chat),
             _ => None,
         })
         .collect::<Vec<_>>();

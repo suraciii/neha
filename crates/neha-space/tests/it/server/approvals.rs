@@ -1495,7 +1495,13 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert!(

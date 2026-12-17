@@ -2113,6 +2113,7 @@ mod tests {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             },
         );
         state.groups.insert(
@@ -2132,6 +2133,7 @@ mod tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         state.boards.insert(

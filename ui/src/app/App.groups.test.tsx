@@ -879,7 +879,7 @@ describe("App Groups", () => {
     );
     expect(space.frames).toContainEqual({
       name: "conversation_read",
-      args: { conversation: "g1", thread: "t1" },
+      args: { conversation: "g1", thread: "t1", limit: 50 },
     });
   });
 

@@ -251,7 +251,13 @@ async fn a_run_on_a_real_computer_round_trips_an_action() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(
@@ -304,7 +310,13 @@ async fn a_disconnected_computer_leaves_its_action_unknown_and_goes_offline() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(
@@ -1637,7 +1649,13 @@ async fn a_queued_run_follows_its_bot_to_another_computer() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(
@@ -3998,6 +4016,10 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
                 conversation: chat,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await;

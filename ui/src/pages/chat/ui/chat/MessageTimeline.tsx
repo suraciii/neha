@@ -68,6 +68,9 @@ type MessageTimelineProps = Pick<
   | "computers"
   | "localComputerId"
   | "conversationLoaded"
+  | "hasEarlierMessages"
+  | "loadingEarlierMessages"
+  | "onLoadEarlierMessages"
   | "bot"
   | "chat"
   | "group"
@@ -776,6 +779,32 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           </Show>
         }
       >
+        <Show when={props.hasEarlierMessages && props.onLoadEarlierMessages}>
+          <div class="chat__load-earlier">
+            <button
+              class="btn btn--quiet chat__load-earlier-btn"
+              type="button"
+              disabled={props.loadingEarlierMessages === true}
+              aria-busy={props.loadingEarlierMessages === true ? "true" : undefined}
+              onClick={async () => {
+                if (!props.onLoadEarlierMessages) return;
+                timeline.pauseFollowFoot();
+                const el = streamEl;
+                const beforeHeight = el?.scrollHeight ?? 0;
+                const beforeTop = el?.scrollTop ?? 0;
+                const loaded = await props.onLoadEarlierMessages();
+                if (loaded !== false && el) {
+                  queueMicrotask(() => {
+                    const delta = el.scrollHeight - beforeHeight;
+                    if (delta > 0) el.scrollTop = beforeTop + delta;
+                  });
+                }
+              }}
+            >
+              {props.loadingEarlierMessages ? t("common.working") : t("chat.loadEarlier")}
+            </button>
+          </div>
+        </Show>
         <For each={timeline.rows()}>
           {(row, index) => {
             const message = row.message;
