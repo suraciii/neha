@@ -124,6 +124,9 @@ export function GroupRow(props: GroupRowProps) {
 
 interface NewGroupSheetProps {
   account: Account;
+  // A one-person Local Deployment has no other people to add or open the
+  // Group to, so its form keeps the name, description, and Bots only.
+  soloLocal?: boolean;
   users: User[];
   bots: Bot[];
   computers: Computer[];
@@ -149,6 +152,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;
   const otherUsers = () => props.users.filter((known) => known.id !== props.account.id);
+  const solo = () => props.soloLocal === true;
   const localBotSelected = () =>
     bots().some((id) => {
       const known = props.bots.find((bot) => bot.id === id);
@@ -169,9 +173,9 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
     setError(null);
     const refused = await props.onCreate(
       name().trim(),
-      users(),
+      solo() ? [] : users(),
       bots(),
-      isPublic(),
+      solo() ? false : isPublic(),
       description().trim() === "" ? undefined : description().trim(),
     );
     setBusy(false);
@@ -220,15 +224,17 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           onInput={(event) => setDescription(event.currentTarget.value)}
         />
       </label>
-      <label class="check group-sheet__choice">
-        <input
-          type="checkbox"
-          checked={isPublic()}
-          onChange={(event) => setIsPublic(event.currentTarget.checked)}
-        />
-        <span>{t("group.new.public")}</span>
-      </label>
-      <Show when={otherUsers().length > 0}>
+      <Show when={!solo()}>
+        <label class="check group-sheet__choice">
+          <input
+            type="checkbox"
+            checked={isPublic()}
+            onChange={(event) => setIsPublic(event.currentTarget.checked)}
+          />
+          <span>{t("group.new.public")}</span>
+        </label>
+      </Show>
+      <Show when={!solo() && otherUsers().length > 0}>
         <fieldset class="group-sheet__members">
           <legend class="group-sheet__legend">{t("group.new.users")}</legend>
           <For each={otherUsers()}>
@@ -262,7 +268,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           )}
         </For>
       </fieldset>
-      <Show when={localBotSelected() && sharedWithOthers()}>
+      <Show when={!solo() && localBotSelected() && sharedWithOthers()}>
         <p class="field__hint" data-local-bot-note>
           {t("collaboration.localBotNote")}
         </p>

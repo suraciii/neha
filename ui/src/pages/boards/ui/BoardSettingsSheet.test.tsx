@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Bot, Commands, Computer } from "@/shared/api";
+import type { Account, BoardView, Bot, Commands, Computer, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardSettingsSheet from "./BoardSettingsSheet";
@@ -76,14 +76,23 @@ function boardOf(overrides: Partial<BoardView> = {}): BoardView {
   };
 }
 
-function renderSheet(board: BoardView, options: { computers?: Computer[]; bots?: Bot[] } = {}) {
+function renderSheet(
+  board: BoardView,
+  options: {
+    computers?: Computer[];
+    bots?: Bot[];
+    users?: User[];
+    soloLocal?: boolean;
+  } = {},
+) {
   const command = vi.fn(async () => ({}));
   const onRefresh = vi.fn(async () => {});
   const view = render(() => (
     <BoardSettingsSheet
       board={() => board}
       account={account}
-      users={[]}
+      users={options.users ?? []}
+      soloLocal={options.soloLocal}
       bots={options.bots ?? twins}
       computers={options.computers ?? [localComputer]}
       commands={{ command } as unknown as Commands}
@@ -267,5 +276,58 @@ describe("BoardSettingsSheet", () => {
       { bots: [hostedBot], computers: [localComputer, hostedComputer] },
     );
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+  });
+
+  it("drops human grants in a personal Local Deployment while keeping Bots and claimants", () => {
+    renderSheet(
+      boardOf({
+        everyone: "read",
+        members: [
+          { member: { kind: "user", id: "u3" }, role: "read" },
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+        ],
+      }),
+      {
+        users: [{ id: "u3", display_name: "Linus" } as User],
+        soloLocal: true,
+      },
+    );
+
+    // The owner, Everyone, and human member rows are gone, with the User picker.
+    expect(document.querySelector(".board-settings__grant--owner")).toBeNull();
+    expect(document.body.textContent).not.toContain("No individual members yet");
+    expect(document.body.textContent).toContain(t("group.members.bots"));
+    const grants = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")];
+    expect(grants).toHaveLength(1);
+    expect(grants[0]?.textContent).toContain("Scout");
+    expect(document.body.textContent).not.toContain("Everyone");
+    expect(document.body.textContent).not.toContain("Linus");
+    expect(
+      within(document.body).queryByRole<HTMLSelectElement>("combobox", {
+        name: t("boards.grants.addUser"),
+      }),
+    ).toBeNull();
+
+    // The Board's own controls and its Bots stay.
+    expect(document.querySelector('input[name="settings_name"]')).toBeTruthy();
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
+    expect(choices).toHaveLength(2);
+    expect(
+      within(document.body).getByRole<HTMLSelectElement>("combobox", {
+        name: t("boards.grants.addBot"),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the solo Bots section free of the human-members empty copy", () => {
+    renderSheet(boardOf(), { soloLocal: true });
+    expect(document.body.textContent).toContain(t("group.members.bots"));
+    expect(document.body.textContent).not.toContain(t("boards.grants.none"));
+    expect(
+      within(document.body).getByRole<HTMLSelectElement>("combobox", {
+        name: t("boards.grants.addBot"),
+      }),
+    ).toBeTruthy();
   });
 });

@@ -3,6 +3,7 @@ import type { CatalogRefresh, CatalogStatus } from "./catalog";
 import type { BoardView, ChatListEntry, ConversationView, GroupView, ModelView, ProviderView, StandingWorkFireView, ThreadSummary } from "./state";
 import type { DirectorySearchView, MessageSendResult, PackageBrowseView, PackageView, PageLibraryView, PageView, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStopResult, RunItemDetailResult, RunListResult, RunTraceResult, SearchResults, UrlPreviewView } from "./surface";
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
+import type { DeploymentMode } from "./deployment";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
@@ -3461,7 +3462,18 @@ origin: string,
 /**
  * Which kinds of Computer this Space supports.
  */
-computers: SpaceInfoComputers, };
+computers: SpaceInfoComputers,
+/**
+ * The deployment topology this Space runs under.
+ */
+deployment_mode?: DeploymentMode | null,
+/**
+ * Whether this is a Local Space with at most one member, run for one person.
+ *
+ * `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+ * optional, so a reader treats an older server's absence as `false`.
+ */
+solo_local?: boolean, };
 
 /**
  * Whether an SSH Computer may connect and why it may not.

@@ -308,4 +308,86 @@ describe("GroupMembers", () => {
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
     hostedView.unmount();
   });
+
+  it("drops the human membership controls in a personal Local Deployment and keeps Bots", async () => {
+    const shared: Group = {
+      ...group,
+      everyone: "read",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u3" }, role: "read" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post" },
+      ],
+    } as Group;
+    const people: User[] = [
+      { id: "u1", display_name: "Ada" } as User,
+      { id: "u3", display_name: "Linus" } as User,
+    ];
+    const bots = [botOf("bot-1", "Scout"), botOf("bot-2", "Scout")];
+    const onChange = vi.fn(async () => null);
+
+    const solo = render(() => (
+      <GroupMembers
+        account={account}
+        soloLocal
+        group={shared}
+        users={people}
+        bots={bots}
+        computers={[]}
+        onChange={onChange}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+    expect(document.getElementById("group-members-users")).toBeNull();
+    expect(document.getElementById("group-members-everyone")).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+        (known) => known.textContent?.trim() === t("group.members.makePublic"),
+      ),
+    ).toBe(false);
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+
+    // The Threads link and the Bots section, with their add picker, remain.
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+        (known) => known.textContent?.trim() === t("group.threads.label"),
+      ),
+    ).toBe(true);
+    const members = document.getElementById("group-members-bots")?.closest("section");
+    expect(members?.textContent).toContain("Scout");
+    const add = members?.querySelector<HTMLSelectElement>(
+      `select[aria-label="${t("group.members.chooseBot")}"]`,
+    );
+    if (!add) throw new Error("no Bot add picker");
+    flush(() => fireEvent.change(add, { target: { value: "bot-2" } }));
+    const addButton = [...(members?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (known) => known.textContent?.trim() === t("common.add"),
+    );
+    if (!addButton) throw new Error("no Add button");
+    flush(() => fireEvent.click(addButton));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ kind: "bot", id: "bot-2" }, true));
+    solo.unmount();
+
+    // A Hosted or multi-member Space keeps its human controls.
+    const full = render(() => (
+      <GroupMembers
+        account={account}
+        group={shared}
+        users={people}
+        bots={bots}
+        computers={[]}
+        onChange={async () => null}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+    expect(document.getElementById("group-members-users")).toBeTruthy();
+    expect(document.getElementById("group-members-everyone")).toBeTruthy();
+    full.unmount();
+  });
 });

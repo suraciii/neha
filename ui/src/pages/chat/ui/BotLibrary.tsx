@@ -38,6 +38,9 @@ import {
 
 interface BotLibraryProps {
   bot: Bot;
+  // A one-person Local Deployment has nobody to share with, so the Shared
+  // narrowing is left out and a filter left on it falls back to All.
+  soloLocal?: boolean;
   account: Account;
   users: User[];
   boards: BoardView[];
@@ -57,6 +60,13 @@ export default function BotLibrary(props: BotLibraryProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
   const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
+  // A filter the current Deployment no longer offers falls back to All.
+  createEffect(
+    () => [props.soloLocal, filter()] as const,
+    ([soloLocal, active]) => {
+      if (soloLocal && active === "shared") setFilter("all");
+    },
+  );
   // The newest read this Library asked for. A read that answers about a Bot or
   // a record the Library has moved past is dropped.
   let generation = 0;
@@ -106,10 +116,18 @@ export default function BotLibrary(props: BotLibraryProps) {
     }
   }
 
+  const activeFilter = (): LibraryFilter =>
+    props.soloLocal && filter() === "shared" ? "all" : filter();
+  const filters = () => LIBRARY_FILTERS.filter((value) => !(props.soloLocal && value === "shared"));
+
   const items = createMemo(() => {
     const current = answer();
     if (current === null) return [];
-    return filterLibrary(libraryItems(current.pages, current.files), filter(), props.account.id);
+    return filterLibrary(
+      libraryItems(current.pages, current.files),
+      activeFilter(),
+      props.account.id,
+    );
   });
 
   const groups = createMemo(() => groupLibrary(items(), pins()));
@@ -264,8 +282,8 @@ export default function BotLibrary(props: BotLibraryProps) {
         <SegmentedControl<LibraryFilter>
           class="bot-library__filters"
           label={t("bot.library.filters")}
-          value={filter()}
-          items={LIBRARY_FILTERS.map((value) => ({
+          value={activeFilter()}
+          items={filters().map((value) => ({
             value,
             label: t(`bot.library.filter.${value}`),
           }))}
@@ -302,7 +320,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             when={groups().length > 0}
             fallback={
               <p class="bot-library__empty" role="status">
-                {t(filter() === "all" ? "bot.library.empty" : "bot.library.empty.filter")}
+                {t(activeFilter() === "all" ? "bot.library.empty" : "bot.library.empty.filter")}
               </p>
             }
           >
@@ -328,6 +346,7 @@ export default function BotLibrary(props: BotLibraryProps) {
             account={props.account}
             users={props.users}
             boards={props.boards}
+            soloLocal={props.soloLocal}
             pageEvents={props.pageEvents}
             onClose={() => closePage(id())}
           />

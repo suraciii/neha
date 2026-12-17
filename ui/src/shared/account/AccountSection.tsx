@@ -18,6 +18,7 @@ import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -58,6 +59,9 @@ export default function AccountSection(props: {
   // Which entry owns this Account: the Hosted Console page or a Local Space's
   // Settings dialog. Both manage the credential inline.
   surface?: "console" | "local-space";
+  // A personal Local Space leads with its devices and folds its credential
+  // factors under "Password & sign-in".
+  soloLocal?: boolean;
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
@@ -108,6 +112,7 @@ export default function AccountSection(props: {
   const localLoopbackSpace = () =>
     (props.surface ?? "local-space") === "local-space" && isLocalLoopbackOnly(props.deployment);
   const showInlineCredentials = () => !localLoopbackSpace();
+  const soloLocal = () => props.soloLocal === true;
   const [hostIdentity, setHostIdentity] = createSignal<
     (HostAccount & { has_authenticator: boolean; has_password?: boolean }) | null
   >(null);
@@ -539,6 +544,167 @@ export default function AccountSection(props: {
     }
   }
 
+  // The ways a new device joins this computer: the phone QR and the terminal
+  // device code. A personal Local Space shows them first.
+  const devicesGroup = () => (
+    <section class="settings-account__group" aria-labelledby="settings-account-devices">
+      <h3 id="settings-account-devices" class="settings-account__group-title">
+        {t("settings.account.group.devices")}
+      </h3>
+      <PhoneConnectSection deployment={props.deployment} autoOpen={props.autoOpenPhoneConnect} />
+      <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
+    </section>
+  );
+
+  // The Account's credential factors stay together: inline in a Hosted or shared
+  // Space's Sign-in group, and inside the quiet fold under a personal Local
+  // Space's device connections.
+  const credentialFactors = () => (
+    <>
+      <Show when={showInlineCredentials() || soloLocal()}>
+        <div class="settings-account__factors">
+          <div class="settings-account__factor">
+            <div class="row">
+              <span class="row__text">
+                <span class="row__name">{t("settings.account.passkeys")}</span>
+                <Show when={!passkeySupported()}>
+                  <span class="row__meta">{t("settings.account.passkeys.unsupported")}</span>
+                </Show>
+              </span>
+              <Button
+                variant="quiet"
+                icon={passkeysOpen() ? "chevron-up" : "chevron-down"}
+                ariaExpanded={passkeysOpen()}
+                ariaControls="settings-account-passkeys"
+                disabled={props.busy}
+                onClick={() => togglePanel("passkeys")}
+              >
+                {t("settings.account.passkeys.manage")}
+              </Button>
+            </div>
+            <Show when={passkeysOpen()}>
+              <div id="settings-account-passkeys" class="settings-account__factor-body">
+                <AccountPasskeys state={props.state} onSessionExpired={props.onSessionExpired} />
+              </div>
+            </Show>
+          </div>
+
+          <div class="settings-account__factor">
+            <AccountAuthenticator
+              userId={props.account.id}
+              users={props.users}
+              busy={props.busy}
+              error={props.error}
+              onStart={props.onAuthenticatorStart}
+              onConfirm={confirmAuthenticator}
+              onRemove={removeAuthenticator}
+            />
+          </div>
+
+          {/* A Deployment that turned password sign-in off has no password
+                      to change here; it admits people another way. */}
+          <Show when={props.deployment?.password_login !== false}>
+            <div class="settings-account__factor">
+              <div class="row">
+                <span class="row__text">
+                  <span class="row__name">{t("settings.account.password.label")}</span>
+                </span>
+                <Button
+                  variant="quiet"
+                  icon={passwordOpen() ? "chevron-up" : "chevron-down"}
+                  ariaExpanded={passwordOpen()}
+                  ariaControls="settings-account-password"
+                  disabled={props.busy}
+                  onClick={() => togglePanel("password")}
+                >
+                  {needsCurrentPassword()
+                    ? t("settings.account.password.action")
+                    : t("settings.account.password.setAction")}
+                </Button>
+              </div>
+              <Show when={passwordOpen()}>
+                <form
+                  id="settings-account-password"
+                  class="settings-account__factor-body panel__form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void changePassword();
+                  }}
+                >
+                  <p class="panel__note">
+                    {needsCurrentPassword()
+                      ? t("settings.account.password.hint")
+                      : t("settings.account.password.setHint")}
+                  </p>
+                  <Show when={needsCurrentPassword()}>
+                    <Field label={t("settings.account.password.current")}>
+                      <Input
+                        name="current_password"
+                        type="password"
+                        autocomplete="current-password"
+                        value={currentPassword()}
+                        onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                      />
+                    </Field>
+                  </Show>
+                  <div class="field-row">
+                    <Field label={t("settings.account.password.new")}>
+                      <Input
+                        name="new_password"
+                        type="password"
+                        autocomplete="new-password"
+                        value={newPassword()}
+                        onInput={(event) => setNewPassword(event.currentTarget.value)}
+                      />
+                    </Field>
+                    <Field label={t("settings.account.password.again")}>
+                      <Input
+                        name="new_password_again"
+                        type="password"
+                        autocomplete="new-password"
+                        value={againPassword()}
+                        onInput={(event) => setAgainPassword(event.currentTarget.value)}
+                      />
+                    </Field>
+                  </div>
+                  <Show when={passwordError()}>
+                    <Banner tone="error">{passwordError()}</Banner>
+                  </Show>
+                  <Show when={passwordChanged()}>
+                    <p class="panel__note" role="status">
+                      {t("settings.account.password.done")}
+                    </p>
+                  </Show>
+                  <div class="panel__foot panel__foot--end">
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      disabled={props.busy}
+                      iconEnd="arrow-right"
+                    >
+                      {props.busy ? t("common.working") : t("common.save")}
+                    </Button>
+                  </div>
+                </form>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      {/* External sign-in is managed on the entry that owns this Account.
+                  A Deployment that stopped configuring providers still lists links
+                  that outlived them, so the User can clean them up. */}
+      <Show when={showInlineCredentials() || soloLocal()}>
+        <ExternalIdentities
+          providers={props.deployment?.external_providers ?? []}
+          passwordLogin={props.deployment?.password_login !== false}
+          passkeyEnabled={props.deployment?.passkey_enabled === true}
+        />
+      </Show>
+    </>
+  );
+
   return (
     <Show when={props.shown}>
       <section class="settings-section settings-account">
@@ -552,7 +718,9 @@ export default function AccountSection(props: {
           <Badge tone="subtle">{t("settings.members.operator")}</Badge>
         </Show>
 
-        <Show when={hasSignInGroup()}>
+        <Show when={soloLocal()}>{devicesGroup()}</Show>
+
+        <Show when={!soloLocal() && hasSignInGroup()}>
           <section class="settings-account__group" aria-labelledby="settings-account-signin">
             <h3 id="settings-account-signin" class="settings-account__group-title">
               {t("settings.account.group.signin")}
@@ -754,150 +922,7 @@ export default function AccountSection(props: {
               </form>
             </Show>
 
-            <Show when={showInlineCredentials()}>
-              <div class="settings-account__factors">
-                <div class="settings-account__factor">
-                  <div class="row">
-                    <span class="row__text">
-                      <span class="row__name">{t("settings.account.passkeys")}</span>
-                      <Show when={!passkeySupported()}>
-                        <span class="row__meta">{t("settings.account.passkeys.unsupported")}</span>
-                      </Show>
-                    </span>
-                    <Button
-                      variant="quiet"
-                      icon={passkeysOpen() ? "chevron-up" : "chevron-down"}
-                      ariaExpanded={passkeysOpen()}
-                      ariaControls="settings-account-passkeys"
-                      disabled={props.busy}
-                      onClick={() => togglePanel("passkeys")}
-                    >
-                      {t("settings.account.passkeys.manage")}
-                    </Button>
-                  </div>
-                  <Show when={passkeysOpen()}>
-                    <div id="settings-account-passkeys" class="settings-account__factor-body">
-                      <AccountPasskeys
-                        state={props.state}
-                        onSessionExpired={props.onSessionExpired}
-                      />
-                    </div>
-                  </Show>
-                </div>
-
-                <div class="settings-account__factor">
-                  <AccountAuthenticator
-                    userId={props.account.id}
-                    users={props.users}
-                    busy={props.busy}
-                    error={props.error}
-                    onStart={props.onAuthenticatorStart}
-                    onConfirm={confirmAuthenticator}
-                    onRemove={removeAuthenticator}
-                  />
-                </div>
-
-                {/* A Deployment that turned password sign-in off has no password
-                    to change here; it admits people another way. */}
-                <Show when={props.deployment?.password_login !== false}>
-                  <div class="settings-account__factor">
-                    <div class="row">
-                      <span class="row__text">
-                        <span class="row__name">{t("settings.account.password.label")}</span>
-                      </span>
-                      <Button
-                        variant="quiet"
-                        icon={passwordOpen() ? "chevron-up" : "chevron-down"}
-                        ariaExpanded={passwordOpen()}
-                        ariaControls="settings-account-password"
-                        disabled={props.busy}
-                        onClick={() => togglePanel("password")}
-                      >
-                        {needsCurrentPassword()
-                          ? t("settings.account.password.action")
-                          : t("settings.account.password.setAction")}
-                      </Button>
-                    </div>
-                    <Show when={passwordOpen()}>
-                      <form
-                        id="settings-account-password"
-                        class="settings-account__factor-body panel__form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void changePassword();
-                        }}
-                      >
-                        <p class="panel__note">
-                          {needsCurrentPassword()
-                            ? t("settings.account.password.hint")
-                            : t("settings.account.password.setHint")}
-                        </p>
-                        <Show when={needsCurrentPassword()}>
-                          <Field label={t("settings.account.password.current")}>
-                            <Input
-                              name="current_password"
-                              type="password"
-                              autocomplete="current-password"
-                              value={currentPassword()}
-                              onInput={(event) => setCurrentPassword(event.currentTarget.value)}
-                            />
-                          </Field>
-                        </Show>
-                        <div class="field-row">
-                          <Field label={t("settings.account.password.new")}>
-                            <Input
-                              name="new_password"
-                              type="password"
-                              autocomplete="new-password"
-                              value={newPassword()}
-                              onInput={(event) => setNewPassword(event.currentTarget.value)}
-                            />
-                          </Field>
-                          <Field label={t("settings.account.password.again")}>
-                            <Input
-                              name="new_password_again"
-                              type="password"
-                              autocomplete="new-password"
-                              value={againPassword()}
-                              onInput={(event) => setAgainPassword(event.currentTarget.value)}
-                            />
-                          </Field>
-                        </div>
-                        <Show when={passwordError()}>
-                          <Banner tone="error">{passwordError()}</Banner>
-                        </Show>
-                        <Show when={passwordChanged()}>
-                          <p class="panel__note" role="status">
-                            {t("settings.account.password.done")}
-                          </p>
-                        </Show>
-                        <div class="panel__foot panel__foot--end">
-                          <Button
-                            variant="primary"
-                            type="submit"
-                            disabled={props.busy}
-                            iconEnd="arrow-right"
-                          >
-                            {props.busy ? t("common.working") : t("common.save")}
-                          </Button>
-                        </div>
-                      </form>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-
-            {/* External sign-in is managed on the entry that owns this Account.
-                A Deployment that stopped configuring providers still lists links
-                that outlived them, so the User can clean them up. */}
-            <Show when={showInlineCredentials()}>
-              <ExternalIdentities
-                providers={props.deployment?.external_providers ?? []}
-                passwordLogin={props.deployment?.password_login !== false}
-                passkeyEnabled={props.deployment?.passkey_enabled === true}
-              />
-            </Show>
+            {credentialFactors()}
           </section>
         </Show>
 
@@ -990,16 +1015,18 @@ export default function AccountSection(props: {
           </div>
         </section>
 
-        <section class="settings-account__group" aria-labelledby="settings-account-devices">
-          <h3 id="settings-account-devices" class="settings-account__group-title">
-            {t("settings.account.group.devices")}
-          </h3>
-          <PhoneConnectSection
-            deployment={props.deployment}
-            autoOpen={props.autoOpenPhoneConnect}
-          />
-          <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
-        </section>
+        <Show when={!soloLocal()}>{devicesGroup()}</Show>
+
+        <Show when={soloLocal()}>
+          <section class="settings-account__group" aria-label={t("settings.account.loginMethods")}>
+            <Disclosure
+              title={t("settings.account.loginMethods")}
+              class="settings-account__login-methods"
+            >
+              {credentialFactors()}
+            </Disclosure>
+          </section>
+        </Show>
       </section>
     </Show>
   );

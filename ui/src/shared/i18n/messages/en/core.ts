@@ -640,6 +640,7 @@ const core = {
   "settings.account.group.signin": "Sign-in and security",
   "settings.account.kind.browser": "Browser",
   "settings.account.kind.cli": "Terminal",
+  "settings.account.loginMethods": "Password & sign-in",
   "settings.account.passkeys": "Passkeys",
   "settings.account.passkeys.add": "Add a passkey",
   "settings.account.passkeys.added": "The passkey is added.",

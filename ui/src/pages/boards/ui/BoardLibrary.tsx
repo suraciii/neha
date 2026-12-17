@@ -35,6 +35,8 @@ interface BoardLibraryProps {
   board: BoardView;
   boards: BoardView[];
   account: Account;
+  // A one-person Local Deployment has nobody to share a Page with.
+  soloLocal?: boolean;
   users: User[];
   commands: Commands;
   events: () => number;
@@ -485,6 +487,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
             account={props.account}
             users={props.users}
             boards={props.boards}
+            soloLocal={props.soloLocal}
             pageEvents={props.pageEvents}
             onClose={pageOverlay.close}
           />

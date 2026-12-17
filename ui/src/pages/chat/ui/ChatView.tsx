@@ -1632,6 +1632,7 @@ export default function ChatView(props: ChatViewProps) {
             account={props.account}
             users={props.users}
             boards={props.boards ?? []}
+            soloLocal={props.soloLocal}
             pageEvents={props.pageEvents}
             onClose={closePage}
           />

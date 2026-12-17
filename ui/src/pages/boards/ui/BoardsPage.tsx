@@ -35,6 +35,9 @@ export type BoardSection = "boards" | "all-tasks" | "board";
 
 interface BoardsPageProps {
   section: () => BoardSection | null;
+  // Whether this is a one-person Local Deployment, so the Board forms drop
+  // their human sharing controls. Absent keeps the full collaboration form.
+  soloLocal?: () => boolean;
   // The Board an open Board view shows, and where a Search result lands.
   boardId: () => string | null;
   // The Board Task whose Thread is open, as a route step.
@@ -91,6 +94,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             onCloseTask={props.onCloseBoardTask}
             focus={props.focus}
             account={props.account()}
+            soloLocal={props.soloLocal?.() === true}
             boards={[...props.boards(), ...props.archivedBoards()]}
             users={props.users()}
             bots={props.bots()}
@@ -117,6 +121,7 @@ export default function BoardsPage(props: BoardsPageProps) {
       <Show when={props.section() === "boards"}>
         <BoardsIndex
           account={props.account()}
+          soloLocal={props.soloLocal?.() === true}
           commands={props.commands}
           boards={props.boards()}
           archivedBoards={props.archivedBoards()}
@@ -149,6 +154,7 @@ export default function BoardsPage(props: BoardsPageProps) {
 
 function BoardsIndex(props: {
   account: Account;
+  soloLocal?: boolean;
   commands: Commands;
   boards: Board[];
   archivedBoards: Board[];
@@ -285,6 +291,7 @@ function BoardsIndex(props: {
       <Show when={creating()}>
         <BoardFormSheet
           account={props.account}
+          soloLocal={props.soloLocal}
           bots={props.bots}
           users={props.users}
           computers={props.computers}

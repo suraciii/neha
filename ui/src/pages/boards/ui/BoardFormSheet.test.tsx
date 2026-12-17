@@ -198,4 +198,48 @@ describe("BoardFormSheet", () => {
     flush(() => fireEvent.click(publicChoice));
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
   });
+
+  it("drops human sharing controls in a personal Local Deployment", async () => {
+    const command = vi.fn(async () => ({ board: "board1" }));
+    render(() => (
+      <BoardFormSheet
+        account={account}
+        soloLocal
+        bots={[botOf("bot-1", "Scout")]}
+        users={[{ id: "u2", display_name: "Grace" } as User]}
+        computers={[localComputer]}
+        commands={{ command } as unknown as Commands}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    ));
+
+    expect(document.querySelector('input[name="board_user_u2"]')).toBeNull();
+    expect(document.querySelector('input[name="board_public"]')).toBeNull();
+    // The Board's own choices, its Bots and claimants, stay.
+    const botChoice = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-1"]');
+    const claimant = document.querySelector<HTMLInputElement>('input[name="board_claimant_bot-1"]');
+    if (!botChoice || !claimant) throw new Error("no Board form choices");
+    flush(() => fireEvent.click(botChoice));
+    flush(() => fireEvent.click(claimant));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+
+    const name = document.querySelector<HTMLInputElement>('input[name="board_name"]');
+    const form = document.querySelector("form");
+    if (!name || !form) throw new Error("no Board form");
+    flush(() => fireEvent.input(name, { target: { value: "Personal board" } }));
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith(
+        "board_create",
+        expect.objectContaining({
+          name: "Personal board",
+          users: [],
+          bots: ["bot-1"],
+          claimants: ["bot-1"],
+          public: false,
+        }),
+      ),
+    );
+  });
 });

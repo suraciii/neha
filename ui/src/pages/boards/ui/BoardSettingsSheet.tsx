@@ -24,6 +24,9 @@ import { boardCommandError } from "../model/errors";
 interface BoardSettingsSheetProps {
   board: () => BoardView;
   account: Account;
+  // A one-person Local Deployment keeps Board settings and Bots while dropping
+  // every human sharing surface; its settings entry says what it opens.
+  soloLocal?: boolean;
   users: User[];
   bots: Bot[];
   computers: Computer[];
@@ -311,58 +314,65 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         </div>
       </form>
 
-      <section class="board-settings__grants" aria-label={t("boards.grants")}>
-        <h3 class="board-settings__title">{t("boards.grants")}</h3>
+      <section
+        class="board-settings__grants"
+        aria-label={props.soloLocal ? t("group.members.bots") : t("boards.grants")}
+      >
+        <h3 class="board-settings__title">
+          {props.soloLocal ? t("group.members.bots") : t("boards.grants")}
+        </h3>
 
-        <div class="board-settings__grant board-settings__grant--owner">
-          <span class="board-settings__who">{userName(owner())}</span>
-          <Badge>{t("boards.grants.owner")}</Badge>
-          <Badge>{t("group.role.manage")}</Badge>
-        </div>
+        <Show when={!props.soloLocal}>
+          <div class="board-settings__grant board-settings__grant--owner">
+            <span class="board-settings__who">{userName(owner())}</span>
+            <Badge>{t("boards.grants.owner")}</Badge>
+            <Badge>{t("group.role.manage")}</Badge>
+          </div>
 
-        <div class="board-settings__grant">
-          <span class="board-settings__who">{t("boards.grants.everyone")}</span>
-          <Select
-            class="board-settings__role"
-            ariaLabel={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
-            value={props.board().everyone ?? "none"}
-            disabled={busy()}
-            onChange={(event) => everyoneRole(event.currentTarget.value)}
-          >
-            <option value="none">{t("boards.grants.noneRole")}</option>
-            <option value="read">{t("group.role.read")}</option>
-            <option value="post">{t("group.role.post")}</option>
-          </Select>
-          <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
-        </div>
+          <div class="board-settings__grant">
+            <span class="board-settings__who">{t("boards.grants.everyone")}</span>
+            <Select
+              class="board-settings__role"
+              ariaLabel={t("boards.grants.roleFor", { name: t("boards.grants.everyone") })}
+              value={props.board().everyone ?? "none"}
+              disabled={busy()}
+              onChange={(event) => everyoneRole(event.currentTarget.value)}
+            >
+              <option value="none">{t("boards.grants.noneRole")}</option>
+              <option value="read">{t("group.role.read")}</option>
+              <option value="post">{t("group.role.post")}</option>
+            </Select>
+            <span class="field__hint board-settings__hint">{t("boards.grants.everyoneHint")}</span>
+          </div>
 
-        <For each={userMembers()}>
-          {(member) => (
-            <div class="board-settings__grant">
-              <span class="board-settings__who">{userName(member.member.id)}</span>
-              <Select
-                class="board-settings__role"
-                ariaLabel={t("boards.grants.roleFor", { name: userName(member.member.id) })}
-                value={member.role ?? "read"}
-                disabled={busy()}
-                onChange={(event) => {
-                  const role = event.currentTarget.value;
-                  if (role === "read" || role === "post" || role === "manage") {
-                    grant({ kind: "user", id: member.member.id }, role);
-                  }
-                }}
-              >
-                <For each={ROLES}>
-                  {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
-                </For>
-              </Select>
-              {revokeConfirm(userName(member.member.id), {
-                kind: "user",
-                id: member.member.id,
-              })}
-            </div>
-          )}
-        </For>
+          <For each={userMembers()}>
+            {(member) => (
+              <div class="board-settings__grant">
+                <span class="board-settings__who">{userName(member.member.id)}</span>
+                <Select
+                  class="board-settings__role"
+                  ariaLabel={t("boards.grants.roleFor", { name: userName(member.member.id) })}
+                  value={member.role ?? "read"}
+                  disabled={busy()}
+                  onChange={(event) => {
+                    const role = event.currentTarget.value;
+                    if (role === "read" || role === "post" || role === "manage") {
+                      grant({ kind: "user", id: member.member.id }, role);
+                    }
+                  }}
+                >
+                  <For each={ROLES}>
+                    {(role) => <option value={role}>{t(`group.role.${role}`)}</option>}
+                  </For>
+                </Select>
+                {revokeConfirm(userName(member.member.id), {
+                  kind: "user",
+                  id: member.member.id,
+                })}
+              </div>
+            )}
+          </For>
+        </Show>
 
         <For each={botMembers()}>
           {(member) => (
@@ -377,34 +387,36 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           )}
         </For>
 
-        <Show when={userMembers().length === 0 && botMembers().length === 0}>
+        <Show when={!props.soloLocal && userMembers().length === 0 && botMembers().length === 0}>
           <p class="field__hint">{t("boards.grants.none")}</p>
         </Show>
 
-        <div class="board-settings__add">
-          <label class="field board-settings__pick" for="board-add-user">
-            <span class="field__label">{t("boards.grants.addUser")}</span>
-            <Select
-              id="board-add-user"
-              value={addUser()}
-              disabled={busy()}
-              onChange={(event) => setAddUser(event.currentTarget.value)}
+        <Show when={!props.soloLocal}>
+          <div class="board-settings__add">
+            <label class="field board-settings__pick" for="board-add-user">
+              <span class="field__label">{t("boards.grants.addUser")}</span>
+              <Select
+                id="board-add-user"
+                value={addUser()}
+                disabled={busy()}
+                onChange={(event) => setAddUser(event.currentTarget.value)}
+              >
+                <option value="">{t("boards.grants.chooseUser")}</option>
+                <For each={grantableUsers()}>
+                  {(user) => <option value={user.id}>{user.display_name}</option>}
+                </For>
+              </Select>
+            </label>
+            <Button
+              variant="quiet"
+              ariaLabel={t("boards.grants.addUser")}
+              disabled={busy() || addUser() === ""}
+              onClick={() => addMember("user")}
             >
-              <option value="">{t("boards.grants.chooseUser")}</option>
-              <For each={grantableUsers()}>
-                {(user) => <option value={user.id}>{user.display_name}</option>}
-              </For>
-            </Select>
-          </label>
-          <Button
-            variant="quiet"
-            ariaLabel={t("boards.grants.addUser")}
-            disabled={busy() || addUser() === ""}
-            onClick={() => addMember("user")}
-          >
-            {t("boards.grants.add")}
-          </Button>
-        </div>
+              {t("boards.grants.add")}
+            </Button>
+          </div>
+        </Show>
         <div class="board-settings__add">
           <label class="field board-settings__pick" for="board-add-bot">
             <span class="field__label">{t("boards.grants.addBot")}</span>
@@ -432,7 +444,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       </section>
 
       <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
-      <Show when={localBotInvolved() && boardShared()}>
+      <Show when={!props.soloLocal && localBotInvolved() && boardShared()}>
         <p class="field__hint" data-local-bot-note>
           {t("collaboration.localBotNote")}
         </p>

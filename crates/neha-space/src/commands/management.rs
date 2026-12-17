@@ -1591,7 +1591,7 @@ async fn read(
                     .map_err(|_| ApiError::internal("state lock"))?;
                 check_authority_state(&state, log)?;
             }
-            let info = crate::commands::space_info::space_info(&plane.context(action)).await;
+            let info = crate::commands::space_info::space_info(&plane.context(action)).await?;
             serde_json::to_value(info).map_err(crate::commands::json_error)
         }
         _ => Err(ApiError::internal(

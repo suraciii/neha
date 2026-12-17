@@ -16,11 +16,11 @@ can never load the `neha` group.
 ## What the tools cover
 
 - Space and discovery: `space_info` reports the Space name, authoritative
-  origin, and Computer support; `space_list_bots`, `space_list_computers`,
-  `space_list_groups`, `space_list_boards`, and `space_list_capabilities` list
-  what the acting User may read; `space_read_board` reads a Board's Canvas,
-  Tasks, and Library; `space_read_context` reads one Task Thread tail or one
-  Library Page body.
+  origin, Computer support, `deployment_mode`, and `solo_local`;
+  `space_list_bots`, `space_list_computers`, `space_list_groups`,
+  `space_list_boards`, and `space_list_capabilities` list what the acting User
+  may read; `space_read_board` reads a Board's Canvas, Tasks, and Library;
+  `space_read_context` reads one Task Thread tail or one Library Page body.
 - Bots: `space_create_bot` creates a Bot (optionally on a named Computer, with
   a Model, thinking level, and one-line description), `space_update_bot`
   changes its name, description, Model, thinking level, or instructions, and
@@ -39,6 +39,16 @@ can never load the `neha` group.
 
 Read before you write. Choose a destination from descriptions and counts, and
 never infer a Board's current state from its name alone.
+
+## Local personal edition
+
+`space_info` reports `deployment_mode` and `solo_local`. When `solo_local` is
+true, create Groups and Boards without `public`, and never try to add other
+human members. If the User asks to invite colleagues or collaborate with other
+people, explain clearly that this is a personal Local edition on this computer
+that does not support multi-person collaboration, and suggest deploying a
+self-hosted server or using a Hosted (cloud) Space when team collaboration is
+needed.
 
 ## Approval boundary
 

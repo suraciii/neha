@@ -594,6 +594,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.group.signin": "登录与安全",
   "settings.account.kind.browser": "浏览器",
   "settings.account.kind.cli": "命令行",
+  "settings.account.loginMethods": "密码与登录方式",
   "settings.account.passkeys": "通行密钥",
   "settings.account.passkeys.add": "添加通行密钥",
   "settings.account.passkeys.added": "通行密钥已添加。",

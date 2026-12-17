@@ -26,6 +26,9 @@ interface PageViewerProps {
   users: User[];
   // The Boards the reader can see, so a Page shared through a Board names it.
   boards: BoardView[];
+  // A one-person Local Deployment has nobody to share a Page with, so the
+  // viewer drops its Share control and the access label in the meta line.
+  soloLocal?: boolean;
   // Moves when the record reports a Page change, so an open viewer reads the
   // Page again and closes when the reader may no longer read it.
   pageEvents: number;
@@ -321,15 +324,17 @@ export default function PageViewer(props: PageViewerProps) {
                 <Icon name="edit" size="sm" />
                 <span class="page-viewer__action-label">{t("page.rename")}</span>
               </button>
-              <button
-                class="btn btn--ghost btn--sm page-viewer__action"
-                type="button"
-                aria-label={t("page.share")}
-                onClick={beginShare}
-              >
-                <Icon name="share" size="sm" />
-                <span class="page-viewer__action-label">{t("page.share")}</span>
-              </button>
+              <Show when={!props.soloLocal}>
+                <button
+                  class="btn btn--ghost btn--sm page-viewer__action"
+                  type="button"
+                  aria-label={t("page.share")}
+                  onClick={beginShare}
+                >
+                  <Icon name="share" size="sm" />
+                  <span class="page-viewer__action-label">{t("page.share")}</span>
+                </button>
+              </Show>
               <button
                 class="btn btn--ghost btn--ghost-danger btn--sm page-viewer__action"
                 type="button"
@@ -357,10 +362,12 @@ export default function PageViewer(props: PageViewerProps) {
                       ·
                     </span>
                     <span>{t("page.version", { version: shownView().current_version })}</span>
-                    <span class="page-viewer__dot" aria-hidden="true">
-                      ·
-                    </span>
-                    <span>{accessLabel()}</span>
+                    <Show when={!props.soloLocal}>
+                      <span class="page-viewer__dot" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{accessLabel()}</span>
+                    </Show>
                   </>
                 )}
               </Show>
@@ -425,7 +432,7 @@ export default function PageViewer(props: PageViewerProps) {
           )}
         </Show>
 
-        <Show when={sharing()}>
+        <Show when={!props.soloLocal && sharing()}>
           <DialogShell
             size="md"
             class="page-share"

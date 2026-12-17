@@ -15,6 +15,7 @@ interface CheckRowProps {
   showStatus?: boolean;
   ariaLabel?: string;
   disabled?: boolean;
+  inputRef?: (element: HTMLInputElement) => void;
   onChange?: (checked: boolean) => void;
   children?: JSX.Element;
 }
@@ -34,6 +35,7 @@ export default function CheckRow(props: CheckRowProps) {
       <Show when={props.onChange} fallback={statusBadge()}>
         <Switch
           name={props.name}
+          ref={props.inputRef}
           checked={props.checked}
           disabled={props.disabled}
           ariaLabel={props.ariaLabel ?? props.label}

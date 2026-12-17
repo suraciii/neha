@@ -10,6 +10,7 @@
 //! optional fields are the ones a reader written before them omits; a required
 //! field is one every answer carries.
 
+use neha::deployment::DeploymentMode;
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
@@ -3329,6 +3330,16 @@ pub struct SpaceInfoResult {
     pub origin: String,
     /// Which kinds of Computer this Space supports.
     pub computers: SpaceInfoComputers,
+    /// The deployment topology this Space runs under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub deployment_mode: Option<DeploymentMode>,
+    /// Whether this is a Local Space with at most one member, run for one person.
+    ///
+    /// `serde(default)` with `skip_serializing_if` makes ts-rs emit the field
+    /// optional, so a reader treats an older server's absence as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_local: bool,
 }
 
 /// The Computer kinds one Space supports.

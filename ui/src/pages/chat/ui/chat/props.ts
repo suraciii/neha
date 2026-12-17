@@ -69,6 +69,9 @@ export interface ChatViewProps {
   groups?: Group[];
   // The Boards the reader can see, so a Page shared through a Board names it.
   boards?: BoardView[];
+  // Whether this is a one-person Local Deployment, so the Group members sheet
+  // and the Page viewer drop their multi-human sharing controls.
+  soloLocal?: boolean;
   // The command transport the Chat's Page Cards and Page viewer read through.
   commands: Commands;
   // Moves when the record reports a Page change. Every Page Card, and the Page

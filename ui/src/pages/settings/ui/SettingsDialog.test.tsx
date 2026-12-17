@@ -1205,7 +1205,7 @@ describe("SettingsDialog section boundaries", () => {
     ).toBe("https://neha.test/console/account");
   });
 
-  it("hides multi-member General rows, Members nav, Console link, and Operator badges in Local loopback mode", () => {
+  it("flattens Settings for a solo Local Space while a multi-member Local Space keeps collaboration", () => {
     const soloUsers = [users[0] as User];
     const soloMembers = [members[0] as SpaceMember];
     const localLoopback: DeploymentConfig = {
@@ -1221,9 +1221,39 @@ describe("SettingsDialog section boundaries", () => {
         users: soloUsers,
         members: soloMembers,
       },
-      actions: { onAllowPersonalProviders: async () => true },
+      actions: {
+        onAllowPersonalProviders: async () => true,
+        onStandingWorkPaused: async () => true,
+      },
     });
     expect(loopbackView.baseElement.querySelector(".settings__nav-link")).toBeNull();
+    // One flat list: no Personal / Space headings.
+    expect(loopbackView.baseElement.querySelectorAll(".settings__group-title")).toHaveLength(0);
+    expect(
+      Array.from(loopbackView.baseElement.querySelectorAll<HTMLElement>(".settings__item")).map(
+        (item) => item.dataset.section,
+      ),
+    ).toEqual([
+      "preferences",
+      "models",
+      "computers",
+      "approvals",
+      "channels",
+      "vault",
+      "notifications",
+      "usage",
+      "account",
+    ]);
+    // The Account row focuses on devices and connections.
+    expect(
+      loopbackView.baseElement.querySelector('.settings__item[data-section="account"]')
+        ?.textContent,
+    ).toContain("Devices & security");
+    // A deep link to the folded-away General section lands on Preferences, where
+    // the one surviving Space switch now lives.
+    expect(
+      loopbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
+    ).toBe("Preferences");
     expect(loopbackView.baseElement.querySelector('[name="automations_running"]')).toBeTruthy();
     expect(loopbackView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     expect(loopbackView.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
@@ -1248,7 +1278,8 @@ describe("SettingsDialog section boundaries", () => {
     ).toBe("Preferences");
     fallbackView.unmount();
 
-    // Remote Access restores Members (without Operator chip); multiple members restore General policies.
+    // Remote Access is one person's own devices: Members stays hidden and the
+    // list stays flat (without an Operator chip).
     const remoteView = renderDialog("members", {
       state: {
         deployment: { ...localLoopback, connect_enabled: true },
@@ -1258,18 +1289,82 @@ describe("SettingsDialog section boundaries", () => {
     });
     expect(
       remoteView.baseElement.querySelector('.settings__item[data-section="members"]'),
-    ).toBeTruthy();
+    ).toBeNull();
+    expect(remoteView.baseElement.querySelectorAll(".settings__group-title")).toHaveLength(0);
+    expect(
+      Array.from(remoteView.baseElement.querySelectorAll<HTMLElement>(".settings__item")).map(
+        (item) => item.dataset.section,
+      ),
+    ).toEqual([
+      "preferences",
+      "models",
+      "computers",
+      "approvals",
+      "channels",
+      "vault",
+      "notifications",
+      "usage",
+      "account",
+    ]);
     expect(remoteView.baseElement.textContent).not.toContain("Operator");
     remoteView.unmount();
 
+    // A historical Local Space with more than one Member restores both groups
+    // and the collaboration sections.
     const multiLocalView = renderDialog("general", {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
     });
+    expect(
+      Array.from(multiLocalView.baseElement.querySelectorAll(".settings__group-title")).map(
+        (title) => title.textContent,
+      ),
+    ).toEqual(["Personal", "Space"]);
+    expect(
+      multiLocalView.baseElement.querySelector('.settings__item[data-section="members"]'),
+    ).toBeTruthy();
     expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeTruthy();
     expect(
       multiLocalView.baseElement.querySelector('[name="allow_personal_providers"]'),
     ).toBeTruthy();
+  });
+
+  it("leads the solo Local Account pane with devices and folds sign-in methods beneath them", () => {
+    const soloUsers = [users[0] as User];
+    const local: DeploymentConfig = {
+      ...deployment,
+      deployment_mode: "local",
+      connect_enabled: false,
+    };
+    const view = renderDialog("account", {
+      state: {
+        deployment: local,
+        users: soloUsers,
+        members: [members[0] as SpaceMember],
+      },
+    });
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Devices & security",
+    );
+    const groups = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".settings-account__group"),
+    );
+    expect(groups).toHaveLength(3);
+    // Devices come first, sessions second, credential factors last in a fold.
+    expect(groups[0]?.textContent).toContain("Connect a new device");
+    expect(groups[0]?.textContent).toContain("Connect phone");
+    expect(groups[0]?.textContent).toContain("Terminal sign-in");
+    expect(groups[1]?.textContent).toContain("Sessions");
+    const fold = groups[2]?.querySelector<HTMLDetailsElement>("details.disclosure");
+    expect(fold).toBeTruthy();
+    expect(fold?.querySelector("summary")?.textContent).toContain("Password & sign-in");
+    expect(fold?.open).toBe(false);
+    flush(() => {
+      if (fold) fireEvent.click(fold.querySelector("summary") as HTMLElement);
+    });
+    expect(fold?.open).toBe(true);
+    expect(fold?.textContent).toContain("Manage passkeys");
+    expect(fold?.textContent).toContain("Password");
   });
 
   it("marks sibling workspace elements inert while open and restores them on unmount", async () => {

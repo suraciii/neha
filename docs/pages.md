@@ -30,6 +30,8 @@ Choose **Share** in the Page viewer and pick one:
 - **People** — you and the Space members you name.
 - **Space** — everyone in the Space.
 
+In a personal Local Space, the Page viewer hides **Share** and the access label; the owner still renames and deletes Pages.
+
 The viewer and `neha page share` offer these three choices, not Group. A Group Page starts on Group access, and choosing Private, People, or Space moves it off Group access; the owner cannot choose Group access from the client.
 
 There is no public link. A person who can read the source Chat does not get the Page automatically, and neither does everyone who can use the Bot. Someone without access sees a private Card with no title.
@@ -44,7 +46,7 @@ Deleting a Page removes it from every reader, revokes its shares, and makes its 
 
 ## In the Bot's Library
 
-Select the Bot's name in the Chat header to open the overview, then choose **Library**. It lists the Pages you can read and the Files the Bot delivered in your Chats. Filter it to All, Pages, Files, or Shared.
+Select the Bot's name in the Chat header to open the overview, then choose **Library**. It lists the Pages you can read and the Files the Bot delivered in your Chats. Filter it to All, Pages, Files, or Shared; a personal Local Space omits Shared.
 
 Pin an item to keep it at the top; a pin belongs to your view in this browser, not to the Page or the Space. The remaining rows fall into Today, This week, and Older. Opening a Page from the Library uses the same viewer and its current version.
 

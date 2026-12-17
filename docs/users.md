@@ -16,7 +16,7 @@ The first User of a Space becomes its Space Owner.
 
 ## See who is in the Space
 
-In a shared Space, open Settings → Space → **Members** to see each User's role. Owners and Admins see **Members & invitations** instead. The CLI equivalent is `neha user list`.
+In a shared Space, open Settings → Space → **Members** to see each User's role. Owners and Admins see **Members & invitations** instead. A personal Local Space (one Member) hides **Members** and **Members & invitations**, and its Settings is one flat list without Personal or Space headings. The CLI equivalent is `neha user list`.
 
 ## Invite someone
 
@@ -88,7 +88,7 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 ## Share a Bot
 
-Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Put the Bot's id from `neha bot list` in `BOT_ID` first.
 
 In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
 
@@ -113,11 +113,11 @@ target/debug/neha bot primary set "$BOT_ID"
 
 The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards, to manage your Groups, and to connect and grant your Computers. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a Model or thinking change may run unasked in a clean attended private Chat, and when it asks its answer never becomes a lasting rule. The tools never read private Chat Messages or private Memory.
 
-The Primary Bot can also connect a Local Computer from Chat: paste the eight-character Pairing code and it asks on a one-time card to claim the Computer and optionally name it. For an SSH Computer, the Bot opens a one-off secure form for the credential, then asks on a card that names the target and the host-key fingerprint before it creates the Computer. It can also grant or remove a Bot's access to a Computer and move a Bot's Home Computer. Those Computer actions always ask once and never become lasting rules; Auto review cannot silently allow them. The credential stays sealed in Space SSH storage, and a one-off Vault entry is destroyed after the Computer is created or when the Run ends. [Computers](computer.md#add-an-ssh-computer) covers both flows.
+The Primary Bot can also connect a Local Computer from Chat: paste the eight-character Pairing code and it asks on a one-time card to claim the Computer and optionally name it. For an SSH Computer, the Bot opens a one-off secure form for the credential, then asks on a card that names the target and the host-key fingerprint before it creates the Computer. It can also grant or remove a Bot's access to a Computer and move a Bot's Home Computer. Those Computer actions always ask once and never become lasting rules; Auto review cannot silently allow them. The credential stays sealed in Space SSH storage, and a one-off Vault entry is destroyed after the Computer is created or when the Run ends. On a personal Local Space, the Primary Bot keeps new Groups and Boards private and Bots-only, and says that inviting other people needs a self-hosted or Hosted Space. [Computers](computer.md#add-an-ssh-computer) covers both flows.
 
 ## Chat in a Group
 
-A Group gives several Users and Bots one shared stream. Every member reads the same complete history and can use every Bot member. Each User's one-to-one Chats stay separate and private.
+A Group gives several Users and Bots one shared stream. Every member reads the same complete history and can use every Bot member. Each User's one-to-one Chats stay separate and private. In a personal Local Space, a Group holds Bots only: the Users, Everyone, and public controls are hidden.
 
 Share each Bot with every User you add to the Group. The Group Owner manages User members, and a member can add a Bot when every User member can use it. A Group holds at most ten Bots.
 
@@ -135,11 +135,11 @@ A Page a Bot saves in a Group starts with Group access: every member of that Gro
 
 ## Account & security
 
-An Account's sign-in settings—email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections—live together in **Account & security**. On a Hosted Deployment, open your Account menu in any Space and choose **Account & security** (`/console/account`); Space Settings links there instead of repeating the forms. On a Local Deployment, open Settings → Personal → **Account & security**. The sections below use this one name for that place.
+An Account's sign-in settings—email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections—live together in **Account & security**. On a Hosted Deployment, open your Account menu in any Space and choose **Account & security** (`/console/account`); Space Settings links there instead of repeating the forms. On a personal Local Space, open Settings → **Devices & security**: phone connection, terminal sign-in, and Sessions lead, and **Password & sign-in** holds passkeys, Authenticator, and the password. A multi-member Local Space keeps Settings → Personal → **Account & security**. The sections below call this place **Account & security**.
 
 ## Signing in with a passkey
 
-Where passkey sign-in is available, open **Account & security** → **Manage passkeys**, then choose **Add a passkey**. Let your fingerprint, face, or security key make one. The Space never receives the private key. A loopback-only Local Space hides these sign-in options until Remote Access is on.
+Where passkey sign-in is available, open **Account & security** → **Manage passkeys**, then choose **Add a passkey**. Let your fingerprint, face, or security key make one. The Space never receives the private key. A multi-member loopback-only Local Space hides these sign-in options until Remote Access is on; a personal Local Space keeps them in **Password & sign-in**.
 
 To sign in, type your username in a Local Deployment or email in a Hosted Deployment and choose Use a passkey, then confirm with the same authenticator. **Account & security** lists your passkeys, and Remove ends one and the sessions it signed in.
 

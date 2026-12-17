@@ -40,7 +40,7 @@ import type {
   UsageSummaryResult,
   User,
 } from "@/shared/api";
-import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from "@/shared/api";
+import { computerComputeSupported, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -118,6 +118,22 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
     group: "space",
     sections: ["general", "models", "space-usage", "space-computers", "members"],
   },
+];
+
+// A personal Local Space does not split settings into personal and Space
+// groups: it is one person's Space, so the list is flat and starts with what
+// that person changes most. Models follow Preferences because connecting a
+// Provider is the next step after starting the desktop app.
+const SOLO_LOCAL_SECTIONS: SettingsSection[] = [
+  "preferences",
+  "models",
+  "computers",
+  "approvals",
+  "channels",
+  "vault",
+  "notifications",
+  "usage",
+  "account",
 ];
 
 // What each group is called in the User's words.
@@ -533,7 +549,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
   const localDeployment = () => isLocalDeployment(props.state.deployment);
-  const localLoopbackOnly = () => isLocalLoopbackOnly(props.state.deployment);
   // The SSH form warns only when the Space's effective egress policy refuses
   // private endpoints; a Local Space, or a Hosted one with the override on,
   // keeps the neutral wording.
@@ -557,7 +572,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   // What one section is called, in the User's words.
   function titleOf(section: SettingsSection): string {
-    if (section === "account") return t("settings.accountAndSecurity");
+    if (section === "account") {
+      return soloLocal() ? t("settings.accountDevices") : t("settings.accountAndSecurity");
+    }
     if (section === "members" && administers()) return t("settings.membersAndInvitations");
     return t(`settings.section.${section}`);
   }
@@ -597,6 +614,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       ? props.state.users.length
       : Math.max(props.state.users.length, props.state.knownMemberCount ?? 0);
   const multiMember = () => memberCount() > 1;
+  // The one derived state for every personal-Local subtraction in this dialog.
+  // A historical Local Space with more Members, and every Hosted Deployment,
+  // keep their collaboration sections and dual grouping.
+  const soloLocal = () => isSoloLocal(props.state.deployment, memberCount());
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
   const hasSpaceComputers = () =>
@@ -611,7 +632,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return root === "" ? null : `${root}/console/account`;
   };
 
-  const showMembers = () => !(localLoopbackOnly() && !multiMember());
+  const showMembers = () => !soloLocal();
 
   const reads = (section: SettingsSection) => {
     // Legacy Personal Models and Invitations anchors resolve to Models and
@@ -622,24 +643,40 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     // in the Console.
     if (section === "account") return localDeployment();
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
+    if (section === "general") return !soloLocal();
     if (section === "members") return showMembers();
-    if (section === "space-computers") return administers() && hasSpaceComputers();
-    if (section === "space-usage") return administers() && multiMember();
+    if (section === "space-computers") {
+      return !soloLocal() && administers() && hasSpaceComputers();
+    }
+    if (section === "space-usage") return !soloLocal() && administers() && multiMember();
     return true;
   };
 
+  const orderedSections = () =>
+    soloLocal() ? SOLO_LOCAL_SECTIONS : SETTINGS_GROUPS.flatMap(({ sections }) => sections);
+
   // The same sections under the group that names their context. A group whose
-  // only rows this User may not read draws no heading.
+  // only rows this User may not read draws no heading. A personal Local Space
+  // renders one untitled group.
   const groups = () =>
-    SETTINGS_GROUPS.map(({ group, sections: ids }) => ({
-      group,
-      entries: ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })),
-    })).filter(({ entries }) => entries.length > 0);
+    soloLocal()
+      ? [
+          {
+            group: null,
+            entries: SOLO_LOCAL_SECTIONS.filter(reads).map((section) => ({
+              section,
+              icon: SECTION_ICON[section],
+            })),
+          },
+        ]
+      : SETTINGS_GROUPS.map(({ group, sections: ids }) => ({
+          group,
+          entries: ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })),
+        })).filter(({ entries }) => entries.length > 0);
 
   // The first section this User may read, which is where the pane starts and
   // where a section this build or this role no longer shows falls back to.
-  const firstVisible = (): SettingsSection =>
-    SETTINGS_GROUPS.flatMap(({ sections }) => sections).find(reads) ?? "preferences";
+  const firstVisible = (): SettingsSection => orderedSections().find(reads) ?? "preferences";
 
   // The section the pane shows. A page that has not chosen one yet shows the
   // first section, which is where its list starts. A section this User may not
@@ -798,12 +835,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
           <nav class="settings__nav" aria-label={t("settings.sections")} onKeyDown={onNavKeyDown}>
             <For each={groups()}>
               {(group) => {
-                const groupId = `settings-group-${group.group}`;
+                const groupId = group.group === null ? undefined : `settings-group-${group.group}`;
                 return (
                   <section class="settings__group" aria-labelledby={groupId}>
-                    <p class="settings__group-title" id={groupId}>
-                      {t(GROUP_LABEL[group.group])}
-                    </p>
+                    <Show when={group.group}>
+                      {(kind) => (
+                        <p class="settings__group-title" id={`settings-group-${kind()}`}>
+                          {t(GROUP_LABEL[kind()])}
+                        </p>
+                      )}
+                    </Show>
                     <For each={group.entries}>
                       {(entry) => (
                         <button
@@ -852,6 +893,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               busy={props.state.busy}
               onInFlightMode={props.actions.onInFlightMode}
               onNote={noteFor("preferences")}
+              soloLocal={soloLocal()}
+              standingWorkPaused={standingPaused()}
+              standingStatus={props.state.policiesStatus}
+              standingLoaded={props.state.spaceSettingsLoaded}
+              canManageStanding={administers() && props.state.deployment !== null}
+              onStandingWorkPaused={chooseStandingWorkPaused}
             />
 
             <ApprovalsSection
@@ -1095,6 +1142,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
             <AccountSection
               surface="local-space"
+              soloLocal={soloLocal()}
               state={sections.account}
               shown={shown() === "account"}
               account={props.state.account}
