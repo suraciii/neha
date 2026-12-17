@@ -120,10 +120,6 @@
     flex-direction: row;
   }
 
-  .chat__group-view {
-    flex: none;
-  }
-
   /* A Canvas with something written in it marks its tab with one quiet dot.
      The mark is decoration: the tab's own name still says what it opens. */
   .chat__group-view-dot {
@@ -147,14 +143,10 @@
       row-gap: 6px;
     }
 
-    /* The Group's name keeps its natural width: the view switch wraps before the
-     header gives up the identity it is named for. */
+    /* The Group's name keeps its natural width: the header wraps before it
+     gives up the identity it is named for. */
     .chat--thread .chat__titles {
       flex: 1 1 auto;
-    }
-
-    .chat--thread .chat__group-view {
-      justify-content: center;
     }
   }
 
@@ -442,7 +434,7 @@
     height: var(--h-pill-bar);
     padding: 0 8px;
     border: 1px solid var(--line-strong);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -652,26 +644,6 @@
 
   .chat__back {
     display: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    place-items: center;
-    border: 1px solid transparent;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .chat__back:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .chat__back:active:not(:disabled) {
-    transform: translateY(1px);
   }
 
   .chat__titles {
@@ -710,7 +682,7 @@
     flex: 1;
     min-width: 0;
     max-width: 100%;
-    min-height: 36px;
+    min-height: var(--h-ctl-md);
     padding: 2px 8px 2px 2px;
   }
 
@@ -740,7 +712,7 @@
     align-items: center;
     gap: 8px;
     max-width: 100%;
-    min-height: 36px;
+    min-height: var(--h-ctl-md);
     padding: 2px 8px 2px 2px;
     border-radius: var(--r-sm);
     color: inherit;
@@ -798,29 +770,41 @@
   }
 
   /* The header's marks and controls stay compact: the reference's header is one
-   quiet line, not a bar of filled pills. */
+   quiet line, not a bar of filled pills. Every capsule control shares the
+   pill-bar height on desktop and the control step on a phone, while the
+   round icon targets come from the shared IconButton. */
 
-  .chat__attention {
+  .chat__attention,
+  .chat__screen,
+  .chat__stop {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
     flex: none;
-    height: 28px;
-    padding: 0 9px;
-    border: none;
-    border-radius: 999px;
-    background: var(--ink);
-    color: var(--attention-ink);
+    gap: 5px;
+    height: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-pill);
     font-size: var(--text-sm);
     font-weight: 500;
     white-space: nowrap;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
       transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__attention {
+    border: 0;
+    background: var(--ink);
+    color: var(--attention-ink);
   }
 
   button.chat__attention:hover:not(:disabled) {
     background: var(--ink-2);
+    color: var(--attention-ink);
   }
 
   button.chat__attention:active:not(:disabled) {
@@ -837,83 +821,62 @@
   }
 
   /* A pill beside the header: the Bot works, or its Run failed. It never carries
-   the whole state alone; the activity row and the Approval Card say more. */
+   the whole state alone; the activity row and the Approval Card say more.
+   The failed mark is the shared StatePill; its wrapper carries the status
+   role and the spoken name. */
 
-  .chat__state {
+  .chat__state-wrap {
     display: inline-flex;
-    align-items: center;
-    gap: 5px;
     flex: none;
-    height: 28px;
-    padding: 0 9px;
-    border: 1px solid var(--accent-line);
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
   }
 
-  .chat__state .icon {
-    width: 14px;
-    height: 14px;
-  }
-
-  .chat__state--failed {
-    border-color: var(--danger-line);
-    background: var(--danger-soft);
-    color: var(--danger);
+  /* The failed-state pill shares the header's capsule height, so the status
+     mark sits on the same rail as the working and Stop pills. */
+  .chat__state {
+    height: var(--h-pill-bar);
   }
 
   /* The Stop control: one small pill beside the header, shown only while the
    followed Run works or waits. It is quiet, not destructive: it ends the
    User's own request, and the record keeps the stopped end. */
 
-  .chat__stop {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex: none;
-    height: 28px;
-    padding: 0 9px;
-    border: 1px solid var(--control-line);
-    border-radius: 999px;
+  .chat__stop,
+  .chat__screen {
+    border: 1px solid var(--line-strong);
     background: var(--raised);
     color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .chat__stop:hover:not(:disabled) {
-    border-color: var(--ink);
+  .chat__stop:hover:not(:disabled),
+  .chat__screen:hover:not(:disabled),
+  .chat__screen--open {
+    border-color: var(--control-line);
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .chat__stop:active:not(:disabled) {
+  .chat__stop:active:not(:disabled),
+  .chat__screen:active:not(:disabled) {
     transform: translateY(1px);
   }
 
   .chat__stop .icon {
     width: 14px;
     height: 14px;
-  }
-
-  /* A hollow square reads as an unassigned mark; the Stop glyph is solid so
-     the one control that ends work is named at a glance. */
-  .chat__stop-icon {
     fill: currentColor;
   }
 
-  .chat__stop-label {
-    display: inline;
+  .chat__screen {
+    width: var(--h-ctl-md);
+    min-width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .chat__screen-long {
+    display: none;
   }
 
   /* The Group's low-frequency controls (Mute, Leave or Delete) live in one
@@ -923,74 +886,6 @@
   .chat__group-menu-wrap {
     position: relative;
     flex: none;
-  }
-
-  .chat__group-more {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .chat__group-more .icon {
-    width: 16px;
-    height: 16px;
-  }
-
-  .chat__group-more:hover:not(:disabled),
-  .chat__group-more[aria-expanded="true"] {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .chat__group-more:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .chat__bot-settings,
-  .chat__screen {
-    display: grid;
-    width: var(--h-ctl-md);
-    height: var(--h-ctl-md);
-    place-items: center;
-    flex: none;
-    padding: 0;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--raised);
-    color: var(--ink-2);
-    font: inherit;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .chat__screen:hover:not(:disabled),
-  .chat__screen--open,
-  .chat__bot-settings:hover:not(:disabled) {
-    color: var(--ink);
-    background: var(--ink-hover-soft);
-  }
-
-  .chat__screen:active:not(:disabled),
-  .chat__bot-settings:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .chat__screen-long {
-    display: none;
   }
 
   /* Starting an ordinary Run changes only the controls at the right edge. */
@@ -1015,14 +910,9 @@
   }
 
   @media (min-width: 901px) {
-    .chat__head--quiet .chat__stop {
-      height: var(--h-ctl-md);
-      border-color: var(--line);
-    }
-
     .chat__head--quiet .chat__name {
       gap: var(--sp-2);
-      min-height: var(--h-ctl-lg);
+      min-height: var(--h-ctl-md);
       padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
       border: 1px solid var(--line);
       border-radius: var(--r-pill);
@@ -1827,6 +1717,10 @@
   }
 
   .chat-model__error {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
     overflow-wrap: anywhere;
     color: var(--danger);
     font-size: var(--text-sm);
@@ -2099,16 +1993,6 @@
       max-height: min(32vh, 200px);
     }
 
-    .chat__group-view {
-      height: 44px;
-    }
-
-    .chat__group-view-button {
-      flex: 1 1 0;
-      height: 40px;
-      min-height: 40px;
-    }
-
     .chat--thread {
       flex-direction: column;
     }
@@ -2145,8 +2029,8 @@
     .chat__background {
       display: flex;
       max-width: none;
-      height: 40px;
-      padding: 0 12px;
+      height: var(--h-ctl-md);
+      padding: 0 var(--sp-3);
     }
 
     .chat__background-wrap {
@@ -2158,28 +2042,7 @@
     }
 
     .chat__back {
-      display: grid;
-      flex: none;
-      width: 44px;
-      min-width: 44px;
-      height: 44px;
-      min-height: 44px;
-      place-items: center;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
-
-    .chat__back .icon {
-      width: 18px;
-      height: 18px;
-    }
-
-    .chat__back:hover:not(:disabled) {
-      border-color: var(--line-strong);
-      background: var(--sunken);
-      color: var(--ink);
+      display: inline-grid;
     }
 
     /* The Bot's picture and name ride together as the reference's name pill.
@@ -2191,7 +2054,7 @@
       flex: 0 1 auto;
       max-width: 100%;
       min-width: 0;
-      height: 44px;
+      height: var(--h-ctl-lg);
       padding: 0;
       border: 1px solid var(--line);
       border-radius: 999px;
@@ -2229,7 +2092,7 @@
       display: flex;
       flex: 1;
       min-width: 0;
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
       padding: 0 14px 0 6px;
     }
 
@@ -2240,7 +2103,7 @@
       display: flex;
       flex: 1;
       min-width: 0;
-      min-height: 44px;
+      min-height: var(--h-ctl-lg);
       padding: 0 14px 0 6px;
       border-radius: 999px;
     }
@@ -2257,17 +2120,20 @@
     /* The waiting, working, failed, and Stop controls are the reference's
      compact floating pills: white on the ground, hairline edge, quiet ink. */
     .chat__attention,
-    .chat__state,
     .chat__stop,
     .chat__screen {
       flex: none;
-      height: 40px;
-      padding: 0 12px;
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      padding: 0 var(--sp-3);
       border: 1px solid var(--line);
-      border-radius: 999px;
       background: var(--raised);
       color: var(--ink-2);
       font-size: var(--text-sm);
+    }
+
+    .chat__state {
+      height: var(--h-ctl-md);
     }
 
     /* The Attention pill is the one filled control on the phone's quiet row:
@@ -2285,8 +2151,8 @@
       align-items: center;
       gap: 6px;
       width: auto;
-      min-width: 40px;
-      padding: 0 12px;
+      min-width: var(--h-ctl-md);
+      padding: 0 var(--sp-3);
       justify-content: center;
       margin-left: 0;
     }
@@ -2302,34 +2168,9 @@
     }
 
     .chat__attention .icon,
-    .chat__stop .icon,
-    .chat__group-more .icon {
+    .chat__stop .icon {
       width: 15px;
       height: 15px;
-    }
-
-    /* The Group's overflow is a standard circle beside the floating pills,
-     not a bare glyph. */
-    .chat__group-more {
-      width: 40px;
-      height: 40px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink-2);
-    }
-
-    .chat__group-more:hover:not(:disabled),
-    .chat__group-more[aria-expanded="true"] {
-      border-color: var(--line-strong);
-      background: var(--sunken);
-      color: var(--ink);
-    }
-
-    .chat__state--failed {
-      border-color: var(--danger-line);
-      background: var(--raised);
-      color: var(--danger);
     }
 
     .chat__stop:hover:not(:disabled) {
@@ -2520,13 +2361,6 @@
       padding: 6px var(--chat-gutter) 4px;
     }
 
-    .chat__back {
-      width: 40px;
-      min-width: 40px;
-      height: 40px;
-      min-height: 40px;
-    }
-
     .chat__identity {
       /* The name pill keeps a readable floor at 390px and 320px: the header
        gives up its other controls' room before it gives up the Bot's name. */
@@ -2608,20 +2442,9 @@
       flex: 1 1 120px;
     }
 
-    /* The switch takes a quiet second row rather than squeezing the Busy header's
-     identity, state, Mute, Leave, and Stop controls at 320–360px. */
-    .chat__group-view {
-      order: 10;
-      width: 100%;
-      flex-basis: 100%;
-      justify-content: center;
-      margin-top: 2px;
-    }
-
     /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
     .chat__attention,
-    .chat__state,
     .chat__stop,
     .chat__screen {
       width: 40px;
@@ -2636,14 +2459,8 @@
 
     .chat__attention-long,
     .chat__attention-short,
-    .chat__state-long,
     .chat__stop-label {
       display: none;
-    }
-
-    .chat__group-more {
-      width: 40px;
-      height: 40px;
     }
 
     .chat__bubble {
@@ -2779,10 +2596,10 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: var(--h-ctl-md);
+    height: var(--h-pill-bar);
     padding: 0 12px;
     border: 1px solid var(--line);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -3021,9 +2838,9 @@
 
   @media (max-width: 900px) {
     .chat__canvas-entry {
-      width: 40px;
-      min-width: 40px;
-      height: 40px;
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
       padding: 0;
     }
 

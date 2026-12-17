@@ -48,6 +48,11 @@
     line-height: 1.35;
   }
 
+  .standing-work__switch {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
   .standing-work__status--failed {
     border-color: var(--danger-line);
     color: var(--danger);

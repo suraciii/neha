@@ -884,14 +884,46 @@ describe("ChatView", () => {
     expect(picker()).not.toBeNull();
     expect(trigger.textContent).toContain("GPT-4o");
 
-    const high = [
-      ...(picker()?.querySelectorAll<HTMLButtonElement>(".segmented__item") ?? []),
-    ].find((item) => item.textContent === "High");
+    // Five effort choices (Follow default plus four levels) degrade to the
+    // compact radio column instead of an overfull segmented row.
+    expect(picker()?.querySelector(".bot-model__segmented")).toBeNull();
+    const high = [...(picker()?.querySelectorAll<HTMLLabelElement>(".bot-model__level-row") ?? [])]
+      .map((row) => row.querySelector<HTMLInputElement>('input[type="radio"]'))
+      .find((radio) => radio?.closest(".bot-model__level-row")?.textContent === "High");
     if (!high) throw new Error("no High level");
     // The write settles before the levels take another choice.
     await waitFor(() => expect(high.disabled).toBe(false));
     flush(() => fireEvent.click(high));
     await waitFor(() => expect(onBotModel).toHaveBeenLastCalledWith("m2", "high"));
+  });
+
+  it("shows a refused Model save above the composer pill, never inside it", async () => {
+    const onBotModel = vi.fn(async () => false);
+    const screen = view({
+      bot: { ...bot, model: "m1" },
+      models: modelChoices,
+      providers: modelProviders,
+      onBotModel,
+    });
+    flush(() => fireEvent.click(screen.getByRole("button", { name: /Model GPT-5/ })));
+    const picker = document.querySelector<HTMLElement>(".bot-model__picker");
+    if (!picker) throw new Error("picker did not open");
+    const row = [...picker.querySelectorAll<HTMLLabelElement>(".bot-model__row")].find(
+      (entry) => entry.querySelector(".bot-model__name")?.textContent === "GPT-4o",
+    );
+    if (!row) throw new Error("no GPT-4o row");
+    flush(() => fireEvent.click(row.querySelector('input[type="radio"]') as HTMLInputElement));
+
+    const alert = await waitFor(() =>
+      element<HTMLElement>(screen.container, ".chat-model__error[role='alert']"),
+    );
+    expect(alert.textContent).toContain("did not save");
+    const pill = element<HTMLElement>(screen.container, ".composer__pill");
+    expect(pill.contains(alert)).toBe(false);
+    expect(alert.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The single-line pill still holds only its own controls.
+    expect(pill.querySelector(".chat-model__error")).toBeNull();
+    expect(pill.textContent).not.toContain("did not save");
   });
 
   it("opens the Model chooser from the unavailable-Model prompt", async () => {

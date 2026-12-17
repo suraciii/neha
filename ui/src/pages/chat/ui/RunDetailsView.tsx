@@ -24,18 +24,22 @@ import type {
   TraceDirection,
   TraceStep,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
-import { formatRunCost, USAGE_COUNTERS, type UsageCounter } from "@/shared/lib/usage";
+import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import Button from "@/shared/ui/Button";
+import CodeBlock from "@/shared/ui/CodeBlock";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
+import { LoadingState } from "@/shared/ui/Spinner";
+import UsageCounts from "@/shared/ui/UsageCounts";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
 import "./RunDetailsView.css";
 
@@ -89,14 +93,6 @@ interface ActionRowProps {
 }
 
 const PAGE_SIZE = 20;
-
-const USAGE_LABELS: Record<UsageCounter, MessageKey> = {
-  uncached_input: "usage.counter.uncachedInput",
-  cache_read: "usage.counter.cacheRead",
-  cache_write: "usage.counter.cacheWrite",
-  output: "usage.counter.output",
-  reasoning: "usage.counter.reasoning",
-};
 
 function runStatusLabel(status: RunStatus): string {
   if (status === "queued") return t("runDetails.status.queued");
@@ -352,16 +348,16 @@ function ReasoningRow(props: ReasoningRowProps) {
 
   return (
     <>
-      <button
+      <Button
+        variant="ghost"
         class="run-details__toggle run-details__toggle--reasoning"
-        type="button"
-        aria-expanded={props.expanded ? "true" : "false"}
+        ariaExpanded={props.expanded}
         onClick={props.onToggle}
       >
         <span class="run-details__toggle-label">{t("runDetails.reasoning")}</span>
         <span class="run-details__preview">{preview()}</span>
         <Icon name="chevron-down" size="sm" class="run-details__chev" />
-      </button>
+      </Button>
       <Show when={props.expanded}>
         <div class="run-details__reasoning-body">
           <Show
@@ -377,22 +373,18 @@ function ReasoningRow(props: ReasoningRowProps) {
               fallback={
                 <Show
                   when={props.error}
-                  fallback={
-                    <p class="run-details__state" role="status">
-                      {t("common.loading")}
-                    </p>
-                  }
+                  fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
                 >
                   <div class="run-details__detail-error" role="alert">
                     <span>{t("runDetails.loadFailed")}</span>
-                    <button
+                    <Button
+                      variant="ghost"
                       class="run-details__retry"
-                      type="button"
                       disabled={props.loading}
                       onClick={props.onRetry}
                     >
                       {t("runDetails.retry")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
               }
@@ -428,10 +420,10 @@ function ActionRow(props: ActionRowProps) {
 
   return (
     <li class="run-details__action" data-action={action().action}>
-      <button
+      <Button
+        variant="ghost"
         class="run-details__toggle run-details__toggle--action"
-        type="button"
-        aria-expanded={props.expanded ? "true" : "false"}
+        ariaExpanded={props.expanded}
         onClick={props.onToggle}
       >
         <span class="run-details__action-main">
@@ -476,7 +468,7 @@ function ActionRow(props: ActionRowProps) {
         </span>
         <span class={`run-details__status ${statusClass()}`}>{actionStatusLabel(action())}</span>
         <Icon name="chevron-down" size="sm" class="run-details__chev" />
-      </button>
+      </Button>
       <Show when={props.expanded}>
         <div class="run-details__action-body">
           <Show when={props.showStep}>
@@ -487,33 +479,41 @@ function ActionRow(props: ActionRowProps) {
             fallback={
               <Show
                 when={props.error}
-                fallback={
-                  <p class="run-details__state" role="status">
-                    {t("common.loading")}
-                  </p>
-                }
+                fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
               >
                 <div class="run-details__detail-error" role="alert">
                   <span>{t("runDetails.actionError")}</span>
-                  <button
+                  <Button
+                    variant="ghost"
                     class="run-details__retry"
-                    type="button"
                     disabled={props.loading}
                     onClick={props.onRetry}
                   >
                     {t("runDetails.retry")}
-                  </button>
+                  </Button>
                 </div>
               </Show>
             }
           >
             <section class="run-details__field" aria-label={t("runDetails.input")}>
-              <h4 class="run-details__field-label">{t("runDetails.input")}</h4>
-              <pre class="run-details__code">{argumentText(action(), detail())}</pre>
+              <CodeBlock
+                code={argumentText(action(), detail())}
+                label={t("runDetails.input")}
+                wrap
+                copyLabel={t("runDetails.copyInput")}
+                copiedLabel={t("chat.markdown.copied")}
+                failedLabel={t("chat.message.copyFailed")}
+              />
             </section>
             <section class="run-details__field" aria-label={t("runDetails.output")}>
-              <h4 class="run-details__field-label">{t("runDetails.output")}</h4>
-              <pre class="run-details__code">{output()}</pre>
+              <CodeBlock
+                code={output()}
+                label={t("runDetails.output")}
+                wrap
+                copyLabel={t("chat.processes.copyOutput")}
+                copiedLabel={t("chat.markdown.copied")}
+                failedLabel={t("chat.message.copyFailed")}
+              />
               <Show when={exitCode() !== undefined && exitCode() !== 0}>
                 <p class="run-details__exit">{t("runDetails.exit", { code: exitCode() ?? 0 })}</p>
               </Show>
@@ -528,10 +528,10 @@ function ActionRow(props: ActionRowProps) {
             </Show>
             <Show when={action().image !== undefined}>
               {(_) => (
-                <button
+                <Button
+                  variant="ghost"
                   class="run-details__image"
-                  type="button"
-                  aria-label={t("runDetails.image")}
+                  ariaLabel={t("runDetails.image")}
                   onClick={() =>
                     props.onImage(
                       `/api/runs/${encodeURIComponent(props.actionRun)}/actions/${encodeURIComponent(action().action)}/image`,
@@ -545,7 +545,7 @@ function ActionRow(props: ActionRowProps) {
                     loading="lazy"
                     decoding="async"
                   />
-                </button>
+                </Button>
               )}
             </Show>
           </Show>
@@ -1048,15 +1048,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         titleClass="run-details__title"
         actions={
           <Show when={runActive()}>
-            <button
-              class="btn btn--quiet run-details__stop"
-              type="button"
+            <Button
+              variant="quiet"
+              class="run-details__stop"
+              icon={stopping() ? "clock" : "stop"}
               disabled={stopping()}
               onClick={() => void stopRun()}
             >
-              <Icon name={stopping() ? "clock" : "stop"} size="sm" />
               <span>{stopping() ? t("chat.stopping") : t("chat.stop")}</span>
-            </button>
+            </Button>
           </Show>
         }
         sub={
@@ -1091,17 +1091,17 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       </span>
                     }
                   >
-                    <button
+                    <Button
+                      variant="ghost"
                       class="run-details__tokens"
-                      type="button"
-                      aria-expanded={usageOpen() ? "true" : "false"}
-                      aria-controls={usageId}
+                      ariaExpanded={usageOpen()}
+                      ariaControls={usageId}
                       title={t("runDetails.tokenBreakdown")}
                       onClick={() => setUsageOpen((open) => !open)}
                     >
                       <span>{tokenCount(current().total_tokens)}</span>
                       <Icon name="chevron-down" size="sm" class="run-details__tokens-chev" />
-                    </button>
+                    </Button>
                   </Show>
                   <Show when={costLabel()}>
                     {(cost) => (
@@ -1135,20 +1135,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
               >
                 <Show when={usageOpen()}>
                   <h2 class="run-details__usage-title">{t("runDetails.tokenBreakdown")}</h2>
-                  <dl class="run-details__usage-rows">
-                    <For each={USAGE_COUNTERS}>
-                      {(counter) => (
-                        <div
-                          class="run-details__usage-row"
-                          data-counter={counter}
-                          data-zero={current()[counter] === 0 ? "true" : undefined}
-                        >
-                          <dt>{t(USAGE_LABELS[counter])}</dt>
-                          <dd>{tokenCount(current()[counter])}</dd>
-                        </div>
-                      )}
-                    </For>
-                  </dl>
+                  <UsageCounts usage={current()} />
                 </Show>
               </div>
             )}
@@ -1165,24 +1152,20 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         <div class="run-details__column">
           <Show
             when={!loading()}
-            fallback={
-              <p class="run-details__state" role="status">
-                {t("common.loading")}
-              </p>
-            }
+            fallback={<LoadingState class="run-details__state" label={t("common.loading")} />}
           >
             <Show
               when={trace()}
               fallback={
                 <div class="run-details__load-error" role="alert">
                   <p>{t("runDetails.loadFailed")}</p>
-                  <button
+                  <Button
+                    variant="ghost"
                     class="run-details__retry"
-                    type="button"
                     onClick={() => void loadInitial()}
                   >
                     {t("runDetails.retry")}
-                  </button>
+                  </Button>
                 </div>
               }
             >
@@ -1193,9 +1176,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                       <h2 class="run-details__subagents-title">{t("runDetails.subagents")}</h2>
                       <For each={shown().subagents ?? []}>
                         {(child) => (
-                          <button
+                          <Button
+                            variant="ghost"
                             class="run-details__subagent"
-                            type="button"
                             data-run-details-subagent={child.run}
                             disabled={props.onOpenRun === undefined}
                             onClick={(event) => {
@@ -1233,7 +1216,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                 <span class="run-details__subagent-title">{title()}</span>
                               )}
                             </Show>
-                          </button>
+                          </Button>
                         )}
                       </For>
                     </section>
@@ -1244,14 +1227,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     </p>
                   </Show>
                   <Show when={canLoadEarlier()}>
-                    <button
+                    <Button
+                      variant="ghost"
                       class="run-details__page"
-                      type="button"
                       disabled={paging() !== null}
                       onClick={() => void loadPage("backward")}
                     >
                       {paging() === "earlier" ? t("common.working") : t("runDetails.loadEarlier")}
-                    </button>
+                    </Button>
                   </Show>
                   <Show
                     when={contentSteps().length > 0}
@@ -1317,14 +1300,14 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     </ol>
                   </Show>
                   <Show when={canLoadLater()}>
-                    <button
+                    <Button
+                      variant="ghost"
                       class="run-details__page"
-                      type="button"
                       disabled={paging() !== null}
                       onClick={() => void loadPage("forward")}
                     >
                       {paging() === "later" ? t("common.working") : t("runDetails.loadLater")}
-                    </button>
+                    </Button>
                   </Show>
                   <Show when={shown().run.error}>
                     {(error) => (
@@ -1339,13 +1322,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                             failureLooksLikeModel(error())
                           }
                         >
-                          <button
-                            class="btn btn--quiet"
-                            type="button"
-                            onClick={() => props.onOpenSettingsModels?.()}
-                          >
+                          <Button variant="quiet" onClick={() => props.onOpenSettingsModels?.()}>
                             {t("runDetails.openModels")}
-                          </button>
+                          </Button>
                         </Show>
                       </>
                     )}

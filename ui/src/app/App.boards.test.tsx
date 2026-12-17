@@ -1195,9 +1195,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "launch" },
       }),
     );
@@ -1634,9 +1634,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "launch" },
       }),
     );
@@ -1688,9 +1688,9 @@ describe("a standalone Board", () => {
       const view = await openChat();
       const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
       flush(() => fireEvent.click(entry!));
-      await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+      await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
       flush(() =>
-        fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+        fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
           target: { value: "plan" },
         }),
       );
@@ -2255,9 +2255,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "launch" },
       }),
     );
@@ -2302,9 +2302,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "launch" },
       }),
     );
@@ -2353,9 +2353,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "plan" },
       }),
     );
@@ -2498,9 +2498,9 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "launch" },
       }),
     );
@@ -2840,9 +2840,9 @@ describe("a standalone Board", () => {
     };
     const view = await openChat();
     flush(() => fireEvent.click(element(view, ".roster__search")));
-    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search-input__field")).toBeTruthy());
     flush(() =>
-      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search-input__field")!, {
         target: { value: "plan" },
       }),
     );

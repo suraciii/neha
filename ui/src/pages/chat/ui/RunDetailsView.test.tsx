@@ -1131,7 +1131,7 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.querySelector(".page__titles .run-details__usage")).toBeNull();
     expect(tray.previousElementSibling).toBe(head);
     expect(tray.nextElementSibling?.classList.contains("run-details__body")).toBe(true);
-    expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0);
+    expect(h.view.baseElement.querySelectorAll(".usage-counts__row")).toHaveLength(0);
     expect(h.view.baseElement.textContent).not.toContain("Cache read");
     const toggle = element<HTMLButtonElement>(h.view.baseElement, ".run-details__tokens");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -1148,7 +1148,7 @@ describe("RunDetailsView", () => {
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
     expect(tray.getAttribute("data-open")).toBe("true");
     expect(usagePanel.getAttribute("data-open")).toBe("true");
-    const rows = [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__usage-row")];
+    const rows = [...h.view.baseElement.querySelectorAll<HTMLElement>(".usage-counts__row")];
     expect(rows.map((row) => row.dataset.counter)).toEqual([
       "uncached_input",
       "cache_read",
@@ -1170,16 +1170,9 @@ describe("RunDetailsView", () => {
       "7 tokens",
       "0 tokens",
     ]);
-    expect(rows.map((row) => row.dataset.zero)).toEqual([
-      undefined,
-      "true",
-      undefined,
-      undefined,
-      "true",
-    ]);
     fireEvent.click(toggle);
     await waitFor(() =>
-      expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0),
+      expect(h.view.baseElement.querySelectorAll(".usage-counts__row")).toHaveLength(0),
     );
     expect(tray.getAttribute("data-open")).toBeNull();
     expect(usagePanel.getAttribute("data-open")).toBeNull();

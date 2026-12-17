@@ -88,6 +88,7 @@ describe("the Chat's Computer panel", () => {
     const details = element<HTMLDetailsElement>(view, ".computer details");
     expect(details.open).toBe(false);
     fireEvent.click(view.getByText("Details"));
+    flush();
     expect(details.open).toBe(true);
     // The facts are the record's, in the reader's words.
     expect(fact(view, "Name")).toBe("Workstation");
@@ -427,7 +428,8 @@ describe("the Chat's Computer panel", () => {
     expect(bar.getAttribute("aria-valuemax")).toBe("7");
     expect(bar.getAttribute("aria-valuenow")).toBe("3");
     expect(bar.getAttribute("aria-valuetext")).toBe("3 of 7 done");
-    expect(element<HTMLElement>(view, ".computer__bar-fill").style.width).toBe("43%");
+    const fill = element<HTMLElement>(view, ".computer__bar .meter__fill");
+    expect(Number.parseFloat(fill.style.width)).toBeCloseTo((3 / 7) * 100, 3);
     // The panel and the Chat's activity row read one count: the row names the
     // entry in progress and the same 3 / 7.
     expect(element(view, ".activity__title").textContent).toBe("Line 4 · 3/7");

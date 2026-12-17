@@ -195,7 +195,8 @@ describe("the Bot row menu", () => {
       flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
       const mute = element<HTMLButtonElement>(view, "[data-mute-action='b2']");
       flush(() => fireEvent.click(mute));
-      await waitFor(() => expect(mute.disabled).toBe(true));
+      await waitFor(() => expect(mute.getAttribute("aria-disabled")).toBe("true"));
+      expect(mute.disabled).toBe(false);
       const details = menuItems(view)[0];
       if (!details) throw new Error("no Bot settings item");
       details.focus();

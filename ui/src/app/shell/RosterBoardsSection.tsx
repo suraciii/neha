@@ -3,6 +3,7 @@ import type { Account, AttentionEntry, BoardView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { boardRequestsByBoard } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 // The Board list in the roster. It owns only the active/archived filter; the
 // Board data, attention marks and open callback stay with the roster.
@@ -45,24 +46,16 @@ export default function RosterBoardsSection(props: {
       <div class="roster__boards-head">
         <h2 class="roster__group-heading">{t("boards.title")}</h2>
         <Show when={hasArchived()}>
-          <fieldset class="roster__boards-filter" aria-label={t("boards.title")}>
-            <button
-              class={`roster__boards-toggle${props.showArchived ? "" : " is-active"}`}
-              type="button"
-              aria-pressed={props.showArchived ? "false" : "true"}
-              onClick={() => props.onShowArchived(false)}
-            >
-              {t("boards.active")}
-            </button>
-            <button
-              class={`roster__boards-toggle${props.showArchived ? " is-active" : ""}`}
-              type="button"
-              aria-pressed={props.showArchived ? "true" : "false"}
-              onClick={() => props.onShowArchived(true)}
-            >
-              {t("boards.archived")}
-            </button>
-          </fieldset>
+          <SegmentedControl<"active" | "archived">
+            class="roster__boards-filter"
+            label={t("boards.title")}
+            value={props.showArchived ? "archived" : "active"}
+            items={[
+              { value: "active", label: t("boards.active") },
+              { value: "archived", label: t("boards.archived") },
+            ]}
+            onChange={(value) => props.onShowArchived(value === "archived")}
+          />
         </Show>
       </div>
       <Show when={totalRequests() > 0}>

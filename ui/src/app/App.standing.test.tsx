@@ -12,7 +12,6 @@ import {
   desktop,
   drain,
   element,
-  maybeButton,
   openBotPanel,
   openBotTab,
   openChat,
@@ -41,12 +40,17 @@ function action(view: View, text: string, work = "sw1"): HTMLButtonElement {
   return found;
 }
 
-// One action on an Automation row of the top-level Automations page.
-function automationControl(page: HTMLElement, text: string): HTMLButtonElement {
-  const found = Array.from(
-    page.querySelectorAll<HTMLButtonElement>(".automations-page__row button"),
-  ).find((known) => known.textContent?.trim() === text);
-  if (!found) throw new Error(`no ${text} control in Automations`);
+// The pause switch on one Automation row of the Bot overview or the top-level
+// Automations page.
+function pauseSwitch(view: View, work = "sw1"): HTMLInputElement {
+  const found = row(view, work).querySelector<HTMLInputElement>("input[role='switch']");
+  if (!found) throw new Error(`no pause switch for ${work}`);
+  return found;
+}
+
+function automationSwitch(page: HTMLElement): HTMLInputElement {
+  const found = page.querySelector<HTMLInputElement>(".automations-page__row input[role='switch']");
+  if (!found) throw new Error("no pause switch in Automations");
   return found;
 }
 
@@ -215,12 +219,12 @@ describe("Standing work", () => {
     const view = await openChat();
     await openStanding(view);
 
-    flush(() => fireEvent.click(action(view, "Pause")));
+    flush(() => fireEvent.click(pauseSwitch(view)));
     await waitFor(() => expect(row(view).textContent).toContain("Paused"));
     expect(space.standingUpdates).toEqual([{ work: "sw1", paused: true }]);
-    await waitFor(() => expect(action(view, "Resume").disabled).toBe(false));
+    await waitFor(() => expect(pauseSwitch(view).disabled).toBe(false));
 
-    flush(() => fireEvent.click(action(view, "Resume")));
+    flush(() => fireEvent.click(pauseSwitch(view)));
     await waitFor(() => expect(row(view).textContent).toContain("Active"));
     expect(space.standingUpdates[1]).toEqual({ work: "sw1", paused: false });
     await waitFor(() => expect(action(view, "Run now").disabled).toBe(false));
@@ -265,7 +269,7 @@ describe("Standing work", () => {
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
       await openStanding(view);
       expect(row(view, "sw2").textContent).toContain("Quill's report");
-      flush(() => fireEvent.click(action(view, "Pause", "sw2")));
+      flush(() => fireEvent.click(pauseSwitch(view, "sw2")));
       await waitFor(() => expect(row(view, "sw2").textContent).toContain("Paused"));
 
       space.refuse.standing_work_remove = new ProtocolError("internal", "delete failed");
@@ -274,12 +278,12 @@ describe("Standing work", () => {
       expect(view.container.querySelector("[data-standing-work='sw1']")).toBeNull();
       expect(row(view, "sw2").textContent).toContain("Quill's report");
       expect(row(view, "sw2").textContent).toContain("Paused");
-      expect(action(view, "Resume", "sw2").disabled).toBe(true);
+      expect(pauseSwitch(view, "sw2").disabled).toBe(true);
       expect(element(view, ".standing-work").querySelector(".banner--error")).toBeNull();
 
       releasePause();
       await waitFor(() => expect(space.standingUpdates).toEqual([{ work: "sw2", paused: true }]));
-      await waitFor(() => expect(action(view, "Resume", "sw2").disabled).toBe(false));
+      await waitFor(() => expect(pauseSwitch(view, "sw2").disabled).toBe(false));
       expect(row(view, "sw2").textContent).toContain("Paused");
     } finally {
       releaseDelete();
@@ -294,7 +298,7 @@ describe("Standing work", () => {
     await openStanding(view);
     const release = space.holdCommand("standing_work_update");
     try {
-      flush(() => fireEvent.click(action(view, "Pause")));
+      flush(() => fireEvent.click(pauseSwitch(view)));
       await waitFor(() => expect(row(view).textContent).toContain("Paused"));
 
       space.standingWork = [
@@ -338,7 +342,7 @@ describe("Standing work", () => {
     await openStanding(view);
 
     expect(menuAction(view, "History").disabled).toBe(false);
-    expect(action(view, "Pause").disabled).toBe(true);
+    expect(pauseSwitch(view).disabled).toBe(true);
     flush(() => fireEvent.click(menuAction(view, "History")));
     await waitFor(() => expect(element(view, "[data-standing-history='sw1']")).toBeTruthy());
     const history = element(view, "[data-standing-history='sw1']");
@@ -664,14 +668,15 @@ describe("Standing work", () => {
     const view = await openChat();
     await openStanding(view);
 
-    flush(() => fireEvent.click(action(view, "Pause")));
+    flush(() => fireEvent.click(pauseSwitch(view)));
     await waitFor(() =>
       expect(element(view, ".standing-work").textContent).toContain(
         "Only the creator or the Bot's owner can change this Automation.",
       ),
     );
     expect(row(view).textContent).toContain("Active");
-    expect(maybeButton(view, "Pause")).toBeTruthy();
+    expect(pauseSwitch(view).checked).toBe(true);
+    expect(pauseSwitch(view).disabled).toBe(false);
   });
 
   it("retries a refused Automations read with a read, not with a change", async () => {
@@ -702,7 +707,7 @@ describe("Standing work", () => {
 
     // A change the Space accepts re-reads the list, and this read is refused.
     space.refuse.standing_work_list = new Error("the Space failed");
-    flush(() => fireEvent.click(automationControl(page, "Pause")));
+    flush(() => fireEvent.click(automationSwitch(page)));
     await waitFor(() => expect(page.textContent).toContain("Could not read Automations."));
 
     // A change the Space refuses, while the read failure still stands. The two
@@ -711,7 +716,7 @@ describe("Standing work", () => {
       "forbidden",
       "only the creator or owner may change this Standing Work",
     );
-    flush(() => fireEvent.click(automationControl(page, "Pause")));
+    flush(() => fireEvent.click(automationSwitch(page)));
     const changeRefusal = () =>
       [...page.querySelectorAll<HTMLElement>(".banner--error")].find((banner) =>
         banner.textContent?.includes("This Space does not allow that change."),

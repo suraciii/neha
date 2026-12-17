@@ -22,6 +22,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { listedProcesses, type ProcessSessionItem } from "@/shared/lib/processes";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { type VaultFillField, vaultFillEntries } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import { attachInput, type ControlEvent, keysymFor } from "../model/input";
 import {
@@ -2439,6 +2440,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       role={props.immersive || expanded() ? "dialog" : undefined}
       aria-modal={props.immersive || expanded() ? "true" : undefined}
       aria-label={t("screen.aria")}
+      data-focus-owner={props.immersive || expanded() ? "screen" : undefined}
     >
       <ScreenHeader
         immersive={props.immersive === true}
@@ -2524,13 +2526,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
               </Show>
               <span>{note()}</span>
               <Show when={state() === "failed" || state() === "closed"}>
-                <button
+                <Button
+                  variant="quiet"
+                  size="sm"
                   class="screen__retry"
-                  type="button"
                   onClick={() => setAttempt(attempt() + 1)}
                 >
                   {t("screen.retry")}
-                </button>
+                </Button>
               </Show>
             </p>
           </div>
@@ -2554,6 +2557,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           showKeyboardButton={showKeyboardButton()}
           vaultAvailable={vaultAvailable()}
           vaultOpen={vaultOpen()}
+          vaultAnchor={vaultOpen() ? vaultTrigger : null}
           keysOpen={keysOpen()}
           capabilities={capabilities()}
           modifiers={modifiers()}

@@ -273,7 +273,9 @@
 
   /* The Chat header's pill: the terminal glyph and the count of the
      Conversation's running processes, the same quiet surface as the
-     Subagent pill beside it. */
+     Subagent pill beside it. It shares the header capsule's geometry: the
+     pill bar on desktop, the control step on a phone, and one circle on the
+     narrow phone band. */
 
   .chat__processes-wrap {
     display: flex;
@@ -283,15 +285,18 @@
 
   .chat__processes {
     display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    gap: var(--gap-detail);
     height: var(--h-pill-bar);
-    padding: 0 8px;
+    padding: 0 var(--sp-2);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
+    font-weight: 500;
     white-space: nowrap;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
@@ -313,13 +318,14 @@
   }
 
   .chat__processes-panel {
-    padding: 8px;
+    padding: var(--sp-2);
   }
 
   @media (max-width: 900px) {
     .chat__processes {
-      height: 40px;
-      padding: 0 12px;
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      padding: 0 var(--sp-3);
     }
 
     .process-stop,
@@ -343,7 +349,7 @@
 
   /* A narrow dialog trims its padding. A phone header has room for one glyph
      and the count, as the Subagent control beside it does: the two circles
-     line up on the 40px touch step. */
+     line up on the control step token and keep the touch floor. */
   @media (max-width: 560px) {
     .process-dialog__body {
       padding: 8px 12px 12px;
@@ -351,8 +357,8 @@
 
     .chat__processes {
       position: relative;
-      width: 40px;
-      min-width: 40px;
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
       padding: 0;
       justify-content: center;
       gap: 0;
@@ -364,14 +370,14 @@
        squeezing the glyph. */
     .chat__processes-count {
       position: absolute;
-      top: -4px;
-      right: -4px;
+      top: calc(-1 * var(--sp-1));
+      right: calc(-1 * var(--sp-1));
       display: grid;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 5px;
+      min-width: var(--sp-5);
+      height: var(--sp-5);
+      padding: 0 var(--sp-1);
       place-items: center;
-      border-radius: 999px;
+      border-radius: var(--r-pill);
       background: var(--ink);
       color: var(--attention-ink);
       font-size: var(--text-sm);

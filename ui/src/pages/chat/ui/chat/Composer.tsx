@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -49,6 +49,7 @@ type ComposerProps = Pick<
 // picker and reply target, queue/send captions, and send control. The page
 // owns the draft; the composer controller owns everything local to this visit.
 export default function Composer(props: ComposerProps) {
+  const [modelError, setModelError] = createSignal<string | null>(null);
   const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
   const canPost = () =>
     !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
@@ -150,6 +151,14 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
+      <Show when={modelError()}>
+        {(message) => (
+          <p class="chat-model__error" role="alert">
+            <Icon name="alert" size="sm" />
+            <span>{message()}</span>
+          </p>
+        )}
+      </Show>
       <div class="composer__pill">
         <button
           class="composer__attach"
@@ -247,6 +256,7 @@ export default function Composer(props: ComposerProps) {
                 busy={props.submitting}
                 onModel={value().onModel}
                 modelPicker={props.modelPicker}
+                onError={setModelError}
               />
             )}
           </Show>

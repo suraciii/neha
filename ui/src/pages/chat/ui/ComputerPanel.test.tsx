@@ -656,7 +656,7 @@ describe("ComputerPanel activity and details", () => {
     ).toBe(true);
   });
 
-  it("keeps the record facts and Workspace folded in a native disclosure", () => {
+  it("keeps the record facts and Workspace folded in the shared disclosure", () => {
     const panel = view({});
     const details = element<HTMLDetailsElement>(panel.container, "details.computer__more");
     expect(details.open).toBe(false);
@@ -666,6 +666,7 @@ describe("ComputerPanel activity and details", () => {
     // The card above the fold already names the machine and its real state.
     expect(element(panel.container, ".computer__screen-state").textContent).toContain("Online");
     fireEvent.click(element(details, "summary"));
+    flush();
     expect(details.open).toBe(true);
   });
 

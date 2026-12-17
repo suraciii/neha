@@ -109,7 +109,7 @@ function messageOf(id: string, chat: string, text: string, file: string | null =
 // The words every test types into the field.
 function type(view: View, text: string) {
   flush(() =>
-    fireEvent.input(element<HTMLInputElement>(view, ".search__input"), {
+    fireEvent.input(element<HTMLInputElement>(view, ".search-input__field"), {
       target: { value: text },
     }),
   );
@@ -133,7 +133,7 @@ async function openSearch(view: View): Promise<HTMLButtonElement> {
   if (!entry) throw new Error("no Search entry in the roster");
   entry.focus();
   flush(() => fireEvent.click(entry));
-  await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".search-input__field")).toBeTruthy());
 
   return entry;
 }
@@ -280,7 +280,7 @@ describe("the search surface", () => {
       .find((known) => known.textContent?.includes("Group"))
       ?.querySelector<HTMLSelectElement>("select");
     if (!narrowed) throw new Error("no Group narrowing after reopen");
-    flush(() => fireEvent.change(narrowed, { target: { value: "g1" } }));
+    flush(() => fireEvent.change(narrowed, { target: { value: "group:g1" } }));
     await waitFor(() => expect(lastSearch().chat).toBe("g1"));
   });
 
@@ -503,7 +503,7 @@ describe("the search surface", () => {
     // takes a query; the surface itself reads the query.
     expect(entry.getAttribute("aria-haspopup")).toBe("dialog");
     expect(entry.getAttribute("aria-keyshortcuts")).toBe("Meta+K Control+K");
-    expect(document.activeElement).toBe(element(view, ".search__input"));
+    expect(document.activeElement).toBe(element(view, ".search-input__field"));
 
     press("Escape");
     await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
@@ -513,7 +513,7 @@ describe("the search surface", () => {
     const composer = element<HTMLTextAreaElement>(view, "textarea");
     composer.focus();
     pressOn(composer, "k", { metaKey: true });
-    await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".search-input__field")).toBeTruthy());
   });
 
   it("groups the answer by kind, with where, who, when, and the words", async () => {
@@ -550,7 +550,7 @@ describe("the search surface", () => {
   it("holds the keyboard while it is open: Tab stays in, an outside focus comes back", async () => {
     const view = await openChat();
     await openSearch(view);
-    const field = element<HTMLInputElement>(view, ".search__input");
+    const field = element<HTMLInputElement>(view, ".search-input__field");
     expect(document.activeElement).toBe(field);
 
     const dialog = element(view, ".search");
@@ -671,7 +671,7 @@ describe("the search surface", () => {
     const [botSelect] = Array.from(
       view.baseElement.querySelectorAll<HTMLSelectElement>(".search__select"),
     );
-    flush(() => fireEvent.change(botSelect!, { target: { value: "b2" } }));
+    flush(() => fireEvent.change(botSelect!, { target: { value: "bot:b2" } }));
     await waitFor(() => expect(lastSearch()).toMatchObject({ bot: "b2" }));
 
     // The File narrowing names Messages that carry a File.
@@ -699,6 +699,43 @@ describe("the search surface", () => {
         "Older matches exist beyond the results shown.",
       ),
     );
+  });
+
+  it("clears the query with the first Escape and closes the surface on the second", async () => {
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    const field = element<HTMLInputElement>(view, ".search-input__field");
+    field.focus();
+
+    pressOn(field, "Escape");
+    await waitFor(() => expect(field.value).toBe(""));
+    expect(view.baseElement.querySelector(".search")).toBeTruthy();
+
+    pressOn(field, "Escape");
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
+  });
+
+  it("offers recent visits when Search reopens after opening a result", async () => {
+    space.chats = [space.chat, space.otherChat, space.thirdChat];
+    space.extraBots = [space.thirdBot];
+    space.searchAnswers.budget = groupedAnswer();
+    const view = await openChat();
+    await openSearch(view);
+    type(view, "budget");
+    await waitFor(() => expect(rows(view)).toHaveLength(4));
+    flush(() => fireEvent.click(rows(view)[3]!));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
+
+    await openSearch(view);
+    const recent = element(view, ".search__recent");
+    expect(recent.textContent).toContain("Recent visits");
+    expect(recent.textContent).toContain("Sage");
+    expect(rows(view)).toHaveLength(1);
+    flush(() => fireEvent.click(rows(view)[0]!));
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
   });
 
   it("returns to the phone roster instead of reopening Search after choosing a Bot", async () => {
@@ -826,7 +863,7 @@ describe("the keyboard layer", () => {
 
     // The search shortcut is the browser convention: it fires from the field.
     pressOn(composer, "k", { ctrlKey: true });
-    await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".search-input__field")).toBeTruthy());
   });
 
   it("closes the surface that covers the others, one Escape at a time", async () => {

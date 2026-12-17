@@ -2,6 +2,8 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { type VaultFillField, vaultEntryPreview, vaultFillFields } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
+import SearchInput from "@/shared/ui/SearchInput";
 import ScreenPopover, { type ScreenPopoverDismiss } from "./ScreenPopover";
 
 // The blind fill picker for a controlled screen: the reader's saved login
@@ -14,13 +16,12 @@ import ScreenPopover, { type ScreenPopoverDismiss } from "./ScreenPopover";
 // typing focus to the panel that owns it.
 export default function ScreenVaultPicker(props: {
   entries: readonly VaultEntry[];
+  // The control that opened the picker; the shared Popover anchors to it.
+  anchor?: HTMLElement;
   // Fills the chosen field on the parent's screen.
   onPick: (entry: VaultEntry, field: VaultFillField) => void;
   // The reader dismissed the picker without choosing.
   onClose: (via: ScreenPopoverDismiss) => void;
-  // A press on a control that toggles the picker belongs to that control's
-  // own click handler, so one press closes the picker instead of reopening it.
-  isTrigger?: (target: Element) => boolean;
 }) {
   // A long login list gets a light filter so two entries with the same label
   // stay distinguishable by their preview or by typing a name.
@@ -37,22 +38,22 @@ export default function ScreenVaultPicker(props: {
 
   return (
     <ScreenPopover
-      class="screen__pop screen__vault"
+      anchor={props.anchor}
+      class="screen__vault"
       label={t("screen.vault.title")}
-      trigger={(target) => props.isTrigger?.(target) === true}
+      minWidth={240}
+      maxWidth={320}
       onClose={props.onClose}
     >
       <p class="screen__pop-title">{t("screen.vault.title")}</p>
       <Show when={filterable()}>
-        <input
+        <SearchInput
           class="screen__vault-filter"
-          type="search"
-          aria-label={t("screen.vault.filter")}
+          size="sm"
+          ariaLabel={t("screen.vault.filter")}
           placeholder={t("screen.vault.filter")}
-          autocomplete="off"
-          spellcheck={false}
           value={query()}
-          onInput={(event) => setQuery(event.currentTarget.value)}
+          onInput={setQuery}
         />
       </Show>
       <Show
@@ -74,17 +75,18 @@ export default function ScreenVaultPicker(props: {
                 <div class="screen__vault-fields">
                   <For each={vaultFillFields(entry)}>
                     {(field) => (
-                      <button
+                      <Button
+                        variant="quiet"
+                        size="sm"
                         class="screen__vault-field"
-                        type="button"
-                        aria-label={t("screen.vault.field", {
+                        ariaLabel={t("screen.vault.field", {
                           field: field.title,
                           entry: entry.label,
                         })}
                         onClick={() => props.onPick(entry, field)}
                       >
                         {field.title}
-                      </button>
+                      </Button>
                     )}
                   </For>
                 </div>

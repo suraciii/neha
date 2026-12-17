@@ -235,6 +235,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const levelName = (level: string) => t(`level.${level as ThinkingLevel}`);
 
+  // Follow default plus the levels the chosen Model accepts, cheapest first.
+  // A segmented track holds at most four peers; a longer list degrades to one
+  // compact column of radios instead of squeezing the row.
+  const effortChoices = createMemo(() => [
+    { value: "", label: t("bot.model.thinking.follow") },
+    ...props.levels.map((level) => ({ value: level as string, label: levelName(level) })),
+  ]);
+  const segmentedEffort = () => effortChoices().length <= 4;
+
   // Fold only an entirely inherited, usable pair. A level can be chosen
   // independently of the Model and must remain visible too.
   const compact = () =>
@@ -298,7 +307,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
   // The browser's own arrow handling checks the next radio, which here would
   // save on every arrow: a keyboard reader could not look at the list. Move the
   // focus instead, and let Space or Enter commit the choice.
-  function onPickerKeyDown(event: KeyboardEvent) {
+  function steppingRadios(event: KeyboardEvent, scope: ParentNode | undefined) {
     const step =
       event.key === "ArrowDown" || event.key === "ArrowRight"
         ? 1
@@ -308,7 +317,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (step !== 0) {
       event.preventDefault();
       const radios = Array.from(
-        picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
+        scope?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
       );
       const at = radios.indexOf(document.activeElement as HTMLInputElement);
       if (at === -1) {
@@ -327,13 +336,26 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     target.click();
   }
 
+  function onPickerKeyDown(event: KeyboardEvent) {
+    steppingRadios(
+      event,
+      picker?.querySelector<HTMLElement>(".bot-model__list--models") ?? undefined,
+    );
+  }
+
+  function onEffortKeyDown(event: KeyboardEvent & { currentTarget: HTMLElement }) {
+    steppingRadios(event, event.currentTarget);
+  }
+
   // Enter on the search field commits the only remaining Model, the way a
   // chooser with one answer behaves everywhere else.
   function onSearchKeyDown(event: KeyboardEvent) {
     if (event.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const radios = Array.from(
-        picker?.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)') ?? [],
+        picker?.querySelectorAll<HTMLInputElement>(
+          '.bot-model__list--models input[type="radio"]:not(:disabled)',
+        ) ?? [],
       );
       const next = event.key === "ArrowDown" ? radios[0] : radios.at(-1);
       if (!next) return;
@@ -526,20 +548,46 @@ export default function BotModelPicker(props: BotModelPickerProps) {
           <Show when={chosen() && modelThinks(chosen() as Model)}>
             <div class="bot-model__effort">
               <span class="bot-model__effort-label">{t("bot.model.thinking.levels")}</span>
-              <SegmentedControl<string>
-                class="bot-model__segmented"
-                label={t("bot.model.thinking.levels")}
-                value={props.thinking}
-                disabled={props.busy}
-                items={[
-                  { value: "", label: t("bot.model.thinking.follow") },
-                  ...props.levels.map((level) => ({
-                    value: level,
-                    label: levelName(level),
-                  })),
-                ]}
-                onChange={(next) => chooseThinking(next as ThinkingLevel | "")}
-              />
+              <Show
+                when={segmentedEffort()}
+                fallback={
+                  <div
+                    class="bot-model__levels"
+                    role="radiogroup"
+                    aria-label={t("bot.model.thinking.levels")}
+                    onKeyDown={onEffortKeyDown}
+                  >
+                    <For each={effortChoices()}>
+                      {(choice) => (
+                        <label class="bot-model__level-row">
+                          <input
+                            class="bot-model__radio"
+                            type="radio"
+                            name="bot_thinking"
+                            value={choice.value}
+                            checked={props.thinking === choice.value}
+                            disabled={props.busy}
+                            onChange={() => chooseThinking(choice.value)}
+                          />
+                          <span class="bot-model__level-label">{choice.label}</span>
+                          <Show when={props.thinking === choice.value}>
+                            <Icon name="check" size="sm" />
+                          </Show>
+                        </label>
+                      )}
+                    </For>
+                  </div>
+                }
+              >
+                <SegmentedControl<string>
+                  class="bot-model__segmented"
+                  label={t("bot.model.thinking.levels")}
+                  value={props.thinking}
+                  disabled={props.busy}
+                  items={effortChoices()}
+                  onChange={(next) => chooseThinking(next)}
+                />
+              </Show>
               <Show when={props.thinking === "" && props.defaultThinking}>
                 <span class="bot-model__effort-note">
                   {t("bot.model.thinking.runsAt", {
