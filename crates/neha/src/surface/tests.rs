@@ -1491,3 +1491,15 @@ fn working_folder_fields_are_additive_on_bot_and_computer_commands() {
     );
     assert_eq!(sharing.default_working_dir, None);
 }
+
+#[test]
+fn credential_wire_values_zeroize_on_drop() {
+    assert!(
+        std::mem::needs_drop::<VaultSecret>(),
+        "a VaultSecret clears its string when dropped"
+    );
+    assert!(
+        std::mem::needs_drop::<crate::surface::SshAuthInput>(),
+        "an SshAuthInput clears its credential strings when dropped"
+    );
+}

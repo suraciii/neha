@@ -11,9 +11,9 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, VaultRequestGranted};
 use neha::surface::{VaultGrant, VaultSecret, VaultSet, VaultUpdate};
 use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultBots, VaultError, VaultSchema, VaultTemplate,
-    check_bots, check_hint, check_kind_usable, check_label, check_name, check_value,
-    encode_secret_values, entry_variables,
+    MAX_ENTRIES as MAX_VAULT_ENTRIES, SecretString, VaultBots, VaultError, VaultSchema,
+    VaultTemplate, check_bots, check_hint, check_kind_usable, check_label, check_name, check_value,
+    decode_secret_values_clearing, encode_secret_values, entry_variables,
 };
 use serde_json::{Value, json};
 
@@ -183,7 +183,7 @@ fn check_structured(
     name: &str,
     shape: &EntryShape,
     values: &BTreeMap<String, Value>,
-    secrets: &BTreeMap<String, String>,
+    secrets: &BTreeMap<String, SecretString>,
 ) -> Result<(), ApiError> {
     let Some(schema) = shape.schema() else {
         return Err(ApiError::invalid_argument(
@@ -193,7 +193,7 @@ fn check_structured(
     schema.check().map_err(vault_refusal)?;
     entry_variables(name, Some(schema)).map_err(vault_refusal)?;
     schema
-        .check_values(values, secrets)
+        .check_values_clearing(values, secrets)
         .map_err(vault_refusal)?;
     Ok(())
 }
@@ -201,12 +201,12 @@ fn check_structured(
 /// Collects the secret fields of one command, dropping the empty ones.
 fn secret_values(
     secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, SecretString> {
     secrets
         .unwrap_or_default()
         .into_iter()
         .filter(|(_, value)| !value.as_str().is_empty())
-        .map(|(field, value)| (field, value.into_inner()))
+        .map(|(field, value)| (field, SecretString::from(value.into_inner())))
         .collect()
 }
 
@@ -237,7 +237,7 @@ fn replacement_secret_patch(
     schema: &VaultSchema,
     value: Option<neha::surface::VaultSecret>,
     secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
-) -> Result<BTreeMap<String, String>, ApiError> {
+) -> Result<BTreeMap<String, SecretString>, ApiError> {
     let secrets = if schema.is_single_value() {
         match (value, secrets) {
             (Some(value), None) => BTreeMap::from([("value".to_owned(), value)]),
@@ -259,7 +259,7 @@ fn replacement_secret_patch(
 
     Ok(secrets
         .into_iter()
-        .map(|(field, value)| (field, value.into_inner()))
+        .map(|(field, value)| (field, SecretString::from(value.into_inner())))
         .collect())
 }
 
@@ -271,7 +271,7 @@ fn replacement_secret_patch(
 /// changes nothing the entry seals.
 fn check_secret_patch(
     schema: &VaultSchema,
-    patch: &BTreeMap<String, String>,
+    patch: &BTreeMap<String, SecretString>,
 ) -> Result<(), ApiError> {
     // A schema of public fields only has no secret value to rotate; its fields
     // change through an update instead of a replacement.
@@ -337,7 +337,7 @@ pub(super) async fn vault_set(
                 "a single-value Vault entry names no fields",
             ));
         }
-        let value = value.into_inner();
+        let value = SecretString::from(value.into_inner());
         check_value(&value).map_err(vault_refusal)?;
         entry_variables(&name, None).map_err(vault_refusal)?;
         (value, BTreeMap::new())
@@ -618,20 +618,21 @@ pub(super) async fn vault_update(
 async fn open_entry_value(
     context: &CommandContext<'_>,
     view: &VaultView,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<SecretString>, ApiError> {
     let store = context.store.record();
     let rows = store
         .vault_values_for(&[view.entry])
         .await
         .map_err(store_error)?;
-    Ok(crate::vault::open_stored_vault_value(
-        context.secrets,
-        view.entry,
-        view.owner,
-        view.sealed,
-        &rows,
-    )
-    .ok())
+    let opened: Result<SecretString, crate::vault::VaultOpenError> =
+        crate::vault::open_stored_vault_value(
+            context.secrets,
+            view.entry,
+            view.owner,
+            view.sealed,
+            &rows,
+        );
+    Ok(opened.ok())
 }
 
 /// Replaces one Vault entry's value with a new sealed generation.
@@ -677,7 +678,7 @@ pub(super) async fn vault_replace(
                 "a Vault replacement names its new value",
             ));
         };
-        let value = value.into_inner();
+        let value = SecretString::from(value.into_inner());
         check_value(&value).map_err(vault_refusal)?;
         (value, None)
     } else {
@@ -694,18 +695,18 @@ pub(super) async fn vault_replace(
         // must name every required secret.
         let current = match open_entry_value(context, &view).await? {
             Some(plaintext) => {
-                neha::vault::decode_secret_values(Some(schema), &plaintext).unwrap_or_default()
+                decode_secret_values_clearing(Some(schema), &plaintext).unwrap_or_default()
             }
             None => BTreeMap::new(),
         };
-        let mut merged: BTreeMap<String, String> = current
+        let mut merged: BTreeMap<String, SecretString> = current
             .into_iter()
-            .filter(|(_, value)| !value.is_empty())
+            .filter(|(_, value)| !value.as_ref().is_empty())
             .collect();
         // An empty field clears an optional secret, so the patch keeps its
         // empty values instead of dropping them like a save does.
         for (field, value) in patch {
-            if value.is_empty() {
+            if value.as_ref().is_empty() {
                 merged.remove(&field);
             } else {
                 merged.insert(field, value);
@@ -1174,7 +1175,7 @@ async fn submitted_new_value(
     value: Option<neha::surface::VaultSecret>,
     secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
     values: Option<BTreeMap<String, Value>>,
-) -> Result<(BTreeMap<String, Value>, String), ApiError> {
+) -> Result<(BTreeMap<String, Value>, SecretString), ApiError> {
     // A card may send an empty value map for a shape with no public fields.
     let values = values.filter(|values| !values.is_empty());
     if shape.is_legacy() {
@@ -1188,7 +1189,7 @@ async fn submitted_new_value(
                 "a single-value credential request names its value",
             ));
         };
-        let value = value.into_inner();
+        let value = SecretString::from(value.into_inner());
         check_value(&value).map_err(vault_refusal)?;
         return Ok((BTreeMap::new(), value));
     }
@@ -1217,7 +1218,7 @@ fn submitted_replacement(
     value: Option<neha::surface::VaultSecret>,
     secrets: Option<BTreeMap<String, neha::surface::VaultSecret>>,
     values: Option<BTreeMap<String, Value>>,
-) -> Result<(Option<BTreeMap<String, Value>>, String), ApiError> {
+) -> Result<(Option<BTreeMap<String, Value>>, SecretString), ApiError> {
     // A card may send an empty value map for a shape with no public fields.
     let values = values.filter(|values| !values.is_empty());
     if shape.is_legacy() {
@@ -1249,6 +1250,7 @@ fn submitted_replacement(
                 ));
             }
         };
+        let value = SecretString::from(value);
         check_value(&value).map_err(vault_refusal)?;
         return Ok((None, value));
     }
@@ -1277,9 +1279,9 @@ fn submitted_replacement(
         let secrets = replacement_secret_patch(schema, value, secrets)?;
         // A save drops the empty secret fields a card left blank, like every
         // other save; a replacement patch keeps them to clear an optional one.
-        let secrets: BTreeMap<String, String> = secrets
+        let secrets: BTreeMap<String, SecretString> = secrets
             .into_iter()
-            .filter(|(_, value)| !value.is_empty())
+            .filter(|(_, value)| !value.as_ref().is_empty())
             .collect();
         check_structured(&existing.name, shape, &BTreeMap::new(), &secrets)?;
         let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;
@@ -1450,4 +1452,25 @@ pub(super) async fn vault_decline(
         queued: vec![request.bot],
         events: appended.events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_merge_values_are_clearing_owners() {
+        use zeroize::Zeroize as _;
+
+        fn clearing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+        clearing::<SecretString>();
+        assert!(std::mem::needs_drop::<VaultSecret>());
+
+        let mut merged: BTreeMap<String, SecretString> =
+            decode_secret_values_clearing(None, "replace-secret").expect("the value decodes");
+        let encoded = encode_secret_values(None, &merged).expect("the value encodes");
+        assert_eq!(encoded.as_str(), "replace-secret");
+        merged.get_mut("value").expect("the value field").zeroize();
+        assert!(merged["value"].as_str().is_empty());
+    }
 }

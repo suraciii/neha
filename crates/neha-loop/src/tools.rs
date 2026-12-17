@@ -28,8 +28,10 @@ use serde_json::json;
 
 use crate::model::ToolSpec;
 
+mod browser;
 mod space_management;
 
+pub use browser::MAX_BROWSER_ACTIONS;
 pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, MoveBotArguments,
@@ -48,13 +50,14 @@ pub use space_management::{
 };
 
 pub use neha::tool::{
-    APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, CANVAS_READ, DELETE_CREDENTIAL,
-    FORGET, GROUP_READ, GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES,
-    LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP,
-    PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
-    RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
-    WRITE_FILE, clears_observation, is_screen, is_subagent, observes_screen,
+    APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
+    BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ,
+    GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS,
+    PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
+    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
+    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
+    is_browser, is_screen, is_subagent, observes_screen, observes_screen_result,
 };
 
 /// The largest path a file tool accepts.
@@ -66,7 +69,7 @@ const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 pub use neha::computer::MAX_TYPE_CHARS;
 
 /// The most actions one `screen_act` call runs.
-const MAX_SCREEN_ACTIONS: usize = 16;
+const MAX_SCREEN_ACTIONS: usize = 24;
 
 /// The most wheel steps one `screen_act` scroll action makes.
 ///
@@ -168,6 +171,13 @@ pub fn legacy_app_specs() -> Vec<ToolSpec> {
     apps::legacy_specs()
 }
 
+/// Returns the Hosted browser semantic tools, offered to a Hosted Computer
+/// whose Worker desktop is available, whether or not the Model reads images.
+#[must_use]
+pub fn browser_specs() -> Vec<ToolSpec> {
+    browser::specs()
+}
+
 /// Every current built-in tool, by its wire name.
 ///
 /// The screen tools are built in and the loop parses them, but they are
@@ -175,7 +185,7 @@ pub fn legacy_app_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 71] = [
+pub const NAMES: [&str; 74] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -241,6 +251,9 @@ pub const NAMES: [&str; 71] = [
     SPACE_MOVE_BOT,
     SCREENSHOT,
     SCREEN_ACT,
+    BROWSER_NAVIGATE,
+    BROWSER_SNAPSHOT,
+    BROWSER_ACT,
     APP_NAMES[0],
     APP_NAMES[1],
     APP_NAMES[2],
@@ -1499,8 +1512,8 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                                 },
                                 "direction": {
                                     "type": "string",
-                                    "enum": ["up", "down"],
-                                    "description": "The wheel direction. A Hosted screen scrolls vertically."
+                                    "enum": ["up", "down", "left", "right"],
+                                    "description": "The wheel direction. A Hosted screen scrolls vertically and horizontally."
                                 },
                                 "amount": {
                                     "type": "integer",
@@ -2129,6 +2142,9 @@ pub enum SpaceCall {
     ScreenAct(ScreenBatch),
     /// Runs an ordered batch of Local application actions on the Computer.
     AppAct(AppBatch),
+    /// Runs an ordered batch of Hosted browser actions against the latest
+    /// browser snapshot.
+    BrowserAct(BrowserBatch),
     /// Blindly types a Vault secret field into a Local Computer app control.
     AppTypeSecret {
         /// The control ref from the latest `app_snapshot`.
@@ -2251,6 +2267,62 @@ pub struct AppBatch {
     /// Whether the Space appends a fresh `app_observe` text result after every
     /// step succeeds.
     pub observe: bool,
+}
+
+/// One step inside a `browser_act` batch.
+///
+/// Ordinary actions map straight to a [`neha::computer::BrowserAction`];
+/// `FillSecret` names a Vault entry and optional field key so the Space
+/// resolves and fills the secret without ever recording plaintext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserStep {
+    /// A plain browser action.
+    Action(neha::computer::BrowserAction),
+    /// Blindly fill one secret field of a permitted Vault entry.
+    FillSecret {
+        /// The control ref from the latest browser snapshot.
+        target: String,
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
+}
+
+impl BrowserStep {
+    /// Whether this step sends input or changes the page.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        true
+    }
+
+    /// The readable action kind, as a stopped batch reports it.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Action(neha::computer::BrowserAction::Click { .. }) => "click",
+            Self::Action(neha::computer::BrowserAction::Fill { .. }) => "fill",
+            Self::Action(neha::computer::BrowserAction::Type { .. }) => "type",
+            Self::Action(neha::computer::BrowserAction::Select { .. }) => "select",
+            Self::Action(neha::computer::BrowserAction::Press { .. }) => "press",
+            Self::Action(neha::computer::BrowserAction::Scroll { .. }) => "scroll",
+            Self::Action(neha::computer::BrowserAction::Upload { .. }) => "upload",
+            Self::Action(neha::computer::BrowserAction::FillSecret { .. }) => "fill_secret",
+            Self::Action(neha::computer::BrowserAction::SwitchTab { .. }) => "switch_tab",
+            Self::Action(neha::computer::BrowserAction::Back) => "back",
+            Self::FillSecret { .. } => "fill_secret",
+        }
+    }
+}
+
+/// The browser actions one `browser_act` call runs, in order.
+///
+/// The Space resolves every secret step before it runs and records the whole
+/// batch as one Action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserBatch {
+    /// The steps, in the order the Model wrote them.
+    pub actions: Vec<BrowserStep>,
 }
 
 /// One `transfer_file` call.
@@ -2778,6 +2850,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),
         APP_ACT => Ok(Call::Space(SpaceCall::AppAct(apps::app_batch(arguments)?))),
+        BROWSER_ACT => {
+            browser::batch(arguments).map(|batch| Call::Space(SpaceCall::BrowserAct(batch)))
+        }
         APP_TYPE_SECRET => Ok(Call::Space(apps::secret_call(arguments)?)),
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
@@ -3212,6 +3287,9 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
             })
         }
         SCREEN_ACT => Err("screen_act is a Space call, not a Computer action".to_owned()),
+        BROWSER_ACT => Err("browser_act is a Space call, not a Computer action".to_owned()),
+        BROWSER_NAVIGATE => browser::navigate_action(arguments),
+        BROWSER_SNAPSHOT => browser::snapshot_action(arguments),
         _ => Err(format!("there is no tool named {name}")),
     }
 }
@@ -3392,22 +3470,14 @@ fn screen_step(index: usize, action: ScreenActionArguments) -> Result<ScreenStep
                     "actions[{index}]: the amount is between 1 and {MAX_SCROLL_AMOUNT}"
                 ));
             }
-            let delta = match direction {
-                ScrollDirection::Down => amount as i32,
-                ScrollDirection::Up => -(amount as i32),
-                ScrollDirection::Left | ScrollDirection::Right => {
-                    return Err(format!(
-                        "actions[{index}]: a screen scroll is up or down, not {}",
-                        match direction {
-                            ScrollDirection::Left => "left",
-                            ScrollDirection::Right => "right",
-                            _ => unreachable!(),
-                        }
-                    ));
-                }
+            let (delta, dx) = match direction {
+                ScrollDirection::Down => (amount as i32, 0),
+                ScrollDirection::Up => (-(amount as i32), 0),
+                ScrollDirection::Right => (0, amount as i32),
+                ScrollDirection::Left => (0, -(amount as i32)),
             };
             ScreenCommand::Pointer {
-                pointer: Pointer::Scroll { x, y, delta },
+                pointer: Pointer::Scroll { x, y, delta, dx },
             }
         }
         ScreenKind::CursorPosition => ScreenCommand::CursorPosition,
@@ -3971,22 +4041,23 @@ mod tests {
 
     use super::{
         APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
-        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
-        CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
-        DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
-        HANDOFF_TO_BOT, HistoryAuthor, LEGACY_LOAD_MCP_TOOLS, LIST_COMPUTERS, LIST_CREDENTIALS,
-        LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_GROUP_CANVAS_BYTES,
-        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES,
-        MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
-        MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
-        PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
-        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
-        ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-        ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL,
-        TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output,
-        is_automation, is_builtin, is_computer, is_credential, is_load_tools, is_memory, is_plan,
-        is_question, is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
-        multi_computer_specs, observes_screen, parse, plan_output, request_output, screen_specs,
+        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, BROWSER_NAMES, CANVAS_EDIT,
+        CANVAS_READ, CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
+        DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
+        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LEGACY_LOAD_MCP_TOOLS, LIST_COMPUTERS,
+        LIST_CREDENTIALS, LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall,
+        MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+        MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+        MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
+        PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
+        PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
+        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
+        is_load_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_tools_spec, multi_computer_specs, observes_screen,
+        observes_screen_result, parse, plan_output, request_output, screen_specs,
         space_management_specs, specs, takeover_spec, vault,
     };
 
@@ -3995,6 +4066,7 @@ mod tests {
         let mut declared: Vec<String> = specs().into_iter().map(|spec| spec.name).collect();
         declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
+        declared.extend(super::browser_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
         declared.extend(std::iter::once(load_tools_spec()).map(|spec| spec.name));
         declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
@@ -4079,6 +4151,10 @@ mod tests {
         assert!(!is_computer("plan"), "a rule never names the plan tool");
         assert_eq!(SCREEN_NAMES.len(), 2);
         for name in SCREEN_NAMES {
+            assert!(is_screen(name), "{name} works the screen");
+            assert!(is_computer(name), "{name} is a Computer action");
+        }
+        for name in BROWSER_NAMES {
             assert!(is_screen(name), "{name} works the screen");
             assert!(is_computer(name), "{name} is a Computer action");
         }
@@ -4320,6 +4396,7 @@ mod tests {
 
         assert_eq!(specs().len(), 36);
         assert_eq!(screen_specs().len(), 2);
+        assert_eq!(super::browser_specs().len(), 3);
         for target in [
             ShellTarget::Posix,
             ShellTarget::PowerShell,
@@ -4330,6 +4407,7 @@ mod tests {
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
+                .chain(super::browser_specs().iter())
                 .chain(space_management_specs().iter())
             {
                 assert_eq!(
@@ -4486,6 +4564,7 @@ mod tests {
                         x: 5,
                         y: 6,
                         delta: 3,
+                        dx: 0,
                     },
                 },
                 ScreenCommand::CursorPosition,
@@ -4505,11 +4584,13 @@ mod tests {
             .observe
         );
 
-        // A Hosted screen scrolls vertically: the direction is the wheel's
+        // A Hosted screen scrolls on both axes: the direction is the wheel's
         // sign, and the amount defaults to one step.
         let batch = screen_batch(serde_json::json!({"actions": [
             {"kind": "scroll", "x": 1, "y": 2, "direction": "up"},
             {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 4},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "left"},
+            {"kind": "scroll", "x": 1, "y": 2, "direction": "right", "amount": 2},
         ]}));
         assert_eq!(
             batch.commands,
@@ -4519,6 +4600,7 @@ mod tests {
                         x: 1,
                         y: 2,
                         delta: -1,
+                        dx: 0,
                     },
                 }),
                 super::ScreenStep::Command(ScreenCommand::Pointer {
@@ -4526,6 +4608,23 @@ mod tests {
                         x: 1,
                         y: 2,
                         delta: 4,
+                        dx: 0,
+                    },
+                }),
+                super::ScreenStep::Command(ScreenCommand::Pointer {
+                    pointer: Pointer::Scroll {
+                        x: 1,
+                        y: 2,
+                        delta: 0,
+                        dx: -1,
+                    },
+                }),
+                super::ScreenStep::Command(ScreenCommand::Pointer {
+                    pointer: Pointer::Scroll {
+                        x: 1,
+                        y: 2,
+                        delta: 0,
+                        dx: 2,
                     },
                 }),
             ]
@@ -4573,10 +4672,26 @@ mod tests {
         };
         // A batch is not empty and does not exceed its bound.
         assert!(error(serde_json::json!({"actions": []})).contains("at least one"));
-        let seventeen = (0..17)
+        let too_many = (0..=MAX_BROWSER_ACTIONS)
             .map(|_| serde_json::json!({"kind": "cursor_position"}))
             .collect::<Vec<_>>();
-        assert!(error(serde_json::json!({"actions": seventeen})).contains("at most 16"));
+        assert_eq!(too_many.len(), 25);
+        assert!(error(serde_json::json!({"actions": too_many})).contains("at most 24"));
+        let at_limit = (0..MAX_BROWSER_ACTIONS)
+            .map(|_| serde_json::json!({"kind": "cursor_position"}))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            screen_batch(serde_json::json!({"actions": at_limit}))
+                .commands
+                .len(),
+            MAX_BROWSER_ACTIONS
+        );
+        assert!(
+            error(serde_json::json!({"actions": [
+                {"kind": "scroll", "x": 1, "y": 2, "direction": "sideways"}
+            ]}))
+            .contains("sideways")
+        );
 
         // Each kind names the entry and field it needs.
         let missing = |action: serde_json::Value| {
@@ -4617,7 +4732,7 @@ mod tests {
             serde_json::json!({"kind": "key", "keys": "a".repeat(65)}),
             serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 0}),
             serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 11}),
-            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "left", "amount": 1}),
+            serde_json::json!({"kind": "scroll", "x": 1, "y": 2, "direction": "sideways", "amount": 1}),
             serde_json::json!({"kind": "wait", "ms": 0}),
             serde_json::json!({"kind": "wait", "ms": MAX_WAIT_MS + 1}),
             serde_json::json!({"kind": "left_click", "x": -1, "y": 2}),
@@ -4663,7 +4778,9 @@ mod tests {
         let actions = &spec.parameters["properties"]["actions"];
         assert_eq!(actions["type"], "array");
         assert_eq!(actions["minItems"], 1);
-        assert_eq!(actions["maxItems"], 16);
+        assert_eq!(actions["maxItems"], 24);
+        assert_eq!(actions["maxItems"], MAX_BROWSER_ACTIONS);
+        assert_eq!(super::MAX_SCREEN_ACTIONS, 24);
         assert_eq!(actions["items"]["additionalProperties"], false);
         assert_eq!(
             actions["items"]["properties"]["kind"]["enum"],
@@ -4687,6 +4804,10 @@ mod tests {
         assert_eq!(spec.parameters["properties"]["observe"]["type"], "boolean");
         assert_eq!(spec.parameters["required"], serde_json::json!(["actions"]));
         assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(
+            actions["items"]["properties"]["direction"]["enum"],
+            serde_json::json!(["up", "down", "left", "right"])
+        );
     }
 
     #[test]
@@ -4700,6 +4821,33 @@ mod tests {
         );
         assert!(observes_screen("app_snapshot", false));
         assert!(!observes_screen("type", false));
+        assert!(observes_screen("browser_snapshot", false));
+        assert!(observes_screen_result(
+            "browser_snapshot",
+            &serde_json::json!({}),
+            false
+        ));
+        // An unchanged screenshot is still a fresh look at the screen.
+        assert!(observes_screen_result(
+            SCREENSHOT,
+            &serde_json::json!({}),
+            false
+        ));
+        assert!(observes_screen_result(
+            SCREEN_ACT,
+            &serde_json::json!({"actions": []}),
+            false
+        ));
+        assert!(!observes_screen_result(
+            SCREEN_ACT,
+            &serde_json::json!({"actions": [], "observe": false}),
+            false
+        ));
+        assert!(!observes_screen_result(
+            "read_file",
+            &serde_json::json!({}),
+            true
+        ));
     }
 
     #[test]
@@ -5063,8 +5211,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            71,
-            "replacing the seven legacy app tools with app_windows, app_observe, and app_act leaves 71 built-in slots"
+            74,
+            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools leaves 74 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -6714,6 +6862,7 @@ mod tests {
         // Every sub-table and offered ToolSpec must belong to the registered set.
         for group in [
             super::SCREEN_NAMES.as_slice(),
+            super::BROWSER_NAMES.as_slice(),
             super::APP_NAMES.as_slice(),
             super::PROCESS_NAMES,
             super::SUBAGENT_NAMES,
@@ -6734,6 +6883,7 @@ mod tests {
         for spec in super::specs()
             .into_iter()
             .chain(super::screen_specs())
+            .chain(super::browser_specs())
             .chain(super::app_specs())
             .chain(super::subagent_specs())
             .chain(super::multi_computer_specs())

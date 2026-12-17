@@ -25,10 +25,12 @@ use neha::computer::ProcessInfo;
 use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use neha::id::Id;
 use neha::time::Timestamp;
+use neha::vault::SecretString;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::UnboundedReceiver;
+use zeroize::Zeroizing;
 
 use crate::ports::{BotLinksPort, BotSecrets, PlaneHolder};
 use crate::process_sessions::{LaunchSecrets, ProcessSessions};
@@ -270,9 +272,9 @@ async fn record_background_exit(
 #[derive(Serialize, Deserialize)]
 struct StoredLaunchSecrets {
     #[serde(default)]
-    token: Option<String>,
+    token: Option<SecretString>,
     #[serde(default)]
-    values: Vec<String>,
+    values: Vec<SecretString>,
 }
 
 /// Seals one session's launch rules under its named secret.
@@ -286,9 +288,9 @@ pub async fn store_launch_secrets(
         token: launch.token.clone(),
         values: launch.values.clone(),
     };
-    let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+    let bytes = Zeroizing::new(serde_json::to_vec(&stored).map_err(|error| error.to_string())?);
     secrets
-        .put_named_secret(&launch_secret_name(computer, session), &bytes)
+        .put_named_secret(&launch_secret_name(computer, session), bytes.as_slice())
         .await
         .map_err(|error| error.to_string())
 }
@@ -302,12 +304,14 @@ pub async fn load_launch_secrets(
     computer: Id,
     session: &str,
 ) -> Option<Arc<LaunchSecrets>> {
-    let text = secrets
-        .get_named_secret(&launch_secret_name(computer, session))
-        .await
-        .ok()
-        .flatten()?;
-    let stored: StoredLaunchSecrets = serde_json::from_str(&text).ok()?;
+    let text = Zeroizing::new(
+        secrets
+            .get_named_secret(&launch_secret_name(computer, session))
+            .await
+            .ok()
+            .flatten()?,
+    );
+    let stored: StoredLaunchSecrets = serde_json::from_str(text.as_str()).ok()?;
     Some(Arc::new(LaunchSecrets {
         token: stored.token,
         values: stored.values,

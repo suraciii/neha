@@ -22,4 +22,6 @@ pub use run::{
     WaitingQuestion, Yield, call_id, chars_of, context_threshold, estimate_tokens,
     estimate_tokens_with_system, message_chars, prune_for_budget, run,
 };
-pub use tools::{ScreenBatch, ScreenStep, SpaceCall, SpaceManagementCall};
+pub use tools::{
+    BrowserBatch, BrowserStep, ScreenBatch, ScreenStep, SpaceCall, SpaceManagementCall,
+};

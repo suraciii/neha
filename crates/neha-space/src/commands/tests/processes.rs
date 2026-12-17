@@ -1039,8 +1039,8 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
     let short = "s\"x";
     let token = "bot-token-value-abcdef";
     let launch = LaunchSecrets {
-        token: Some(token.to_owned()),
-        values: vec![long.to_owned(), short.to_owned()],
+        token: Some(token.into()),
+        values: vec![long.into(), short.into()],
     };
     seal_launch(&fixture, "a-1", &launch).await;
     // The in-memory cache is the first authority; this registration proves a

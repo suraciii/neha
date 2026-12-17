@@ -2004,6 +2004,18 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         !screens_offered_in(&model(true), &computer("local"), &workers),
         "a Local Computer has no screen"
     );
+    assert!(
+        browsers_offered_in(&computer("hosted"), &workers),
+        "a worker-backed Hosted Computer offers semantic browser tools to any Model"
+    );
+    assert!(
+        !browsers_offered_in(&computer("hosted"), &process_local),
+        "a process-local Hosted Computer has no browser to drive"
+    );
+    assert!(
+        !browsers_offered_in(&computer("local"), &workers),
+        "a Local Computer has no Hosted browser"
+    );
 }
 
 #[tokio::test]

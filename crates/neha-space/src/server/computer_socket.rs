@@ -1,6 +1,6 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 23. Every accepted
+//! A Space accepts Worker channel versions 18 through 24. Every accepted
 //! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
@@ -20,6 +20,9 @@
 //! server names in `DeviceFrame::Hello`. A Space sends no MCP frame to a
 //! version 22 or older Computer: that daemon would close the channel on the
 //! unknown frame, so the request is refused with an upgrade message instead.
+//! Version 24 adds the Hosted browser semantic commands and the horizontal
+//! axis on a screen pointer scroll; a Space sends neither to a version 23 or
+//! older Computer.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary. A relative File
@@ -570,7 +573,20 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
             ..
         }
     );
-    if !control_text {
+    let screen_secret = matches!(
+        frame,
+        HostFrame::Action {
+            action: neha_computer::channel::WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::TypeSecret { .. }
+                    | neha_computer::screen_driver::ScreenCommand::AppTypeSecret { .. }
+                    | neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                        action: neha::computer::BrowserAction::FillSecret { .. }
+                    },
+            },
+            ..
+        }
+    );
+    if !control_text && !screen_secret {
         return serde_json::to_string(frame)
             .ok()
             .map(|text| Message::Text(text.into()));
@@ -578,6 +594,21 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
     let serialized = serde_json::to_string(frame);
     if let HostFrame::Control {
         event: neha_computer::channel::ControlEvent::Text { text },
+        ..
+    } = frame
+    {
+        text.zeroize();
+    }
+    if let HostFrame::Action {
+        action:
+            neha_computer::channel::WireAction::Screen {
+                command:
+                    neha_computer::screen_driver::ScreenCommand::TypeSecret { text }
+                    | neha_computer::screen_driver::ScreenCommand::AppTypeSecret { text, .. }
+                    | neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                        action: neha::computer::BrowserAction::FillSecret { text, .. },
+                    },
+            },
         ..
     } = frame
     {
@@ -596,6 +627,28 @@ fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
 /// is the version 20 Worker's own default and connects normally.
 fn version_accepts_recorded_geometry(version: u32, geometry: Option<ScreenGeometry>) -> bool {
     version >= SCREEN_GEOMETRY_VERSION || geometry != Some(ScreenGeometry::Hd)
+}
+
+/// Refuses Hosted browser commands and horizontal screen scrolls to an older
+/// Computer that would close its channel on the unknown variant or ignore the
+/// horizontal axis.
+fn guard_browser_screen_for_version(frame: &HostFrame, version: u32) -> Option<(u64, String)> {
+    let HostFrame::Action {
+        id,
+        action: neha_computer::channel::WireAction::Screen { command },
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let refusal = if command.is_browser() {
+        crate::remote::browser_cdp_version_refusal(version)
+    } else if command.has_horizontal_scroll() {
+        crate::remote::horizontal_scroll_version_refusal(version)
+    } else {
+        None
+    };
+    refusal.map(|reason| (*id, reason))
 }
 
 /// Enforces the `< PROCESS_CWD_WAIT_VERSION` wire boundary on managed process
@@ -1343,6 +1396,15 @@ async fn handle_computer_socket(
                                 crate::remote::secret_screen_version_refusal(version)
                         {
                             link.deliver(*id, crate::computer_link::Answer::Failed(reason));
+                            continue;
+                        }
+                        // Final wire-boundary guard: never serialize the Hosted
+                        // browser commands or the horizontal scroll axis onto
+                        // a channel that cannot decode them.
+                        if let Some((id, reason)) =
+                            guard_browser_screen_for_version(&frame, version)
+                        {
+                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
                             continue;
                         }
                         // Final wire-boundary guard: never serialize `cwd` or
@@ -2360,11 +2422,11 @@ mod tests {
 mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
-        guard_control_frame_for_version, guard_process_frame_for_version,
-        guard_write_frame_for_version, mcp_frame_reaches, permission_request_reaches,
-        process_frame_reaches, screen_declaration, screen_geometry_reaches, serialize_host_frame,
-        strip_unsupported_secret_files, supported_channel_version,
-        version_accepts_recorded_geometry,
+        guard_browser_screen_for_version, guard_control_frame_for_version,
+        guard_process_frame_for_version, guard_write_frame_for_version, mcp_frame_reaches,
+        permission_request_reaches, process_frame_reaches, screen_declaration,
+        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
+        supported_channel_version, version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
@@ -2538,6 +2600,51 @@ mod version_tests {
     }
 
     #[test]
+    fn a_browser_secret_frame_serializes_then_clears_its_plaintext() {
+        let mut frame = HostFrame::Action {
+            id: 7,
+            bot: "b".to_owned(),
+            action: WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                    action: neha::computer::BrowserAction::FillSecret {
+                        target: "@e1".to_owned(),
+                        text: "vault-secret".into(),
+                    },
+                },
+            },
+            working_dir: None,
+            working_dir_fallback: false,
+            access: neha_computer::channel::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let message = serialize_host_frame(&mut frame).expect("the frame serializes");
+        let axum::extract::ws::Message::Text(text) = message else {
+            panic!("a Host Frame serializes as a text message");
+        };
+        assert!(text.as_str().contains("vault-secret"));
+        let HostFrame::Action {
+            action:
+                WireAction::Screen {
+                    command:
+                        neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                            action: neha::computer::BrowserAction::FillSecret { text, .. },
+                        },
+                },
+            ..
+        } = &frame
+        else {
+            panic!("the frame stayed a browser secret action");
+        };
+        assert!(
+            text.is_empty(),
+            "the source secret is cleared after serialization"
+        );
+    }
+
+    #[test]
     fn a_version_twenty_computer_gets_no_screen_geometry() {
         for geometry in [
             HostFrame::ScreenGeometry {
@@ -2596,7 +2703,7 @@ mod version_tests {
             arguments: serde_json::json!({}),
         };
         assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(CHANNEL_VERSION, 23);
+        assert_eq!(CHANNEL_VERSION, 24);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2809,9 +2916,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v23() {
+    fn the_supported_channel_window_includes_v18_through_v24() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 23);
+        assert_eq!(CHANNEL_VERSION, 24);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
@@ -2922,5 +3029,79 @@ mod version_tests {
             guard_write_frame_for_version(&mut drive_on_windows, old, windows).is_none(),
             "a drive-letter delivery is absolute on a Windows Computer"
         );
+    }
+
+    #[test]
+    fn browser_commands_and_horizontal_scrolls_stay_off_older_channels() {
+        use neha_computer::channel::{AccessFrame, WireAction};
+        use neha_computer::screen_driver::{Pointer, ScreenCommand};
+
+        let action = |wire: WireAction| HostFrame::Action {
+            id: 41,
+            bot: "bot-1".to_owned(),
+            action: wire,
+            working_dir: None,
+            working_dir_fallback: false,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let old = CHANNEL_VERSION - 1;
+        let navigate = action(WireAction::Screen {
+            command: ScreenCommand::BrowserNavigate {
+                url: "https://example.com".to_owned(),
+            },
+        });
+        let refused = guard_browser_screen_for_version(&navigate, old)
+            .expect("an old daemon cannot receive a browser command");
+        assert_eq!(refused.0, 41);
+        assert!(
+            refused.1.contains(&format!("channel version {old}")),
+            "{}",
+            refused.1
+        );
+        assert!(
+            refused
+                .1
+                .contains(&neha_computer::channel::BROWSER_CDP_VERSION.to_string()),
+            "{}",
+            refused.1
+        );
+        assert!(guard_browser_screen_for_version(&navigate, CHANNEL_VERSION).is_none());
+
+        let snapshot = action(WireAction::Screen {
+            command: ScreenCommand::BrowserSnapshot { query: None },
+        });
+        assert!(guard_browser_screen_for_version(&snapshot, old).is_some());
+        assert!(guard_browser_screen_for_version(&snapshot, CHANNEL_VERSION).is_none());
+
+        let horizontal = action(WireAction::Screen {
+            command: ScreenCommand::Pointer {
+                pointer: Pointer::Scroll {
+                    x: 1,
+                    y: 2,
+                    delta: 0,
+                    dx: 3,
+                },
+            },
+        });
+        let refused = guard_browser_screen_for_version(&horizontal, old)
+            .expect("an old daemon ignores the horizontal axis");
+        assert!(refused.1.contains("scroll horizontally"), "{}", refused.1);
+        assert!(guard_browser_screen_for_version(&horizontal, CHANNEL_VERSION).is_none());
+
+        let vertical = action(WireAction::Screen {
+            command: ScreenCommand::Pointer {
+                pointer: Pointer::Scroll {
+                    x: 1,
+                    y: 2,
+                    delta: -2,
+                    dx: 0,
+                },
+            },
+        });
+        assert!(guard_browser_screen_for_version(&vertical, old).is_none());
     }
 }

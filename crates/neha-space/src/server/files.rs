@@ -432,13 +432,15 @@ async fn bot_write_scrubber(
             .await
             .map_err(|_| ApiError::unavailable("cannot read Vault values for redaction"))?;
         for (entry, owner, sealed, delivered, schema) in vault_refs {
-            match crate::vault::open_stored_vault_value(
-                server.secrets.as_ref(),
-                entry,
-                owner,
-                sealed,
-                &rows,
-            ) {
+            let opened: Result<crate::vault::SecretString, crate::vault::VaultOpenError> =
+                crate::vault::open_stored_vault_value(
+                    server.secrets.as_ref(),
+                    entry,
+                    owner,
+                    sealed,
+                    &rows,
+                );
+            match opened {
                 Ok(plaintext) => {
                     // Each secret field is scrubbed on its own; the JSON
                     // envelope that carries them is not a secret.
@@ -1635,6 +1637,25 @@ mod tests {
         assert!(
             messages[0].text.len() < 20 * 1024,
             "the escaped text is cut until it fits"
+        );
+    }
+
+    #[test]
+    fn bot_write_vault_fields_are_clearing_owners() {
+        fn clearing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+        clearing::<crate::vault::SecretString>();
+
+        let fields: Vec<crate::vault::SecretString> =
+            crate::vault::scrub_field_values(None, "write-secret-value")
+                .expect("the legacy value decodes");
+        let mut builder = crate::vault::SecretSet::builder();
+        for value in fields {
+            builder.add_secret(&value);
+        }
+        let scrubber = builder.build();
+        assert_eq!(
+            scrub_bot_write_text(&scrubber, "before write-secret-value after").unwrap(),
+            "before [redacted] after"
         );
     }
 }

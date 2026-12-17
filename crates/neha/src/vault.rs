@@ -15,12 +15,162 @@
 //! without one holds only public values, such as a contact's details.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ts_rs::TS;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::id::Id;
+
+/// A plaintext Vault or credential value.
+///
+/// Every copy clears itself when dropped, including clones and decoded
+/// values. `Debug` never prints the value, and serde keeps the plain string
+/// shape on the wire.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretString(Zeroizing<String>);
+
+impl SecretString {
+    /// Wraps one secret value.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(Zeroizing::new(value.into()))
+    }
+
+    /// Returns the secret text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Returns the secret bytes for an encoded-form matcher.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for SecretString {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
+impl std::ops::Deref for SecretString {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl AsRef<str> for SecretString {
+    fn as_ref(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for SecretString {
+    fn borrow(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Hash for SecretString {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for SecretString {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SecretString {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.as_str().cmp(other.0.as_str())
+    }
+}
+
+impl PartialEq<str> for SecretString {
+    fn eq(&self, other: &str) -> bool {
+        self.0.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for SecretString {
+    fn eq(&self, other: &&str) -> bool {
+        self.0.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for SecretString {
+    fn eq(&self, other: &String) -> bool {
+        self.0.as_str() == other.as_str()
+    }
+}
+
+impl From<String> for SecretString {
+    fn from(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Zeroizing<String>> for SecretString {
+    fn from(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+}
+
+impl Zeroize for SecretString {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for SecretString {}
+
+impl Serialize for SecretString {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self(Zeroizing::new(value)))
+    }
+}
+
+/// Decodes one sealed payload into clearing per-field secret values.
+///
+/// A schema-less entry is its single `value`; a schema entry is the JSON map
+/// its fields name. Every retained value clears on drop, including values the
+/// caller does not use.
+#[must_use]
+pub fn decode_secret_values_clearing(
+    schema: Option<&VaultSchema>,
+    plaintext: &str,
+) -> Option<BTreeMap<String, SecretString>> {
+    match schema {
+        None => Some(BTreeMap::from([(
+            "value".to_owned(),
+            SecretString::from(plaintext),
+        )])),
+        Some(_) => serde_json::from_str::<BTreeMap<String, SecretString>>(plaintext).ok(),
+    }
+}
 
 /// The largest `name` a Vault entry carries, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 64;
@@ -705,6 +855,16 @@ impl VaultSchema {
         public: &BTreeMap<String, serde_json::Value>,
         secrets: &BTreeMap<String, String>,
     ) -> Result<(), VaultError> {
+        self.check_values_clearing(public, secrets)
+    }
+
+    /// The clearing-owner form of [`Self::check_values`] used by fill, scrub,
+    /// and Vault replace paths.
+    pub fn check_values_clearing<S: AsRef<str> + Serialize>(
+        &self,
+        public: &BTreeMap<String, serde_json::Value>,
+        secrets: &BTreeMap<String, S>,
+    ) -> Result<(), VaultError> {
         check_value_keys(self, public.keys(), false)?;
         check_value_keys(self, secrets.keys(), true)?;
         let mut secret_present = false;
@@ -719,18 +879,18 @@ impl VaultSchema {
                     "the Vault field {key:?} is not secret"
                 )));
             }
-            if value.is_empty() {
+            if value.as_ref().is_empty() {
                 continue;
             }
-            check_secret_value(field, value)?;
+            check_secret_value(field, value.as_ref())?;
             secret_present = true;
         }
         // The sealed plaintext is the JSON object that joins the fields, so the
         // bound counts its keys, quotes, and escapes too, not only the bytes a
         // User typed.
-        let encoded = serde_json::to_vec(secrets).map_err(|error| {
+        let encoded = Zeroizing::new(serde_json::to_vec(secrets).map_err(|error| {
             VaultError::Field(format!("cannot encode the Vault values: {error}"))
-        })?;
+        })?);
         if encoded.len() > MAX_ENTRY_SECRET_BYTES {
             return Err(VaultError::Field(format!(
                 "a Vault entry holds at most {MAX_ENTRY_SECRET_BYTES} bytes of encoded secret values"
@@ -755,7 +915,9 @@ impl VaultSchema {
                 ))
             })?;
             let present = if field.secret {
-                secrets.get(key).is_some_and(|value| !value.is_empty())
+                secrets
+                    .get(key)
+                    .is_some_and(|value| !value.as_ref().is_empty())
             } else {
                 public.contains_key(key)
             };
@@ -1075,6 +1237,10 @@ pub fn entry_variables(
 /// A legacy entry holds its single value directly; a structured entry holds a
 /// JSON object of field to secret. A plaintext that is not the shape the
 /// schema names is unreadable, never a value to guess at.
+///
+/// This remains a compatibility facade for tests and callers that need plain
+/// strings; production delivery, scrub, and replace paths use
+/// [`decode_secret_values_clearing`], whose values clear on drop.
 #[must_use]
 pub fn decode_secret_values(
     schema: Option<&VaultSchema>,
@@ -1087,16 +1253,20 @@ pub fn decode_secret_values(
 }
 
 /// Joins one entry's secret fields into the plaintext the Space seals.
+///
+/// The result is a clearing owner: callers pass it to the sealer without
+/// copying it into an ordinary `String`.
 pub fn encode_secret_values(
     schema: Option<&VaultSchema>,
-    secrets: &BTreeMap<String, String>,
-) -> Result<String, VaultError> {
+    secrets: &BTreeMap<String, impl AsRef<str> + Serialize>,
+) -> Result<SecretString, VaultError> {
     match schema {
         None => secrets
             .get("value")
-            .cloned()
+            .map(|value| SecretString::from(value.as_ref()))
             .ok_or_else(|| VaultError::Field("the Vault entry has no value".to_owned())),
         Some(_) => serde_json::to_string(secrets)
+            .map(SecretString::from)
             .map_err(|error| VaultError::Field(format!("cannot encode the Vault values: {error}"))),
     }
 }

@@ -58,9 +58,11 @@ A change of control is recorded as `neha.computer.control`; when a Bot moves to 
 
 ## What the Bot sees
 
-A Hosted Computer runs screen actions without asking. An Ask rule you add for a screen tool makes that tool wait for an answer in the Chat.
+A Hosted Computer runs screen actions without asking. An Ask rule you add for a screen or browser tool makes that tool wait for an answer in the Chat.
 
 The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Typed text is delivered as composed text, so a Screen receives Chinese and other scripts as written; a Local Linux Computer on X11 still limits typed text to the first two levels of its X11 keyboard map, while on Wayland text is synthesized through the desktop portal as keysyms.
+
+On a worker-backed Hosted Computer the Bot can also work the same visible browser through a loopback-only semantic channel inside the Worker container: it opens an `http://` or `https://` page, reads a bounded text snapshot of the page's controls and tabs with refs, and runs a batch of actions such as click, fill, select, press, scroll, upload, tab switch, back, or a Vault secret fill. The semantic tools use the same browser profile and Screen, so you can still watch and take control for sign-ins. A secret fill checks that the page is still on its HTTPS origin before setting the field; the value never reaches the Bot, the record, or logs. That check catches a page that changed or navigated after the snapshot, but it does not bind a saved entry to a particular site: the Bot chooses the entry and control, like the screen and app secret fills. A screenshot whose pixels match the previous one is returned as text instead of a repeated JPEG so coordinates remain usable, and three successful `screen_act` batches with unchanged trailing pictures since the last new screen picture add a warning to switch to a browser snapshot or a different action. Screen actions and `screen_act` scrolls also support horizontal directions.
 
 ## What the panel does not do yet
 

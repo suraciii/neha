@@ -69,13 +69,13 @@ A Local Computer is not part of this home. On its machine, back up its pairing f
 | Host database schema | 16 | A newer Host database refuses an older build |
 | Space record schema | 46 | A newer record refuses an older build |
 | Client-Space Protocol | 38 | The Space serves versions 33 through 38 from a client |
-| Computer channel | 23 | The Space accepts versions 18 through 23 from a Computer |
+| Computer channel | 24 | The Space accepts versions 18 through 24 from a Computer |
 
 The build migrates the Host database and every Space record in one step at start. It keeps no copy of the earlier schema, and there is no downgrade command.
 
 The Space serves its own browser client. A client whose Client-Space Protocol is outside versions 33 through 38 is refused and must load the build the Space serves, so keep the binary and its client directory from the same release. A client inside the window connects at the version it names. A desktop or Android shell loads the served client; updating the shell alone does not change the record, and updating the Space does not require reinstalling the shell.
 
-The Space accepts a Computer channel within its compatibility window (currently versions 18 through 23). Update the Space first, then the Local Computer daemon or the Worker image. An older daemon in the window still connects; a newer daemon is refused until the Space catches up. A Worker image must also match the Supervisor for the `auto` egress guard, so update the Space, Supervisor, and Worker images together.
+The Space accepts a Computer channel within its compatibility window (currently versions 18 through 24). Update the Space first, then the Local Computer daemon or the Worker image. An older daemon in the window still connects; a newer daemon is refused until the Space catches up. A Worker image must also match the Supervisor for the `auto` egress guard, so update the Space, Supervisor, and Worker images together.
 
 ### Beta previews
 

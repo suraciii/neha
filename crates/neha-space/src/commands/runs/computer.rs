@@ -228,6 +228,14 @@ impl ComputerRuntime for RunRuntime {
         }
     }
 
+    fn put_picture(&self, picture: neha_computer::Picture) {
+        match self {
+            Self::Managed(runtime) => runtime.put_picture(picture),
+            Self::Remote(runtime) => runtime.put_picture(picture),
+            Self::Ssh(runtime) => runtime.put_picture(picture),
+        }
+    }
+
     #[allow(clippy::manual_async_fn)]
     fn read_bytes(
         &self,

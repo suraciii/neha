@@ -18,7 +18,8 @@ use crate::process_sessions::LaunchSecrets;
 use neha_record::state::State;
 use neha_record::store::{MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, ReasoningRow};
 use neha_vault::{
-    SecretSet, VaultSelection, VaultValueRef, open_stored_vault_value, scrub_field_values,
+    SecretSet, SecretString, VaultSelection, VaultValueRef, open_stored_vault_value,
+    scrub_field_values,
 };
 
 /// The note a guarded action's successful result carries when its output is
@@ -59,9 +60,32 @@ impl Scrubbed {
     ///
     /// Both the run token (`NEHA_BOT_TOKEN`) and every Vault value receive
     /// full treatment through [`SecretSet`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(token: Option<&str>, values: &[String]) -> Self {
         Self {
             secrets: neha_vault::run_scope(token, values),
+        }
+    }
+
+    /// Compiles one scrubber for already clearing secret values.
+    pub fn from_secret_values(token: Option<&str>, values: &[SecretString]) -> Self {
+        Self {
+            secrets: neha_vault::run_scope(token, values),
+        }
+    }
+
+    /// Compiles one scrubber with extra borrowed secret values kept in a
+    /// clearing owner (for example a screen fill's `SecretString`) instead of
+    /// copying them into an ordinary `String`.
+    pub fn new_with_extra(token: Option<&str>, values: &[SecretString], extra: &[&str]) -> Self {
+        if extra.is_empty() {
+            return Self::from_secret_values(token, values);
+        }
+        let mut builder = SecretSet::builder();
+        neha_vault::add_run(&mut builder, token, values);
+        builder.extend_secrets(extra.iter().copied());
+        Self {
+            secrets: builder.build(),
         }
     }
 
@@ -197,7 +221,7 @@ impl Scrubbed {
 pub fn process_scrubber(
     secret: Option<&str>,
     launch: &LaunchSecrets,
-    current: &[String],
+    current: &[SecretString],
 ) -> Scrubbed {
     let mut values = launch.values.clone();
     values.extend_from_slice(current);
@@ -206,7 +230,7 @@ pub fn process_scrubber(
     {
         values.push(token.clone());
     }
-    Scrubbed::new(secret, &values)
+    Scrubbed::from_secret_values(secret, &values)
 }
 
 /// Resolves the scrubber one client's read of a recorded process uses.
@@ -246,7 +270,7 @@ pub async fn redaction_values(
     acting: Id,
     computer: Id,
     selection: &VaultSelection,
-) -> Option<Vec<String>> {
+) -> Option<Vec<SecretString>> {
     let Some(secrets) = secrets else {
         return Some(selection.values.clone());
     };
@@ -257,8 +281,8 @@ pub async fn redaction_values(
     let mut values = selection.values.clone();
     values.extend(historical_values(state, store, secrets, acting, previous).await?);
     // One value carried by several entries is searched once.
-    values.sort_unstable();
-    values.dedup();
+    values.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+    values.dedup_by(|left, right| left.as_str() == right.as_str());
     Some(values)
 }
 
@@ -299,7 +323,7 @@ pub async fn historical_values(
     secrets: &dyn BotSecrets,
     acting: Id,
     mut previous: Vec<VaultValueRef>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<SecretString>> {
     if previous.is_empty() {
         return Some(Vec::new());
     }
@@ -308,7 +332,7 @@ pub async fn historical_values(
     let mut values = Vec::with_capacity(previous.len());
     let sealer: &dyn neha_vault::VaultSealer = secrets;
     for selected in previous.drain(..) {
-        let opened = open_stored_vault_value(
+        let opened: Result<SecretString, neha_vault::VaultOpenError> = open_stored_vault_value(
             sealer,
             selected.entry,
             selected.owner,

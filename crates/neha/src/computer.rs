@@ -15,6 +15,7 @@ use thiserror::Error;
 use ts_rs::TS;
 
 pub use crate::record::ShellOutput;
+pub use crate::vault::SecretString as SecretText;
 
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,6 +37,84 @@ pub const MAX_WAIT: Duration = Duration::from_secs(25);
 /// The Vault's blind typing and the loop's own screen action share this bound,
 /// so a value the Vault resolves can never exceed what the Computer accepts.
 pub const MAX_TYPE_CHARS: usize = 2000;
+
+/// The most bytes one `browser_navigate` URL accepts.
+pub const MAX_BROWSER_URL_BYTES: usize = 8 * 1024;
+
+/// The longest character sequence a `browser_snapshot` query accepts.
+pub const MAX_BROWSER_QUERY_BYTES: usize = 256;
+
+/// The longest key chord a browser `press` accepts.
+pub const MAX_BROWSER_KEY_BYTES: usize = 64;
+
+/// The longest text a browser `select` chooses or a value a browser control
+/// receives beyond the blind secret fill bound.
+pub const MAX_BROWSER_SELECT_CHARS: usize = 1024;
+
+/// The longest file path a browser `upload` accepts, in bytes.
+pub const MAX_BROWSER_PATH_BYTES: usize = 4096;
+
+/// The most browser page tabs a snapshot lists.
+pub const MAX_BROWSER_TABS: usize = 16;
+
+/// Whether one browser control ref names the canonical `@e<digits>` shape.
+///
+/// The shape is checked before a ref reaches an isolated script, so a model
+/// cannot smuggle JavaScript through a target field.
+#[must_use]
+pub fn valid_browser_ref(target: &str) -> bool {
+    let Some(rest) = target.strip_prefix("@e") else {
+        return false;
+    };
+    !rest.is_empty() && rest.len() <= 6 && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Returns the trimmed `http://` or `https://` URL a browser tool accepts.
+///
+/// Every other scheme — `file:`, `javascript:`, `data:`, `about:`, `blob:`,
+/// and `chrome:` included — is refused before a URL reaches Chromium.
+///
+/// # Errors
+///
+/// Returns a readable message naming the bound or the refused URL.
+pub fn validate_browser_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("browser_navigate needs an http:// or https:// URL".to_owned());
+    }
+    if trimmed.len() > MAX_BROWSER_URL_BYTES {
+        return Err(format!(
+            "a browser URL is at most {MAX_BROWSER_URL_BYTES} bytes"
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err("a browser URL must not contain spaces or control characters".to_owned());
+    }
+    let prefix: String = trimmed
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let scheme = if prefix.starts_with("https://") {
+        "https://"
+    } else if prefix.starts_with("http://") {
+        "http://"
+    } else {
+        let shown: String = trimmed.chars().take(64).collect();
+        return Err(format!(
+            "browser_navigate accepts only http:// and https:// URLs; refused {shown:?}"
+        ));
+    };
+    let authority = &trimmed[scheme.len()..];
+    let host = authority.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with(':') {
+        return Err("browser_navigate needs a URL with a host".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// One action a Bot asks its Computer to run.
 ///
@@ -195,6 +274,13 @@ pub trait ComputerRuntime {
         None
     }
 
+    /// Returns a picture the caller inspected back to the slot the loop reads.
+    ///
+    /// The Space takes a screenshot's picture to compare its digest with the
+    /// previous screen picture and puts a changed picture back so the loop
+    /// records and sends it. A runtime with no picture slot ignores it.
+    fn put_picture(&self, _picture: Picture) {}
+
     /// Reads a file's bytes from the workspace.
     ///
     /// [`ByteError::Lost`] means the answer never came back and whether the
@@ -323,7 +409,137 @@ pub enum Pointer {
         y: u32,
         /// How far up (negative) or down (positive).
         delta: i32,
+        /// How far left (negative) or right (positive).
+        ///
+        /// Absent from a wheel decided before horizontal scrolling existed,
+        /// and omitted when zero so vertical actions keep their old wire shape.
+        #[serde(default, skip_serializing_if = "is_zero_i32")]
+        dx: i32,
     },
+}
+
+/// Whether a horizontal scroll axis is at its default zero.
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
+/// One action a `browser_act` call runs in the Bot's Hosted browser.
+///
+/// Refs (`@eN`) come from the latest `browser_snapshot`; a navigation, tab
+/// switch, or page change makes them stale and the action fails instead of
+/// clicking or filling the wrong control.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BrowserAction {
+    /// Clicks one control from the latest snapshot.
+    Click {
+        /// The control's `@eN` ref.
+        target: String,
+    },
+    /// Replaces the value of a text control and fires input and change events.
+    Fill {
+        /// The control's `@eN` ref.
+        target: String,
+        /// The text to place in the control.
+        text: String,
+    },
+    /// Focuses an optional control and inserts text as a real text input.
+    Type {
+        /// The control to focus, when the call names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        /// The text to type.
+        text: String,
+    },
+    /// Selects a `<select>` option by value.
+    Select {
+        /// The control's `@eN` ref.
+        target: String,
+        /// The option value to choose.
+        value: String,
+    },
+    /// Presses one key or key chord, such as `Enter` or `ctrl+a`.
+    Press {
+        /// The key or chord.
+        key: String,
+    },
+    /// Scrolls the page or one control by wheel steps.
+    Scroll {
+        /// Which way the wheel turns.
+        direction: ScrollDirection,
+        /// How many wheel steps, 1 through 10.
+        amount: u8,
+        /// The control to scroll under, or `None` for the viewport centre.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+    /// Uploads one Workspace file to a file input.
+    Upload {
+        /// The file input's `@eN` ref.
+        target: String,
+        /// The path inside the Computer's Workspace.
+        path: String,
+    },
+    /// Blindly fills a Vault secret into a control on an HTTPS page.
+    FillSecret {
+        /// The control's `@eN` ref.
+        target: String,
+        /// The unsealed secret text; never echoed or logged.
+        text: SecretText,
+    },
+    /// Switches to another open page tab from the snapshot's tab list.
+    SwitchTab {
+        /// The tab's zero-based index.
+        index: u32,
+    },
+    /// Goes back one page in the tab's history.
+    Back,
+}
+
+impl std::fmt::Debug for BrowserAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Click { target } => f.debug_struct("Click").field("target", target).finish(),
+            Self::Fill { target, text } => f
+                .debug_struct("Fill")
+                .field("target", target)
+                .field("text", text)
+                .finish(),
+            Self::Type { target, text } => f
+                .debug_struct("Type")
+                .field("target", target)
+                .field("text", text)
+                .finish(),
+            Self::Select { target, value } => f
+                .debug_struct("Select")
+                .field("target", target)
+                .field("value", value)
+                .finish(),
+            Self::Press { key } => f.debug_struct("Press").field("key", key).finish(),
+            Self::Scroll {
+                direction,
+                amount,
+                target,
+            } => f
+                .debug_struct("Scroll")
+                .field("direction", direction)
+                .field("amount", amount)
+                .field("target", target)
+                .finish(),
+            Self::Upload { target, path } => f
+                .debug_struct("Upload")
+                .field("target", target)
+                .field("path", path)
+                .finish(),
+            Self::FillSecret { target, .. } => f
+                .debug_struct("FillSecret")
+                .field("target", target)
+                .field("text", &"[redacted]")
+                .finish(),
+            Self::SwitchTab { index } => f.debug_struct("SwitchTab").field("index", index).finish(),
+            Self::Back => f.write_str("Back"),
+        }
+    }
 }
 
 /// One action on a Bot's screen.
@@ -352,7 +568,7 @@ pub enum ScreenCommand {
     AppType { target: String, text: String },
     /// Types a Vault secret into one control from the Bot's latest snapshot
     /// without echoing its text or length.
-    AppTypeSecret { target: String, text: String },
+    AppTypeSecret { target: String, text: SecretText },
     /// Replaces the value of a target control.
     AppSetValue { target: String, value: String },
     /// Scrolls a target control in its own window.
@@ -411,7 +627,7 @@ pub enum ScreenCommand {
     /// Types a Vault secret without echoing its text or length.
     TypeSecret {
         /// The unsealed text to type.
-        text: String,
+        text: SecretText,
     },
     /// Presses a key chord, such as `ctrl+l` or `Enter`.
     Key {
@@ -424,6 +640,22 @@ pub enum ScreenCommand {
     Wait {
         /// How long to wait.
         ms: u64,
+    },
+    /// Opens an http(s) URL in the Bot's Hosted browser.
+    BrowserNavigate {
+        /// The validated http(s) URL.
+        url: String,
+    },
+    /// Reads a bounded semantic snapshot of the current Hosted browser page.
+    BrowserSnapshot {
+        /// Optional case-insensitive filter for controls or page text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// Runs one action in the Bot's Hosted browser against its latest snapshot.
+    BrowserAct {
+        /// The action to run.
+        action: BrowserAction,
     },
 }
 
@@ -654,6 +886,17 @@ impl std::fmt::Debug for ScreenCommand {
                 .field("window", window)
                 .field("action", action)
                 .finish(),
+            Self::BrowserNavigate { url } => {
+                f.debug_struct("BrowserNavigate").field("url", url).finish()
+            }
+            Self::BrowserSnapshot { query } => f
+                .debug_struct("BrowserSnapshot")
+                .field("query", query)
+                .finish(),
+            Self::BrowserAct { action } => f
+                .debug_struct("BrowserAct")
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -703,9 +946,26 @@ impl ScreenCommand {
             | Self::AppType { .. }
             | Self::AppTypeSecret { .. }
             | Self::AppSetValue { .. }
-            | Self::AppScroll { .. } => true,
+            | Self::AppScroll { .. }
+            | Self::BrowserNavigate { .. }
+            | Self::BrowserAct { .. } => true,
             _ => false,
         }
+    }
+
+    /// Whether this operation belongs to a Hosted browser's CDP tools.
+    #[must_use]
+    pub fn is_browser(&self) -> bool {
+        matches!(
+            self,
+            Self::BrowserNavigate { .. } | Self::BrowserSnapshot { .. } | Self::BrowserAct { .. }
+        )
+    }
+
+    /// Whether this operation scrolls along the horizontal wheel axis.
+    #[must_use]
+    pub fn has_horizontal_scroll(&self) -> bool {
+        matches!(self, Self::Pointer { pointer: Pointer::Scroll { dx, .. } } if *dx != 0)
     }
 }
 
@@ -1247,8 +1507,8 @@ pub struct ProcessInfo {
 /// adds the Hosted Computer screen size: the one-way
 /// `HostFrame::ScreenGeometry` restatement and the acknowledged
 /// `HostFrame::SetScreenGeometry` request, answered by
-/// `DeviceFrame::ScreenGeometryApplied`. A Space accepts versions 18 through
-/// 21 during a rolling upgrade. It sends no geometry frame to a version 20
+/// `DeviceFrame::ScreenGeometryApplied`. A Space accepted versions 18 through
+/// 21 while version 21 was current. It sends no geometry frame to a version 20
 /// Computer, refuses a resolution change while a version 20 Computer is
 /// connected or offline, and refuses a version 20 Worker whose Computer has a
 /// non-standard recorded size. It sends neither Write field to a version 20 or
@@ -1269,9 +1529,16 @@ pub struct ProcessInfo {
 /// status. A Space sends no MCP frame to a version 22 or older Computer: that
 /// daemon would close the channel on the unknown frame, so the request is
 /// refused with an upgrade message instead. Version 23 is also
-/// [`COMPUTER_MCP_VERSION`], and a Space accepts versions 18 through 23 during
-/// a rolling upgrade.
-pub const CHANNEL_VERSION: u32 = 23;
+/// [`COMPUTER_MCP_VERSION`].
+///
+/// Version 24 adds the Hosted browser semantic tools (`browser_navigate`,
+/// `browser_snapshot`, `browser_act`) over the visible Worker browser's
+/// loopback CDP port, and the horizontal axis on a screen pointer scroll. A
+/// Space sends no browser command or horizontal scroll to a version 23 or
+/// older Computer: an older daemon would reject the unknown command and drop
+/// the channel, and an older pointer scroll would ignore the horizontal axis.
+/// A Space accepts versions 18 through 24 during a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 24;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1396,6 +1663,21 @@ pub const COMPUTER_MCP_VERSION: u32 = 23;
 /// daemon for full access on execution frames and keeps the old fence on its
 /// file frames.
 pub const LOCAL_NATIVE_VERSION: u32 = 19;
+
+/// The channel version that first carries the Hosted browser semantic tools.
+///
+/// A daemon that predates `ScreenCommand::BrowserNavigate`,
+/// `BrowserSnapshot`, and `BrowserAct` would reject the unknown variant and
+/// drop the whole channel, so a Space refuses those commands before sending
+/// them to an older Computer. This stays its own number so a later bump does
+/// not start sending browser commands to a Computer that cannot serve them.
+pub const BROWSER_CDP_VERSION: u32 = 24;
+
+/// The channel version that first carries the horizontal screen scroll axis.
+///
+/// An older daemon ignores the `dx` field on `Pointer::Scroll`, so a Space
+/// refuses a horizontal scroll to it instead of silently turning nothing.
+pub const HORIZONTAL_SCROLL_VERSION: u32 = 24;
 
 /// Returns why a Computer of one channel version cannot run a process session.
 ///
@@ -1542,6 +1824,37 @@ pub fn app_observe_version_refusal(version: u32) -> Option<String> {
     }
     Some(format!(
         "this Computer speaks channel version {version}, which does not support the full Local application-control surface (app_observe, app_act, or a filtered app_windows); update the Computer to channel version {APP_OBSERVE_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot run Hosted browser
+/// semantic tools.
+///
+/// A daemon older than [`BROWSER_CDP_VERSION`] would reject the unknown
+/// `ScreenCommand::Browser*` variant and drop the whole channel, so the Space
+/// refuses before serialization and again after binding.
+#[must_use]
+pub fn browser_cdp_version_refusal(version: u32) -> Option<String> {
+    if version >= BROWSER_CDP_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot run Hosted browser tools; update the Computer to channel version {BROWSER_CDP_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot scroll horizontally.
+///
+/// A daemon older than [`HORIZONTAL_SCROLL_VERSION`] ignores the horizontal
+/// axis on `Pointer::Scroll`, so the Space refuses the action instead of
+/// silently scrolling the wrong way.
+#[must_use]
+pub fn horizontal_scroll_version_refusal(version: u32) -> Option<String> {
+    if version >= HORIZONTAL_SCROLL_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot scroll horizontally; update the Computer to channel version {HORIZONTAL_SCROLL_VERSION} and reconnect it, then try again"
     ))
 }
 
@@ -2226,10 +2539,11 @@ fn signal_name(signal: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppAction, AppControlDriver, AppMouseButton, FileContent, HEAD_BYTES, MAX_READ_BYTES,
-        Picture, PictureFormat, ScreenCommand, ShellStream, TAIL_BYTES,
+        AppAction, AppControlDriver, AppMouseButton, BrowserAction, FileContent, HEAD_BYTES,
+        MAX_READ_BYTES, Picture, PictureFormat, ScreenCommand, SecretText, ShellStream, TAIL_BYTES,
         app_observe_version_refusal, render_file, truncate,
     };
+    use zeroize::{Zeroize, ZeroizeOnDrop};
 
     #[test]
     fn legacy_screen_commands_round_trip_and_the_new_forms_are_explicit() {
@@ -2304,7 +2618,7 @@ mod tests {
         // Secret text is never rendered in Debug.
         let secret = ScreenCommand::AppTypeSecret {
             target: "@s:e1".to_owned(),
-            text: "hunter2".to_owned(),
+            text: "hunter2".into(),
         };
         let debug = format!("{secret:?}");
         assert!(!debug.contains("hunter2"), "{debug}");
@@ -2424,5 +2738,45 @@ mod tests {
             error,
             "cannot read image bad.jpg: the image could not be decoded: broken"
         );
+    }
+
+    #[test]
+    fn secret_text_zeroizes_in_place_and_keeps_the_wire_as_a_plain_string() {
+        fn clearing<T: Zeroize + ZeroizeOnDrop + Clone>() {}
+        clearing::<SecretText>();
+
+        let mut secret = SecretText::from("correct-horse");
+        assert_eq!(secret.as_str(), "correct-horse");
+        assert_eq!(
+            serde_json::to_string(&secret).expect("serializes"),
+            "\"correct-horse\""
+        );
+        let parsed: SecretText = serde_json::from_str("\"battery-staple\"").expect("decodes");
+        assert_eq!(parsed.as_str(), "battery-staple");
+        assert_eq!(format!("{secret:?}"), "[redacted]");
+
+        let command = ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e2".to_owned(),
+                text: secret.clone(),
+            },
+        };
+        let debug = format!("{command:?}");
+        assert!(!debug.contains("correct-horse"), "{debug}");
+        let wire = serde_json::to_value(&command).expect("serializes");
+        assert_eq!(wire["action"]["text"], "correct-horse");
+        assert!(
+            serde_json::from_value::<ScreenCommand>(wire)
+                .expect("decodes")
+                .is_input()
+        );
+
+        let clone = secret.clone();
+        secret.zeroize();
+        assert!(secret.as_str().is_empty(), "zeroize clears this owner");
+        assert_eq!(clone.as_str(), "correct-horse", "clones own their own copy");
+        let mut clone = clone;
+        clone.zeroize();
+        assert!(clone.as_str().is_empty());
     }
 }

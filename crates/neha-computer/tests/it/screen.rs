@@ -1302,6 +1302,7 @@ async fn a_bot_reads_its_screen_and_moves_the_pointer_on_it() {
             x: 100,
             y: 50,
             delta: -1,
+            dx: 0,
         })
         .expect("the wheel turns");
     // Holding and releasing the left button is two actions, not a click.
@@ -3016,4 +3017,211 @@ fn x11_button_receiver_helper() {
             _ => {}
         }
     }
+}
+
+/// The Hosted browser's CDP endpoint stays on loopback and serves semantic
+/// snapshots and actions against the same visible Chromium.
+#[cfg(all(target_os = "linux", feature = "daemon"))]
+#[tokio::test]
+async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
+    if !present("Xvnc") || !present("openbox") {
+        eprintln!("skipped: this machine has no Xvnc or openbox");
+        return;
+    }
+    let Some(chromium) = chromium_binary() else {
+        eprintln!("skipped: this machine has no Chromium binary");
+        return;
+    };
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(2);
+    let settings = DesktopSettings {
+        server: "Xvnc".to_owned(),
+        window_manager: "openbox".to_owned(),
+        browser: chromium,
+        ibus: None,
+        geometry: "800x600".to_owned(),
+        frame_rate: 5,
+        displays: displays.range(),
+        ..DesktopSettings::default()
+    };
+    let desktops = Desktops::new(root.path(), settings);
+
+    // A small local page the browser opens over plain HTTP (only loopback).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a local test HTTP listener");
+    let http_port = listener.local_addr().expect("the test HTTP address").port();
+    let page = "<!doctype html><html><head><title>Neha Browser Test</title></head><body>\
+        <h1>Sign in</h1>\
+        <label for=\"email\">Email</label><input id=\"email\" type=\"email\" placeholder=\"you@example.com\">\
+        <label for=\"password\">Password</label><input id=\"password\" type=\"password\">\
+        <label for=\"country\">Country</label><select id=\"country\"><option value=\"us\">United States</option><option value=\"ca\">Canada</option></select>\
+        <button id=\"go\" type=\"button\">Sign in</button><a href=\"/next\">Next</a>\
+        </body></html>";
+    let page = page.as_bytes().to_vec();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let page = page.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    page.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.write_all(&page).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let address = desktops
+        .ensure("bot-1")
+        .await
+        .expect("the Hosted desktop starts");
+    let port = address.cdp_port;
+    assert_eq!(port, 9220 + address.display);
+
+    // Chromium may take a moment after mapping its window to open CDP.
+    let mut version = None;
+    for _ in 0..80 {
+        if let Ok(found) = neha_computer::browser::cdp_version(port).await {
+            version = Some(found);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let version = version.expect("the browser answers CDP /json/version");
+    let browser = version["Browser"].as_str().unwrap_or_default();
+    assert!(
+        browser.contains("Chromium") || browser.contains("Chrome"),
+        "unexpected CDP browser version: {browser}"
+    );
+
+    // The listener exists on 127.0.0.1 and never on the wildcard address.
+    let port_hex = format!("{port:04X}");
+    let mut listeners = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(contents) = std::fs::read_to_string(table) else {
+            continue;
+        };
+        for line in contents.lines().skip(1) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 4 || fields[3] != "0A" {
+                continue;
+            }
+            if let Some((address, local_port)) = fields[1].split_once(':')
+                && local_port == port_hex
+            {
+                listeners.push((table.to_owned(), address.to_owned()));
+            }
+        }
+    }
+    assert!(
+        listeners.iter().any(|(_, address)| address == "0100007F"),
+        "expected a 127.0.0.1 listener on port {port}, found {listeners:?}"
+    );
+    for (table, address) in &listeners {
+        assert!(
+            address == "0100007F" || address == "00000000000000000000000001000000",
+            "CDP listener on {table} is not loopback: {address}"
+        );
+    }
+
+    let mut session = neha_computer::browser::BrowserSession::new(port);
+    let workspace_root = root.path();
+    let url = format!("http://127.0.0.1:{http_port}/");
+    let navigated = neha_computer::browser::perform(
+        &mut session,
+        "bot-1",
+        workspace_root,
+        port,
+        &neha::computer::ScreenCommand::BrowserNavigate { url: url.clone() },
+    )
+    .await
+    .expect("the browser opens the local page");
+    assert!(navigated.contains("URL: http://127.0.0.1:"), "{navigated}");
+    assert!(navigated.contains("Neha Browser Test"), "{navigated}");
+    assert!(navigated.contains("Status: loaded"), "{navigated}");
+
+    let snapshot = neha_computer::browser::perform(
+        &mut session,
+        "bot-1",
+        workspace_root,
+        port,
+        &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
+    )
+    .await
+    .expect("the browser reads a semantic snapshot");
+    assert!(snapshot.contains("Neha Browser Test"), "{snapshot}");
+    assert!(snapshot.contains("Sign in"), "{snapshot}");
+    assert!(snapshot.contains("Email"), "{snapshot}");
+    assert!(snapshot.contains("Password"), "{snapshot}");
+    assert!(snapshot.contains("combobox"), "{snapshot}");
+    let email_ref = snapshot
+        .lines()
+        .find(|line| line.contains("textbox \"Email\""))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("an Email ref")
+        .to_owned();
+    let filled = neha_computer::browser::perform(
+        &mut session,
+        "bot-1",
+        workspace_root,
+        port,
+        &neha::computer::ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::Fill {
+                target: email_ref,
+                text: "ada@example.com".to_owned(),
+            },
+        },
+    )
+    .await
+    .expect("fill sets the input value");
+    assert!(filled.contains("filled"), "{filled}");
+    let after = neha_computer::browser::perform(
+        &mut session,
+        "bot-1",
+        workspace_root,
+        port,
+        &neha::computer::ScreenCommand::BrowserSnapshot { query: None },
+    )
+    .await
+    .expect("a second snapshot");
+    assert!(
+        after.contains("ada@example.com"),
+        "the filled value shows in the next snapshot: {after}"
+    );
+
+    // A Vault secret fill on an HTTP page is refused and never echoes the value.
+    let password_ref = after
+        .lines()
+        .find(|line| line.contains("textbox \"Password\""))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("a Password ref")
+        .to_owned();
+    let refused = neha_computer::browser::perform(
+        &mut session,
+        "bot-1",
+        workspace_root,
+        port,
+        &neha::computer::ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::FillSecret {
+                target: password_ref,
+                text: "do-not-echo-me".into(),
+            },
+        },
+    )
+    .await
+    .expect_err("plain HTTP refuses a secret fill");
+    assert!(refused.contains("HTTPS"), "{refused}");
+    assert!(!refused.contains("do-not-echo-me"), "{refused}");
+
+    desktops.stop("bot-1").await;
+    server.abort();
 }

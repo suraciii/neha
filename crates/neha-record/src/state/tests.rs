@@ -2049,8 +2049,8 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
             8,
         ))
         .unwrap();
-    // A succeeded screenshot whose picture never reached the record is no
-    // observation.
+    // A failed screenshot is no observation, even though the tool is the
+    // built-in one.
     state
         .apply(&acted_event(
             EventKind::ActionFinished,
@@ -2062,8 +2062,8 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
                 "action": action,
                 "tool": "screenshot",
                 "server": null,
-                "status": "succeeded",
-                "output": "",
+                "status": "failed",
+                "output": "the screen was not captured",
                 "truncated": false,
                 "omitted_bytes": 0,
                 "error": null,
@@ -2072,7 +2072,10 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
             9,
         ))
         .unwrap();
-    assert!(state.is_handoff_resume(run), "no picture, no observation");
+    assert!(
+        state.is_handoff_resume(run) && !state.observed_after_handoff(run),
+        "a failed screenshot observes nothing"
+    );
 
     // A server's tool that shares the built-in name clears nothing.
     let server_action = Id::new();
@@ -2118,7 +2121,7 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
         ))
         .unwrap();
     assert!(
-        state.is_handoff_resume(run),
+        state.is_handoff_resume(run) && !state.observed_after_handoff(run),
         "only the built-in screenshot is an observation"
     );
 
@@ -2133,12 +2136,13 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
         ))
         .unwrap();
     assert!(
-        state.is_handoff_resume(run),
+        state.is_handoff_resume(run) && !state.observed_after_handoff(run),
         "a step with no observation does not clear the guard"
     );
 
-    // A later step's successful screenshot clears it once that step
-    // completes.
+    // A later step's successful screenshot whose pixels matched the previous
+    // picture returns text only; it is still a fresh look and clears the
+    // guard once that step completes.
     let observing = Id::new();
     state
         .apply(&acted_event(
@@ -2171,16 +2175,19 @@ fn a_screenshot_without_a_picture_or_from_a_server_leaves_the_guard_on() {
                 "tool": "screenshot",
                 "server": null,
                 "status": "succeeded",
-                "output": "",
+                "output": "Screen unchanged since previous screenshot; coordinates remain valid.",
                 "truncated": false,
                 "omitted_bytes": 0,
                 "error": null,
-                "image": "digest",
+                "image": null,
             }),
             14,
         ))
         .unwrap();
-    assert!(state.is_handoff_resume(run));
+    assert!(
+        state.is_handoff_resume(run) && state.observed_after_handoff(run),
+        "an unchanged text-only screenshot is still an observation"
+    );
     state
         .apply(&acted_event(
             EventKind::RunStep,

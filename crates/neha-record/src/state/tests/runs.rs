@@ -1478,6 +1478,160 @@ fn a_refused_input_leaves_a_requirement_the_record_replays_and_a_picture_ends() 
 }
 
 #[test]
+fn a_text_only_observation_ends_the_requirement_while_an_unobserved_batch_does_not() {
+    for (tool, arguments, observed) in [
+        ("screenshot", serde_json::json!({}), true),
+        ("browser_snapshot", serde_json::json!({}), true),
+        (
+            "browser_navigate",
+            serde_json::json!({"url": "https://example.com"}),
+            false,
+        ),
+        (
+            "screen_act",
+            serde_json::json!({"actions": [], "observe": true}),
+            true,
+        ),
+        (
+            "screen_act",
+            serde_json::json!({"actions": [], "observe": false}),
+            false,
+        ),
+    ] {
+        let owner = Id::new();
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        let run = Id::new();
+        let mut state = State::default();
+        bot_chat(&mut state, owner, bot, chat, computer);
+        apply_run(
+            &mut state,
+            EventKind::RunQueued,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            4,
+        );
+        apply_run(
+            &mut state,
+            EventKind::RunStarted,
+            bot,
+            owner,
+            run_data(chat, bot, run),
+            5,
+        );
+        let refused = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": refused,
+                    "tool": "screen_act",
+                    "server": null,
+                    "arguments": {},
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                    "decision": 0,
+                }),
+                6,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "action": refused,
+                    "tool": "screen_act",
+                    "server": null,
+                    "status": "failed",
+                    "output": "the screen changed while this action was ready",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": null,
+                    "observation_required": true,
+                }),
+                7,
+            ))
+            .unwrap();
+        assert!(state.observation_required(run), "{tool} {arguments}");
+
+        let action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "action": action,
+                    "tool": tool,
+                    "server": null,
+                    "arguments": arguments,
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                    "decision": 0,
+                }),
+                8,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "action": action,
+                    "tool": tool,
+                    "server": null,
+                    "status": "succeeded",
+                    "output": "Screen unchanged since previous screenshot; coordinates remain valid.",
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                    "error": null,
+                    "image": null,
+                }),
+                9,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 2,
+                    "content": null,
+                    "calls": [],
+                    "usage": null,
+                    "decision": 0,
+                }),
+                10,
+            ))
+            .unwrap();
+        assert_eq!(
+            state.observation_required(run),
+            !observed,
+            "{tool} {arguments} must {}end the observation requirement",
+            if observed { "" } else { "not " }
+        );
+    }
+}
+
+#[test]
 fn a_screenshot_that_lands_after_a_handoff_keeps_the_look_it_took() {
     let owner = Id::new();
     let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());

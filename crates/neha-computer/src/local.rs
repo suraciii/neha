@@ -881,6 +881,10 @@ impl ComputerRuntime for LocalRuntime {
             .and_then(|mut picture| picture.take())
     }
 
+    fn put_picture(&self, picture: Picture) {
+        self.keep_picture(picture);
+    }
+
     // A File take reads what the runtime can reach: the managed workspace, or
     // anything the machine user can read. One File is at most
     // `neha::file::MAX_FILE_BYTES`, the same limit the managed mode has always

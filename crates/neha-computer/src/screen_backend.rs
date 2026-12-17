@@ -240,21 +240,17 @@ fn type_text_with_input(
 async fn type_text_in_background(
     display: String,
     input: Option<(Arc<Input>, u32)>,
-    mut text: String,
+    text: zeroize::Zeroizing<String>,
     cancel: InjectCancel,
 ) -> Result<usize, String> {
-    tokio::task::spawn_blocking(move || {
-        let result = match ScreenDriver::open(&display) {
-            Ok(driver) => {
-                let input = input
-                    .as_ref()
-                    .map(|(input, browser)| (input.as_ref(), *browser));
-                type_text_with_input(&driver, input, &text, &cancel)
-            }
-            Err(_) => Err("the screen did not open".to_owned()),
-        };
-        text.zeroize();
-        result
+    tokio::task::spawn_blocking(move || match ScreenDriver::open(&display) {
+        Ok(driver) => {
+            let input = input
+                .as_ref()
+                .map(|(input, browser)| (input.as_ref(), *browser));
+            type_text_with_input(&driver, input, text.as_str(), &cancel)
+        }
+        Err(_) => Err("the screen did not open".to_owned()),
     })
     .await
     .map_err(|error| format!("the text input task did not finish: {error}"))?
@@ -315,7 +311,8 @@ impl ScreenBackend for Desktops {
         if command.is_app() {
             return Err("application refs require a Local Computer".into());
         }
-        let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
+        let display_number = self.display(bot).await.map_err(|e| e.to_string())?;
+        let display = format!(":{display_number}");
         let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
             ScreenCommand::Screenshot => {
@@ -332,7 +329,7 @@ impl ScreenBackend for Desktops {
                 let typed = type_text_in_background(
                     display.clone(),
                     input,
-                    text.clone(),
+                    zeroize::Zeroizing::new(text.clone()),
                     InjectCancel::new(),
                 )
                 .await?;
@@ -347,7 +344,7 @@ impl ScreenBackend for Desktops {
                     type_text_in_background(
                         display.clone(),
                         input,
-                        text.clone(),
+                        zeroize::Zeroizing::new(text.as_str().to_owned()),
                         InjectCancel::new(),
                     )
                     .await,
@@ -368,6 +365,18 @@ impl ScreenBackend for Desktops {
                 ))
                 .await;
                 Ok("done".into())
+            }
+            #[cfg(feature = "daemon")]
+            ScreenCommand::BrowserNavigate { .. }
+            | ScreenCommand::BrowserSnapshot { .. }
+            | ScreenCommand::BrowserAct { .. } => {
+                return self.perform_browser(bot, display_number, command).await;
+            }
+            #[cfg(not(feature = "daemon"))]
+            ScreenCommand::BrowserNavigate { .. }
+            | ScreenCommand::BrowserSnapshot { .. }
+            | ScreenCommand::BrowserAct { .. } => {
+                return Err("browser tools require a Hosted Worker daemon".into());
             }
             _ => return Err("unsupported Hosted screen action".into()),
         };

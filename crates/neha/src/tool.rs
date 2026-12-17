@@ -82,6 +82,12 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
+/// The tool that opens an http(s) URL in the Bot's Hosted browser.
+pub const BROWSER_NAVIGATE: &str = "browser_navigate";
+/// The tool that reads a bounded semantic snapshot of the Hosted browser page.
+pub const BROWSER_SNAPSHOT: &str = "browser_snapshot";
+/// The tool that runs browser actions against the latest browser snapshot.
+pub const BROWSER_ACT: &str = "browser_act";
 /// The built-in tool that blindly types a Vault secret into a Local app control.
 pub const APP_TYPE_SECRET: &str = "app_type_secret";
 /// Lists the Local Computer's targetable applications and windows.
@@ -104,6 +110,8 @@ pub const LEGACY_APP_NAMES: [&str; 6] = [
 ];
 /// The screen tools, in the order they are offered.
 pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
+/// The Hosted browser semantic tools, in the order they are offered.
+pub const BROWSER_NAMES: [&str; 3] = [BROWSER_NAVIGATE, BROWSER_SNAPSHOT, BROWSER_ACT];
 /// The Space management tool that reads one Board context.
 pub const SPACE_READ_CONTEXT: &str = "space_read_context";
 /// The Space management tool that adds a member to a Group.
@@ -220,17 +228,21 @@ pub fn is_subagent(name: &str) -> bool {
 /// and the next decision, not the deliberate observation the resumed run owes.
 #[must_use]
 pub fn clears_observation(name: &str) -> bool {
-    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot"
+    name == SCREENSHOT || name == APP_OBSERVE || name == "app_snapshot" || name == BROWSER_SNAPSHOT
 }
 
 /// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs
 /// recorded pixels. A Local app observation carries its observation as text,
 /// with optional pixels when `app_observe` asked for a screenshot.
+///
+/// A `browser_snapshot` reads external page text, so it is always an
+/// observation even without a picture.
 #[must_use]
 pub fn observes_screen(name: &str, has_picture: bool) -> bool {
     (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture)
         || name == APP_OBSERVE
         || name == "app_snapshot"
+        || name == BROWSER_SNAPSHOT
 }
 
 /// Whether a tool is one of the current Local application-control tools.
@@ -259,10 +271,43 @@ pub fn is_app_read(name: &str) -> bool {
     matches!(name, APP_WINDOWS | APP_OBSERVE | "app_snapshot")
 }
 
+/// Whether a successful screen call is an observation even without a picture.
+///
+/// A screenshot whose pixels match the last picture it returned is answered
+/// with text only, and so is a `screen_act` whose trailing screenshot is
+/// unchanged. Both are still fresh looks at the screen: the caller checks the
+/// call's status before treating this as a successful observation. A
+/// `screen_act` with `observe: false` returned no look and does not count.
+#[must_use]
+pub fn observes_screen_result(
+    name: &str,
+    arguments: &serde_json::Value,
+    has_picture: bool,
+) -> bool {
+    match name {
+        SCREENSHOT => true,
+        SCREEN_ACT => {
+            has_picture
+                || arguments
+                    .get("observe")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(false)
+        }
+        APP_OBSERVE | "app_snapshot" | BROWSER_SNAPSHOT => true,
+        _ => false,
+    }
+}
+
 /// Returns whether a tool works a Computer's screen.
 #[must_use]
 pub fn is_screen(name: &str) -> bool {
-    SCREEN_NAMES.contains(&name) || is_app_tool(name)
+    SCREEN_NAMES.contains(&name) || is_app_tool(name) || BROWSER_NAMES.contains(&name)
+}
+
+/// Returns whether a tool works the Hosted browser semantic channel.
+#[must_use]
+pub fn is_browser(name: &str) -> bool {
+    BROWSER_NAMES.contains(&name)
 }
 
 /// Parses the arguments of a `plan` call into the whole list it writes.

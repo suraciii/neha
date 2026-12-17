@@ -25,6 +25,7 @@ use crate::wait_window::WaitWindow;
 use crate::workers::{RunDemandGuard, WorkerRuntime};
 #[allow(unused_imports)]
 pub(crate) use neha::computer::{
+    browser_cdp_version_refusal, horizontal_scroll_version_refusal,
     process_background_version_refusal, process_call_version_refusal, process_cwd_version_refusal,
     process_peek_version_refusal, process_version_refusal, process_wait_for_exit_version_refusal,
     secret_screen_version_refusal, write_working_dir_version_refusal,
@@ -917,7 +918,7 @@ impl RemoteRuntime {
     #[allow(clippy::manual_async_fn)]
     pub fn execute_at(
         &self,
-        action: Action,
+        mut action: Action,
         screen_generation: Option<u64>,
     ) -> impl std::future::Future<Output = ActionResult> + Send {
         async move {
@@ -958,7 +959,10 @@ impl RemoteRuntime {
             let answer = loop {
                 let link = match self.ensure_link().await {
                     Ok(link) => link,
-                    Err(reason) => return ActionResult::failed(reason),
+                    Err(reason) => {
+                        zeroize_action_secret(&mut action);
+                        return ActionResult::failed(reason);
+                    }
                 };
                 // A lazy bind learns the channel version only now. Refuse file
                 // credentials an older channel would silently drop instead of
@@ -967,6 +971,7 @@ impl RemoteRuntime {
                     && action_accepts_vault_delivery(&action)
                     && link.channel_version() < neha_computer::channel::SECRET_FILES_VERSION
                 {
+                    zeroize_action_secret(&mut action);
                     return ActionResult::failed(format!(
                         "this Computer speaks channel version {}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
                         link.channel_version(),
@@ -985,7 +990,25 @@ impl RemoteRuntime {
                     }
                 ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
                 {
+                    zeroize_action_secret(&mut action);
                     return ActionResult::failed(reason);
+                }
+                // A daemon that predates Hosted browser tools or the horizontal
+                // scroll axis closes its channel on a command or field it
+                // cannot decode. Refuse before anything is serialized.
+                if let Action::Screen { command } = &action {
+                    if command.is_browser()
+                        && let Some(reason) = browser_cdp_version_refusal(link.channel_version())
+                    {
+                        zeroize_action_secret(&mut action);
+                        return ActionResult::failed(reason);
+                    }
+                    if command.has_horizontal_scroll()
+                        && let Some(reason) =
+                            horizontal_scroll_version_refusal(link.channel_version())
+                    {
+                        return ActionResult::failed(reason);
+                    }
                 }
                 // Take a one-shot grant only once the bind and the channel
                 // version check passed: a failed bind must not consume it, and
@@ -1085,8 +1108,26 @@ impl RemoteRuntime {
                 ),
             };
             self.keep_picture(may_carry_picture, result.status, picture);
+            zeroize_action_secret(&mut action);
             result
         }
+    }
+}
+
+/// Clears any plaintext a secret-bearing screen command carries in memory.
+fn zeroize_action_secret(action: &mut Action) {
+    use zeroize::Zeroize as _;
+    let Action::Screen { command } = action else {
+        return;
+    };
+    match command {
+        ScreenCommand::TypeSecret { text } | ScreenCommand::AppTypeSecret { text, .. } => {
+            text.zeroize();
+        }
+        ScreenCommand::BrowserAct {
+            action: neha_computer::BrowserAction::FillSecret { text, .. },
+        } => text.zeroize(),
+        _ => {}
     }
 }
 
@@ -1348,6 +1389,12 @@ impl ComputerRuntime for RemoteRuntime {
             .lock()
             .ok()
             .and_then(|mut picture| picture.take())
+    }
+
+    fn put_picture(&self, picture: Picture) {
+        if let Ok(mut slot) = self.picture.lock() {
+            *slot = Some(picture);
+        }
     }
 
     #[allow(clippy::manual_async_fn)]
