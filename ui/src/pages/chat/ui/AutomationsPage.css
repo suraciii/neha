@@ -19,9 +19,9 @@
     display: flex;
     flex-direction: column;
     gap: 20px;
-    width: min(100%, var(--measure-wide));
+    width: min(100% - 2 * var(--gutter-page), var(--measure-wide));
     margin: 0 auto;
-    padding: 24px var(--gutter-page);
+    padding: 24px 0;
   }
 
   .automations-page__note {
@@ -128,7 +128,7 @@
 
   @media (max-width: 900px) {
     .automations-page__head {
-      padding: 8px var(--sp-4) 6px;
+      padding-block: 8px 6px;
       border-bottom: 0;
       background: transparent;
     }

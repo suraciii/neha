@@ -299,10 +299,10 @@
   }
 
   @media (max-width: 900px) {
-    /* Phone viewports tighten the page gutter and raise interactive controls
-       to the 40px / 44px touch target floor automatically. */
+    /* Phone viewports narrow the page gutter to 16px and raise interactive
+       controls to the 40px / 44px touch target floor automatically. */
     :root {
-      --gutter-page: 14px;
+      --gutter-page: 16px;
       --inset-dialog-inline: var(--sp-4);
       --h-ctl-sm: 40px;
       --h-tab: 40px;

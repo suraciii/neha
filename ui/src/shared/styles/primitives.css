@@ -837,7 +837,7 @@
     align-items: center;
     gap: var(--sp-3);
     min-height: var(--h-head-page);
-    padding: 8px 20px;
+    padding: 8px var(--gutter-page);
     border-bottom: 1px solid var(--line);
     background: var(--bg);
   }
@@ -937,11 +937,11 @@
   }
 
   .page__error {
-    margin: var(--sp-4) 22px 0;
+    margin: var(--sp-4) var(--gutter-page) 0;
   }
 
   .page__note {
-    margin: var(--sp-3) 22px 0;
+    margin: var(--sp-3) var(--gutter-page) 0;
     color: var(--accent-2);
     font-size: var(--text-sm);
   }
@@ -953,7 +953,9 @@
   }
 
   .page__body {
-    width: min(100% - 44px, 720px);
+    /* The width already subtracts the page gutter, so the body keeps no
+       horizontal padding beside it. */
+    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
     margin: 0 auto;
     padding-bottom: 48px;
   }
@@ -2369,7 +2371,7 @@
     .page__head:not(.page__head--inline) {
       gap: 10px;
       padding-top: 10px;
-      padding-inline: var(--sp-3);
+      padding-inline: var(--gutter-page);
     }
 
     /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
@@ -2392,14 +2394,10 @@
       min-height: var(--h-ctl-md);
     }
 
-    .page__error,
-    .page__note {
-      margin-inline: 14px;
-    }
-
     .page__body {
-      width: 100%;
-      padding: 0 14px var(--sp-8);
+      /* A phone keeps the measure-capped column so the body and the head share
+       their left edge at every width; only the bottom rhythm tightens. */
+      padding-bottom: var(--sp-8);
     }
 
     .btn--icon-only {

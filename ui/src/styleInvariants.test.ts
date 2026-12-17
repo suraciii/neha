@@ -57,11 +57,18 @@ const INSET_TOKENS: readonly { name: string; px: number; phonePx?: number }[] = 
   { name: "--inset-dialog-inline", px: 20, phonePx: 16 },
 ];
 
+// S4 page gutter: the one horizontal safety slot around management pages,
+// chat columns, and their direct consumers.
+const GUTTER_TOKENS: readonly { name: string; px: number; phonePx?: number }[] = [
+  { name: "--gutter-page", px: 24, phonePx: 16 },
+];
+
 const SPACING_PROPERTY =
   /^(?:gap|row-gap|column-gap|margin(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?|padding(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?)$/;
 
 const RELATION_NAMES = new Set<string>(RELATION_TOKENS.map((relation) => relation.name));
 const INSET_NAMES = new Set<string>(INSET_TOKENS.map((inset) => inset.name));
+const GUTTER_NAMES = new Set<string>(GUTTER_TOKENS.map((gutter) => gutter.name));
 
 // Split a shorthand on whitespace outside parentheses, so a safe-area calc()
 // stays one component instead of masquerading as three padding values.
@@ -142,6 +149,44 @@ function rootTokenContexts(
     contexts.push({ label: query, tokens });
   }
   return contexts;
+}
+
+function gutterTokenFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const { label, tokens } of rootTokenContexts(entries)) {
+    for (const name of Object.keys(tokens)) {
+      if (name.startsWith("--gutter-") && !GUTTER_NAMES.has(name)) {
+        findings.push(`${label}: unknown gutter token ${name}`);
+      }
+    }
+    for (const gutter of GUTTER_TOKENS) {
+      const raw = tokens[gutter.name];
+      if (raw === undefined) {
+        findings.push(`${label}: missing ${gutter.name}`);
+        continue;
+      }
+      const resolution = resolveTokenValue(raw, tokens);
+      if (!resolution.ok) {
+        findings.push(`${label}: ${gutter.name}: ${resolution.reason}`);
+        continue;
+      }
+      const px = resolution.value.match(/^(\d+(?:\.\d+)?)px$/);
+      if (!px) {
+        findings.push(`${label}: ${gutter.name} resolves to ${resolution.value}, not px`);
+        continue;
+      }
+      const value = Number(px[1]);
+      const phone = /max-width:\s*900px/.test(label);
+      const expected = phone && gutter.phonePx !== undefined ? gutter.phonePx : gutter.px;
+      if (value !== expected) {
+        findings.push(`${label}: ${gutter.name} must resolve to ${expected}px, got ${value}px`);
+      }
+      if (value <= 0 || value % 4 !== 0) {
+        findings.push(`${label}: ${gutter.name} must stay on the four-pixel grid, got ${value}px`);
+      }
+    }
+  }
+  return findings;
 }
 
 function relationshipTokenFindings(entries: FlatRule[]): string[] {
@@ -237,6 +282,90 @@ function insetTokenFindings(entries: FlatRule[]): string[] {
 function fixtureEntries(css: string): FlatRule[] {
   const sheet: Sheet = parseSheet("fixture.css", css);
   return flatten(sheet);
+}
+
+// The standard page header and its error/note lines spend the page gutter
+// horizontally; the inline header variant and PageViewer's own chrome are
+// exempt. Widths (`.page__body`) are verified in the browser, not here.
+const PAGE_HEAD_CUSTOM_CHROME = new Set([
+  "automations-page__head",
+  "board-view__head",
+  "run-details__head",
+  "bot-panel__head",
+]);
+const PAGE_HEAD_OWN_CHROME = new Set(["page-viewer__head"]);
+
+function pageGutterFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  const exactGutter = /^var\(\s*--gutter-page\s*\)$/;
+  // A selector is in the docked pane only when `--docked` is on the selector
+  // path itself, not inside `:not(...)`. The non-docked BoardThread head joins
+  // the pane's gutter with `0` on desktop and `var(--gutter-page)` on phones.
+  const dockedPane = (selector: string): boolean =>
+    normalizedSelector(selector)
+      .replace(/:not\([^)]*\)/g, "")
+      .includes(".board-view__detailpane--docked");
+  const nonDockedPane = (selector: string): boolean =>
+    normalizedSelector(selector).includes(
+      ".board-view__detailpane:not(.board-view__detailpane--docked)",
+    );
+  for (const entry of entries) {
+    const head = entry.selectors.some(
+      (selector) =>
+        targetsRole(selector, "page__head") &&
+        !targetClasses(selector).includes("page__head--inline") &&
+        !dockedPane(selector),
+    );
+    const nonDockedHead = entry.selectors.some(
+      (selector) => targetsRole(selector, "page__head") && nonDockedPane(selector),
+    );
+    const customHead = entry.selectors.some(
+      (selector) =>
+        [...PAGE_HEAD_CUSTOM_CHROME].some((name) => targetClasses(selector).includes(name)) &&
+        !targetClasses(selector).some((name) => PAGE_HEAD_OWN_CHROME.has(name)),
+    );
+    const notice = entry.selectors.some(
+      (selector) => targetsRole(selector, "page__error") || targetsRole(selector, "page__note"),
+    );
+    if (!head && !customHead && !notice) continue;
+    for (const declaration of entry.declarations) {
+      let values: string[] = [];
+      if (head || customHead) {
+        if (declaration.prop === "padding") values = horizontalBoxValues(declaration.value);
+        else if (
+          declaration.prop === "padding-inline" ||
+          declaration.prop === "padding-inline-start" ||
+          declaration.prop === "padding-inline-end" ||
+          declaration.prop === "padding-left" ||
+          declaration.prop === "padding-right"
+        ) {
+          values = cssValueParts(declaration.value);
+        }
+      }
+      if (notice) {
+        if (declaration.prop === "margin") values = horizontalBoxValues(declaration.value);
+        else if (
+          declaration.prop === "margin-inline" ||
+          declaration.prop === "margin-inline-start" ||
+          declaration.prop === "margin-inline-end" ||
+          declaration.prop === "margin-left" ||
+          declaration.prop === "margin-right"
+        ) {
+          values = cssValueParts(declaration.value);
+        }
+      }
+      for (const value of values) {
+        if ((head || notice) && exactGutter.test(value)) continue;
+        if (nonDockedHead && value === "0") continue;
+        if (customHead && !head && !notice && value.includes("--gutter-page")) continue;
+        findings.push(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+        break;
+      }
+    }
+  }
+  return findings;
 }
 
 function relationshipSpacingFindings(
@@ -716,7 +845,7 @@ function migratedSpacingFindings(entries: FlatRule[]): string[] {
   return [...findings];
 }
 
-function paddingHorizontalValues(value: string): string[] {
+function horizontalBoxValues(value: string): string[] {
   const parts = cssValueParts(value);
   if (parts.length === 1) return [parts[0] ?? ""];
   if (parts.length === 2 || parts.length === 3) return [parts[1] ?? ""];
@@ -741,7 +870,7 @@ function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
     for (const declaration of entry.declarations) {
       let values: string[];
       if (declaration.prop === "padding") {
-        values = paddingHorizontalValues(declaration.value);
+        values = horizontalBoxValues(declaration.value);
       } else if (
         declaration.prop === "padding-inline" ||
         declaration.prop === "padding-inline-start" ||
@@ -972,6 +1101,75 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .composer__pill gap: 6px",
       "fixture.css: .composer__pill--wide column-gap: 2px",
       "fixture.css: .composer__field gap: 4px",
+    ]);
+  });
+
+  it("keeps the page gutter at 24px desktop and 16px phone", () => {
+    expect(gutterTokenFindings(flat)).toEqual([]);
+    const tokens = `
+      @layer tokens {
+        :root {
+          --gutter-page: 22px;
+          --gutter-bogus: 12px;
+        }
+        @media (max-width: 900px) {
+          :root { --gutter-page: 14px; }
+        }
+      }
+    `;
+    const findings = gutterTokenFindings(fixtureEntries(tokens));
+    expect(
+      findings.some((finding) => finding.includes("unknown gutter token --gutter-bogus")),
+    ).toBe(true);
+    expect(
+      findings.some((finding) =>
+        finding.includes("base: --gutter-page must resolve to 24px, got 22px"),
+      ),
+    ).toBe(true);
+    expect(
+      findings.some(
+        (finding) =>
+          finding.includes("(max-width: 900px)") &&
+          finding.includes("--gutter-page must resolve to 16px, got 14px"),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps standard page headers and notices on the page gutter axis", () => {
+    expect(pageGutterFindings(flat)).toEqual([]);
+    const spacing = `
+      @layer primitives {
+        .page__head { padding: 8px var(--gutter-page); }
+        .page__head { padding-inline: 20px; }
+        .page__head--inline { padding: 0 0 var(--sp-3); }
+        .page__error { margin: var(--sp-4) var(--gutter-page) 0; }
+        .page__note { margin: 8px 14px 0; }
+        @media (max-width: 900px) {
+          .page__head:not(.page__head--inline) { padding-inline: 12px; }
+        }
+        .page__error { margin-inline-start: 22px; }
+        .run-details__head { padding: 8px calc(var(--gutter-page) + var(--safe-right)) 8px calc(var(--gutter-page) + var(--safe-left)); }
+        .bot-panel__head { padding: 0 max(var(--gutter-page), calc((100% - 642px) / 2)); }
+        .automations-page__head { padding-block: 8px 6px; }
+        .page-viewer__head { padding: 8px 20px; }
+        .run-details__head { padding-inline: 14px; }
+        .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: 0; }
+        .board-view__detailpane--docked .board-thread .page__head { padding-inline: var(--sp-5); }
+        .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: 20px; }
+        @media (max-width: 900px) {
+          .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: var(--gutter-page); }
+          .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head { padding-inline: var(--sp-4); }
+        }
+      }
+    `;
+    expect(pageGutterFindings(fixtureEntries(spacing))).toEqual([
+      "fixture.css: .page__head padding-inline: 20px",
+      "fixture.css: .page__note margin: 8px 14px 0",
+      "fixture.css: .page__head:not(.page__head--inline) padding-inline: 12px",
+      "fixture.css: .page__error margin-inline-start: 22px",
+      "fixture.css: .run-details__head padding-inline: 14px",
+      "fixture.css: .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head padding-inline: 20px",
+      "fixture.css: .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head padding-inline: var(--sp-4)",
     ]);
   });
 

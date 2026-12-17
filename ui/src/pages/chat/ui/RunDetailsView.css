@@ -48,9 +48,9 @@
   }
 
   .run-details__column {
-    width: min(100%, var(--measure-read));
+    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
     margin: 0 auto;
-    padding: var(--sp-5) var(--gutter-page) var(--sp-8);
+    padding: var(--sp-5) 0 var(--sp-8);
   }
 
   .run-details__subagents {
@@ -436,8 +436,8 @@
 
     .run-details__head {
       gap: var(--sp-2);
-      padding: calc(8px + var(--safe-top)) calc(14px + var(--safe-right)) 4px
-        calc(14px + var(--safe-left));
+      padding: calc(8px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 4px
+        calc(var(--gutter-page) + var(--safe-left));
       border-bottom: 0;
       border-radius: var(--r-sheet) var(--r-sheet) 0 0;
       background: var(--raised);
@@ -456,7 +456,7 @@
     }
 
     .run-details__column {
-      padding: var(--sp-4) 14px var(--sp-8);
+      padding: var(--sp-4) 0 var(--sp-8);
     }
   }
 

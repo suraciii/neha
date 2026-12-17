@@ -139,7 +139,7 @@
   .bot-panel .page__body {
     display: block;
     flex: 1;
-    width: min(100% - 44px, 642px);
+    width: min(100% - 2 * var(--gutter-page), 642px);
     min-height: 0;
     margin: 0 auto;
     padding: var(--sp-4) 0 var(--sp-8);
