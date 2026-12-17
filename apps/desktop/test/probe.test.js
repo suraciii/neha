@@ -63,7 +63,10 @@ test("a JSON request returns the bounded answer with the original Host", async (
   const server = http.createServer((request, response) => {
     authorization = request.headers.authorization;
     assert.equal(request.headers.host, `neha-abc.localhost:${server.address().port}`);
-    response.writeHead(200, { "content-type": "application/json" });
+    response.writeHead(200, {
+      "content-type": "application/json",
+      "set-cookie": "neha_host=session-token; Path=/; HttpOnly",
+    });
     response.end('{"ticket":"secret"}');
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -74,7 +77,10 @@ test("a JSON request returns the bounded answer with the original Host", async (
       headers: { authorization: "Bearer host-token" },
       body: "",
     });
-    assert.deepEqual(answer, { status: 200, body: '{"ticket":"secret"}' });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body, '{"ticket":"secret"}');
+    assert.deepEqual(answer.headers["set-cookie"], ["neha_host=session-token; Path=/; HttpOnly"]);
+    assert.equal(answer.headers["content-type"], "application/json");
     assert.equal(authorization, "Bearer host-token");
   } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -4,6 +4,7 @@ import "./styles.css";
 import { render } from "@solidjs/web";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
+import { redeemBrowserHandoff } from "@/shared/lib/browserHandoff";
 import { installPreloadReload, registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
 import App from "./App";
 
@@ -71,6 +72,9 @@ function startWhenReady(): void {
 // The Console copy loads only when the root fallback or the Console entry asks
 // for it.
 void hydrateDesktopPreferences()
+  // A Desktop "Open in browser" handoff sets the Host Session cookie before
+  // the app reads its signed-in state, so the first boot lands signed in.
+  .then(() => redeemBrowserHandoff())
   .then(() =>
     useCatalogs(
       "core",

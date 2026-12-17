@@ -32,6 +32,7 @@ mod admission;
 mod auth_state;
 mod billing;
 mod channel;
+mod desktop_local;
 mod dual_origin;
 mod email_change;
 mod external;

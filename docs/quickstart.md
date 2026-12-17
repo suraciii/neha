@@ -48,13 +48,13 @@ The default is single-Space. `neha serve --multi-space --domain <domain>` keeps 
 
 ## Join as the Space Owner in the browser
 
-Open the `Setup` link. A Local Deployment asks for a username and a password of at least eight characters; no email is required. The first User becomes the Space Owner and Operator, and setup creates the default Space in the same step.
+Open the `Setup` link. A Local Deployment started from a terminal asks for a username and a password of at least eight characters; no email is required. In Neha Desktop, choosing **Start on this computer** completes this Owner setup automatically without a password form and signs the app in; add a password later under **Settings → Devices & security → Password & sign-in** when you want to sign in from another browser or terminal. The first User becomes the Space Owner and Operator, and setup creates the default Space in the same step.
 
 The browser keeps the Host Session in an HttpOnly cookie shared by the Control Plane and default Space; no token appears in the page or its URL.
 
 The browser client is served from `ui/dist`, `<executable-dir>/ui`, or `<prefix>/share/neha/ui`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
-The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language and time zone in Settings → Personal → Preferences. Both default to following the device, can be pinned at any time, and return to following the system when you choose Follow system. The choice belongs to the client, not the Space record; Neha Desktop keeps it across restarts and updates.
+The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language and time zone in Settings → Preferences. Both default to following the device, can be pinned at any time, and return to following the system when you choose Follow system. The choice belongs to the client, not the Space record; Neha Desktop keeps it across restarts and updates.
 
 ## Join as the Space Owner from the CLI
 

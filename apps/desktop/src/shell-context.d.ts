@@ -44,6 +44,7 @@ export interface ShellContext {
   controllerOnline?: (controller: any) => any;
   createView?: (url: any, entry?: any, kind?: any, knownRoot?: any) => any;
   createWindow?: () => any;
+  desktopSessionTicketFileFor?: (origin: any) => any;
   desktopUpdateAvailableMenu?: () => any;
   desktopUpdateMenuItems?: () => any;
   discoverOrigin?: (loopback: any) => Promise<any>;
@@ -52,6 +53,7 @@ export interface ShellContext {
   effectiveLocale?: () => "en-US" | "zh-CN";
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
   ensureLocalSpace?: (options?: { fromRestart?: boolean }) => Promise<string>;
+  ensureLocalSession?: (origin: any) => Promise<boolean>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
   fetchHostConfig?: (origin: any) => Promise<any>;
@@ -90,6 +92,7 @@ export interface ShellContext {
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: () => Promise<any>;
+  openLocalSpaceInBrowser?: () => Promise<{ ok: boolean; message?: string }>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;

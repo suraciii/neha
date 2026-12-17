@@ -86,6 +86,10 @@ pub struct RunningHosting {
 pub struct DeploymentRuntime {
     /// The Control Plane this runtime serves.
     pub(crate) cp: Arc<ControlPlane>,
+    /// Whether Neha Desktop manages this Local Space and enabled its
+    /// passwordless Owner setup, session restore, and browser handoff routes
+    /// (`NEHA_DESKTOP_LOCAL_AUTH=1`).
+    pub(crate) desktop_local_auth: std::sync::atomic::AtomicBool,
     /// Credential directories outside the deployment root that a `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
     pub(crate) private_roots: neha_space::config::PrivateRoots,
@@ -953,6 +957,20 @@ pub(crate) struct InternalTarget {
 }
 
 impl DeploymentRuntime {
+    /// Returns whether the Desktop-managed Local-only routes are enabled.
+    #[must_use]
+    pub(crate) fn desktop_local_auth(&self) -> bool {
+        self.desktop_local_auth
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Enables or disables the Desktop-managed Local-only routes for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_desktop_local_auth_for_test(&self, enabled: bool) {
+        self.desktop_local_auth
+            .store(enabled, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Builds one internal request target beneath `base` for `path` and `query`.
     ///
     /// `base` must be an `http://` or `https://` origin (an empty path or `/`)
@@ -1117,6 +1135,12 @@ fn unspecified_host(host: &str) -> bool {
 /// address such as `::ffff:127.0.0.1` that reaches the same interface.
 fn loopback_address(address: std::net::IpAddr) -> bool {
     neha::cluster::canonical_ip(address).is_loopback()
+}
+
+/// Returns whether Neha Desktop launched this process with its Local-only
+/// authentication routes enabled (`NEHA_DESKTOP_LOCAL_AUTH=1`).
+fn desktop_local_auth_from_env() -> bool {
+    std::env::var("NEHA_DESKTOP_LOCAL_AUTH").is_ok_and(|value| value == "1")
 }
 
 /// Returns whether a Host authority names the SingleOrigin listener's origin.
@@ -1703,6 +1727,7 @@ impl DeploymentRuntime {
             private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
+            desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             wake_cursor: std::sync::Mutex::new(None),
@@ -2197,6 +2222,7 @@ impl DeploymentRuntime {
             private_roots,
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
+            desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             wake_cursor: std::sync::Mutex::new(None),
@@ -2631,6 +2657,7 @@ impl DeploymentRuntime {
             private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
+            desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             wake_cursor: std::sync::Mutex::new(None),

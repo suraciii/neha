@@ -31,6 +31,9 @@ pub const TICKET_FILE: &str = "local-computer.ticket";
 /// The directory under the configuration directory that holds per-Space folders.
 pub const SPACES_DIR: &str = "spaces";
 
+/// The file name of the Desktop session ticket in its browser-host folder.
+pub const DESKTOP_SESSION_TICKET_FILE: &str = "desktop-session.ticket";
+
 /// How long an issued ticket stays valid.
 pub const TICKET_TTL: Duration = Duration::from_secs(600);
 
@@ -108,6 +111,28 @@ pub(crate) fn configuration_directory(home: &Home) -> Option<PathBuf> {
             std::env::var_os("HOME").map(PathBuf::from),
         )
     })
+}
+
+/// Returns the Desktop session ticket path for one Local browser host.
+///
+/// Desktop derives this folder from the `Local browser:` origin it launches the
+/// Space with, so the file lives under the deployment's browser-host key rather
+/// than a Space's own key. It still sits inside the configuration directory
+/// that is hidden from Bots and written `0600` by the shared ticket writer.
+#[must_use]
+pub fn desktop_session_path(home: &Home, browser_host: &str) -> Option<PathBuf> {
+    let suffix = browser_host
+        .strip_prefix("neha-")?
+        .strip_suffix(".localhost")?;
+    if suffix.is_empty() || suffix.contains(['.', '/', '\\']) {
+        return None;
+    }
+    Some(
+        configuration_directory(home)?
+            .join(SPACES_DIR)
+            .join(suffix)
+            .join(DESKTOP_SESSION_TICKET_FILE),
+    )
 }
 
 /// Returns the ticket path for a known configuration directory.
@@ -247,8 +272,12 @@ pub async fn remove_file(path: &Path) -> Result<(), TicketError> {
     }
 }
 
-/// Writes the ticket file `0600` before any pairing can read it.
-async fn write(path: &Path, ticket: &str, url: &str) -> Result<(), TicketError> {
+/// Writes a ticket file as JSON `{"ticket", "url"}` with mode `0600`.
+///
+/// The file is restricted before its contents can be read by another process
+/// on this machine. Callers that issue their own short-lived local ticket
+/// share this writer so the permission rule has one implementation.
+pub async fn write(path: &Path, ticket: &str, url: &str) -> Result<(), TicketError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

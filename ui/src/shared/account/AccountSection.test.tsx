@@ -860,5 +860,8 @@ describe("AccountSection Local loopback mode", () => {
     // A passwordless account sets its first password without a current one.
     expect(view.container.querySelector('input[name="new_password"]')).toBeTruthy();
     expect(view.container.querySelector('input[name="current_password"]')).toBeNull();
+    expect(view.container.textContent).toContain(
+      "Set a password so you can sign in from another browser with this username and password.",
+    );
   });
 });

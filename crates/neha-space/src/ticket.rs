@@ -13,6 +13,7 @@
 pub use crate::identity::MAX_PAIR_ATTEMPTS;
 pub(crate) use crate::identity::ticket::configuration_directory;
 pub use crate::identity::ticket::{
-    MAX_PAIR_PEERS, PairLimiter, SPACES_DIR, StartTicket, TICKET_FILE, TICKET_TTL, TicketError,
-    claim, clear, issue, issue_for_start, path, remove_file, secret, space_key,
+    DESKTOP_SESSION_TICKET_FILE, MAX_PAIR_PEERS, PairLimiter, SPACES_DIR, StartTicket, TICKET_FILE,
+    TICKET_TTL, TicketError, claim, clear, desktop_session_path, issue, issue_for_start, path,
+    remove_file, secret, space_key, write,
 };

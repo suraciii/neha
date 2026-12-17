@@ -60,6 +60,7 @@ function buildMenuTemplate({
   onOpenLogsFolder,
   onRemoteAccessSettings,
   onConnectPhone,
+  onOpenInBrowser,
   onTurnOffRemoteAccess,
   onRetryDriver,
   onQuitOnClose,
@@ -91,6 +92,14 @@ function buildMenuTemplate({
   ];
   if (showComputerSummary && active && computerStatus !== active.status) {
     computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
+  }
+  // Opening the Local Space in the system browser is a Local Space action;
+  // only a shell that knows the Local Space exists offers it.
+  if (remoteAccess?.hasLocalSpace === true) {
+    computerItems.push(
+      { type: "separator" },
+      { label: copy.menuOpenInBrowser, click: onOpenInBrowser },
+    );
   }
   const localComputer = {
     label: copy.menuLocalComputer,

@@ -21,6 +21,26 @@ use http::{HeaderMap, Method, Uri};
 use neha::cluster::{GATEWAY_SIGNATURE_HEADER, GatewaySignature};
 use neha::deployment::DeploymentMode;
 
+/// Returns whether a request carries a header a proxy adds.
+///
+/// A direct loopback request carries none of these. A proxy that terminates
+/// TLS or forwards a remote connection marks the request, so a route that may
+/// serve only this machine can refuse both a forwarded peer address and a
+/// relayed request whose TCP peer happens to be loopback.
+#[must_use]
+pub fn has_forwarding_marker(headers: &HeaderMap) -> bool {
+    [
+        "forwarded",
+        "via",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name))
+}
+
 /// The most proxies one Space may name.
 const MAX_PROXIES: usize = 64;
 
@@ -577,7 +597,9 @@ mod tests {
     use http::{HeaderMap, HeaderValue, Method, Uri};
     use neha::deployment::DeploymentMode;
 
-    use super::{GatewayAuth, ProxyConfig, TrustedProxies, forwarded_address};
+    use super::{
+        GatewayAuth, ProxyConfig, TrustedProxies, forwarded_address, has_forwarding_marker,
+    };
 
     fn ip(value: [u8; 4]) -> IpAddr {
         IpAddr::from(Ipv4Addr::from(value))
@@ -629,6 +651,23 @@ mod tests {
             gateway: Some(GatewayAuth::with_clock(secret, now)),
             exempt_paths: &[],
         }
+    }
+
+    #[test]
+    fn every_proxy_forwarding_marker_is_recognized() {
+        for name in [
+            "forwarded",
+            "via",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-real-ip",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(name, HeaderValue::from_static("1"));
+            assert!(has_forwarding_marker(&headers), "{name}");
+        }
+        assert!(!has_forwarding_marker(&HeaderMap::new()));
     }
 
     #[test]
