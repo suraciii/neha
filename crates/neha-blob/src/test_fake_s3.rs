@@ -4,6 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 
+/// Multipart uploads in progress, keyed by upload id and then part number.
+pub type MultipartUploads =
+    Arc<Mutex<std::collections::HashMap<String, std::collections::BTreeMap<usize, Vec<u8>>>>>;
+
 /// A tiny S3-compatible fake for Workspace archive tests.
 ///
 /// It ignores signatures and stores objects by key (the path after the bucket),
@@ -21,8 +25,16 @@ pub struct FakeStore {
     pub last_modified: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     /// Whether every request stalls before any response.
     pub stall: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether every multipart part upload stalls before any response.
+    pub stall_parts: Arc<std::sync::atomic::AtomicBool>,
     /// How many requests reached the stall.
     pub stall_hits: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many multipart part uploads the fake accepted.
+    pub part_uploads: Arc<std::sync::atomic::AtomicUsize>,
+    /// Multipart uploads in progress, keyed by upload id and part number.
+    pub uploads: MultipartUploads,
+    /// The next multipart upload id.
+    pub next_upload: Arc<std::sync::atomic::AtomicUsize>,
     /// Releases requests stalled after [`FakeStore::set_stall`] is turned off.
     pub stall_release: Arc<tokio::sync::Notify>,
 }
@@ -62,9 +74,20 @@ impl FakeStore {
         self.stall.store(stall, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Stalls every following multipart part upload when `stall` is true.
+    pub fn set_part_stall(&self, stall: bool) {
+        self.stall_parts
+            .store(stall, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Returns how many requests reached the stall.
     pub fn stall_hits(&self) -> usize {
         self.stall_hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns how many multipart part uploads the fake accepted.
+    pub fn part_uploads(&self) -> usize {
+        self.part_uploads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Releases every request currently waiting in the stall.
@@ -84,13 +107,18 @@ async fn fake_s3_handler(
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
-    if store.stall.load(std::sync::atomic::Ordering::SeqCst) {
+    let is_part_upload = method == Method::PUT && query.contains("partNumber=");
+    if store.stall.load(std::sync::atomic::Ordering::SeqCst)
+        || (is_part_upload && store.stall_parts.load(std::sync::atomic::Ordering::SeqCst))
+    {
         store
             .stall_hits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         loop {
             let released = store.stall_release.notified();
-            if !store.stall.load(std::sync::atomic::Ordering::SeqCst) {
+            if !store.stall.load(std::sync::atomic::Ordering::SeqCst)
+                && !(is_part_upload && store.stall_parts.load(std::sync::atomic::Ordering::SeqCst))
+            {
                 break;
             }
             released.await;
@@ -111,6 +139,67 @@ async fn fake_s3_handler(
         builder.body(Body::from(body)).unwrap()
     };
     let object = store.objects.lock().unwrap().get(&key).cloned();
+    let query_parameter = |name: &str| {
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (key == name).then(|| percent_decode(value))
+        })
+    };
+    if method == Method::POST && query.contains("uploads") {
+        let upload_id = format!(
+            "upload-{}",
+            store
+                .next_upload
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        store
+            .uploads
+            .lock()
+            .unwrap()
+            .insert(upload_id.clone(), std::collections::BTreeMap::new());
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Bucket>neha</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId>\
+             </InitiateMultipartUploadResult>"
+        );
+        return response(
+            StatusCode::OK,
+            &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+            body.into_bytes(),
+        );
+    }
+    if method == Method::POST
+        && let Some(upload_id) = query_parameter("uploadId")
+    {
+        let parts = store
+            .uploads
+            .lock()
+            .unwrap()
+            .remove(&upload_id)
+            .unwrap_or_default();
+        let mut object = Vec::new();
+        for (_, bytes) in parts {
+            object.extend(bytes);
+        }
+        store.objects.lock().unwrap().insert(key, object);
+        let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Location>http://fake/neha</Location><Bucket>neha</Bucket>\
+             <Key>object</Key><ETag>\"fake\"</ETag>\
+             </CompleteMultipartUploadResult>";
+        return response(
+            StatusCode::OK,
+            &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
+            body.as_bytes().to_vec(),
+        );
+    }
+    if method == Method::DELETE
+        && let Some(upload_id) = query_parameter("uploadId")
+    {
+        store.uploads.lock().unwrap().remove(&upload_id);
+        return response(StatusCode::NO_CONTENT, &[], Vec::new());
+    }
     if method == Method::GET && query.contains("list-type=2") {
         let prefix = query
             .split('&')
@@ -153,6 +242,23 @@ async fn fake_s3_handler(
         );
     }
     if method == Method::PUT {
+        if let (Some(upload_id), Some(part)) =
+            (query_parameter("uploadId"), query_parameter("partNumber"))
+        {
+            let part = part.parse::<usize>().unwrap_or_default();
+            if let Some(upload) = store.uploads.lock().unwrap().get_mut(&upload_id) {
+                upload.insert(part, body.to_vec());
+                store
+                    .part_uploads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return response(
+                    StatusCode::OK,
+                    &[(header::ETAG.as_str(), "\"fake-part\"".to_owned())],
+                    Vec::new(),
+                );
+            }
+            return response(StatusCode::NOT_FOUND, &[], Vec::new());
+        }
         store.objects.lock().unwrap().insert(key, body.to_vec());
         return response(
             StatusCode::OK,

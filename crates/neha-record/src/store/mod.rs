@@ -443,6 +443,20 @@ pub struct StoredChannelConnection {
     pub updated_at: i64,
 }
 
+/// The result of claiming one external channel message for delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboundClaim {
+    /// This poller claimed the message and may deliver it now.
+    Claimed,
+    /// Another delivery still owns an unexpired `inflight` receipt: the
+    /// message is neither claimed nor finalized, so the caller must retry
+    /// without advancing its page cursor.
+    InflightPending,
+    /// The receipt is finalized (`routed`/`dropped`), so the message is
+    /// skipped and the page may advance.
+    Finalized,
+}
+
 /// One sealed auxiliary secret as the database stores it.
 #[derive(Clone, Debug)]
 pub struct StoredSecret {
@@ -1022,20 +1036,22 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         tag: String,
     ) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
 
-    /// Claims one external message for delivery; false means it was already
-    /// claimed and the existing receipt is still live or finalized.
+    /// Claims one external message for delivery.
     ///
-    /// A receipt left `inflight` for at least three minutes before `created_at`
-    /// is stale and is taken over, refreshing its `created_at`. A `routed` or
-    /// `dropped` receipt is never replaced, so a completed delivery stays
-    /// deduplicated while a poller that died before finalizing its claim does
-    /// not lose the message.
+    /// A receipt left `inflight` for at least three minutes before
+    /// `created_at` is stale and is taken over, refreshing its `created_at`
+    /// and answering [`InboundClaim::Claimed`]. An unexpired `inflight`
+    /// receipt answers [`InboundClaim::InflightPending`]. A `routed` or
+    /// `dropped` receipt is never replaced and answers
+    /// [`InboundClaim::Finalized`], so a completed delivery stays deduplicated
+    /// while a poller that died before finalizing its claim does not lose the
+    /// message.
     fn begin_channel_inbound(
         &self,
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    ) -> BoxFuture<'_, Result<InboundClaim, StoreError>>;
     /// Records that one external message was routed.
     fn mark_channel_inbound(
         &self,
@@ -2154,7 +2170,7 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<InboundClaim, StoreError>> {
         (**self).begin_channel_inbound(connection, message_id, created_at)
     }
     fn mark_channel_inbound(

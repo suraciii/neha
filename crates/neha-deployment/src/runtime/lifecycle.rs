@@ -96,15 +96,19 @@ impl DeploymentRuntime {
         )
     }
 
-    /// Returns the per-Space gate that serializes publication against orphan
-    /// opening reclamation.
-    async fn publish_gate(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
+    /// Returns the per-Space gate that separates runtime publication from
+    /// orphan opening reclamation.
+    ///
+    /// Opens take a shared read guard for their whole opening-cell window, so
+    /// concurrent requests for one cold Space share its `OnceCell`; reclamation
+    /// takes a non-blocking write guard and skips any Space with a live open.
+    async fn publish_gate(&self, id: Id) -> Arc<tokio::sync::RwLock<()>> {
         let mut gates = self.publish_gates.lock().await;
         if let Some(gate) = gates.get(&id).and_then(std::sync::Weak::upgrade) {
             return gate;
         }
         gates.retain(|_, gate| gate.strong_count() > 0);
-        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let gate = Arc::new(tokio::sync::RwLock::new(()));
         gates.insert(id, Arc::downgrade(&gate));
         gate
     }
@@ -449,6 +453,11 @@ impl DeploymentRuntime {
         let cluster_node = self.placement.cluster_node();
         #[cfg(not(feature = "postgres"))]
         let cluster_node = None;
+        // Bind the checks below to the node generation this open captured: a
+        // fence that triggers a rejoin swaps in a fresh healthy node, and the
+        // slowed open must still stop instead of building on the fenced one.
+        #[cfg(feature = "postgres")]
+        let captured_node = cluster_node.clone();
         let delegated_models = self
             .cp
             .config
@@ -539,7 +548,14 @@ impl DeploymentRuntime {
         // A drain or fence that began while the Space was opening must abort
         // before any billing, recovery, or Run work below starts on a runtime
         // the unload would never hand off.
-        if let Some(error) = self.stopped_opening() {
+        let stopped_opening = || {
+            #[cfg(feature = "postgres")]
+            if captured_node.as_ref().is_some_and(|node| node.is_fenced()) {
+                return Some(HostingError::Unavailable("the Pod is fenced".to_owned()));
+            }
+            self.stopped_opening()
+        };
+        if let Some(error) = stopped_opening() {
             self.abort_stopped_opening(space.id, opening).await;
             return Err(error);
         }
@@ -583,7 +599,7 @@ impl DeploymentRuntime {
             // initialize (a deletion drains the open that way).
             #[cfg(test)]
             pause_before_recovery(space.id).await;
-            if let Some(error) = self.stopped_opening() {
+            if let Some(error) = stopped_opening() {
                 return Err(error);
             }
             #[cfg(test)]
@@ -594,7 +610,7 @@ impl DeploymentRuntime {
                 .map_err(|error| HostingError::Store(error.to_string()))?;
             // A drain that began during recovery must not let the spawns and
             // pump wake below start work either.
-            if let Some(error) = self.stopped_opening() {
+            if let Some(error) = stopped_opening() {
                 return Err(error);
             }
             // A scan the shutdown catches must not enqueue or wake work on
@@ -602,7 +618,13 @@ impl DeploymentRuntime {
             // deployment state instead of a value sampled before the awaits,
             // and fails closed if the deployment runtime has already dropped.
             let control = Arc::downgrade(self);
+            #[cfg(feature = "postgres")]
+            let halt_node = captured_node.clone();
             let halt: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+                #[cfg(feature = "postgres")]
+                if halt_node.as_ref().is_some_and(|node| node.is_fenced()) {
+                    return true;
+                }
                 control
                     .upgrade()
                     .is_none_or(|hosting| hosting.pod_is_draining() || hosting.pod_is_fenced())
@@ -616,7 +638,7 @@ impl DeploymentRuntime {
             // Run or Model attempt on a Space this Pod is no longer opening.
             #[cfg(test)]
             pause_before_publish(space.id).await;
-            if let Some(error) = self.stopped_opening() {
+            if let Some(error) = stopped_opening() {
                 return Err(error);
             }
             #[cfg(test)]
@@ -886,13 +908,25 @@ impl DeploymentRuntime {
         }
         #[cfg(test)]
         pause_opening_admission(space.id).await;
-        // Publication and orphan reclamation share this per-Space gate. Hold
-        // it from before the opening cell is used through the serving-map
-        // insertion: an initialized cell is then never observable to
-        // reclamation without a publisher still owning the gate, and a
-        // cancelled open releases the gate with the cell left for recovery.
+        // Publication and orphan reclamation share this per-Space gate. Opens
+        // hold the shared side from before the opening cell is used through
+        // the serving-map insertion, so concurrent requests for one cold Space
+        // share its `OnceCell`. Reclamation only ever takes the exclusive side
+        // with `try_write`, so a live open keeps it from reclaiming and a slow
+        // open never blocks the cluster or maintenance round.
         let gate = self.publish_gate(space.id).await;
-        let _gate = gate.lock().await;
+        let _gate = gate.read().await;
+        // A concurrent open may have published while this request waited for
+        // the shared gate; serve that runtime without another database read.
+        if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
+            if runtime.is_draining_store_closed() {
+                return Err(self.wait_for_draining_close(&runtime).await);
+            }
+            if !runtime.is_closed_or_lost_ownership() {
+                return Ok(runtime);
+            }
+            self.evict_dead_runtime(space.id, &runtime).await;
+        }
         // The check and the insertion share the opening lock, so a shutdown
         // that observed both maps empty cannot be broken by an open that was
         // descheduled between its check and this insertion.
@@ -1159,10 +1193,17 @@ impl DeploymentRuntime {
             #[cfg(test)]
             super::pause_reclaim_orphan_before_lock(id).await;
             let gate = self.publish_gate(id).await;
-            let _gate = gate.lock().await;
-            // Publication holds the same gate until its runtime is in `spaces`
-            // (or aborted), so check under it: a runtime that reached the
-            // serving map is published and must never be aborted here.
+            let Ok(_gate) = gate.try_write() else {
+                // A live open still holds the shared gate while it uses or
+                // publishes this cell, so it is not an orphan. Skip it instead
+                // of blocking the cluster or maintenance round behind a slow
+                // open; the next round reclaims it if that open was cancelled.
+                continue;
+            };
+            // Publication holds the shared gate until its runtime is in
+            // `spaces` (or aborted); with the exclusive gate held no open can
+            // publish, and a runtime that did reach the serving map must never
+            // be aborted here.
             if self.spaces.lock().await.contains_key(&id) {
                 continue;
             }
@@ -1263,9 +1304,20 @@ impl DeploymentRuntime {
                         runtime.close();
                     }
                 }
+                // Unload every Space concurrently within the same budget: each
+                // Space bounds its own fenced socket wait, so a multi-Space Pod
+                // must not serialize them into the fatal timeout.
+                let mut unloads = tokio::task::JoinSet::new();
                 for id in spaces {
-                    let _ = self.unload_runtime(id, false, false, None).await;
+                    while unloads.len() >= DRAIN_CONCURRENCY {
+                        let _ = unloads.join_next().await;
+                    }
+                    let hosting = Arc::clone(self);
+                    unloads.spawn(async move {
+                        let _ = hosting.unload_runtime(id, false, false, None).await;
+                    });
                 }
+                while unloads.join_next().await.is_some() {}
             };
             if tokio::time::timeout(FENCED_UNLOAD_TIMEOUT, unload)
                 .await

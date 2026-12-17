@@ -2997,6 +2997,7 @@ dependencies = [
  "futures-util",
  "neha",
  "opendal",
+ "opendal-http-transport-reqwest",
  "reqwest",
  "tempfile",
  "thiserror 2.0.21",

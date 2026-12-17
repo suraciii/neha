@@ -1231,7 +1231,7 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
     #[cfg(any(test, feature = "test-support"))]
     pause_resume_free(bot).await;
     let mut remaining = RESUME_FREE_ATTEMPTS;
-    let mut backoff = RESUME_FREE_BACKOFF;
+    let mut waits = resume_free_waits();
     loop {
         let Ok(ordering) = resume.screens.lock_control(computer, bot).await else {
             // The Space is closing: a poisoned projection cannot decide whether
@@ -1261,8 +1261,8 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     error = %error,
                     "cannot read a waiting run's state; retrying"
                 );
-                tokio::time::sleep(backoff).await;
-                backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
+                let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
+                tokio::time::sleep(resume_free_wait(wait)).await;
                 continue;
             }
         };
@@ -1301,27 +1301,41 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     error = %error,
                     "cannot record a run's resume; retrying"
                 );
-                tokio::time::sleep(backoff).await;
-                backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
+                let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
+                tokio::time::sleep(resume_free_wait(wait)).await;
             }
         }
     }
 }
 
 /// How many times a free-screen resume retries a failed plan or append.
-const RESUME_FREE_ATTEMPTS: usize = 4;
+const RESUME_FREE_ATTEMPTS: usize = 5;
 /// The first retry wait for a free-screen resume.
-const RESUME_FREE_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(5)
-} else {
-    Duration::from_millis(100)
-};
+const RESUME_FREE_BACKOFF: Duration = Duration::from_millis(250);
 /// The longest retry wait for a free-screen resume.
-const RESUME_FREE_MAX_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(50)
-} else {
-    Duration::from_secs(2)
-};
+const RESUME_FREE_MAX_BACKOFF: Duration = Duration::from_secs(2);
+
+/// The waits between attempts, doubling up to [`RESUME_FREE_MAX_BACKOFF`].
+///
+/// Four waits of 250ms, 500ms, 1s and 2s total 3.75s, which covers a transient
+/// database switch while still reaching the 2s cap.
+fn resume_free_waits() -> impl Iterator<Item = Duration> {
+    let mut backoff = RESUME_FREE_BACKOFF;
+    (1..RESUME_FREE_ATTEMPTS).map(move |_| {
+        let wait = backoff;
+        backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
+        wait
+    })
+}
+
+/// Shortens one retry wait in test builds so retry tests stay fast.
+fn resume_free_wait(wait: Duration) -> Duration {
+    if cfg!(any(test, feature = "test-support")) {
+        wait / 50
+    } else {
+        wait
+    }
+}
 
 /// Ends one screen session, and starts the grace over the control it held.
 ///
@@ -2477,10 +2491,13 @@ mod tests {
             .await
             .expect("the waiting Run is seeded");
 
-        // The next resume append fails once before the attempt retries.
-        server
-            .store
-            .refuse_next_append_matching_for_test("run.resume:");
+        // Every retry but the last fails, so the resume must use all attempts
+        // and the capped backoff before recording the wait's one resume.
+        for _ in 0..super::RESUME_FREE_ATTEMPTS - 1 {
+            server
+                .store
+                .refuse_next_append_matching_for_test("run.resume:");
+        }
         let resumed = resume_if_free(
             ControlResume {
                 state: &server.state,
@@ -2506,6 +2523,27 @@ mod tests {
             1,
             "one wait records one resume despite the transient failure"
         );
+    }
+
+    #[test]
+    fn a_free_screen_resume_backoff_reaches_the_cap_within_the_switch_window() {
+        let waits: Vec<Duration> = super::resume_free_waits().collect();
+        assert_eq!(
+            waits,
+            vec![
+                Duration::from_millis(250),
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+            ]
+        );
+        assert_eq!(waits.last().copied(), Some(super::RESUME_FREE_MAX_BACKOFF));
+        let total: Duration = waits.iter().copied().sum();
+        assert!(
+            total >= Duration::from_secs(3) && total <= Duration::from_secs(5),
+            "the retry waits cover a transient database switch: {total:?}"
+        );
+        assert_eq!(super::RESUME_FREE_ATTEMPTS, waits.len() + 1);
     }
 
     #[test]

@@ -763,6 +763,12 @@ pub mod test_support {
 
     pub use super::directory::UnavailableSpaceDirectory as TestSpaceDirectory;
 
+    /// Holds one accepted socket open so a stop waits for it, for tests of the
+    /// bounded fenced socket wait.
+    pub fn hold_accepted_socket_for_test(server: &Arc<SpaceServer>) -> impl Drop + 'static {
+        super::AcceptedSocket::enter(Arc::clone(server))
+    }
+
     #[derive(Clone)]
     struct TestSession {
         space_id: String,

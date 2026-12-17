@@ -40,6 +40,8 @@ async fn stop_and_flush_billing(
     server: &SpaceServer,
     tasks: &SpaceTasks,
     should_flush: impl Fn() -> bool,
+    socket_grace: Duration,
+    fenced: bool,
 ) {
     // Stop billing admissions first: a handshake that resumes after the
     // bounded socket wait must not open a session the final flush cannot
@@ -50,7 +52,11 @@ async fn stop_and_flush_billing(
     server.close();
     server.runs.shutdown().await;
     tasks.shutdown().await;
-    server.wait_for_accepted_sockets().await;
+    #[cfg(any(test, feature = "test-support"))]
+    let _wait = fenced.then(FencedSocketWaitGuard::enter);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = fenced;
+    let _ = tokio::time::timeout(socket_grace, server.wait_for_accepted_sockets()).await;
     // Settle every session that survived the drain while the store is
     // still open (skipped when fenced so a fenced Pod never appends).
     if should_flush()
@@ -58,6 +64,60 @@ async fn stop_and_flush_billing(
     {
         meter.flush_all().await;
     }
+}
+
+/// How long a normal stop waits for accepted WebSocket handlers to finish
+/// flushing their close frames before the runtime drops.
+const STOP_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a fenced unload waits for accepted sockets.
+///
+/// A fenced Pod has no graceful `1012` handshake to finish and must clear a
+/// multi-Space deployment inside its fatal unload budget; the short bound keeps
+/// several wedged peers from consuming that budget.
+#[cfg(any(test, feature = "test-support"))]
+const FENCED_SOCKET_CLOSE_GRACE: Duration = Duration::from_millis(250);
+#[cfg(not(any(test, feature = "test-support")))]
+const FENCED_SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+#[cfg(any(test, feature = "test-support"))]
+static FENCED_SOCKET_WAITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(any(test, feature = "test-support"))]
+static FENCED_SOCKET_WAIT_PEAK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Tracks one fenced unload waiting on accepted sockets, recording how many
+/// Spaces wait at the same time.
+#[cfg(any(test, feature = "test-support"))]
+struct FencedSocketWaitGuard;
+
+#[cfg(any(test, feature = "test-support"))]
+impl FencedSocketWaitGuard {
+    fn enter() -> Self {
+        let active = FENCED_SOCKET_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        FENCED_SOCKET_WAIT_PEAK.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for FencedSocketWaitGuard {
+    fn drop(&mut self) {
+        FENCED_SOCKET_WAITS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Returns the peak number of concurrent fenced socket waits observed.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn fenced_socket_wait_peak_for_test() -> usize {
+    FENCED_SOCKET_WAIT_PEAK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Clears the fenced socket wait peak for a fresh test observation.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_fenced_socket_wait_peak_for_test() {
+    FENCED_SOCKET_WAIT_PEAK.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Stops every Hosted Computer worker for this Space without closing the server.
@@ -497,7 +557,14 @@ impl HostedSpace {
         let fenced = || is_fenced() || server_is_fenced(&self.server);
         match mode {
             UnloadMode::Fenced => {
-                stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                stop_and_flush_billing(
+                    &self.server,
+                    &self.tasks,
+                    || false,
+                    FENCED_SOCKET_CLOSE_GRACE,
+                    true,
+                )
+                .await;
                 UnloadOutcome {
                     fenced: true,
                     checkpoint_result: Ok(()),
@@ -507,7 +574,14 @@ impl HostedSpace {
             }
             UnloadMode::Stop { passivate } => {
                 if fenced() {
-                    stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                    stop_and_flush_billing(
+                        &self.server,
+                        &self.tasks,
+                        || false,
+                        FENCED_SOCKET_CLOSE_GRACE,
+                        true,
+                    )
+                    .await;
                     return UnloadOutcome {
                         fenced: true,
                         checkpoint_result: Ok(()),
@@ -515,7 +589,14 @@ impl HostedSpace {
                         parked_workers: false,
                     };
                 }
-                stop_and_flush_billing(&self.server, &self.tasks, || !fenced()).await;
+                stop_and_flush_billing(
+                    &self.server,
+                    &self.tasks,
+                    || !fenced(),
+                    STOP_SOCKET_CLOSE_GRACE,
+                    false,
+                )
+                .await;
                 if fenced() {
                     return UnloadOutcome {
                         fenced: true,
@@ -539,7 +620,14 @@ impl HostedSpace {
             }
             UnloadMode::Drain { budget, handoff } => {
                 if fenced() {
-                    stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                    stop_and_flush_billing(
+                        &self.server,
+                        &self.tasks,
+                        || false,
+                        FENCED_SOCKET_CLOSE_GRACE,
+                        true,
+                    )
+                    .await;
                     return UnloadOutcome {
                         fenced: true,
                         checkpoint_result: Ok(()),
@@ -898,7 +986,14 @@ impl Running {
             meter.stop_accepting();
         }
         self.server.begin_drain().await;
-        stop_and_flush_billing(&self.server, &self.tasks, || true).await;
+        stop_and_flush_billing(
+            &self.server,
+            &self.tasks,
+            || true,
+            STOP_SOCKET_CLOSE_GRACE,
+            false,
+        )
+        .await;
         // Other request handlers (a streaming response, an HTTP call in flight)
         // hold a server handle without being counted above: give them the old
         // budget once the sockets are gone.

@@ -332,6 +332,103 @@ async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
 }
 
 #[tokio::test]
+async fn owner_lookup_treats_this_pods_previous_generation_as_unavailable() {
+    let Some(mut fixture) = Fixture::open_isolated().await else {
+        eprintln!(
+            "skipping PostgreSQL owner-lookup self-generation test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let node = ClusterNode::start(
+        fixture.control.clone(),
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let my_addr = node.pod_addr().to_owned();
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.placement = crate::runtime::SpacePlacement::cluster_with_node_for_test(
+            neha_host::Role::All,
+            Arc::clone(&node),
+        );
+    });
+    fixture.set_owner(Uuid::new_v4(), &my_addr, 1).await;
+    let (owner, _) = fixture.hosting.owner_lookup(fixture.space).await.unwrap();
+    assert!(
+        matches!(owner, Owner::Unavailable),
+        "an old generation on this Pod's address must not bounce back to itself"
+    );
+    // Another Pod's address stays a remote Owner.
+    let remote_addr = "10.1.2.3:7337";
+    fixture.set_owner(Uuid::new_v4(), remote_addr, 2).await;
+    let (owner, _) = fixture.hosting.owner_lookup(fixture.space).await.unwrap();
+    assert!(
+        matches!(owner, Owner::Remote { ref address, .. } if address == remote_addr),
+        "a different Pod's address is still remote"
+    );
+    drop(node);
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn retry_requeues_a_failed_head_behind_budget_skipped_items() {
+    let Some(mut fixture) = Fixture::open_isolated().await else {
+        return;
+    };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
+    let owner = MockOwner::start(true).await;
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    let failed_head = fixture.account_freeze();
+    let skipped_tail = ControlRequest::SessionRevoke {
+        space_id: fixture.space,
+        account_id: fixture.account,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    fixture
+        .hosting
+        .enqueue_control(failed_head.clone(), None)
+        .await;
+    fixture
+        .hosting
+        .enqueue_control(skipped_tail.clone(), None)
+        .await;
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.control_retry_round_budget = Duration::from_millis(150);
+    });
+
+    // The head item blocks until the round budget expires; the tail item is
+    // never tried and must return to the queue ahead of the failed head.
+    fixture.hosting.retry_control_round().await.unwrap();
+    {
+        let queue = fixture.hosting.control_retries.lock().await;
+        assert_eq!(queue.len(), 2);
+        assert_eq!(
+            queue[0].request, skipped_tail,
+            "the untried item stays ahead of the timed-out head"
+        );
+        assert_eq!(queue[1].request, failed_head);
+    }
+
+    // The next round therefore attempts the skipped item first instead of
+    // starving it behind the failing head again.
+    fixture.hosting.retry_control_round().await.unwrap();
+    let calls = owner.state.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls[1].ends_with("/session-revoke"),
+        "the previously skipped item is tried before the failed head: {calls:?}"
+    );
+    owner.state.release.notify_waiters();
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
 async fn cold_account_freeze_waits_for_activation() {
     let Some(fixture) = Fixture::open_isolated().await else {
         return;

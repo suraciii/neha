@@ -160,7 +160,13 @@ struct PoolState {
 pub(super) struct Connection {
     /// The Computer this connection was made for.
     computer: Id,
-    handle: tokio::sync::Mutex<Handle<PinnedHostKeyHandler>>,
+    /// The russh session handle.
+    ///
+    /// Every method this crate calls on it (`channel_open_session`,
+    /// `disconnect`, `is_closed`) takes `&self`, so sharing the handle across
+    /// actions needs no lock: a stalled channel open no longer holds a lock
+    /// that would block `disconnect` or make `is_closed` report a guess.
+    handle: Handle<PinnedHostKeyHandler>,
     /// The connection settings this connection was made with.
     digest: String,
     /// The Computer generation this connection was made for.
@@ -176,7 +182,7 @@ pub(super) struct Connection {
 /// One action's hold on a connection.
 pub(super) struct SshLease {
     /// The pool that caches this connection; the lease removes its entry
-    /// without waiting for another action holding the connection's handle.
+    /// without waiting for another action using the connection.
     pool: Weak<SshPool>,
     /// The Computer the connection belongs to.
     computer: Id,
@@ -195,14 +201,14 @@ impl SshLease {
     /// A session that never answered a step or ran past its deadline may
     /// never answer again, so it must not stay cached for the next action.
     /// The cached entry is removed synchronously under the state lock,
-    /// without waiting for the connection's handle: a handle held by a
-    /// stalled action would otherwise leave the closed connection cached and
-    /// make every later action reuse it and fail as lost. The Computer's
+    /// without waiting for any action using the connection: a stalled action
+    /// would otherwise leave the closed connection cached and make every
+    /// later action reuse it and fail as lost. The Computer's
     /// generation stays where it is because a stalled connection is not a
     /// settings change.
     pub(super) fn disconnect(&self) {
         // Wake every action waiting for a channel slot: this connection will
-        // not open another one. Closing the slots does not wait for the handle.
+        // not open another one. Closing the slots does not wait for any action.
         self.connection.slots.close();
         let removed = self.pool.upgrade().and_then(|pool| {
             let mut state = pool.lock_state();
@@ -245,17 +251,12 @@ impl Drop for SshLease {
 impl Connection {
     /// Opens one session channel on this connection.
     pub(super) async fn open_session(&self) -> Result<russh::Channel<Msg>, SshError> {
-        self.handle
-            .lock()
-            .await
-            .channel_open_session()
-            .await
-            .map_err(|error| {
-                SshError::Lost(format!(
-                    "cannot open an SSH session: {}",
-                    connection_failure_text(&error)
-                ))
-            })
+        self.handle.channel_open_session().await.map_err(|error| {
+            SshError::Lost(format!(
+                "cannot open an SSH session: {}",
+                connection_failure_text(&error)
+            ))
+        })
     }
 
     /// Closes the connection without waiting for the server to answer.
@@ -263,8 +264,10 @@ impl Connection {
         // Wake every action still waiting for a channel slot: this connection
         // will not open another one.
         self.slots.close();
-        let handle = self.handle.lock().await;
-        let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+        let _ = self
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "")
+            .await;
         tracing::debug!(
             target: "neha::ssh",
             computer = %self.computer,
@@ -273,14 +276,8 @@ impl Connection {
     }
 
     /// Whether the session behind this connection has ended.
-    ///
-    /// The handle is only locked long enough to ask; an action that holds the
-    /// lock is using a session that was open when it took the handle.
-    fn is_closed(&self) -> bool {
-        match self.handle.try_lock() {
-            Ok(handle) => handle.is_closed(),
-            Err(_) => false,
-        }
+    pub(super) fn is_closed(&self) -> bool {
+        self.handle.is_closed()
     }
 
     /// Whether this connection has reached [`MAX_CONNECTION_AGE`].
@@ -798,7 +795,7 @@ impl SshPool {
             } else {
                 let connection = Arc::new(Connection {
                     computer: target.computer,
-                    handle: tokio::sync::Mutex::new(handle.take().expect("a dialed handle")),
+                    handle: handle.take().expect("a dialed handle"),
                     digest,
                     generation,
                     created: now,

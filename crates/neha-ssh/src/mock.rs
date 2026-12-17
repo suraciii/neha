@@ -98,6 +98,12 @@ pub mod test_support {
         pub channel_open_gate: Option<Arc<StallGate>>,
         /// Refuses every session channel open with this reason.
         pub refuse_channel_open: Option<ChannelRefusal>,
+        /// Closes the command's channel as soon as `TERM` arrives, like a host
+        /// whose process exits on `TERM` and reports its channel closed.
+        pub exit_on_term: bool,
+        /// Drops the whole transport as soon as `TERM` arrives, so a timeout
+        /// cleanup cannot receive a clean channel close.
+        pub disconnect_on_term: bool,
         /// The `error_message` every SFTP status error carries.
         pub sftp_error_message: Option<String>,
         /// Answers this many SFTP write requests normally, then reports the
@@ -612,6 +618,17 @@ pub mod test_support {
         ) -> Result<(), Self::Error> {
             if let Ok(mut signals) = self.signals.lock() {
                 signals.push((format!("{signal:?}"), std::time::Instant::now()));
+            }
+            if matches!(signal, Sig::TERM) && self.hooks.disconnect_on_term {
+                session.disconnect(Disconnect::ByApplication, "", "")?;
+                return Ok(());
+            }
+            if matches!(signal, Sig::TERM) && self.hooks.exit_on_term {
+                if let Some(command_id) = self.command_ids.remove(&channel) {
+                    self.commands.cancel(command_id);
+                }
+                session.close(channel)?;
+                return Ok(());
             }
             // A real host may close on TERM; keeping the channel alive proves
             // the client still escalates to KILL after the grace period.

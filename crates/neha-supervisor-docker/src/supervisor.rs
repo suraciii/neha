@@ -346,12 +346,21 @@ pub struct Supervisor {
     last_epoch: AtomicU64,
     #[cfg(all(test, unix))]
     reset_gate: Mutex<Option<Arc<TestResetGate>>>,
+    #[cfg(all(test, unix))]
+    finish_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 #[cfg(all(test, unix))]
 pub(crate) struct TestResetGate {
     pub(crate) reached: tokio::sync::Notify,
     pub(crate) release: tokio::sync::Notify,
+}
+
+/// Pauses a reset's generation settlement until a test lets it continue.
+#[cfg(all(test, unix))]
+pub(crate) struct TestFinishGate {
+    pub(crate) entered: std::sync::mpsc::Receiver<()>,
+    pub(crate) release: std::sync::mpsc::Sender<()>,
 }
 
 impl Supervisor {
@@ -380,6 +389,8 @@ impl Supervisor {
             last_epoch: AtomicU64::new(0),
             #[cfg(all(test, unix))]
             reset_gate: Mutex::new(None),
+            #[cfg(all(test, unix))]
+            finish_gate: Mutex::new(None),
         }
     }
 
@@ -391,6 +402,16 @@ impl Supervisor {
         });
         *self.reset_gate.lock().unwrap() = Some(Arc::clone(&gate));
         gate
+    }
+
+    /// Arms a pause inside the next reset generation settlement; returns the
+    /// entry receiver and the release sender.
+    #[cfg(all(test, unix))]
+    pub(crate) fn arm_finish_gate(&self) -> TestFinishGate {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *self.finish_gate.lock().unwrap() = Some((entered_tx, release_rx));
+        TestFinishGate { entered, release }
     }
 
     /// Returns the runtime mode this Supervisor serves.
@@ -956,6 +977,10 @@ impl Supervisor {
         finish: ResetFinishGuard,
     ) -> Result<(), Error> {
         let _operation = operation;
+        // The guard is shadowed after the operation lock so it always drops
+        // first: the generation settles before another lifecycle operation can
+        // take the Computer lock, on success, error, panic, or task abort.
+        let finish = finish;
         let generation = finish.generation;
         wait_for_reset_gate(gate).await;
         let result = match &self.settings.storage {
@@ -2184,6 +2209,11 @@ impl Supervisor {
         generation: u64,
         complete: bool,
     ) -> Result<(), Error> {
+        #[cfg(all(test, unix))]
+        if let Some((entered, release)) = self.finish_gate.lock().unwrap().take() {
+            let _ = entered.send(());
+            let _ = release.recv();
+        }
         let key = (space_id.map(str::to_owned), computer.to_owned());
         let mut resets = self
             .resets
@@ -4446,6 +4476,39 @@ mod tests {
             supervisor.reset_status(COMPUTER, None).unwrap(),
             (ResetState::Failed, 1),
             "an aborted reset task must not leave the generation running"
+        );
+        assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_aborted_reset_settles_before_releasing_the_operation_lock() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let started = supervisor
+            .start_reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap();
+        gate.reached.notified().await;
+        let finish = supervisor.arm_finish_gate();
+        started.completion.abort();
+        tokio::task::spawn_blocking(move || finish.entered.recv().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                supervisor.locks.computer(None, COMPUTER),
+                Err(Error::Conflict(_))
+            ),
+            "the reset generation must settle before the Computer lock is released"
+        );
+        finish.release.send(()).unwrap();
+        assert!(started.completion.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1)
         );
         assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
     }

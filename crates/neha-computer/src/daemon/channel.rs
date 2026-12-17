@@ -43,13 +43,16 @@ pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// How long opening one channel may take: DNS, TCP, TLS, and the WebSocket
 /// upgrade all count against it.
 ///
-/// Fifteen seconds in production; the test build uses a short limit so a
-/// blackholed handshake is asserted without slowing the suite.
-const CONNECT_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(500)
-} else {
-    Duration::from_secs(15)
-};
+/// Fifteen seconds in production. Only this crate's unit tests shorten it, so
+/// a blackholed handshake is asserted without slowing the suite; the
+/// `test-support` feature is enabled by other crates' integration tests, which
+/// speak to real or fixture Spaces at the production pace.
+#[cfg(not(test))]
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A short connect limit for this crate's unit tests.
+#[cfg(test)]
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Connects a WebSocket request, pinning `*.localhost` targets directly to loopback.
 ///
@@ -420,14 +423,16 @@ pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 const CHANNEL_QUEUE: usize = 64;
 /// How long one socket write may take before the channel is dropped.
 ///
-/// Ten seconds in a production build. Tests get a short limit, in the
-/// crate's own unit tests and through its `test-support` feature, so a Space
-/// that stopped reading is disconnected without slowing the suite.
-const CHANNEL_WRITE_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
-    Duration::from_millis(250)
-} else {
-    Duration::from_secs(10)
-};
+/// Ten seconds in a production build. Only this crate's unit tests shorten
+/// it, so a Space that stopped reading is disconnected without slowing the
+/// suite; other crates' integration tests enable `test-support` but still
+/// exchange frames at the production pace.
+#[cfg(not(test))]
+const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A short socket-write limit for this crate's unit tests.
+#[cfg(test)]
+const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 /// How many unprocessed bytes may wait toward the worker (inbound).
 ///
 /// Two File limits in production. A test build uses a smaller sum so the
@@ -447,30 +452,36 @@ pub(super) const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test
     2 * (neha::file::MAX_FILE_BYTES as usize)
 };
 
-/// Returns whether the Space refused the Computer's credential.
+/// Returns whether the Space refused the Computer's credential with a 401.
 ///
 /// The WebSocket upgrade carries the Computer token, so the refusal arrives as
-/// an HTTP status. A 401 is fatal at once; a 403 may be a proxy or Host policy
-/// refusal, which the daemon tolerates for a bounded number of retries.
+/// an HTTP status. A 401 is a dead credential: pairing again is required, so
+/// the daemon ends that Space at once. A 403 is not a credential refusal: a
+/// proxy or Host policy can produce it, so [`refused_by_proxy`] classifies it
+/// and the daemon retries it for a bounded window before blaming the proxy.
 pub fn refused_credential(error: &anyhow::Error) -> bool {
-    matches!(
-        http_status(error),
-        Some(
-            tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED
-                | tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN
-        )
-    )
+    http_status(error) == Some(tokio_tungstenite::tungstenite::http::StatusCode::UNAUTHORIZED)
 }
 
 /// Returns whether a proxy refused the upgrade before it reached the Space.
 ///
 /// A 403 is a policy answer: the Host may disagree with the public origin, or
 /// a proxy may deny the path. It is still fatal, because retrying a policy
-/// refusal indefinitely hides the misconfiguration, so the daemon retries only
-/// a few times before ending; its diagnostic names the Host/proxy check rather
-/// than a dead credential.
+/// refusal indefinitely hides the misconfiguration, so the daemon retries it
+/// for a bounded window before ending; its diagnostic names the Host/proxy
+/// check rather than a dead credential.
 pub fn refused_by_proxy(error: &anyhow::Error) -> bool {
     http_status(error) == Some(tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN)
+}
+
+/// Returns whether a channel failed because managed session trees did not
+/// confirm their exit.
+///
+/// This is not a lost connection: a process this Computer started may still be
+/// running, so every caller must stop the Space instead of reconnecting or
+/// restarting it.
+pub fn unconfirmed_trees(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<UnconfirmedTrees>().is_some()
 }
 
 /// Returns the HTTP status a WebSocket upgrade answered with, if any.
@@ -2423,6 +2434,73 @@ mod tests {
             other => panic!("expected a timed-out I/O error, got {other:?}"),
         }
         server.abort();
+    }
+
+    /// A Space that stops reading its answers is disconnected by the socket
+    /// write deadline instead of pinning the channel and its queued answers
+    /// forever. This lives in the daemon crate's own unit tests because the
+    /// shortened write deadline is test-only and other crates' integration
+    /// tests keep the production value.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_space_that_stops_reading_is_disconnected_by_the_write_deadline() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+
+        use crate::channel::AccessFrame;
+        use crate::daemon::test_support::{config, runtimes_with, serve_channel};
+        use crate::{HostFrame, LocalRuntime, ProcessManager};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let bot = neha::id::Id::new().to_string();
+        let folder = workspace.path().join(&bot);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("big.bin"), vec![7_u8; 4 * 1024 * 1024]).unwrap();
+        let config = config(workspace.path().to_path_buf());
+        let runtimes = runtimes_with(&bot, LocalRuntime::new(&folder).unwrap());
+        let processes = std::sync::Arc::new(ProcessManager::with_scope("test-stops-reading"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let space = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let sync = socket.next().await.unwrap().unwrap();
+            assert!(
+                matches!(sync, Message::Text(_)),
+                "the channel announces its sessions first"
+            );
+            for id in 1..=5 {
+                let read = HostFrame::Read {
+                    id,
+                    bot: bot.clone(),
+                    path: "big.bin".to_owned(),
+                    working_dir: None,
+                    working_dir_fallback: false,
+                    access: AccessFrame::default(),
+                };
+                socket
+                    .send(Message::Text(serde_json::to_string(&read).unwrap().into()))
+                    .await
+                    .unwrap();
+            }
+            // Never read an answer; hold the socket open past the deadline.
+            std::future::pending::<()>().await;
+        });
+        let (socket, _) =
+            tokio_tungstenite::connect_async(format!("ws://{address}/api/computer/socket"))
+                .await
+                .unwrap();
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_channel(&config, &[], &[], socket, runtimes, processes),
+        )
+        .await
+        .expect("a Space that stops reading must not hang the daemon")
+        .expect_err("a Space that stops reading is disconnected");
+        assert!(error.to_string().contains("writer"), "{error}");
+
+        space.abort();
     }
 }
 

@@ -1313,7 +1313,7 @@ impl RecordBackend for ProjectedStore {
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<crate::store::InboundClaim, StoreError>> {
         self.inner
             .record
             .begin_channel_inbound(connection, message_id, created_at)

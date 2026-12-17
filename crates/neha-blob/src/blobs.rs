@@ -21,7 +21,8 @@ use neha::file::is_sha256;
 use neha::id::Id;
 use opendal::layers::TimeoutLayer;
 use opendal::services::{Fs, S3};
-use opendal::{ErrorKind, FuturesBytesStream, Operator};
+use opendal::{ErrorKind, FuturesBytesStream, HttpTransporter, Operator};
+use opendal_http_transport_reqwest::ReqwestTransport;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -44,6 +45,20 @@ pub const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 /// the same TTL for the same reason while the waiting budget stays five
 /// minutes.
 pub const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(45 * 60);
+
+/// The largest piece one S3 write sends before its own I/O deadline resets.
+///
+/// A 32–64 MiB object uploaded as one request would share the 30s I/O timeout
+/// across the whole body; sending 8 MiB parts keeps each part's deadline
+/// independent, matching the object store's multipart minimum of 5 MiB.
+const S3_WRITE_CHUNK: usize = 8 * 1024 * 1024;
+
+/// How long opening a new S3 connection may take before failing as unavailable.
+///
+/// The per-operation timeout layer bounds the transfer itself; this bounds
+/// connection setup so a black-holed endpoint fails promptly instead of waiting
+/// for the platform TCP timeout.
+const S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A single-object presigned request: the URL and the signed headers the
 /// transfer Job must replay. `Debug` is deliberately omitted so a presigned
@@ -230,6 +245,7 @@ impl Blobs {
             .access_key_id(access_key)
             .secret_access_key(secret_key);
         let operator = Operator::new(builder).map_err(BlobsError::Open)?;
+        let operator = with_s3_transport(operator);
 
         Ok(Self {
             operator,
@@ -254,6 +270,7 @@ impl Blobs {
             .disable_config_load()
             .disable_ec2_metadata();
         let operator = Operator::new(builder).map_err(BlobsError::Open)?;
+        let operator = with_s3_transport(operator);
 
         Ok(Self {
             operator,
@@ -280,11 +297,7 @@ impl Blobs {
         match &self.backend {
             Backend::Local { root, scratch } => local_put(root, scratch, &key, &bytes).await?,
             Backend::Remote => {
-                let written = self
-                    .operator
-                    .write_with(&key, opendal::Buffer::from(bytes))
-                    .if_not_exists(true)
-                    .await;
+                let written = self.write_remote(&key, bytes).await;
                 match written {
                     Ok(_) => {}
                     // Another writer stored these bytes first; nothing to do.
@@ -295,6 +308,31 @@ impl Blobs {
         }
 
         Ok(sha256)
+    }
+
+    /// Writes one remote object under its content key without replacing it.
+    ///
+    /// The operator's writer buffers into [`S3_WRITE_CHUNK`] pieces, so a large
+    /// object uploads as multipart parts and each part has its own I/O deadline
+    /// instead of one deadline covering the whole body. A small object still
+    /// completes as one conditional `PutObject`.
+    async fn write_remote(&self, key: &str, bytes: Bytes) -> Result<(), opendal::Error> {
+        let mut writer = self
+            .operator
+            .writer_with(key)
+            .if_not_exists(true)
+            .chunk(S3_WRITE_CHUNK)
+            .await?;
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let end = (offset + S3_WRITE_CHUNK).min(bytes.len());
+            writer
+                .write(opendal::Buffer::from(bytes.slice(offset..end)))
+                .await?;
+            offset = end;
+        }
+        writer.close().await?;
+        Ok(())
     }
 
     /// Copies slice bytes into the owned representation the store writes.
@@ -350,11 +388,7 @@ impl Blobs {
                 }
             }
             Backend::Remote => {
-                let written = self
-                    .operator
-                    .write_with(&key, bytes.to_vec())
-                    .if_not_exists(true)
-                    .await;
+                let written = self.write_remote(&key, Bytes::copy_from_slice(bytes)).await;
                 match written {
                     Ok(_) => {}
                     // Another writer stored this package first. Identical
@@ -839,11 +873,27 @@ fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
     let builder = s3_builder(storage);
     let timeout = s3_timeout(storage);
     let operator = Operator::new(builder).map_err(BlobsError::Open)?;
-    Ok(operator.layer(
+    Ok(with_s3_transport(operator).layer(
         TimeoutLayer::new()
             .with_timeout(timeout)
             .with_io_timeout(timeout),
     ))
+}
+
+/// Gives one S3 operator a transport whose connection setup is bounded.
+///
+/// opendal's default process-wide transport uses a stock `reqwest::Client`
+/// with no connect timeout, so a black-holed endpoint can hang connection
+/// setup longer than the operation timeout layer. The per-operator transport
+/// keeps each operator independent of whatever installed the process default.
+fn with_s3_transport(operator: Operator) -> Operator {
+    let client = reqwest::Client::builder()
+        .connect_timeout(S3_CONNECT_TIMEOUT)
+        .build()
+        .expect("an S3 HTTP client");
+    let transport = HttpTransporter::new(ReqwestTransport::new(client));
+    let context = operator.base_context().with_http_transport(transport);
+    operator.with_context(context)
 }
 
 /// Builds the S3 client for the configured bucket, prefix, and options.
@@ -1776,6 +1826,86 @@ mod tests {
             wait_for_request(&store, hits).await;
 
             store.set_stall(false);
+            store.release_stalled();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_large_s3_object_uploads_as_multipart_chunks_and_keeps_its_bytes() {
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "chunks".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            let payload: Vec<u8> = (0..(super::S3_WRITE_CHUNK * 4 + 1234))
+                .map(|index| (index % 251) as u8)
+                .collect();
+            let digest = blobs.put_slice(&payload).await.unwrap();
+            assert_eq!(digest, neha::blob::digest(&payload));
+            let object_key = format!("chunks/{}/{}", &digest[..2], digest);
+            let stored = store
+                .objects
+                .lock()
+                .unwrap()
+                .get(&object_key)
+                .cloned()
+                .expect("the large object was stored");
+            assert_eq!(
+                stored, payload,
+                "multipart parts keep the object bytes in order"
+            );
+            assert!(
+                store.part_uploads() >= 4,
+                "the write used multipart parts: {}",
+                store.part_uploads()
+            );
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_stalled_s3_part_times_out_instead_of_waiting_for_the_whole_object() {
+        use std::time::Duration;
+
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(300));
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "stall-parts".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            store.set_part_stall(true);
+            let payload = vec![7_u8; super::S3_WRITE_CHUNK * 2];
+            let error = tokio::time::timeout(Duration::from_secs(5), blobs.put_slice(&payload))
+                .await
+                .expect("a stalled part must time out")
+                .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            assert_eq!(store.part_uploads(), 0, "the stalled part never completed");
+            assert!(store.stall_hits() >= 1, "the part upload reached the stall");
+            store.set_part_stall(false);
             store.release_stalled();
         });
     }

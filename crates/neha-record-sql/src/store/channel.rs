@@ -4,6 +4,7 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
+use neha_record::store::InboundClaim;
 
 use super::StoredChannelConnection;
 use super::sql_error::SqlError as StoreError;
@@ -429,18 +430,19 @@ pub async fn channel_inbound_seen(
 /// losing it forever. Finalized (`routed`/`dropped`) receipts never expire.
 pub const CHANNEL_INBOUND_STALE_US: i64 = 3 * 60 * 1_000_000;
 
-/// Claims one external message for delivery; false means it was already
-/// claimed and the existing receipt is still live or finalized.
+/// Claims one external message for delivery.
 ///
 /// A claim left `inflight` for at least [`CHANNEL_INBOUND_STALE_US`] before
 /// `created_at` is stale and is taken over, refreshing `created_at` to the new
-/// claim time. A `routed` or `dropped` receipt is never replaced.
+/// claim time. An unexpired `inflight` claim answers
+/// [`InboundClaim::InflightPending`], while a `routed` or `dropped` receipt is
+/// never replaced and answers [`InboundClaim::Finalized`].
 pub async fn begin_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
     created_at: i64,
-) -> Result<bool, StoreError> {
+) -> Result<InboundClaim, StoreError> {
     let stale_cutoff = created_at.saturating_sub(CHANNEL_INBOUND_STALE_US);
     let mut q = exec.sql();
     q.insert("channel_inbound_messages")
@@ -456,7 +458,24 @@ pub async fn begin_channel_inbound(
              AND channel_inbound_messages.created_at <= ",
         )
         .bind(stale_cutoff);
-    Ok(exec.execute(q).await? > 0)
+    if exec.execute(q).await? > 0 {
+        return Ok(InboundClaim::Claimed);
+    }
+    // The upsert changed nothing: the receipt already exists and is either a
+    // live `inflight` claim or finalized. Tell them apart so a caller never
+    // mistakes an undelivered message for a completed one.
+    let mut q = exec.sql();
+    q.push("SELECT action FROM channel_inbound_messages WHERE ")
+        .where_space()
+        .push("connection_id = ")
+        .bind(connection)
+        .push(" AND message_id = ")
+        .bind(message_id);
+    let action = exec.fetch_opt_str(q).await.map_err(StoreError::from)?;
+    Ok(match action.as_deref() {
+        Some("inflight") => InboundClaim::InflightPending,
+        _ => InboundClaim::Finalized,
+    })
 }
 
 /// Records that one external message was routed.

@@ -1003,7 +1003,7 @@ impl RecordBackend for SqliteStore {
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<neha_record::store::InboundClaim, StoreError>> {
         Box::pin(async move {
             (async move {
                 self.writer

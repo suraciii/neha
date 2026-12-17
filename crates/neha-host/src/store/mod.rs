@@ -12,6 +12,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
+#[cfg(feature = "postgres")]
+use neha_sql::db::{DbExec, LockKey};
 use neha_sql::db::{DbRead, DbTx};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -795,6 +797,56 @@ pub enum HostSpaceTransferLock {
     },
 }
 
+/// A per-Space lifecycle serialization lock.
+///
+/// PostgreSQL holds it on the dedicated directory lock pool. The offline
+/// departure path upgrades the same transaction to also hold the transfer and
+/// directory locks, so it never waits on a second connection from the same
+/// pool while the first is held.
+pub enum HostSpaceLifecycleLock {
+    /// The local backend relies on the Hosting in-process locks.
+    Local,
+    /// The PostgreSQL transaction holding the per-Space lifecycle advisory lock.
+    #[cfg(feature = "postgres")]
+    Postgres {
+        /// The transaction that may be upgraded to the transfer and directory locks.
+        transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    },
+}
+
+impl HostSpaceLifecycleLock {
+    /// Adds the ownership-transfer and directory advisory locks to this held
+    /// lifecycle transaction and returns it as a directory lock.
+    ///
+    /// Takes the same locks in the same order as
+    /// `HostStore::upgrade_transfer_to_directory_lock`, keeping one global lock
+    /// order across Hosts: lifecycle -> transfer -> directory.
+    pub async fn upgrade_to_transfer_and_directory_lock(
+        self,
+        space_id: Id,
+    ) -> Result<HostSpaceDirectoryLock, HostError> {
+        match self {
+            Self::Local => {
+                let _ = space_id;
+                Ok(HostSpaceDirectoryLock::Local)
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres { mut transaction } => {
+                let space_str = space_id.to_string();
+                {
+                    let mut exec = DbExec::Postgres {
+                        conn: &mut transaction,
+                        space_id: None,
+                    };
+                    exec.lock(LockKey::HostSpaceTransfer(&space_str)).await?;
+                    exec.lock(LockKey::HostSpaceDirectory(&space_str)).await?;
+                }
+                Ok(HostSpaceDirectoryLock::Postgres { transaction })
+            }
+        }
+    }
+}
+
 /// The atomic result of syncing one Space's directory and checking/committing
 /// a Membership departure under the per-Space directory lock.
 #[derive(Clone, Debug)]
@@ -949,10 +1001,11 @@ impl HostStore {
         } else {
             16
         };
-        let directory_lock_pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(directory_lock_connections)
-            .connect_with(control_pool.connect_options().as_ref().clone())
-            .await?;
+        let directory_lock_pool = directory_lock_pool_with(
+            control_pool.connect_options().as_ref().clone(),
+            directory_lock_connections,
+        )
+        .await?;
         Ok(Self {
             pool: StorePool::Postgres {
                 pool,
@@ -962,6 +1015,45 @@ impl HostStore {
             subject_key: RwLock::new(None),
             schema_version,
         })
+    }
+
+    /// Acquires one Space's lifecycle-change advisory lock on the dedicated
+    /// directory lock pool, matching `ControlPlane::space_change_lock`.
+    ///
+    /// The returned lock can be upgraded in place to the ownership-transfer
+    /// and directory locks on the same transaction.
+    pub async fn lock_space_lifecycle(
+        &self,
+        space_id: Id,
+    ) -> Result<HostSpaceLifecycleLock, HostError> {
+        #[cfg(feature = "postgres")]
+        if matches!(&self.pool, StorePool::Postgres { .. }) {
+            let transaction = self
+                .lock_lifecycle_change(734_220_103, &space_id.to_string())
+                .await?;
+            return Ok(HostSpaceLifecycleLock::Postgres { transaction });
+        }
+        let _ = space_id;
+        Ok(HostSpaceLifecycleLock::Local)
+    }
+
+    /// Replaces the directory lock pool with one of the given size for tests
+    /// proving that nested locks cannot exhaust a small pool.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    pub async fn set_directory_lock_pool_size_for_test(
+        &mut self,
+        max_connections: u32,
+    ) -> Result<(), HostError> {
+        let StorePool::Postgres {
+            directory_lock_pool,
+            ..
+        } = &mut self.pool
+        else {
+            return Ok(());
+        };
+        let options = directory_lock_pool.connect_options().as_ref().clone();
+        *directory_lock_pool = directory_lock_pool_with(options, max_connections).await?;
+        Ok(())
     }
 
     /// Opens the deployment database under `root/host`.
@@ -1055,6 +1147,22 @@ impl HostStore {
         }
         Ok(())
     }
+}
+
+/// Builds the dedicated directory lock pool with bounded acquisition and
+/// connection lifetimes.
+#[cfg(feature = "postgres")]
+async fn directory_lock_pool_with(
+    options: sqlx::postgres::PgConnectOptions,
+    max_connections: u32,
+) -> Result<sqlx::PgPool, sqlx::Error> {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(5))
+        .idle_timeout(Duration::from_secs(60))
+        .max_lifetime(Duration::from_secs(600))
+        .connect_with(options)
+        .await
 }
 
 /// Normalizes a username and rejects values that cannot identify an Account.
