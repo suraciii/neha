@@ -335,6 +335,7 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.proxiesHint": "允许设置转发头的地址。默认信任这台计算机的回环地址。",
   "desktop.remoteAccess.proxyGuide": "通过你自己的 HTTPS 反向代理或 Tailscale 发布这个 Space。",
   "desktop.remoteAccess.quitNote": "手机使用 Space 期间请保持 Neha 窗口打开。",
+  "desktop.remoteAccess.recheck": "重新检查",
   "desktop.remoteAccess.relayAuthFailed": "中继拒绝了邀请令牌。请检查令牌后重新保存。",
   "desktop.remoteAccess.relayChecking": "正在检查中继地址…",
   "desktop.remoteAccess.relayConnected": "已连接中继",
@@ -342,7 +343,7 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.relayConnecting": "正在连接中继…",
   "desktop.remoteAccess.relayDisconnected": "中继连接已断开，正在重连…",
   "desktop.remoteAccess.relayGuide":
-    "请使用你自建或管理员提供的 Neha 中继地址与邀请码；官方中继尚未内置。",
+    "请使用你自建或管理员提供的 Neha 中继地址与邀请令牌；官方中继尚未内置。",
   "desktop.remoteAccess.relayPending": "已保存；中继尚未连接。",
   "desktop.remoteAccess.relayProbe.host":
     "手机地址返回了跳转或主机错误，没有到达这个 Space。请检查 *.relay 的泛解析以及 443 和 80 端口。",
@@ -393,7 +394,7 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.tokenCleared": "已清除保存的邀请令牌。",
   "desktop.remoteAccess.tokenClearedDisabled": "已清除保存的邀请令牌，并关闭了远程访问。",
   "desktop.remoteAccess.trustNote":
-    "中继或 TLS 代理可以看到解密后的通信内容与 Cookie。请使用你自己运行或信任的中继。",
+    "中继或 TLS 代理可以看到解密后的通信内容与 Cookie。请使用你自己运行或信任的中继或代理。",
   "desktop.spaces.title": "你的 Space",
   "desktop.starting": "正在启动…",
   "desktop.thisComputer.text": "在这里启动一个私有 Space。",

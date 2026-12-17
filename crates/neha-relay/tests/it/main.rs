@@ -27,7 +27,7 @@ use neha_relay::protocol::{
 };
 use neha_relay::server::start;
 use neha_relay::tunnel::TunnelStream;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -140,9 +140,17 @@ async fn raw_http(addr: SocketAddr, request: &str) -> RawResponse {
     read_raw_response(stream).await
 }
 
-async fn read_raw_response(mut stream: TcpStream) -> RawResponse {
+async fn read_raw_response<R: AsyncRead + Unpin>(mut stream: R) -> RawResponse {
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).await.expect("read response");
+    match stream.read_to_end(&mut bytes).await {
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) && !bytes.is_empty() => {}
+        Err(error) => panic!("read response: {error}"),
+    }
     let text = String::from_utf8_lossy(&bytes);
     let (head, body) = text
         .split_once("\r\n\r\n")
@@ -168,21 +176,28 @@ async fn slow_upload(
     pause: Duration,
 ) -> RawResponse {
     let mut stream = TcpStream::connect(addr).await.expect("connect to relay");
+    let (reader, mut writer) = stream.split();
     let head = format!(
         "POST /upload HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         payload.len()
     );
-    stream
-        .write_all(head.as_bytes())
-        .await
-        .expect("write request head");
-    for (index, chunk) in payload.chunks(chunk_size).enumerate() {
-        if index > 0 {
-            tokio::time::sleep(pause).await;
+    let send = async {
+        if writer.write_all(head.as_bytes()).await.is_ok() {
+            for (index, chunk) in payload.chunks(chunk_size).enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(pause).await;
+                }
+                if writer.write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
         }
-        stream.write_all(chunk).await.expect("write upload chunk");
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        response = read_raw_response(reader) => response,
+        () = send => unreachable!("pending never resolves"),
     }
-    read_raw_response(stream).await
 }
 
 async fn stalled_upload(addr: SocketAddr, host: &str) -> RawResponse {
@@ -666,6 +681,50 @@ async fn a_slow_upload_is_not_cut_off_while_it_makes_progress() {
     .await
     .expect("the stalled upload answers within 5 seconds");
     assert_eq!(stalled.status, 504, "{:?}", stalled.body);
+
+    client.task.abort();
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_trickle_upload_is_cut_off_at_the_total_header_wait_ceiling() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    config.set_response_header_timeout_for_test(Duration::from_millis(350));
+    config.set_max_request_header_wait_for_test(Duration::from_millis(850));
+    let relay = start(config).await.expect("the relay starts");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut client = spawn_client(
+        dir.path().join("relay.key"),
+        relay_url(relay.public_addr()),
+        None,
+        local_router(),
+    );
+    wait_status(&mut client.statuses, ClientStatus::Connected).await;
+    let host = format!("{}.relay.test", client.slug);
+
+    // Chunks keep arriving every 100ms (renewing the 350ms stall timeout twice),
+    // yet the total 2.5s upload exceeds the 850ms ceiling and is cut off.
+    let payload = vec![b't'; 26 * 1024];
+    let started = tokio::time::Instant::now();
+    let trickle = tokio::time::timeout(
+        Duration::from_secs(5),
+        slow_upload(
+            relay.public_addr(),
+            &host,
+            &payload,
+            1024,
+            Duration::from_millis(100),
+        ),
+    )
+    .await
+    .expect("the trickle upload is cut off promptly");
+    assert_eq!(trickle.status, 504, "{:?}", trickle.body);
+    assert!(
+        started.elapsed() >= Duration::from_millis(700),
+        "the stall timeout should renew before the total upload ceiling trips"
+    );
 
     client.task.abort();
     relay.shutdown().await;

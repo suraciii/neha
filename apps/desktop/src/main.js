@@ -1504,13 +1504,15 @@ function resolveRelayToken() {
     // longer lose the secret.
     const token = readRelayTokenFile(target);
     if (token === null) return { token: null, problem: "unreadable" };
+    const parsed = parseRelayToken(token);
+    if ("message" in parsed) return { token: null, problem: "unreadable" };
     if (
       legacyExists &&
       !removeFileQuietly(legacy, "the legacy relay invite token file could not be removed:")
     ) {
       return { token: null, problem: "legacy-unremovable" };
     }
-    return { token, problem: null };
+    return { token: parsed.token, problem: null };
   }
   if (!legacyExists) return { token: null, problem: "missing" };
   const legacyToken = readRelayTokenFile(legacy);
@@ -1633,12 +1635,15 @@ let relayLatencyMs = null;
 let relayProbeStatus = null;
 let relayProbeReason = null;
 let relayProbeGeneration = 0;
+let relayProbeAbort = null;
 
 /**
- * Records one relay state and tells the open trusted launcher when it changed.
+ * Records one relay state and tells the open trusted launcher, menu, and tray
+ * when it changed.
  *
- * Every change advances the probe generation so a health check from an older
- * connection can never write its latency or failure into a newer state.
+ * Every change aborts any in-flight probe and advances the probe generation so
+ * a health check from an older connection can never write its latency or
+ * failure into a newer state.
  */
 function setRelayState(
   status,
@@ -1647,6 +1652,11 @@ function setRelayState(
   probeStatus = null,
   probeReason = null,
 ) {
+  if (relayProbeAbort) {
+    const previous = relayProbeAbort;
+    relayProbeAbort = null;
+    previous.abort();
+  }
   const changed =
     relayStatus !== status ||
     relayOrigin !== origin ||
@@ -1659,12 +1669,63 @@ function setRelayState(
   relayProbeStatus = probeStatus;
   relayProbeReason = probeReason;
   relayProbeGeneration += 1;
-  if (changed) broadcastRemoteAccessChanged(ctx.remoteAccessView());
+  if (changed) {
+    if (!ctx.quitting) ctx.installMenu?.();
+    broadcastRemoteAccessChanged(ctx.remoteAccessView());
+  }
 }
 
 /** The probe reason class the view may carry; `invalid` folds into unreachable. */
 function probeReasonClass(reason) {
   return reason === "tls" || reason === "host" || reason === "timeout" ? reason : "unreachable";
+}
+
+/**
+ * Runs one 15-second `/healthz` reachability probe against the connected relay
+ * origin, updating the launcher, menu, and tray when it settles.
+ */
+function probeConnectedRelay(value) {
+  setRelayState("connected", value, null, "probing", null);
+  const generation = relayProbeGeneration;
+  const controller =
+    typeof globalThis.AbortController === "function" ? new globalThis.AbortController() : null;
+  relayProbeAbort = controller;
+  const probeOptions = { timeoutMs: 15_000, fetch: lib.fetch };
+  if (controller) {
+    const timeoutSignal =
+      typeof globalThis.AbortSignal?.timeout === "function"
+        ? globalThis.AbortSignal.timeout(15_000)
+        : null;
+    probeOptions.signal =
+      timeoutSignal && typeof globalThis.AbortSignal?.any === "function"
+        ? globalThis.AbortSignal.any([controller.signal, timeoutSignal])
+        : controller.signal;
+  }
+  return probeRemoteAccess(value, probeOptions).then(
+    (result) => {
+      if (relayProbeAbort === controller) relayProbeAbort = null;
+      if (generation !== relayProbeGeneration) return result;
+      if (relayStatus !== "connected" || relayOrigin !== value) return result;
+      if ("reason" in result) {
+        const reason = probeReasonClass(result.reason);
+        ctx.log(`the relay health probe failed: ${reason}`);
+        setRelayState("connected", value, null, "failed", reason);
+        return { ok: false, reason };
+      }
+      setRelayState("connected", value, result.latencyMs, "ok", null);
+      return result;
+    },
+    () => {
+      if (relayProbeAbort === controller) relayProbeAbort = null;
+      if (generation !== relayProbeGeneration) return { ok: false, reason: "unreachable" };
+      if (relayStatus !== "connected" || relayOrigin !== value) {
+        return { ok: false, reason: "unreachable" };
+      }
+      ctx.log("the relay health probe failed: unreachable");
+      setRelayState("connected", value, null, "failed", "unreachable");
+      return { ok: false, reason: "unreachable" };
+    },
+  );
 }
 
 /**
@@ -1685,27 +1746,7 @@ const relayReporter = {
       ctx.log("the relay connected without an external origin");
       return;
     }
-    setRelayState("connected", value, null, "probing", null);
-    const generation = relayProbeGeneration;
-    void probeRemoteAccess(value, { timeoutMs: 15_000, fetch: lib.fetch }).then(
-      (result) => {
-        if (generation !== relayProbeGeneration) return;
-        if (relayStatus !== "connected" || relayOrigin !== value) return;
-        if ("reason" in result) {
-          const reason = probeReasonClass(result.reason);
-          ctx.log(`the relay health probe failed: ${reason}`);
-          setRelayState("connected", value, null, "failed", reason);
-          return;
-        }
-        setRelayState("connected", value, result.latencyMs, "ok", null);
-      },
-      () => {
-        if (generation !== relayProbeGeneration) return;
-        if (relayStatus !== "connected" || relayOrigin !== value) return;
-        ctx.log("the relay health probe failed: unreachable");
-        setRelayState("connected", value, null, "failed", "unreachable");
-      },
-    );
+    void probeConnectedRelay(value);
   },
   disconnected() {
     setRelayState("disconnected");
@@ -1881,6 +1922,16 @@ async function applyRemoteAccess(input) {
     (tokenChanged && next.enabled && next.mode === "relay");
   if (same && !needsStart) {
     const cleanupWarning = legacyTokenCleanupWarning();
+    if (
+      next.enabled &&
+      next.mode === "relay" &&
+      Boolean(ctx.server) &&
+      relayStatus === "connected" &&
+      relayOrigin &&
+      relayProbeStatus === "failed"
+    ) {
+      void probeConnectedRelay(relayOrigin);
+    }
     ctx.updateSleepPrevention();
     const view = ctx.remoteAccessView();
     return cleanupWarning === null
@@ -1991,14 +2042,23 @@ async function applyRemoteAccess(input) {
 }
 
 /**
- * Probes the proxy origin from the main process.
+ * Probes the proxy origin or re-checks the connected relay origin from the
+ * main process.
  *
- * With no origin the saved address is probed, so the page can offer "Test
- * connection" without restating it. The result carries a latency or one
- * reason class, never the configuration or the remote page's content.
+ * With no origin in relay mode, this re-runs the 15-second reachability check
+ * against the active relay origin and updates the launcher, menu, and tray.
+ * Otherwise it probes the supplied proxy origin (or the saved proxy address
+ * when omitted). The result carries a latency or one reason class, never the
+ * configuration or the remote page's content.
  */
 async function testRemoteAccess(origin) {
   const config = selection.remoteAccessConfig(ctx.model);
+  if (origin === undefined && config.enabled && config.mode === "relay") {
+    if (!ctx.server || relayStatus !== "connected" || !relayOrigin) {
+      return { ok: false, reason: "unreachable" };
+    }
+    return probeConnectedRelay(relayOrigin);
+  }
   // No argument asks the shell to probe the saved address; an empty string is
   // the page's emptied field and must be refused instead of silently probing
   // the address the User erased.
@@ -2036,10 +2096,14 @@ async function connectPhoneFromMenu() {
   if (!selection.remoteAccessConfig(ctx.model).enabled) {
     return { ok: false, message: "Remote Access is off." };
   }
-  if (relayBlocksPhonePairing(remoteAccessStatus())) {
+  const status = remoteAccessStatus();
+  if (relayBlocksPhonePairing(status)) {
     return {
       ok: false,
-      message: "The relay is not connected. Check Remote Access settings before pairing a phone.",
+      message:
+        status.relayProbeStatus === "failed"
+          ? "Phones cannot reach this Space through the relay yet. Check Remote Access settings before pairing a phone."
+          : "The relay is not connected. Check Remote Access settings before pairing a phone.",
     };
   }
   ctx.showMainWindow();

@@ -39,9 +39,9 @@ const TUNNEL_BUFFER_BYTES: usize = 16 * 1024;
 
 /// Returns the request's single `Host` header.
 ///
-/// A missing or non-ASCII value returns `Ok(None)`; two or more `Host` values
-/// return `Err(())`, because HTTP/1.1 allows exactly one and an ambiguous Host
-/// must never be routed.
+/// A missing header returns `Ok(None)`; a non-ASCII value or two or more
+/// `Host` values return `Err(())`, because HTTP/1.1 allows exactly one valid
+/// ASCII Host and an ambiguous Host must never be routed.
 pub(super) fn single_host(headers: &HeaderMap) -> Result<Option<&HeaderValue>, ()> {
     let mut values = headers.get_all(HOST).iter();
     let Some(first) = values.next() else {
@@ -124,7 +124,8 @@ pub(super) async fn proxy_request(
     *outbound.version_mut() = Version::HTTP_11;
     *outbound.headers_mut() = headers;
     let header_timeout = state.response_header_timeout();
-    let mut deadline = start + header_timeout;
+    let max_header_deadline = start + state.max_request_header_wait();
+    let mut deadline = (start + header_timeout).min(max_header_deadline);
     let mut response_future = std::pin::pin!(sender.send_request(outbound));
     let response = loop {
         tokio::select! {
@@ -145,7 +146,7 @@ pub(super) async fn proxy_request(
                 }
             },
             () = tokio::time::sleep_until(deadline) => {
-                let latest = progress.deadline(header_timeout);
+                let latest = progress.deadline(header_timeout).min(max_header_deadline);
                 if Instant::now() < latest {
                     deadline = latest;
                     continue;
@@ -449,7 +450,7 @@ impl std::fmt::Debug for BodyIdle {
 
 impl StdError for BodyIdle {}
 
-/// Charges each streamed data frame to the visitor and holds the stream permit.
+/// Charges each streamed data frame to the visitor and bounds body idle time.
 struct CountedBody<B> {
     inner: B,
     limiter: TrafficLimiter,

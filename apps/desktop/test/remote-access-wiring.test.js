@@ -68,8 +68,7 @@ function recordingTray() {
   return { trays, Tray: RecordingTray };
 }
 
-function remoteAccessMenu(main) {
-  vm.runInContext("installMenu()", main.context);
+function findRemoteAccessMenu(main) {
   const find = (items) => {
     for (const item of items) {
       if (item.label === "Remote Access") return item;
@@ -81,6 +80,11 @@ function remoteAccessMenu(main) {
     return null;
   };
   return find(main.menu());
+}
+
+function remoteAccessMenu(main) {
+  vm.runInContext("installMenu()", main.context);
+  return findRemoteAccessMenu(main);
 }
 
 test("the menu labels Remote Access from the saved settings", (t) => {
@@ -1153,11 +1157,31 @@ test("Connect phone reports refusals and open failures instead of swallowing the
   );
 });
 
-test("the menu and tray disable Connect Phone while the relay is not connected", async (t) => {
+test("relay state transitions automatically refresh the menu and tray, block failed probes, and allow re-checking", async (t) => {
   const { trays, Tray } = recordingTray();
+  let probeOutcome = { status: 502, body: "bad gateway" };
+  const abortedSignals = [];
   const main = loadMain(t, {
     Tray,
-    fetch: async () => new Response("ok", { status: 200 }),
+    fetch: async (_url, options) => {
+      if (options?.signal) {
+        options.signal.addEventListener("abort", () => abortedSignals.push(true), { once: true });
+      }
+      if (probeOutcome.pending) {
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              const error = new Error("aborted");
+              error.name = "AbortError";
+              reject(error);
+            },
+            { once: true },
+          );
+        });
+      }
+      return new Response(probeOutcome.body, { status: probeOutcome.status });
+    },
   });
   const platform = main.context.process.platform;
   main.context.process.platform = "win32";
@@ -1170,13 +1194,16 @@ test("the menu and tray disable Connect Phone while the relay is not connected",
       `
         server = {};
         showMainWindow = () => {};
+        writeRelayToken("valid-token");
         installTray();
+        installMenu();
       `,
       main.context,
     );
+    // Read the live menu and tray WITHOUT calling installMenu():
+    // relayReporter transitions must refresh both surfaces by themselves.
     const phoneItems = () => {
-      vm.runInContext("installMenu()", main.context);
-      const menuPhone = remoteAccessMenu(main)
+      const menuPhone = findRemoteAccessMenu(main)
         .submenu.find((item) => item.label === "Connect Phone…");
       const trayRemote = trays[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
       const trayPhone = trayRemote.submenu.find((item) => item.label === "Connect Phone…");
@@ -1200,20 +1227,72 @@ test("the menu and tray disable Connect Phone while the relay is not connected",
       );
     }
 
+    // A connected tunnel whose 15-second probe fails must disable Connect Phone
+    // in both menu and tray and refuse connectPhoneFromMenu().
+    probeOutcome = { status: 404, body: "not found" };
     vm.runInContext(
       "relayReporter.connected('https://abc.relay.example.com');",
       main.context,
     );
     await flush();
     await flush();
+    const failed = phoneItems();
+    assert.equal(failed.menuPhone.enabled, false, "failed probe disables menu Connect Phone");
+    assert.equal(failed.trayPhone.enabled, false, "failed probe disables tray Connect Phone");
+    const blocked = JSON.parse(
+      JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
+    );
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.message, /cannot reach/i);
+
+    // Re-checking via testRemoteAccess() (no args) probes the connected relay
+    // origin again and automatically re-enables the menu and tray once healthy.
+    probeOutcome = { status: 200, body: "ok" };
+    const rechecked = JSON.parse(
+      JSON.stringify(await vm.runInContext("testRemoteAccess()", main.context)),
+    );
+    assert.equal(rechecked.ok, true);
     const connected = phoneItems();
-    assert.equal(connected.menuPhone.enabled, undefined, "a connected relay re-enables the action");
-    assert.equal(connected.trayPhone.enabled, undefined);
+    assert.equal(connected.menuPhone.enabled, undefined, "a healthy probe re-enables the menu action");
+    assert.equal(connected.trayPhone.enabled, undefined, "a healthy probe re-enables the tray action");
     const status = JSON.parse(
       JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context)),
     );
     assert.equal(status.relayStatus, "connected");
     assert.equal(status.relayProbeStatus, "ok");
+
+    // Re-saving unchanged config while a probe is failed also triggers a re-probe.
+    probeOutcome = { status: 502, body: "bad gateway" };
+    await vm.runInContext("testRemoteAccess()", main.context);
+    assert.equal(phoneItems().menuPhone.enabled, false);
+    probeOutcome = { status: 200, body: "ok" };
+    const saved = JSON.parse(
+      JSON.stringify(
+        await vm.runInContext("setRemoteAccess(selection.remoteAccessConfig(model))", main.context),
+      ),
+    );
+    assert.equal(saved.ok, true);
+    assert.equal(saved.view.relayProbeStatus, "probing");
+    await flush();
+    await flush();
+    assert.equal(phoneItems().menuPhone.enabled, undefined);
+
+    // Disconnecting aborts an in-flight probe immediately.
+    probeOutcome = { pending: true };
+    vm.runInContext("relayReporter.connected('https://abc.relay.example.com');", main.context);
+    await flush();
+    const beforeAbort = abortedSignals.length;
+    vm.runInContext("relayReporter.disconnected();", main.context);
+    await flush();
+    assert.equal(abortedSignals.length, beforeAbort + 1);
+    assert.equal(phoneItems().menuPhone.enabled, false);
+
+    // A malformed fenced relay-token file is refused instead of treated as usable.
+    const tokenPath = vm.runInContext("relayTokenFile()", main.context);
+    fs.writeFileSync(tokenPath, "bad token with spaces\n", "utf8");
+    const prepared = JSON.parse(JSON.stringify(vm.runInContext("prepareRelayToken()", main.context)));
+    assert.equal(prepared.ok, false);
+    assert.equal(vm.runInContext("hasRelayToken()", main.context), false);
   } finally {
     main.context.process.platform = platform;
   }

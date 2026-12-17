@@ -423,7 +423,7 @@ function registerIpc() {
     if (!isSpaceMainFrameSender(event)) return { ok: false };
     if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
     if (ctx.activeKey !== selection.LOCAL_KEY || ctx.rootActive) return { ok: false };
-    if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) {
+    if (!ctx.mainWindow || ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible()) {
       return { ok: false };
     }
     if (!senderFrameBelongsToSpace(event, selection.LOCAL_KEY)) return { ok: false };

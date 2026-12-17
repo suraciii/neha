@@ -166,7 +166,7 @@ The domain must be a DNS host, optionally with an explicit port for a local test
 
 `auth.mode = "off"` disables invite-token checks. Use it only on a loopback or trusted test network; never expose a relay with auth off to the internet.
 
-The relay also limits each connection with a 20-second heartbeat, a 30-second timeout for response headers once the request body makes no further progress (a slow upload that keeps sending is not cut off), a 10-second timeout for a blocked stream write, and a 300-second idle timeout. On shutdown it waits up to 5 seconds for active streams before closing them. A closed tunnel makes the computer reconnect automatically.
+The relay also limits each connection with a 20–30-second heartbeat, a 30-second timeout for response headers once the request body makes no further progress (with a 15-minute maximum total upload wait so a slow upload that keeps sending is not cut off while trickle connections stay bounded), a 10-second timeout for a blocked stream write, and a 300-second idle timeout. On shutdown it waits up to 5 seconds for active streams before closing them. A closed tunnel makes the computer reconnect automatically.
 
 ## Invite tokens and several people
 
@@ -286,7 +286,7 @@ NEHA_HOME=/srv/neha/home neha serve \
 - The relay URL must be an `https://` origin with no path, query, fragment, or credentials. A bare host such as `relay.example.com` is treated as `https://relay.example.com`.
 - `--relay official` fails in this build because no official relay is configured; pass your self-hosted relay URL instead.
 - `--relay` is available only for a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`: the relay forwards the visitor address itself, so trusting forwarded headers would let the internet choose it.
-- On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. The key is not stored in the Space database or its backup (deployment backup skips it, and a forced restore keeps the target home's existing key); keep it with the home.
+- On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. Neither `host/relay.key` nor the desktop app's `host/relay-token` is stored in the Space database or its backup (deployment backup skips both, and a forced restore keeps the target home's existing copies); keep them with the home.
 - The Space keeps its loopback listener on `--port`. Start it with `--port 0` (the desktop app does) so the loopback port stays random while the external relay origin is fixed.
 
 The Space prints its relay state on standard output and keeps the local loopback connection working:

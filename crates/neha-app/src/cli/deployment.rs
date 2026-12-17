@@ -594,9 +594,6 @@ fn copy_tree(
             "data contains a symbolic link: {}",
             shown(&relative_path)
         );
-        if metadata.is_file() {
-            reject_hardlink(&metadata, &relative_path)?;
-        }
         let relative_text = relative_text(&relative_path)?;
         ensure!(
             relative_text != MANIFEST,
@@ -607,9 +604,13 @@ fn copy_tree(
             // The relay identity and invite token are device-kept, not
             // deployment state: a restored backup must not overwrite or copy
             // them, and a stopped deployment needs no --allow-running for this
-            // skip.
+            // skip. Skip before checking hard-link counts so an incomplete
+            // temp cleanup beside a device-owned file never blocks a backup.
             skipped.push(relative_text);
             continue;
+        }
+        if metadata.is_file() {
+            reject_hardlink(&metadata, &relative_path)?;
         }
         if !metadata.is_dir() && skipped_runtime_file(&name) {
             ensure!(
