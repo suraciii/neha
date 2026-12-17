@@ -74,6 +74,8 @@ function actionStartedEvent(data: Record<string, unknown>): RecordEvent {
 
 function actionHost() {
   const startAction = vi.fn();
+  const finishAction = vi.fn();
+  const finishStoppedAction = vi.fn();
   const rememberActionIntent = vi.fn();
   const cachedActionIntent = vi.fn(() => null);
   const forgetActionIntent = vi.fn();
@@ -86,8 +88,8 @@ function actionHost() {
     run: { keepsRun: () => true, settleRacedWait: vi.fn() },
     activity: {
       startAction,
-      finishAction: vi.fn(),
-      finishStoppedAction: vi.fn(),
+      finishAction,
+      finishStoppedAction,
       rememberActionIntent,
       cachedActionIntent,
       forgetActionIntent,
@@ -105,6 +107,8 @@ function actionHost() {
   return {
     host: stub,
     startAction,
+    finishAction,
+    finishStoppedAction,
     rememberActionIntent,
     cachedActionIntent,
     forgetActionIntent,
@@ -178,10 +182,20 @@ describe("Action started events", () => {
       }),
     );
     expect(world.startAction).toHaveBeenCalledTimes(1);
-    expect(world.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screen_act", null, "c1", {
-      kind: "click",
-      point: { x: 12, y: 34 },
-    });
+    expect(world.startAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "screen_act",
+      null,
+      "c1",
+      {
+        kind: "click",
+        point: { x: 12, y: 34 },
+      },
+      "click → type",
+      "2026-01-02T10:00:00.000Z",
+    );
     expect(JSON.stringify(world.startAction.mock.calls)).not.toContain("hunter2");
   });
 
@@ -195,9 +209,19 @@ describe("Action started events", () => {
         },
       }),
     );
-    expect(world.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screen_act", null, "c1", {
-      kind: "secret",
-    });
+    expect(world.startAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "screen_act",
+      null,
+      "c1",
+      {
+        kind: "secret",
+      },
+      "type secret",
+      "2026-01-02T10:00:00.000Z",
+    );
     const serialized = JSON.stringify(world.startAction.mock.calls);
     expect(serialized).not.toContain("amazon-login");
     expect(serialized).not.toContain("password");
@@ -206,16 +230,36 @@ describe("Action started events", () => {
   it("derives a screenshot intent and leaves other tools without one", () => {
     const shot = actionHost();
     handleRecordEvent(shot.host, actionStartedEvent({ tool: "screenshot", arguments: {} }));
-    expect(shot.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screenshot", null, "c1", {
-      kind: "screenshot",
-    });
+    expect(shot.startAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "screenshot",
+      null,
+      "c1",
+      {
+        kind: "screenshot",
+      },
+      null,
+      "2026-01-02T10:00:00.000Z",
+    );
 
     const shell = actionHost();
     handleRecordEvent(
       shell.host,
       actionStartedEvent({ tool: "shell", arguments: { command: "ls" } }),
     );
-    expect(shell.startAction).toHaveBeenCalledWith("r1", 2, "a1", "shell", null, "c1", null);
+    expect(shell.startAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "shell",
+      null,
+      "c1",
+      null,
+      "ls",
+      "2026-01-02T10:00:00.000Z",
+    );
 
     const external = actionHost();
     handleRecordEvent(
@@ -233,7 +277,220 @@ describe("Action started events", () => {
       "mcp-server",
       "c1",
       null,
+      null,
+      "2026-01-02T10:00:00.000Z",
     );
+  });
+
+  it("passes the deterministic result cue of a finished action to the activity", () => {
+    const shell = actionHost();
+    const shellFinished = {
+      seq: "6",
+      kind: "neha.action.finished",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        run: "r1",
+        step: 2,
+        action: "a1",
+        tool: "shell",
+        server: null,
+        status: "succeeded",
+        output: "",
+        truncated: false,
+        omitted_bytes: 0,
+        shell: { exit_code: 2 },
+        error: null,
+        image: null,
+      },
+    } as unknown as RecordEvent;
+    handleRecordEvent(shell.host, shellFinished);
+    expect(shell.finishAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "succeeded",
+      null,
+      null,
+      "exit 2",
+    );
+
+    const list = actionHost();
+    handleRecordEvent(list.host, {
+      ...shellFinished,
+      data: {
+        ...shellFinished.data,
+        action: "a2",
+        tool: "list_files",
+        output: "a.txt\nb.txt\n",
+        shell: null,
+      },
+    } as unknown as RecordEvent);
+    expect(list.finishAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a2",
+      "succeeded",
+      null,
+      null,
+      "2 entries",
+    );
+  });
+});
+
+function subagentHost() {
+  const registerSubagent = vi.fn();
+  const noteSubagentStatus = vi.fn();
+  const noteStartedAt = vi.fn();
+  const noteRun = vi.fn();
+  const noteSubagent = vi.fn();
+  const forgetSubagent = vi.fn();
+  const settle = vi.fn();
+  const forgetPlan = vi.fn();
+  const forgetRunIntents = vi.fn();
+  const draft = {
+    pending: {},
+    groupApprovals: {},
+    attention: { approvals: {}, questions: {}, requests: {}, takeovers: {} },
+    questions: {},
+    requests: {},
+    approvals: [],
+    credentials: [],
+  };
+  const setChatState = vi.fn((update: unknown) => {
+    if (typeof update === "function") {
+      (update as (value: typeof draft) => void)(draft);
+    }
+  });
+  const stub = {
+    notifications: { applyEvent: () => false },
+    desktop: { notify: vi.fn() },
+    groupEvents: {},
+    standingWork: { applyEvent: () => false, loadHistory: vi.fn() },
+    registry: {
+      noteRun,
+      noteSubagent,
+      isSubagent: () => true,
+      forgetSubagent,
+      markSubagent: vi.fn(),
+      chatOf: () => "h1",
+    },
+    background: {
+      isBackgroundRun: () => false,
+      applyBackground: vi.fn(),
+      holdChatRun: vi.fn(),
+    },
+    run: {
+      isFollowing: () => false,
+      isQuiet: () => false,
+      settle,
+      refreshRunPlace: vi.fn(),
+    },
+    groups: { reconcileGroupAudience: vi.fn(), refreshGroups: vi.fn() },
+    activity: {
+      registerSubagent,
+      noteSubagentStatus,
+      noteStartedAt,
+      forgetRunIntents,
+      forgetPlan,
+    },
+    chat: { computers: [] },
+    computers: {
+      takeSshAction: () => false,
+      showsSshComputer: () => false,
+      refreshOpenComputers: vi.fn(),
+    },
+    isGroupConversation: () => false,
+    activeId: () => null,
+    setChatState,
+    scheduler: { queueRefresh: vi.fn() },
+  } as unknown as RecordHost;
+  return {
+    host: stub,
+    registerSubagent,
+    noteSubagentStatus,
+    noteStartedAt,
+    noteRun,
+    noteSubagent,
+    forgetSubagent,
+    settle,
+    forgetPlan,
+    forgetRunIntents,
+  };
+}
+
+function runEvent(
+  kind: "neha.run.queued" | "neha.run.started" | "neha.run.finished",
+  data: Record<string, unknown>,
+  at = "2026-01-02T10:00:00.000Z",
+): RecordEvent {
+  return {
+    seq: "9",
+    kind,
+    version: 1,
+    at,
+    author: { kind: "bot", id: "b1" },
+    data,
+  } as unknown as RecordEvent;
+}
+
+describe("Subagent key nodes in the parent Run's activity", () => {
+  it("registers a queued child on its parent Run and stamps the queued time", () => {
+    const world = subagentHost();
+    handleRecordEvent(
+      world.host,
+      runEvent("neha.run.queued", {
+        chat: "h1",
+        run: "child-1",
+        bot: "b2",
+        origin: "subagent",
+        subagent: "s1",
+        subagent_title: "Research",
+        subagent_parent: "parent-1",
+      }),
+    );
+    expect(world.registerSubagent).toHaveBeenCalledWith("parent-1", {
+      run: "child-1",
+      title: "Research",
+      status: "running",
+      at: "2026-01-02T10:00:00.000Z",
+      bot: "b2",
+    });
+    expect(world.noteStartedAt).toHaveBeenCalledWith("child-1", "2026-01-02T10:00:00.000Z");
+  });
+
+  it("marks the child's node running when its Run starts, without a card of its own", () => {
+    const world = subagentHost();
+    handleRecordEvent(
+      world.host,
+      runEvent("neha.run.started", {
+        chat: "h1",
+        run: "child-1",
+        bot: "b2",
+        subagent: "s1",
+        subagent_title: "Research",
+      }),
+    );
+    expect(world.noteSubagentStatus).toHaveBeenCalledWith("child-1", "running");
+    expect(world.noteStartedAt).not.toHaveBeenCalled();
+  });
+
+  it("maps each finished child status onto its node and keeps the node", () => {
+    for (const [recorded, nodeStatus] of [
+      ["succeeded", "succeeded"],
+      ["failed", "failed"],
+      ["cancelled", "stopped"],
+    ] as const) {
+      const world = subagentHost();
+      handleRecordEvent(
+        world.host,
+        runEvent("neha.run.finished", { run: "child-1", status: recorded, error: null }),
+      );
+      expect(world.noteSubagentStatus).toHaveBeenCalledWith("child-1", nodeStatus);
+      expect(world.forgetSubagent).toHaveBeenCalledWith("child-1");
+      expect(world.forgetPlan).toHaveBeenCalledWith("child-1");
+    }
   });
 });
 

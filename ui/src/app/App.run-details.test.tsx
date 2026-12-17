@@ -1,11 +1,10 @@
-// The opt-in Run details reader: quiet by default, reachable from a Bot reply,
-// an activity row, or Recent runs, and closed without losing the surface below.
+// The Run details reader: reachable by default from a Bot reply, an activity
+// row, or Recent runs, and closed without losing the surface below.
 import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Group, Message } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import {
   element,
@@ -26,9 +25,6 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-beforeEach(() => setRunDetailsEnabled(false));
-afterEach(() => setRunDetailsEnabled(false));
-
 function reply(overrides: Partial<Message> = {}): Message {
   return {
     id: "m2",
@@ -43,10 +39,6 @@ function reply(overrides: Partial<Message> = {}): Message {
     run_summary: { run: "r1", action_count: 1, has_reasoning: false, has_details: true },
     ...overrides,
   };
-}
-
-function enable() {
-  flush(() => setRunDetailsEnabled(true));
 }
 
 function inspectionFrames() {
@@ -74,53 +66,36 @@ function parentAndChildTraces() {
 }
 
 describe("App Run details", () => {
-  it("places the browser-local preference with Appearance and Language and applies it at once", async () => {
+  it("offers the reply entry by default and keeps no run-details preference in Settings", async () => {
     space.messages = [reply()];
+    space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
+    expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy();
+    expect(inspectionFrames()).toEqual([]);
     await openSettingsSection(view, "Preferences", "preferences");
-    const input = element<HTMLInputElement>(view, 'input[name="run_details"]');
-    const group = input.closest(".settings-group");
-    const language = view.baseElement
-      .querySelector('select[name="language"]')
-      ?.closest(".settings-group");
-    const sending = view.baseElement
-      .querySelector(".settings-fold__summary")
-      ?.closest(".settings-group");
-    expect(group).toBeTruthy();
-    expect(group).toBe(language);
-    expect(sending).toBeTruthy();
-    expect(
-      (group?.compareDocumentPosition(sending as Element) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(input.getAttribute("role")).toBe("switch");
-    expect(input.checked).toBe(false);
-    expect(input.getAttribute("aria-checked")).toBe("false");
-    flush(() => fireEvent.click(input));
-    expect(input.checked).toBe(true);
-    expect(input.getAttribute("aria-checked")).toBe("true");
-    expect(localStorage.getItem("neha.run_details")).toBe("true");
+    expect(view.baseElement.querySelector('input[name="run_details"]')).toBeNull();
+    expect(localStorage.getItem("neha.run_details")).toBeNull();
     expect(space.frames.some((frame) => frame.name === "preference_set")).toBe(false);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.baseElement.querySelector(".chat__run-entry")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy());
   });
 
-  it("keeps every entry and Run read out of the default client", async () => {
+  it("shows the reply entry and Recent runs without reading a Run until asked", async () => {
     space.messages = [reply()];
-    space.runs.r1 = { status: "failed", error: "it broke" };
-    space.statuses[space.chat.id] = "failed";
-    space.activeRuns[space.chat.id] = null;
+    space.runList = [runListItem()];
     const view = await openChat();
 
-    expect(view.baseElement.querySelector(".chat__run-entry")).toBeNull();
-    expect(view.baseElement.querySelector(".activity__details")).toBeNull();
+    expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy();
+    expect(inspectionFrames()).toEqual([]);
     await openBotPanel(view);
     await openBotTab(view, "activity");
-    expect(view.baseElement.querySelector(".bot-recent-runs")).toBeNull();
-    expect(inspectionFrames()).toEqual([]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
+    expect(inspectionFrames()).toEqual([{ name: "run_list", args: { bot: "b1", limit: 20 } }]);
   });
 
   it("shows a reply entry only when its Run has something to read", async () => {
-    enable();
     space.messages = [
       reply({
         id: "m2",
@@ -133,10 +108,10 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
 
-    const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-entry");
+    const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-action");
     expect(entries).toHaveLength(1);
-    expect(entries[0]?.getAttribute("aria-label")).toBe("View process");
-    expect(entries[0]?.getAttribute("title")).toBe("View process");
+    expect(entries[0]?.getAttribute("aria-label")).toBe("View process · 1 action");
+    expect(entries[0]?.getAttribute("title")).toBe("View process · 1 action");
     expect(entries[0]?.closest("[data-message]")?.getAttribute("data-message")).toBe("m3");
     const trigger = entries[0];
     if (!trigger) throw new Error("no View process entry");
@@ -155,26 +130,28 @@ describe("App Run details", () => {
   });
 
   it("opens the same reader from an expanded ActivityCard", async () => {
-    enable();
     space.messages = [reply()];
-    space.runs.r1 = { status: "cancelled" };
+    space.runs.r1 = {
+      status: "cancelled",
+      steps: [{ index: 1, tool_calls: 1 }],
+      actions: [{ id: "act1", step: 1, tool: "shell", status: "succeeded" }],
+    };
     space.statuses[space.chat.id] = "failed";
     space.activeRuns[space.chat.id] = null;
     space.runTraces.r1 = runTraceResult(runListItem({ status: "cancelled" }));
     const view = await openChat();
     await waitFor(() => expect(view.baseElement.querySelector(".activity--stopped")).toBeTruthy());
-    expect(view.baseElement.querySelector(".activity__details")).toBeNull();
+    expect(view.baseElement.querySelector(".activity__view-full")).toBeNull();
 
     flush(() => fireEvent.click(element(view, ".activity__head")));
-    const trigger = element<HTMLButtonElement>(view, ".activity__details");
-    expect(trigger.textContent).toBe("View details");
+    const trigger = element<HTMLButtonElement>(view, ".activity__view-full");
+    expect(trigger.textContent).toBe("View full process →");
     flush(() => fireEvent.click(trigger));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(view.baseElement.querySelector(".activity--stopped")).toBeTruthy();
   });
 
   it("places Recent runs between the current Run and Usage and opens a row", async () => {
-    enable();
     space.groups = [groupFixture()];
     space.runList = [
       runListItem({ run: "r1", duration_ms: 1_000 }),
@@ -215,7 +192,6 @@ describe("App Run details", () => {
   });
 
   it("loads an older Recent runs page with before_seq", async () => {
-    enable();
     space.runListPages[""] = {
       runs: [runListItem({ run: "r1" })],
       next_cursor: "older",
@@ -238,7 +214,6 @@ describe("App Run details", () => {
   });
 
   it("reads Recent runs only when Usage & runs is opened", async () => {
-    enable();
     space.runList = [runListItem()];
     const view = await openChat();
     expect(inspectionFrames()).toEqual([]);
@@ -260,7 +235,6 @@ describe("App Run details", () => {
   });
 
   it("keeps a failed Recent runs read recoverable with Retry", async () => {
-    enable();
     space.refuse.run_list = new Error("the Space said no");
     const view = await openChat();
     await openBotPanel(view);
@@ -278,13 +252,12 @@ describe("App Run details", () => {
   });
 
   it("keeps the Chat's scroll and restores focus after Back", async () => {
-    enable();
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
     const stream = element<HTMLElement>(view, ".chat__stream");
     stream.scrollTop = 240;
-    const trigger = element<HTMLButtonElement>(view, ".chat__run-entry");
+    const trigger = element<HTMLButtonElement>(view, ".chat__run-action");
     trigger.focus();
     const historyLength = history.length;
     flush(() => fireEvent.click(trigger));
@@ -298,18 +271,17 @@ describe("App Run details", () => {
   });
 
   it("opens inside the main area so the roster stays beside the reader", async () => {
-    enable();
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     space.extraBots.push(space.otherBot);
     const view = await openChat();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-action")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     // The reader covers the main area only; the roster is still the app's
     // navigation and keeps the reader inside the Chat's column.
     expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
     expect(element(view, ".roster")).toBeTruthy();
-    expect(element(view, ".chat__run-entry")).toBeTruthy();
+    expect(element(view, ".chat__run-action")).toBeTruthy();
     // The covered Chat is inert; the Roster beside the reader is not.
     expect(element(view, ".main").querySelector("[inert]")).toBeTruthy();
     expect(element(view, ".roster").hasAttribute("inert")).toBe(false);
@@ -317,12 +289,11 @@ describe("App Run details", () => {
 
   it("dismisses the old reader when the Roster opens another Chat", async () => {
     history.replaceState(null, "", "/");
-    enable();
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     space.extraBots.push(space.otherBot);
     const view = await openChat();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-action")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
 
     // Another Bot is an explicit navigation beneath the reader: its Run belongs
@@ -337,7 +308,6 @@ describe("App Run details", () => {
   it("uses phone history for Back and Forward without losing the Bot panel", async () => {
     history.replaceState(null, "", "/");
     mobile();
-    enable();
     space.runList = [runListItem()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = renderApp();
@@ -376,11 +346,10 @@ describe("App Run details", () => {
   });
 
   it("opens a Subagent run and returns to its parent reader", async () => {
-    enable();
     space.messages = [reply()];
     parentAndChildTraces();
     const view = await openChat();
-    const trigger = element<HTMLButtonElement>(view, ".chat__run-entry");
+    const trigger = element<HTMLButtonElement>(view, ".chat__run-action");
     flush(() => fireEvent.click(trigger));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     flush(() => fireEvent.click(element(view, '[data-run-details-subagent="r2"]')));
@@ -401,7 +370,6 @@ describe("App Run details", () => {
   it("keeps one phone history entry while moving between parent and Subagent", async () => {
     history.replaceState(null, "", "/");
     mobile();
-    enable();
     space.messages = [reply()];
     parentAndChildTraces();
     const view = renderApp();
@@ -409,7 +377,7 @@ describe("App Run details", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     const trigger = await view.findByRole("button", { name: "Message actions" });
     flush(() => fireEvent.click(trigger));
-    const process = await screen.findByRole("menuitem", { name: "View process" });
+    const process = await screen.findByRole("menuitem", { name: /View process/ });
     flush(() => fireEvent.click(process));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     const before = history.length;
@@ -429,12 +397,13 @@ describe("App Run details", () => {
   });
 
   it("names the preference and recent-run states in Chinese", async () => {
-    enable();
     flush(() => setLocale("zh-CN"));
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
-    expect(element(view, ".chat__run-entry").getAttribute("aria-label")).toBe("查看过程");
+    expect(element(view, ".chat__run-action").getAttribute("aria-label")).toBe(
+      "查看过程 · 1 个操作",
+    );
     await openBotPanel(view);
     await openBotTab(view, "activity");
     await waitFor(() =>

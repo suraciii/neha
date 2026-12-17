@@ -5,6 +5,7 @@ import type {
   PlanRead,
   RunActivity,
   ScreenIntent,
+  SubagentActivity,
   ToolAction,
   Usage,
 } from "@/shared/api";
@@ -26,24 +27,33 @@ function withScreenIntent(
   action: string,
   screen: ScreenIntent | null | undefined,
   started = false,
+  summary: string | null = null,
+  at: string | null = null,
 ): ToolAction[] {
-  if (!screen) return actions;
+  if (!screen && !summary && !at) return actions;
   let changed = false;
   const next = actions.map((entry) => {
     if (entry.action !== action) return entry;
     const current = entry.screen;
-    const promote = started && entry.status === "unknown";
-    if (
-      current &&
-      current.kind === screen.kind &&
-      current.point?.x === screen.point?.x &&
-      current.point?.y === screen.point?.y &&
-      !promote
-    ) {
-      return entry;
-    }
+    const promote = !!screen && started && entry.status === "unknown";
+    const screenChanged =
+      !!screen &&
+      (!current ||
+        current.kind !== screen.kind ||
+        current.point?.x !== screen.point?.x ||
+        current.point?.y !== screen.point?.y ||
+        promote);
+    const nextSummary = summary && !entry.summary?.trim() ? summary : null;
+    const nextAt = at && !entry.at ? at : null;
+    if (!screenChanged && !nextSummary && !nextAt) return entry;
     changed = true;
-    return { ...entry, screen, ...(promote ? { status: "running" as const } : {}) };
+    return {
+      ...entry,
+      ...(screenChanged && screen ? { screen } : {}),
+      ...(promote ? { status: "running" as const } : {}),
+      ...(nextSummary ? { summary: nextSummary } : {}),
+      ...(nextAt ? { at: nextAt } : {}),
+    };
   });
   return changed ? next : actions;
 }
@@ -66,7 +76,8 @@ export function createRunActivity(deps: RunActivityDeps) {
   ) {
     if (!deps.activeId() || deps.runChatOf(run) !== deps.activeId()) return;
     setGroupActivities((current) => {
-      const next = update(current[run] ?? null);
+      const updated = update(current[run] ?? null);
+      const next = updated ? (withRunState(run, updated) ?? updated) : updated;
       const changed = { ...current };
       if (next) changed[run] = next;
       else delete changed[run];
@@ -87,6 +98,113 @@ export function createRunActivity(deps: RunActivityDeps) {
   // the restored action prove it is running without trusting run_show alone.
   const actionIntents = new Map<string, ScreenIntent>();
   const actionIntentKey = (run: string, action: string) => `${run}\u0000${action}`;
+  // When each live Run started, from the queued or started event's own time.
+  // The quiet elapsed label and a card created later read the same clock.
+  const startedAtByRun = new Map<string, string>();
+  // The Subagent key nodes each parent Run spawned, keyed by the child Run so
+  // its status changes land on the same node in its parent's stream.
+  const subagentNodes = new Map<string, { parent: string; node: SubagentActivity }>();
+
+  function subagentsOf(run: string): SubagentActivity[] {
+    const nodes: SubagentActivity[] = [];
+    for (const entry of subagentNodes.values()) {
+      if (entry.parent === run) nodes.push({ ...entry.node });
+    }
+    return nodes;
+  }
+
+  function startedAtOf(run: string): string | null {
+    return startedAtByRun.get(run) ?? null;
+  }
+
+  function sameSubagents(
+    known: readonly SubagentActivity[] | undefined,
+    next: readonly SubagentActivity[],
+  ): boolean {
+    if (!known || known.length !== next.length) return false;
+    return known.every((node, index) => {
+      const other = next[index];
+      return (
+        other !== undefined &&
+        node.run === other.run &&
+        node.title === other.title &&
+        node.status === other.status &&
+        (node.at ?? null) === (other.at ?? null) &&
+        (node.bot ?? null) === (other.bot ?? null)
+      );
+    });
+  }
+
+  // Stamps a Run's activity with the state the map holds: its start clock and
+  // its Subagent key nodes. Returns the same object when nothing changed, so a
+  // no-op update never re-renders a row.
+  function withRunState(run: string, current: RunActivity | null): RunActivity | null {
+    if (!current || current.run !== run) return current;
+    const nodes = subagentsOf(run);
+    const started = startedAtOf(run);
+    const needNodes = nodes.length > 0 && !sameSubagents(current.subagents, nodes);
+    const needStart = !current.startedAt && started !== null;
+    if (!needNodes && !needStart) return current;
+    return {
+      ...current,
+      ...(needStart ? { startedAt: started } : {}),
+      ...(needNodes ? { subagents: nodes } : {}),
+    };
+  }
+
+  function attachRunState(activity: RunActivity): RunActivity {
+    return withRunState(activity.run, activity) ?? activity;
+  }
+
+  function applySubagents(run: string) {
+    setActivity((current) => withRunState(run, current));
+    setStoppedActivity((current) => withRunState(run, current));
+    updateGroupActivity(run, (current) => current);
+  }
+
+  // Notes the event time one live Run started. The first word wins, so a
+  // queued Run keeps its earlier time when its started event follows.
+  function noteStartedAt(run: string, at: string | null | undefined) {
+    if (typeof at !== "string") return;
+    const value = at.trim();
+    if (value === "") return;
+    if (!startedAtByRun.has(run)) startedAtByRun.set(run, value);
+    const first = startedAtByRun.get(run) ?? value;
+    const stamp = (current: RunActivity | null): RunActivity | null => {
+      if (!current || current.run !== run || current.startedAt) return current;
+      return { ...current, startedAt: first };
+    };
+    setActivity(stamp);
+    setStoppedActivity(stamp);
+    updateGroupActivity(run, stamp);
+  }
+
+  // Registers one Subagent key node on its parent Run. A parent activity that
+  // exists now shows it at once; one created or restored later reads the map.
+  function registerSubagent(parent: string, node: SubagentActivity) {
+    if (parent === "" || node.run === "" || parent === node.run) return;
+    const existing = subagentNodes.get(node.run);
+    const next: SubagentActivity = {
+      run: node.run,
+      title: node.title.trim() !== "" ? node.title : (existing?.node.title ?? ""),
+      status: node.status,
+    };
+    const at = node.at ?? existing?.node.at;
+    if (at) next.at = at;
+    const bot = node.bot ?? existing?.node.bot;
+    if (bot) next.bot = bot;
+    subagentNodes.set(node.run, { parent, node: next });
+    applySubagents(parent);
+  }
+
+  // Moves one child node to its latest state. A finished node stays in its
+  // parent's stream, so the reader can see what the child did.
+  function noteSubagentStatus(child: string, status: SubagentActivity["status"]) {
+    const entry = subagentNodes.get(child);
+    if (!entry || entry.node.status === status) return;
+    entry.node = { ...entry.node, status };
+    applySubagents(entry.parent);
+  }
 
   function rememberActionIntent(run: string, action: string, screen: ScreenIntent | null) {
     if (!screen) return;
@@ -123,7 +241,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     };
     setActivity((current) => {
       if (!current || current.run !== run) return current;
-      return update(current);
+      return withRunState(run, update(current));
     });
     updateGroupActivity(run, update);
   }
@@ -139,9 +257,10 @@ export function createRunActivity(deps: RunActivityDeps) {
     planWords[run] = (planWords[run] ?? 0) + 1;
     setPlans((current) => (current[run] === entries ? current : { ...current, [run]: entries }));
     // The card shows the plan of the Run the page follows.
-    setActivity((current) =>
-      current && current.run === run ? { ...current, plan: entries } : current,
-    );
+    setActivity((current) => {
+      if (!current || current.run !== run) return current;
+      return withRunState(run, { ...current, plan: entries });
+    });
     updateGroupActivity(run, (current) => (current ? { ...current, plan: entries } : current));
   }
 
@@ -189,35 +308,37 @@ export function createRunActivity(deps: RunActivityDeps) {
     server: string | null,
     computer: string | null = null,
     screen?: ScreenIntent | null,
+    summary: string | null = null,
+    at: string | null = null,
   ) {
+    const startedEntry: ToolAction = {
+      action,
+      step,
+      tool,
+      server,
+      computer,
+      status: "running",
+      error: null,
+      image: null,
+      ...(screen ? { screen } : {}),
+      ...(summary ? { summary } : {}),
+      ...(at ? { at } : {}),
+    };
     setActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
       if (known) {
-        return {
+        return withRunState(run, {
           ...current,
           step: Math.max(current.step, step),
-          actions: withScreenIntent(current.actions, action, screen, true),
-        };
+          actions: withScreenIntent(current.actions, action, screen, true, summary, at),
+        });
       }
-      return {
+      return withRunState(run, {
         ...current,
         step: Math.max(current.step, step),
-        actions: [
-          ...current.actions,
-          {
-            action,
-            step,
-            tool,
-            server,
-            computer,
-            status: "running",
-            error: null,
-            image: null,
-            ...(screen ? { screen } : {}),
-          },
-        ],
-      };
+        actions: [...current.actions, startedEntry],
+      });
     });
     updateGroupActivity(run, (current) => {
       const known = current?.actions.find((entry) => entry.action === action);
@@ -226,7 +347,7 @@ export function createRunActivity(deps: RunActivityDeps) {
           ? {
               ...current,
               step: Math.max(current.step, step),
-              actions: withScreenIntent(current.actions, action, screen, true),
+              actions: withScreenIntent(current.actions, action, screen, true, summary, at),
             }
           : null;
       }
@@ -243,20 +364,7 @@ export function createRunActivity(deps: RunActivityDeps) {
       return {
         ...base,
         step: Math.max(base.step, step),
-        actions: [
-          ...base.actions,
-          {
-            action,
-            step,
-            tool,
-            server,
-            computer,
-            status: "running",
-            error: null,
-            image: null,
-            ...(screen ? { screen } : {}),
-          },
-        ],
+        actions: [...base.actions, startedEntry],
       };
     });
   }
@@ -270,6 +378,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     status: ToolAction["status"],
     error: string | null,
     image: string | null,
+    resultHint: string | null = null,
   ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
@@ -288,11 +397,12 @@ export function createRunActivity(deps: RunActivityDeps) {
         status,
         error: status === "failed" ? error : null,
         image: image ?? known?.image ?? null,
+        ...(resultHint ? { resultHint } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
         : [...current.actions, done];
-      return { ...current, step: Math.max(current.step, step), actions };
+      return withRunState(run, { ...current, step: Math.max(current.step, step), actions });
     });
     updateGroupActivity(run, (current) => {
       if (!current) return null;
@@ -311,6 +421,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         status,
         error: status === "failed" ? error : null,
         image: image ?? known?.image ?? null,
+        ...(resultHint ? { resultHint } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -329,12 +440,13 @@ export function createRunActivity(deps: RunActivityDeps) {
     status: ToolAction["status"],
     error: string | null,
     image: string | null,
+    resultHint: string | null = null,
   ) {
     setStoppedActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
       if (!known) return current;
-      return {
+      return withRunState(run, {
         ...current,
         step: Math.max(current.step, step),
         actions: current.actions.map((entry) =>
@@ -344,10 +456,11 @@ export function createRunActivity(deps: RunActivityDeps) {
                 status,
                 error: status === "failed" ? error : null,
                 image: image ?? entry.image,
+                ...(resultHint ? { resultHint } : {}),
               }
             : entry,
         ),
-      };
+      });
     });
   }
 
@@ -355,7 +468,7 @@ export function createRunActivity(deps: RunActivityDeps) {
   function noteFile(run: string, id: string) {
     setActivity((current) => {
       if (!current || current.run !== run || current.files.includes(id)) return current;
-      return { ...current, files: [...current.files, id] };
+      return withRunState(run, { ...current, files: [...current.files, id] });
     });
     updateGroupActivity(run, (current) => {
       if (!current || current.files.includes(id)) return current;
@@ -366,20 +479,30 @@ export function createRunActivity(deps: RunActivityDeps) {
   function adoptUsage(run: string, usage: Usage | null) {
     const update = (current: RunActivity | null): RunActivity | null =>
       current && current.run === run ? { ...current, usage: usage } : current;
-    setActivity(update);
+    setActivity((current) => withRunState(run, update(current)));
     updateGroupActivity(run, update);
   }
 
   function clearGroupActivities(runs: Iterable<string>) {
+    const cleared = new Set(runs);
     setGroupActivities((current) => {
       const next = { ...current };
-      for (const run of runs) delete next[run];
+      for (const run of cleared) delete next[run];
       return next;
     });
+    for (const run of cleared) {
+      startedAtByRun.delete(run);
+      forgetRunIntents(run);
+    }
+    for (const [child, entry] of subagentNodes) {
+      if (cleared.has(child) || cleared.has(entry.parent)) subagentNodes.delete(child);
+    }
   }
 
   function reset() {
     actionIntents.clear();
+    startedAtByRun.clear();
+    subagentNodes.clear();
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
@@ -411,6 +534,12 @@ export function createRunActivity(deps: RunActivityDeps) {
     adoptUsage,
     clearGroupActivities,
     reset,
+    attachRunState,
+    subagentsOf,
+    startedAtOf,
+    noteStartedAt,
+    registerSubagent,
+    noteSubagentStatus,
   };
 }
 

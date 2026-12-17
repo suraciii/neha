@@ -21,6 +21,7 @@ import type {
 import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
 import { hasUsage } from "@/shared/lib/usage";
+import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { preserveMessages, previewOf } from "./messages";
 import type { LiveRetention } from "./retention";
 import type { RunRegistry } from "./runRegistry";
@@ -59,6 +60,12 @@ export interface RunDeps {
   applyPlanRead(entries: PlanEntry[], sent: PlanRead): void;
   forgetPlan(run: string): void;
   cachedActionIntent?: (run: string, action: string) => ScreenIntent | null;
+  // Stamps one activity with its Run's start clock and Subagent key nodes.
+  attachRunState?: (activity: RunActivity) => RunActivity;
+  // Notes a live Run's start time before its activity exists.
+  noteStartedAt?: (run: string, at: string) => void;
+  // The start time already held for one Run, when the page saw it start.
+  startedAtOf?: (run: string) => string | null;
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
   activity(): RunActivity | null;
@@ -179,8 +186,8 @@ export function createRunRuntime(deps: RunDeps) {
     return run === workingPredecessor();
   }
 
-  function initialActivity(run: string): RunActivity {
-    return {
+  function initialActivity(run: string, startedAt: string | null = null): RunActivity {
+    const base: RunActivity = {
       run,
       bot: deps.registry.botOf(run) ?? null,
       step: 0,
@@ -189,12 +196,15 @@ export function createRunRuntime(deps: RunDeps) {
       files: [],
       error: null,
       usage: deps.acceptedUsage(run),
+      ...(startedAt ? { startedAt } : {}),
     };
+    return deps.attachRunState ? deps.attachRunState(base) : base;
   }
 
-  function followRun(run: string, step: RunStep, position?: number) {
+  function followRun(run: string, step: RunStep, position?: number, at?: string | null) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run)) return;
+    if (at) deps.noteStartedAt?.(run, at);
     expectRun(run);
     followed = { run, step };
     deps.setChatState((draft) => {
@@ -205,7 +215,7 @@ export function createRunRuntime(deps: RunDeps) {
     if (chat) deps.holdChatRun(chat.id, run, step);
     // A plan the page already heard about belongs to the card from its first
     // render, so reopening a Run on screen does not flash an empty plan.
-    const initial = initialActivity(run);
+    const initial = initialActivity(run, at ?? null);
     deps.setActivity((current) => (current?.run === run ? current : initial));
     deps.updateGroupActivity(run, (current) => current ?? initial);
     // The Chat's working Run is what the queued Run waits behind: keep its card
@@ -218,21 +228,26 @@ export function createRunRuntime(deps: RunDeps) {
     }
   }
 
-  function advanceRun(run: string, step: RunStep, position?: number) {
+  function advanceRun(run: string, step: RunStep, position?: number, at?: string | null) {
     if (deps.isSubagentRun(run)) return;
     if (settledRuns.has(run)) return;
     const current = followed;
     if (!current) {
-      followRun(run, step, position);
+      followRun(run, step, position, at);
       return;
     }
     if (current.run !== run || rank(current.step) > rank(step)) return;
     if (current.step === step) {
+      if (at) deps.noteStartedAt?.(run, at);
       // The same wait, a better place.
       if (step === "queued") deps.updateChat({ queue: { status: "queued", position } });
       return;
     }
-    followRun(run, step, position);
+    followRun(run, step, position, at);
+  }
+
+  function attachState(activity: RunActivity): RunActivity {
+    return deps.attachRunState ? deps.attachRunState(activity) : activity;
   }
 
   function resumeRun(run: string) {
@@ -305,12 +320,12 @@ export function createRunRuntime(deps: RunDeps) {
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.
     if (outcome.failed) {
-      deps.setActivity(failActivity(current, run, outcome.error, plan, usage));
+      deps.setActivity(attachState(failActivity(current, run, outcome.error, plan, usage)));
       deps.updateGroupActivity(run, (known) =>
-        failActivity(known, run, outcome.error, plan, usage),
+        attachState(failActivity(known, run, outcome.error, plan, usage)),
       );
     } else if (outcome.stopped) {
-      deps.setStoppedActivity(stopActivity(current, run, plan, usage));
+      deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
       deps.setActivity(null);
     } else {
       deps.setActivity(null);
@@ -386,6 +401,19 @@ export function createRunRuntime(deps: RunDeps) {
       const buffered = deps.cachedActionIntent?.(view.id, action.id) ?? null;
       const screen = buffered ?? screenIntentOf(action.tool, action.server, action.arguments);
       const status = actionStatusOf(action.status);
+      const summary =
+        action.summary?.trim() || liveActionSummary(action.tool, action.server, action.arguments);
+      const resultHint =
+        action.result_hint?.trim() ||
+        liveActionResultHint({
+          tool: action.tool,
+          server: action.server,
+          status: action.status,
+          output: action.output,
+          truncated: action.truncated,
+          omittedBytes: action.omitted_bytes,
+          exitCode: null,
+        });
       return {
         action: action.id,
         step: action.step,
@@ -401,6 +429,8 @@ export function createRunRuntime(deps: RunDeps) {
         error: action.error ?? null,
         image: action.image ?? null,
         ...(screen ? { screen } : {}),
+        ...(summary ? { summary } : {}),
+        ...(resultHint ? { resultHint } : {}),
       };
     });
     // An unfinished Run's plan also fills the Chat list badge, so its read
@@ -422,6 +452,13 @@ export function createRunRuntime(deps: RunDeps) {
     ) {
       return;
     }
+    // A Run restored while active has no record clock in `run_show`: the
+    // client observes its start locally, and a Run seen starting earlier keeps
+    // the time the page already recorded.
+    const knownStart = deps.startedAtOf?.(view.id) ?? null;
+    const startFallback =
+      isUnfinished(view.status) && !knownStart ? new Date().toISOString() : null;
+    if (startFallback) deps.noteStartedAt?.(view.id, startFallback);
     const restore = (current: RunActivity | null): RunActivity => {
       const mine = current?.run === view.id ? current : null;
       // Each action keeps its own place in the card, so a newer word about one
@@ -435,7 +472,7 @@ export function createRunRuntime(deps: RunDeps) {
         if (!known) merged.push(action);
         else if (ended(action.status)) merged[merged.indexOf(known)] = action;
       }
-      return {
+      const restored: RunActivity = {
         run: view.id,
         bot: view.bot,
         step: steps.reduce((highest, step) => Math.max(highest, step.index), mine?.step ?? 0),
@@ -446,7 +483,13 @@ export function createRunRuntime(deps: RunDeps) {
         ...(view.status === "failed" ? { failed: true } : {}),
         usage: deps.runUsage.restore(adopted, mine?.usage ?? null),
         stopped,
+        ...(mine?.startedAt ? { startedAt: mine.startedAt } : {}),
+        ...(mine?.subagents ? { subagents: mine.subagents } : {}),
+        ...(mine?.completed !== undefined ? { completed: mine.completed } : {}),
       };
+      const stamped = attachState(restored);
+      if (!stamped.startedAt && startFallback) return { ...stamped, startedAt: startFallback };
+      return stamped;
     };
     if (stopped) deps.setStoppedActivity(restore(null));
     else {
@@ -476,7 +519,7 @@ export function createRunRuntime(deps: RunDeps) {
           ? deps.activity()
           : (previous ??
             (deps.stoppedActivity()?.run === run ? deps.stoppedActivity() : deps.activity()));
-      deps.setStoppedActivity(stopActivity(source, run, deps.planOf(run), usage));
+      deps.setStoppedActivity(attachState(stopActivity(source, run, deps.planOf(run), usage)));
       return;
     }
     // A failure stays in the header and as one line in the stream, but only
@@ -488,10 +531,10 @@ export function createRunRuntime(deps: RunDeps) {
       projectRuns(deps.chat, chat, deps.isSubagentRun) === "failed"
     ) {
       deps.setActivity((current) =>
-        failActivity(current, run, outcome.error, deps.planOf(run), usage),
+        attachState(failActivity(current, run, outcome.error, deps.planOf(run), usage)),
       );
       deps.updateGroupActivity(run, (current) =>
-        failActivity(current, run, outcome.error, deps.planOf(run), usage),
+        attachState(failActivity(current, run, outcome.error, deps.planOf(run), usage)),
       );
     }
   }

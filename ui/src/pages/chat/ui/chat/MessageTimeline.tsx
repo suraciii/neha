@@ -1,5 +1,14 @@
 import type { Accessor } from "solid-js";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
@@ -9,8 +18,6 @@ import type {
   QuestionView,
   RunActivity,
   RunSummary,
-  RunSummaryAction,
-  RunSummaryActionCount,
   TaskView,
   ThreadSummary,
   VaultRequest,
@@ -19,19 +26,10 @@ import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
-import {
-  dayLabel,
-  durationLabel,
-  escapeControls,
-  isToday,
-  plainPreview,
-  timeOfDay,
-} from "@/shared/lib/format";
+import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
-import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { compareSeq } from "@/shared/lib/seq";
 import { isSoloOwnerGroup } from "@/shared/lib/soloContainer";
-import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import { createMediaQuery, NARROW_QUERY } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
@@ -53,7 +51,7 @@ import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
-import ActivityCard, { type ActivityNavigation, ActivityPage } from "../ActivityCard";
+import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
@@ -122,7 +120,6 @@ type MessageTimelineProps = Pick<
   identity: ChatIdentity;
   status: ChatStatusView;
   timeline: MessageTimelineController;
-  activityNavigation?: ActivityNavigation;
   thread?: string;
   modelReadiness?: BotModelReadiness;
   justConnected?: boolean;
@@ -151,8 +148,7 @@ function MessageActions(props: {
   compact: boolean;
   text?: string;
   summary?: RunSummary | null;
-  trace?: ChatViewProps["onOpenRun"];
-  onSummary: (run: string, trigger: HTMLElement) => void;
+  onOpenRun?: ChatViewProps["onOpenRun"];
 }) {
   const copyFeedback = createCopyFeedback();
   const feedback = createMemo(() => {
@@ -167,11 +163,11 @@ function MessageActions(props: {
   const copy = () => {
     if (props.text) void copyFeedback.copy(props.text);
   };
-  const runLabel = () => t(props.trace ? "runDetails.viewProcess" : "runDetails.title");
+  const runLabel = () => t("runDetails.viewProcess");
   const runDescription = () =>
-    props.summary && !props.trace ? `${runLabel()} · ${summaryLabel(props.summary)}` : runLabel();
+    props.summary ? `${runLabel()} · ${actionCount(props.summary)}` : runLabel();
   function openRun(trigger: HTMLElement) {
-    if (props.summary) (props.trace ?? props.onSummary)(props.summary.run, trigger);
+    if (props.summary) props.onOpenRun?.(props.summary.run, trigger);
   }
   let menuTrigger: HTMLButtonElement;
   const items = () => {
@@ -179,7 +175,7 @@ function MessageActions(props: {
     if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
     if (props.summary) {
       choices.push({
-        label: props.trace ? runLabel() : `${runLabel()} · ${actionCount(props.summary)}`,
+        label: runDescription(),
         ariaLabel: runDescription(),
         icon: "clock",
         onSelect: () => openRun(menuTrigger),
@@ -211,7 +207,7 @@ function MessageActions(props: {
             </Show>
             <Show when={props.summary}>
               <button
-                class={`chat__run-action ${props.trace ? "chat__run-entry" : "chat__run-summary-line"}`}
+                class="chat__run-action"
                 type="button"
                 aria-haspopup="dialog"
                 aria-label={runDescription()}
@@ -244,167 +240,6 @@ function MessageActions(props: {
 function actionCount(summary: RunSummary) {
   const count = summary.action_count;
   return t(count === 1 ? "runSummary.line.one" : "runSummary.line", { count });
-}
-
-function failedActions(summary: RunSummary) {
-  return (
-    summary.failed_count ??
-    (summary.actions ?? []).filter(
-      (action) => action.status === "failed" || action.status === "timed_out",
-    ).length
-  );
-}
-
-function summaryLabel(summary: RunSummary) {
-  const failed = failedActions(summary);
-  const parts = [actionCount(summary)];
-  if (failed)
-    parts.push(t(failed === 1 ? "runSummary.failed.one" : "runSummary.failed", { count: failed }));
-  if (summary.duration_ms !== undefined) parts.push(durationLabel(summary.duration_ms));
-  return parts.join(" · ");
-}
-
-// The Message carries a bounded summary. Reading it never requests a trace.
-function RunSummaryContent(props: {
-  summary: RunSummary;
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
-}) {
-  const actions = (): RunSummaryAction[] => props.summary.actions ?? [];
-  const counts = (): RunSummaryActionCount[] => props.summary.action_counts ?? [];
-  // The count is the Run's whole call count; the list is the part a Message
-  // read carries, so a very long Run still says how many calls it made.
-  const total = () => props.summary.action_count;
-  const failedCount = () => failedActions(props.summary);
-  const duration = () => props.summary.duration_ms;
-  const groups = () => {
-    // A Space that knows the whole Run sends its counts; the sample above only
-    // bounds the expanded list. An older Space falls back to the sample.
-    if (counts().length > 0) {
-      return counts().map((group) => ({
-        label: actionLabel(group.tool, group.path, group.server != null),
-        count: group.count,
-      }));
-    }
-    const ordered: { label: string; count: number }[] = [];
-    for (const action of actions()) {
-      const label = actionLabel(action.tool, action.path, action.server != null);
-      const known = ordered.find((group) => group.label === label);
-      if (known) known.count += 1;
-      else ordered.push({ label, count: 1 });
-    }
-    return ordered;
-  };
-  const line = () => {
-    const count = actionCount(props.summary);
-    const all = groups();
-    const visible = all.slice(0, 3);
-    const items = visible.map((group) =>
-      group.count === 1 ? group.label : t("runSummary.times", group),
-    );
-    const hidden = all.length - visible.length;
-    if (hidden > 0) items.push(t("runSummary.moreGroups", { count: hidden }));
-    return items.length ? `${count} · ${items.join(", ")}` : count;
-  };
-  const actionDetail = (action: RunSummaryAction): string | null => {
-    const parts: string[] = [];
-    if (action.path) parts.push(action.path);
-    if (action.summary && action.summary !== action.path) parts.push(action.summary);
-    if (action.result_hint) parts.push(action.result_hint);
-    return parts.length > 0 ? parts.join(" · ") : null;
-  };
-  const actionFailed = (action: RunSummaryAction): boolean =>
-    action.status === "failed" || action.status === "timed_out";
-
-  return (
-    <div class="chat__run-summary">
-      <h2 class="activity-page__heading">
-        {line()}
-        <Show when={failedCount() > 0 || duration() !== undefined}>
-          <span class="chat__run-summary-meta">
-            <Show when={failedCount() > 0}>
-              <span class="chat__run-summary-failed">
-                <Icon name="alert" size="sm" />
-                <span>
-                  {t(failedCount() === 1 ? "runSummary.failed.one" : "runSummary.failed", {
-                    count: failedCount(),
-                  })}
-                </span>
-              </span>
-            </Show>
-            <Show when={failedCount() > 0 && duration() !== undefined}>
-              <span class="chat__run-summary-sep" aria-hidden="true">
-                ·
-              </span>
-            </Show>
-            <Show when={duration() !== undefined}>
-              <span class="chat__run-summary-duration">{durationLabel(duration())}</span>
-            </Show>
-          </span>
-        </Show>
-      </h2>
-      <ol class="chat__run-summary-actions">
-        <For each={actions()}>
-          {(action) => (
-            <li
-              class={`chat__run-summary-action${actionFailed(action) ? " chat__run-summary-action--failed" : ""}`}
-            >
-              <div class="chat__run-summary-action-row">
-                <Show when={action.status === "succeeded"}>
-                  <span
-                    class="chat__run-summary-status chat__run-summary-status--succeeded"
-                    role="img"
-                    aria-label={t("runDetails.status.succeeded")}
-                  >
-                    <Icon name="check" size="sm" />
-                  </span>
-                </Show>
-                <Show when={actionFailed(action)}>
-                  <span class="chat__run-summary-status chat__run-summary-status--failed">
-                    <Icon name="alert" size="sm" />
-                    <span>
-                      {t(
-                        action.status === "timed_out"
-                          ? "runDetails.status.timed_out"
-                          : "runDetails.status.failed",
-                      )}
-                    </span>
-                  </span>
-                </Show>
-                <Show when={action.status === "unknown"}>
-                  <span class="chat__run-summary-status">{t("runDetails.status.unknown")}</span>
-                </Show>
-                <span class="chat__run-summary-action-name">
-                  {toolDisplayName(action.tool, action.server != null)}
-                </span>
-                <Show when={actionDetail(action)}>
-                  {(detail) => (
-                    <span class="chat__run-summary-action-path">{escapeControls(detail())}</span>
-                  )}
-                </Show>
-              </div>
-              <Show when={action.error}>
-                {(error) => <p class="chat__run-summary-action-error">{escapeControls(error())}</p>}
-              </Show>
-            </li>
-          )}
-        </For>
-        <Show when={total() > actions().length}>
-          <li class="chat__run-summary-action">
-            {t("runSummary.more", { count: total() - actions().length })}
-          </li>
-        </Show>
-      </ol>
-      <Show when={props.summary.has_details && props.onOpenRun}>
-        <button
-          class="chat__run-summary-details"
-          type="button"
-          onClick={(event) => props.onOpenRun?.(props.summary.run, event.currentTarget)}
-        >
-          {t("runDetails.viewDetails")}
-        </button>
-      </Show>
-    </div>
-  );
 }
 
 // The complete conversation stream: Message identity and grouping, inline
@@ -638,41 +473,145 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return props.activity ? [props.activity] : [];
   });
 
-  const selection = () => {
-    const selected = props.activityNavigation?.selected();
-    return selected?.thread === props.thread ? selected : null;
-  };
-  const finished = createMemo(() => {
-    const target = selection();
-    if (!target?.message) return null;
-    const message = props.messages.find((entry) => entry.id === target.message);
-    const summary = message?.run_summary;
-    return message?.author.kind === "bot" && summary?.run === target.run
-      ? { message, summary }
-      : null;
-  });
-  // A historical reader belongs to its Message; a live one yields to the
-  // reply, failure or request as soon as the corresponding Run leaves the dock.
+  const [expandedActivityRun, setExpandedActivityRun] = createSignal<string | null>(null);
+  const [heldActivity, setHeldActivity] = createSignal<RunActivity | null>(null);
+  let lastExpandedSnapshot: RunActivity | null = null;
+  let previousActivityRuns = new Set<string>();
+  let shownConversation = props.conversationId;
+  let seenUserMessageCount: number | undefined;
+
   createEffect(
-    () => {
-      const selected = selection();
-      if (!selected || props.retiring || !props.conversationLoaded) return false;
-      if (selected.message) return !finished();
-      return status.failed() || !activities().some((entry) => entry.run === selected.run);
-    },
-    (ended) => {
-      if (ended) props.activityNavigation?.close();
+    () => props.conversationId,
+    (conversation) => {
+      if (conversation !== shownConversation) {
+        shownConversation = conversation;
+        lastExpandedSnapshot = null;
+        previousActivityRuns = new Set();
+        setExpandedActivityRun(null);
+        setHeldActivity(null);
+      }
     },
   );
+
+  // A new Message the signed-in User sent ends the previous Run's frozen view;
+  // another Group member's Message and the Bot's reply to that same Run do not.
+  createEffect(
+    () => {
+      let count = 0;
+      for (const message of props.messages) {
+        if (message.author.kind === "user" && message.author.id === props.account.id) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+    (count) => {
+      if (seenUserMessageCount !== undefined && count > seenUserMessageCount) {
+        lastExpandedSnapshot = null;
+        setExpandedActivityRun(null);
+        setHeldActivity(null);
+      }
+      seenUserMessageCount = count;
+    },
+  );
+
+  // Keep a completed Run's last snapshot while its opened panel stays on
+  // screen: the live projection drops the Run the moment it ends, and the
+  // reader should read the end, not watch the panel vanish.
+  createEffect(
+    () => ({
+      current: activities(),
+      expanded: expandedActivityRun(),
+      failed: status.failed(),
+      waiting:
+        status.waitingForAnswer() ||
+        status.waiting().length > 0 ||
+        status.questionWaiting() ||
+        status.credentialWaiting() ||
+        status.takeover() !== null,
+      stoppedRun: props.stopped?.run ?? null,
+    }),
+    ({ current, expanded, failed, waiting, stoppedRun }) => {
+      const runs = new Set(current.map((entry) => entry.run));
+      const added = current.filter((entry) => !previousActivityRuns.has(entry.run));
+      previousActivityRuns = runs;
+      if (expanded === null) {
+        lastExpandedSnapshot = null;
+        setHeldActivity(null);
+        return;
+      }
+      if (stoppedRun === expanded) {
+        // The opened row is the stopped Run in the stream; another live Run
+        // taking the strip does not fold the reader's view of that work.
+        return;
+      }
+      const matching = current.find((entry) => entry.run === expanded);
+      if (matching) {
+        lastExpandedSnapshot = matching;
+        setHeldActivity(null);
+        return;
+      }
+      if (waiting) {
+        // The Run stepped aside for its Card: neither finished nor stopped.
+        lastExpandedSnapshot = null;
+        setHeldActivity(null);
+        setExpandedActivityRun(null);
+        return;
+      }
+      if (added.length > 0) {
+        // Another Run took the slot; the opened panel belongs to the new work.
+        lastExpandedSnapshot = null;
+        setHeldActivity(null);
+        setExpandedActivityRun(null);
+        return;
+      }
+      const last = lastExpandedSnapshot;
+      if (
+        last &&
+        last.run === expanded &&
+        !failed &&
+        !last.stopped &&
+        !last.failed &&
+        !last.completed &&
+        stoppedRun !== expanded
+      ) {
+        setHeldActivity({ ...last, completed: true });
+      }
+    },
+  );
+
+  const liveActivities = (): RunActivity[] => {
+    const current = activities();
+    const held = heldActivity();
+    if (
+      held !== null &&
+      expandedActivityRun() === held.run &&
+      !current.some((entry) => entry.run === held.run)
+    ) {
+      return [...current, held];
+    }
+    return current;
+  };
 
   function activityRow(activity: Accessor<RunActivity>, stopped = false) {
     const bot = () => (props.group ? identity.botOf(activity().bot ?? "") : props.bot);
     const homeId = () => bot()?.computer ?? null;
+    const run = () => activity().run;
     return (
       <ActivityCard
         activity={activity()}
-        navigation={props.activityNavigation}
-        thread={props.thread}
+        expanded={expandedActivityRun() === run()}
+        onExpandChange={(open) => {
+          // A failure opens itself from an effect callback; read the Run there
+          // explicitly without making the callback track a render signal.
+          const runId = untrack(run);
+          if (open) {
+            setExpandedActivityRun(runId);
+          } else {
+            setExpandedActivityRun((current) => (current === runId ? null : current));
+            setHeldActivity((held) => (held?.run === runId ? null : held));
+          }
+        }}
         computers={props.computers}
         homeComputer={homeId()}
         homeComputerView={
@@ -690,8 +629,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         showBot={!!props.group}
         onOpenSettingsModels={props.onOpenModelsSettings}
         onOpenRun={
-          runDetailsEnabled() && canReadRun(props.messages, props.account.id, activity().run)
-            ? props.onOpenRun
+          canReadRun(props.messages, props.account.id, run())
+            ? (runId, trigger, focusAction) => props.onOpenRun?.(runId, trigger, focusAction)
             : undefined
         }
       />
@@ -864,13 +803,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             const questionCard = () =>
               message.card?.kind === "question" && Boolean(message.card?.question);
             const hasBubble = () => !!message.text && !questionCard();
-            const trace = () =>
-              runDetailsEnabled() && message.run_summary?.has_details ? props.onOpenRun : undefined;
-            const summary = () =>
-              isBot() &&
-              (trace() || (props.activityNavigation && message.run_summary?.actions?.length))
-                ? message.run_summary
-                : null;
+            const summary = () => {
+              const entry = message.run_summary;
+              if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
+              return canReadRun(props.messages, props.account.id, entry.run) ? entry : null;
+            };
             const rootTask = createMemo(() =>
               props.group && isRoot()
                 ? props.tasks?.find((task) => task.root_message === message.id)
@@ -1037,13 +974,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               compact={compactActions()}
                               text={hasBubble() ? message.text : undefined}
                               summary={summary()}
-                              trace={trace()}
-                              onSummary={(run, trigger) =>
-                                props.activityNavigation?.open(
-                                  { run, message: message.id, thread: props.thread },
-                                  trigger,
-                                )
-                              }
+                              onOpenRun={props.onOpenRun}
                             />
                           </Show>
                         </div>
@@ -1373,24 +1304,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   return (
     <>
       <Stream />
-      <Show when={props.conversationLoaded && !status.failed() && activities().length > 0}>
+      <Show when={props.conversationLoaded && !status.failed() && liveActivities().length > 0}>
         <div class="chat__live">
-          <CurrentActivity />
+          <For each={liveActivities()} keyed={(entry) => entry.run}>
+            {(entry) => activityRow(entry)}
+          </For>
         </div>
-      </Show>
-      <Show when={finished()}>
-        {(entry) => (
-          <ActivityPage
-            botName={identity.authorName(entry().message)}
-            botPicture={identity.botOf(entry().message.author.id)?.picture ?? props.bot?.picture}
-            onClose={() => props.activityNavigation?.close()}
-          >
-            <RunSummaryContent
-              summary={entry().summary}
-              onOpenRun={runDetailsEnabled() ? props.onOpenRun : undefined}
-            />
-          </ActivityPage>
-        )}
       </Show>
     </>
   );

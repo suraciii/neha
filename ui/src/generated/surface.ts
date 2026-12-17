@@ -3133,6 +3133,10 @@ export type RunTraceResult = {
  */
 run: RunListItem,
 /**
+ * The Run's whole token usage, when it reported any.
+ */
+usage?: Usage,
+/**
  * Its queue position, while it waits for the Bot to finish earlier work.
  */
 position?: number,

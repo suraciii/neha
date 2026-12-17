@@ -999,10 +999,6 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
   }
 
-  .chat__head--quiet.chat__head--stoppable .chat__state {
-    display: none;
-  }
-
   .chat__head--quiet .chat__identity {
     display: flex;
     grid-column: 2;
@@ -1533,130 +1529,6 @@
     color: var(--danger);
   }
 
-  /* A finished Run's action list lives in the reader, not in the stream. */
-
-  .chat__run-summary {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    max-width: 100%;
-  }
-
-  .chat__run-summary .activity-page__heading {
-    width: 100%;
-    flex-wrap: wrap;
-    overflow-wrap: anywhere;
-  }
-
-  .chat__run-summary-meta {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 6px;
-  }
-
-  .chat__run-summary-sep {
-    color: var(--ink-4);
-  }
-
-  .chat__run-summary-failed {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--danger);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .chat__run-summary-duration {
-    color: var(--ink-4);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .chat__run-summary-actions {
-    display: grid;
-    max-width: 100%;
-    gap: var(--sp-4);
-    margin: var(--sp-3) 0;
-    padding: 0;
-    list-style: none;
-    color: var(--ink-4);
-    font-size: var(--text-md);
-  }
-
-  .chat__run-summary-action {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .chat__run-summary-action-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 8px;
-    min-width: 0;
-  }
-
-  .chat__run-summary-status {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    color: var(--ink-4);
-  }
-
-  .chat__run-summary-status--succeeded {
-    color: var(--success);
-  }
-
-  .chat__run-summary-status--failed {
-    color: var(--danger);
-    font-weight: 500;
-  }
-
-  .chat__run-summary-action-name {
-    color: var(--ink-3);
-    overflow-wrap: anywhere;
-  }
-
-  .chat__run-summary-action-path {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: var(--font-mono);
-    color: var(--ink-2);
-  }
-
-  .chat__run-summary-action-error {
-    margin: 0;
-    padding-left: 20px;
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
-
-  .chat__run-summary-details {
-    display: inline-flex;
-    align-items: center;
-    min-height: var(--h-ctl-sm);
-    margin: 2px 0 0 14px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .chat__run-summary-details:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   /* The Automation a Bot Message came from: one quiet attribution above the
      bubble, never a second title. */
 
@@ -1667,12 +1539,6 @@
     margin: 0 0 4px;
     color: var(--ink-4);
     font-size: var(--text-sm);
-  }
-
-  @media (max-width: 900px) {
-    .chat__run-summary-details {
-      min-height: 40px;
-    }
   }
 
   @media (hover: none) {
@@ -1840,9 +1706,11 @@
     width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
   }
 
-  /* Parallel Group Runs share a bounded strip above the draft. */
+  /* Runs share a bounded strip above the draft: the live row and its opened
+     list stay inside the height cap so the stream, header, and composer keep
+     their place. */
   .chat__live {
-    max-height: min(40%, 180px);
+    max-height: min(36vh, 260px);
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: var(--sp-1);
@@ -2005,7 +1873,6 @@
   @media (forced-colors: none) {
     :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
     .activity__head:focus-visible,
-    .activity-page .page__back:focus-visible,
     .run-details__back:focus-visible {
       outline: none;
       box-shadow:
@@ -2218,6 +2085,10 @@
   @media (max-width: 900px) {
     .chat__head--group {
       flex-wrap: wrap;
+    }
+
+    .chat__live {
+      max-height: min(32vh, 200px);
     }
 
     .chat__group-view {
@@ -2741,12 +2612,6 @@
 
     /* A phone's header has room for the picture and the name, then glyph
      controls: the words stay on the controls' accessible names. */
-    /* A phone hides the Working pill only when Stop already carries the
-       same "work in progress" meaning; without Stop it stays. */
-    .chat__head--stoppable .chat__state:not(.chat__state--failed) {
-      display: none;
-    }
-
     .chat__attention,
     .chat__state,
     .chat__stop,

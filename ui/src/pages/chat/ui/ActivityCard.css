@@ -1,16 +1,5 @@
 @layer pages {
-  .activity__usage .usage-counts {
-    padding: 0 12px 10px 40px;
-  }
-
-  @media (max-width: 560px) {
-    .activity__usage .usage-counts {
-      padding-right: 12px;
-      padding-left: 26px;
-    }
-  }
-
-  /* Keep the picture and the current action together at the start of the
+  /* Keep the picture and the current phrase together at the start of the
      reading column. Only the expanded details need the rest of its width. */
   .activity {
     display: flex;
@@ -21,7 +10,20 @@
 
   .activity__summary {
     display: flex;
+    min-width: 0;
   }
+
+  /* While the list scrolls under its height cap, the quiet row and its
+     collapse control stay at the top of the strip. */
+  .activity:has(.activity__panel) .activity__summary {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--bg);
+  }
+
+  /* The quiet row: no pill, no border, no fill. A button exists only when the
+     Run holds real process details to expand in place. */
 
   .activity__head {
     display: inline-flex;
@@ -32,18 +34,23 @@
     min-width: 0;
     min-height: var(--h-ctl-md);
     padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
+    border: 0;
     border-radius: var(--r-md);
-    color: var(--ink-4);
+    background: transparent;
+    color: var(--ink);
     font-size: var(--text-md);
     line-height: 1.4;
     text-align: start;
     transition:
-      color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft);
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  button.activity__head {
+    cursor: pointer;
   }
 
   button.activity__head:hover {
-    color: var(--ink-2);
     background: var(--ink-hover-soft);
   }
 
@@ -56,16 +63,36 @@
   }
 
   .activity__title,
-  .activity__bot,
-  .activity__history {
+  .activity__bot {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .activity__history {
+  .activity__title {
+    color: var(--ink);
+  }
+
+  .activity__bot {
+    max-width: 32%;
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .activity__elapsed {
+    flex: none;
+    color: var(--ink-4);
     font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .activity__chev {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--ink-4);
   }
 
   /* A quiet sweep through the words keeps even a still Bot picture looking
@@ -96,153 +123,75 @@
     }
   }
 
-  .activity__bot {
-    max-width: 32%;
-    color: var(--ink-2);
-    font-weight: 500;
-  }
-
-  .activity--failed .activity__title,
-  .activity--stopped .activity__title {
-    flex-shrink: 0;
-    max-width: 50%;
-  }
-
   .activity--failed .activity__title {
     color: var(--danger);
   }
 
-  /* A stopped Run keeps its row: the title says the User stopped it, and the row
-   stays quiet. It is not a failure and takes no danger colour. */
-
+  /* A stopped Run keeps its row: the title says the User stopped it, and the
+     row stays quiet. It is not a failure and takes no danger colour. */
   .activity--stopped .activity__title {
     color: var(--ink-3);
   }
 
-  /* A Run with a plan states how much of it is done: the bar shows the share and
-   the count beside it says the numbers, so progress never rests on color. */
+  .activity--completed .activity__title {
+    color: var(--ink-2);
+  }
 
-  .activity__progress {
-    display: block;
-    width: 64px;
-    min-width: 24px;
-    height: 3px;
-    overflow: hidden;
-    border-radius: 999px;
+  /* The inline panel sits under the phrase, indented to the title's column
+     with one quiet guide line under the Bot picture. It never raises a card
+     inside the stream. */
+
+  .activity__panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-3) var(--sp-2) 40px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .activity__panel::before {
+    position: absolute;
+    top: var(--sp-1);
+    bottom: var(--sp-2);
+    left: 17px;
+    width: 1px;
     background: var(--line);
+    content: "";
   }
 
-  .activity__progress-fill {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--accent-2);
-    transition: width 140ms var(--ease-soft);
-  }
-
-  .activity__count {
-    flex: none;
+  .activity__label {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+    font-weight: 500;
+    line-height: 1.4;
   }
 
-  .activity__chev {
+  .activity__label-count {
     flex: none;
-    width: 15px;
-    height: 15px;
-    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
   }
 
-  /* What the Run did, under the row it belongs to. The work is indented to the
-   row's text, so the line above stays one line. */
+  /* The plan's entries, shown before the action rows: each line and how far it
+     stands. The state's word carries the meaning so no one reads the shape or
+     the color alone. */
 
-  .activity__steps,
   .activity__plan {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
     margin: 0;
-    padding: 8px 12px 4px 40px;
+    padding: 0;
     list-style: none;
   }
-
-  .activity__step {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .activity__mark {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
-  .activity__mark--running {
-    background: var(--accent-2);
-  }
-
-  .activity__mark--succeeded {
-    background: var(--success);
-  }
-
-  .activity__mark--failed {
-    background: var(--danger);
-  }
-
-  .activity__step-no {
-    flex: none;
-    color: var(--ink-4);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* A row that ran on another Computer names it before the tool it used. The
-   name stays quiet, and gives way to the tool when the row runs out of room. */
-
-  .activity__computer {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 40%;
-    overflow: hidden;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .activity__tool {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-2);
-  }
-
-  .activity__note {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-  }
-
-  .activity__status {
-    flex: none;
-    margin-left: auto;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  /* The plan's entries, shown before the action rows: each line and how far it
-   stands. The state's word carries the meaning so no one reads the shape or the
-   color alone. */
 
   .activity__plan-entry {
     display: flex;
@@ -280,9 +229,8 @@
     background: currentColor;
   }
 
-  /* A pending line's marker is hollow, so its shape tells it from a working one
-   even where color does not. */
-
+  /* A pending line's marker is hollow, so its shape tells it from a working
+     one even where color does not. */
   .activity__plan-entry--pending .activity__plan-dot {
     width: 9px;
     height: 9px;
@@ -300,30 +248,179 @@
     color: var(--ink-2);
   }
 
+  .activity__plan-entry--doing .activity__plan-title {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
   .activity__plan-state {
     flex: none;
     color: var(--ink-4);
     font-size: var(--text-sm);
   }
 
-  /* The label above the action rows, when the plan shares the row with them. */
+  /* The action stream: the last few rows stay visible, the rest wait behind
+     one quiet line. Each row is a single line with its state dot, optional
+     Computer prefix, human label, optional result cue, and a chevron when it
+     opens the full record. */
 
-  .activity__label {
+  .activity__stream {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .activity__flow {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     margin: 0;
-    padding: 6px 12px 2px 40px;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+
+  .activity__flow-item {
+    min-width: 0;
+  }
+
+  .activity__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-sm);
+    margin: 0;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  button.activity__row {
+    cursor: pointer;
+  }
+
+  button.activity__row:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .activity__row-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .activity__row--running .activity__row-label {
+    color: var(--ink);
+  }
+
+  .activity__row--failed,
+  button.activity__row--failed:hover {
+    color: var(--danger);
+  }
+
+  .activity__row-text {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .activity__hint {
+    flex: none;
     color: var(--ink-4);
     font-size: var(--text-sm);
-    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
+
+  .activity__computer {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .activity__row-chev {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--ink-4);
+  }
+
+  .activity__mark {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+
+  .activity__mark--running {
+    background: var(--accent-2);
+  }
+
+  .activity__mark--succeeded {
+    background: var(--success);
+  }
+
+  .activity__mark--failed {
+    background: var(--danger);
+  }
+
+  .activity__earlier {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: var(--h-ctl-sm);
+    margin: 0;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-4);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .activity__earlier:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink-2);
+  }
+
+  /* Files produced by the Run follow its action stream. They are rows within
+     the activity, not standalone raised Message Cards. */
 
   .activity__files {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 0 12px 10px 40px;
+    padding: var(--sp-1) 0 0;
   }
 
-  /* These Files are rows within the activity, not standalone Message Cards. */
   .activity__files .file-card {
     background: var(--raised);
     border: 1px solid var(--line);
@@ -332,127 +429,85 @@
 
   .activity__reason {
     margin: 0;
-    padding: 0 12px 12px 40px;
+    padding: var(--sp-1) 0 0;
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.5;
     overflow-wrap: anywhere;
   }
 
-  .activity__details {
+  .activity__details,
+  .activity__view-full {
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
     min-height: var(--h-ctl-sm);
-    margin: 0 12px 8px 32px;
-    padding: 0 8px;
+    margin: 0;
+    padding: 0 var(--sp-2);
+    border: 0;
     border-radius: var(--r-sm);
+    background: transparent;
     color: var(--ink-3);
+    font-family: inherit;
     font-size: var(--text-sm);
+    line-height: 1.4;
+    cursor: pointer;
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      color 140ms var(--ease-soft);
   }
 
-  .activity-page .activity__details {
-    margin: 0;
-    padding-inline: 0;
-  }
-
-  .activity__details:hover:not(:disabled) {
+  .activity__details:hover,
+  .activity__view-full:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
-  .activity__details:active:not(:disabled) {
-    transform: translateY(1px);
+  /* The honest last line while the Run waits for its next thought: never
+     shown when a running action row already carries the live state. */
+
+  .activity__live {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-1) 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .activity__live-mark {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  /* A keyboard stop follows the shape of its control instead of drawing a
+     second, larger frame around it. Forced colors keep the native outline. */
+  @media (forced-colors: none) {
+    .activity__head:focus-visible,
+    .activity__row:focus-visible,
+    .activity__earlier:focus-visible,
+    .activity__details:focus-visible,
+    .activity__view-full:focus-visible {
+      outline: none;
+      box-shadow:
+        0 0 0 1px var(--control-line),
+        0 0 0 3px var(--ink-hover);
+    }
   }
 
   @media (max-width: 560px) {
-    .activity__steps,
-    .activity__plan,
-    .activity__label,
-    .activity__files,
-    .activity__reason {
+    .activity__head,
+    .activity__row,
+    .activity__earlier,
+    .activity__details,
+    .activity__view-full {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .activity__panel {
       padding-left: 26px;
-    }
-
-    .activity__details {
-      margin-left: 18px;
-    }
-  }
-
-  .activity-page {
-    position: absolute;
-    inset: 0;
-    z-index: var(--z-overlay);
-    background: var(--bg);
-    color: var(--ink);
-  }
-
-  .activity-page .page__head {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-sticky);
-  }
-
-  .activity-page .page__body {
-    display: flex;
-    flex-direction: column;
-    padding-block: var(--sp-5) calc(var(--sp-6) + var(--safe-bottom));
-  }
-
-  .activity-page__heading,
-  .activity-page .activity__label {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    padding: 0 0 var(--sp-2);
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .activity-page__heading > span {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 400;
-  }
-
-  .activity-page .activity__plan,
-  .activity-page .activity__steps,
-  .activity-page .activity__files,
-  .activity-page .activity__reason,
-  .activity-page .usage-counts {
-    padding: 0 0 var(--sp-5);
-  }
-
-  .activity-page .activity__plan-entry,
-  .activity-page .activity__step {
-    min-height: var(--h-ctl-sm);
-    padding-block: var(--sp-1);
-    font-size: var(--text-md);
-  }
-
-  .activity-page .activity__plan-entry--doing {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  .activity-page .activity__step {
-    flex-wrap: wrap;
-  }
-
-  @media (max-width: 900px) {
-    .activity-page {
-      position: fixed;
-      height: var(--viewport-height, 100%);
-      min-height: 0;
-    }
-
-    .activity-page .page__head {
-      padding-top: calc(var(--sp-2) + var(--safe-top));
     }
   }
 }

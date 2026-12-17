@@ -11,10 +11,8 @@ import {
   systemLocale,
   t,
 } from "@/shared/i18n";
-import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import Banner from "@/shared/ui/Banner";
-import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
@@ -177,20 +175,6 @@ export default function PreferencesSection(props: {
     );
   }
 
-  function runDetailsRow() {
-    return (
-      <CheckRow
-        label={t("settings.runDetails.label")}
-        name="run_details"
-        checked={runDetailsEnabled()}
-        status={
-          runDetailsEnabled() ? t("settings.general.state.on") : t("settings.general.state.off")
-        }
-        onChange={setRunDetailsEnabled}
-      />
-    );
-  }
-
   function syncedGroup() {
     return (
       <div class="settings-group">
@@ -239,7 +223,6 @@ export default function PreferencesSection(props: {
             {appearanceRow()}
             {languageRow()}
             {timeZoneRow()}
-            {runDetailsRow()}
           </div>
         </div>
         {syncedGroup()}
@@ -262,10 +245,7 @@ export default function PreferencesSection(props: {
         <div class="settings-group">
           <h3 class="settings-group__title">{t("settings.preferences.display")}</h3>
           <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
-          <div class="rows">
-            {appearanceRow()}
-            {runDetailsRow()}
-          </div>
+          <div class="rows">{appearanceRow()}</div>
         </div>
         {syncedGroup()}
       </>

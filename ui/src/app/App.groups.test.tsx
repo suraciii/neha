@@ -10,7 +10,17 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
-import { appCard, appFile, appHtml, fileOf, pageOf, serveFiles, space } from "@/test/fakeSpace";
+import {
+  appCard,
+  appFile,
+  appHtml,
+  fileOf,
+  pageOf,
+  runListItem,
+  runTraceResult,
+  serveFiles,
+  space,
+} from "@/test/fakeSpace";
 import {
   button,
   desktop,
@@ -398,7 +408,7 @@ describe("App Groups", () => {
       text: "@all research",
       all_bots: true,
     });
-    await waitFor(() => expect(element(view, ".chat__state").textContent).toContain("Working"));
+    await waitFor(() => expect(view.baseElement.querySelector(".composer__queue")).toBeTruthy());
     expect(Object.keys(space.runs)).toHaveLength(2);
     expect(view.baseElement.querySelector(".composer__attach")?.getAttribute("aria-label")).toBe(
       "Attach a file",
@@ -441,7 +451,7 @@ describe("App Groups", () => {
     // One target in a Group does not take the page away from the Run it was
     // already following.
     expect(element(view, ".activity__bot").textContent).toContain("Scout");
-    expect(element(view, ".chat__state").textContent).toContain("Working");
+    expect(element(view, ".activity__title").textContent).toBe("Thinking…");
   });
 
   it("uploads a Group File and sends it with the Message", async () => {
@@ -3154,11 +3164,60 @@ describe("App Groups", () => {
         "Quill",
       ]);
     });
+    const firstRun = runs[0];
+    if (!firstRun) throw new Error("no first Run");
+    space.runTraces[firstRun] = runTraceResult(
+      runListItem({ run: firstRun, bot: "b1", message: "gm1" }),
+      {
+        steps: [
+          {
+            step: 1,
+            omitted_actions: 0,
+            actions: [
+              {
+                action: "act-0",
+                tool: "shell",
+                status: "succeeded",
+                summary: "printf approved",
+                arguments: { text: "{}", inlined: true, bytes: 2 },
+                output: { text: "", inlined: true, bytes: 0 },
+                truncated: false,
+                omitted_bytes: 0,
+              },
+            ],
+          },
+        ],
+      },
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-message="gm1"]')).toBeTruthy(),
+    );
     const scout = view.getByRole("button", { name: /Scout.*Shell command/ });
     flush(() => fireEvent.click(scout));
+    // One Group panel opens at a time: choosing Quill folds Scout's list.
+    expect(element(view, '[data-run="r1"] .activity__head').getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    const quill = view.getByRole("button", { name: /Quill.*Write file/ });
+    flush(() => fireEvent.click(quill));
+    expect(element(view, '[data-run="r1"] .activity__head').getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(element(view, '[data-run="r1-2"] .activity__head').getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    flush(() => fireEvent.click(scout));
+    // L1 opens in place; the action row opens the one Run's reader.
+    expect(view.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    const scoutRow = element<HTMLButtonElement>(view, '.chat__live [data-action="act-0"]');
+    flush(() => fireEvent.click(scoutRow));
     const page = view.getByRole("dialog", { name: "Run details" });
-    expect(page.textContent).toContain("Scout");
+    expect(page.getAttribute("data-run-details")).toBe(runs[0]);
     expect(page.textContent).not.toContain("Write file");
+    const back = page.querySelector<HTMLButtonElement>(".run-details__back");
+    if (!back) throw new Error("no reader Back");
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     record("neha.action.finished", {
       run: runs[0],
       step: 1,
@@ -3166,7 +3225,11 @@ describe("App Groups", () => {
       status: "succeeded",
     });
     await waitFor(() =>
-      expect(page.querySelector(".activity__status")?.textContent).toBe("Succeeded"),
+      expect(
+        element(view, '.chat__live [data-action="act-0"] .activity__mark').getAttribute(
+          "aria-label",
+        ),
+      ).toBe("Succeeded"),
     );
     record("neha.approval.requested", {
       approval: "a-scout",
@@ -3179,10 +3242,186 @@ describe("App Groups", () => {
       summary: "printf approved",
       reason: "rule",
     });
-    await waitFor(() => expect(page.isConnected).toBe(false));
-    expect(element(view, ".chat__live").textContent).toContain("Quill");
+    await waitFor(() => expect(element(view, ".chat__live").textContent).toContain("Quill"));
     expect(element(view, ".chat__live").textContent).not.toContain("Scout");
     expect(element(view, ".chat__stream").closest("[inert]")).toBeNull();
+  });
+
+  it("keeps another member's Group Run at coarse state for an observer", async () => {
+    const started = groupMessage("gm1", "@Scout check logs", "user", "u3");
+    started.runs = ["r8"];
+    const view = await openGroup([started], {
+      ...groupFixture(),
+      status: "working",
+      active_runs: [{ run: "r8", bot: "b1", status: "running" }],
+    });
+    space.runs.r8 = { status: "running" };
+    space.statuses.g1 = "working";
+    space.activeRuns.g1 = "r8";
+    record("neha.run.started", { chat: "g1", run: "r8", bot: "b1" });
+    record("neha.action.started", {
+      run: "r8",
+      step: 1,
+      action: "a1",
+      tool: "shell",
+      arguments: { command: "cat secret.txt" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".chat__live .activity")).toBeTruthy());
+    const live = element(view, ".chat__live");
+    expect(live.textContent).toContain("Scout");
+    expect(live.querySelector("button.activity__head")).toBeNull();
+    expect(live.querySelector(".activity__head")?.tagName).toBe("DIV");
+    expect(live.querySelector(".activity__panel")).toBeNull();
+    expect(live.querySelector(".activity__view-full")).toBeNull();
+    expect(live.querySelector(".activity__flow")).toBeNull();
+    expect(live.textContent).not.toContain("secret.txt");
+    expect(live.querySelector(".activity__title")?.textContent).toBe("Thinking…");
+  });
+
+  it("keeps the viewer's opened Group activity across another member's new Message", async () => {
+    const request = groupMessage("gm-own-keep", "please work", "user", "u1");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs.r1 = { status: "running" };
+    const view = await openGroup([request], {
+      ...groupFixture(),
+      status: "working",
+      active_runs: [{ run: "r1", bot: "b1", status: "running" }],
+    });
+    space.statuses.g1 = "working";
+    space.activeRuns.g1 = "r1";
+    record("neha.run.started", { chat: "g1", run: "r1", bot: "b1" });
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "a1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__live .activity")).toBeTruthy(),
+    );
+    const head = () => element<HTMLButtonElement>(view, ".chat__live .activity__head");
+    flush(() => fireEvent.click(head()));
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+    expect(view.baseElement.querySelector(".chat__live .activity__panel")).toBeTruthy();
+
+    // Another member's Group Message is not the viewer's next send: the opened
+    // list and its Run stay where the viewer left them.
+    record(
+      "neha.message.added",
+      {
+        chat: "g1",
+        message: "gm-other-keep",
+        text: "Another member wrote this.",
+        file: null,
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+        reply_to: null,
+      },
+      { kind: "user", id: "u3" },
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-message="gm-other-keep"]')).toBeTruthy(),
+    );
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+    expect(view.baseElement.querySelector(".chat__live .activity__panel")).toBeTruthy();
+
+    // Completing freezes the opened list; another member's later Message still
+    // leaves the completed row in place.
+    space.runs.r1 = { status: "succeeded" };
+    space.activeRuns.g1 = null;
+    space.statuses.g1 = "idle";
+    space.groups = space.groups.map((known) =>
+      known.id === "g1" ? { ...known, status: "idle", active_runs: [] } : known,
+    );
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__live .activity--completed")).toBeTruthy(),
+    );
+    record(
+      "neha.message.added",
+      {
+        chat: "g1",
+        message: "gm-other-keep-2",
+        text: "One more from another member.",
+        file: null,
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+        reply_to: null,
+      },
+      { kind: "user", id: "u3" },
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-message="gm-other-keep-2"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".chat__live .activity--completed")).toBeTruthy();
+    expect(view.baseElement.querySelector(".chat__live .activity__panel")).toBeTruthy();
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("clears the viewer's opened Group activity when the viewer sends the next Message", async () => {
+    const request = groupMessage("gm-own-clear", "please work", "user", "u1");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs.r1 = { status: "running" };
+    const view = await openGroup([request], {
+      ...groupFixture(),
+      status: "working",
+      active_runs: [{ run: "r1", bot: "b1", status: "running" }],
+    });
+    space.statuses.g1 = "working";
+    space.activeRuns.g1 = "r1";
+    record("neha.run.started", { chat: "g1", run: "r1", bot: "b1" });
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "a1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__live .activity")).toBeTruthy(),
+    );
+    const head = () => element<HTMLButtonElement>(view, ".chat__live .activity__head");
+    flush(() => fireEvent.click(head()));
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+
+    space.runs.r1 = { status: "succeeded" };
+    space.activeRuns.g1 = null;
+    space.statuses.g1 = "idle";
+    space.groups = space.groups.map((known) =>
+      known.id === "g1" ? { ...known, status: "idle", active_runs: [] } : known,
+    );
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__live .activity--completed")).toBeTruthy(),
+    );
+
+    record(
+      "neha.message.added",
+      {
+        chat: "g1",
+        message: "gm-mine-clear",
+        text: "My next question.",
+        file: null,
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+        reply_to: null,
+      },
+      { kind: "user", id: "u1" },
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-message="gm-mine-clear"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__live")).toBeNull());
+    expect(view.baseElement.querySelector(".activity--completed")).toBeNull();
   });
 
   it("moves a Group's background Subagent to Waiting while it asks", async () => {

@@ -725,6 +725,29 @@ export interface ToolAction {
   // that is not a built-in screen action, or an older or malformed one, carries
   // none.
   screen?: ScreenIntent;
+  // The action's human intent phrase, from the Space's authoritative summary
+  // or the client's live extraction from `ActionStarted.arguments`.
+  summary?: string | null;
+  // A short deterministic result cue, such as a non-zero shell exit code or a
+  // listing's entry count. Older answers and running actions may omit it.
+  resultHint?: string | null;
+  // The event time the action started, when known, for ordering the live
+  // stream beside Subagent key nodes.
+  at?: string | null;
+}
+
+// One Subagent key node shown in its parent Run's live action stream.
+export interface SubagentActivity {
+  // The child Run.
+  run: string;
+  // The title its parent gave it.
+  title: string;
+  // Where the child stands, from the record's own events.
+  status: "running" | "succeeded" | "failed" | "stopped";
+  // The event time the child was queued.
+  at?: string | null;
+  // The Bot that works the child Run.
+  bot?: string | null;
 }
 
 // The Run the page follows: its steps, its tool actions, its plan, and the
@@ -755,6 +778,14 @@ export interface RunActivity {
   // Whether the acting User stopped the Run. A stopped Run keeps one quiet row
   // where its work showed, so the end is visible and never a silent reset.
   stopped?: boolean;
+  // The event or local-observation time the Run started, used for the quiet
+  // elapsed label after 30 seconds.
+  startedAt?: string | null;
+  // The Subagent key nodes this Run spawned, newest activity last.
+  subagents?: SubagentActivity[];
+  // The Run finished normally while its inline panel stayed open: the panel
+  // keeps showing the frozen completed state until the reader closes it.
+  completed?: boolean;
 }
 
 // How many entries of a Run's plan are done, out of all of them. A Chat list row

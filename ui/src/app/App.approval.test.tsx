@@ -404,9 +404,9 @@ describe("App with approvals", () => {
     expect(headline(view)).toBe("允许 Scout 使用这台电脑？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["仅允许这一次", "拒绝"]);
 
-    // A granted approval lets the Run work again, and the header says so.
+    // A granted approval lets the Run work again, and the live row says so.
     press(view, "仅允许这一次");
-    await waitFor(() => expect(element(view, ".activity").textContent).toContain("正在处理"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("正在思考…"));
     expect(header(view)).not.toContain("等待你的审批");
     expect(card(view)).toContain("已允许这一次");
   });
@@ -584,7 +584,8 @@ describe("App with approvals", () => {
     // A denied approval rejects that action; the Run works again.
     press(view, "Deny");
     await waitFor(() => expect(card(view)).toContain("Action denied"));
-    await waitFor(() => expect(header(view)).toContain("Working"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
+    expect(view.container.querySelector(".chat__stop")).toBeTruthy();
     expect(header(view)).not.toContain("Waiting for your approval");
   });
 
@@ -610,7 +611,7 @@ describe("App with approvals", () => {
 
     // Only the decision lets the Run work again.
     press(view, "Allow once");
-    await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
     expect(header(view)).not.toContain("Waiting for your approval");
   });
 

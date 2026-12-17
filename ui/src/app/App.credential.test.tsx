@@ -208,7 +208,7 @@ describe("App with credential requests", () => {
 
     record("neha.run.step", { run: "r1", step: 1, tool_calls: [] });
     await waitFor(() =>
-      expect(view.container.querySelector(".activity")?.textContent).toContain("Step 1"),
+      expect(view.container.querySelector(".activity__title")?.textContent).toBe("Thinking…"),
     );
   });
 

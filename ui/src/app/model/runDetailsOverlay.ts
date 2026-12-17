@@ -9,6 +9,7 @@ interface HistoryState {
 interface Layer {
   run: string;
   trigger: HTMLElement | null;
+  focusAction: string | null;
 }
 
 function newSession(): string {
@@ -20,7 +21,9 @@ function newSession(): string {
 // Parent and Subagent Runs form one in-memory stack; a phone keeps one history
 // entry for the whole stack and replaces its marker as the reader moves.
 // The trigger stays in this controller: closing gives the keyboard back after
-// the reader has released its focus trap.
+// the reader has released its focus trap. A row that opens one action carries
+// that action along, so the reader can land on it without losing the surface's
+// Back target; the marker itself keeps only the Run.
 export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean }) {
   // Each session stamps its history entries. Resetting rotates the stamp, so
   // Forward can never restore the previous account's reader.
@@ -48,7 +51,9 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   }
   const initial = recordedRun();
   const [run, setRun] = createSignal<string | null>(initial);
-  let layers: Layer[] = initial === null ? [] : [{ run: initial, trigger: null }];
+  const [focusAction, setFocusAction] = createSignal<string | null>(null);
+  let layers: Layer[] =
+    initial === null ? [] : [{ run: initial, trigger: null, focusAction: null }];
   let disposed = false;
   let closing = false;
 
@@ -67,16 +72,28 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
 
   function closeNow() {
     setRun(null);
+    setFocusAction(null);
     restoreFocus(layers[0]?.trigger ?? null);
   }
 
-  function open(next: string, nextTrigger: HTMLElement) {
+  function open(next: string, nextTrigger: HTMLElement, nextFocusAction?: string) {
     if (disposed || next === "") return;
+    const focus = nextFocusAction ?? null;
     const replacing = run() !== null;
     if (!replacing) layers = [];
-    if (layers.at(-1)?.run === next) return;
-    layers.push({ run: next, trigger: nextTrigger });
+    const top = layers.at(-1);
+    if (top?.run === next) {
+      // The same Run stays open: a new action merely moves the reader's place
+      // inside it, without stacking a second layer or history step.
+      if (nextFocusAction !== undefined) {
+        top.focusAction = focus;
+        setFocusAction(focus);
+      }
+      return;
+    }
+    layers.push({ run: next, trigger: nextTrigger, focusAction: focus });
     setRun(next);
+    setFocusAction(focus);
     if (!isMobile()) return;
     const state = markerState(next);
     if (recordedRun() !== null) history.replaceState(state, "");
@@ -90,6 +107,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       const previous = layers.at(-1);
       if (!previous) return;
       setRun(previous.run);
+      setFocusAction(previous.focusAction);
       if (recordedRun() !== null) {
         history.replaceState(markerState(previous.run), "");
       }
@@ -116,8 +134,15 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       return;
     }
     const at = layers.findIndex((layer) => layer.run === next);
-    if (at >= 0) layers.splice(at + 1);
-    else layers = [{ run: next, trigger: null }];
+    if (at >= 0) {
+      layers.splice(at + 1);
+      const restored = layers[at];
+      if (restored) restored.focusAction = null;
+    } else {
+      layers = [{ run: next, trigger: null, focusAction: null }];
+    }
+    // The marker records only the Run, so Back and Forward open at its start.
+    setFocusAction(null);
     setRun(next);
   }
 
@@ -126,6 +151,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     window.removeEventListener("popstate", onPopState);
     if (recordedRun() !== null) history.replaceState(withoutRunDetails(), "");
     layers = [];
+    setFocusAction(null);
   }
 
   // A session exit drops the reader and its history marker without touching
@@ -135,11 +161,12 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     layers = [];
     session = newSession();
     setRun(null);
+    setFocusAction(null);
     if (history.state !== null) history.replaceState(withoutRunDetails(), "");
   }
 
   window.addEventListener("popstate", onPopState);
   onCleanup(dispose);
 
-  return { run, open, close, reset, dispose };
+  return { run, focusAction, open, close, reset, dispose };
 }

@@ -224,8 +224,9 @@ export interface ChatViewProps {
   onOpenBoardTask?: (board: string, task: string) => void;
   // The reader chooses whether to open a new Bot or finish setting it up.
   onCreatedBot?: (bot: Bot, destination: "chat" | "settings") => void;
-  // Opens the app-level Run details reader over this mounted Chat.
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // Opens the app-level Run details reader over this mounted Chat. An action
+  // row carries the action the reader should land on.
+  onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;

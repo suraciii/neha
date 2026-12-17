@@ -69,6 +69,8 @@ describe("built-in tool names", () => {
       process_write: "Write process",
       process_stop: "Stop process",
       process_list: "List processes",
+      list_computers: "List computers",
+      transfer_file: "Transfer file",
     };
     for (const [tool, name] of Object.entries(expected)) {
       expect(isBuiltInTool(tool)).toBe(true);
@@ -93,6 +95,8 @@ describe("built-in tool names", () => {
     expect(toolDisplayName("process_write")).toBe("写入进程");
     expect(toolDisplayName("process_stop")).toBe("停止进程");
     expect(toolDisplayName("process_list")).toBe("列出进程");
+    expect(toolDisplayName("list_computers")).toBe("列出计算机");
+    expect(toolDisplayName("transfer_file")).toBe("传输文件");
   });
 
   it("names the Primary Bot's Space tools in both languages", () => {

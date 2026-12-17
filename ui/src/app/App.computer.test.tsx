@@ -428,12 +428,14 @@ describe("the Chat's Computer panel", () => {
     expect(bar.getAttribute("aria-valuenow")).toBe("3");
     expect(bar.getAttribute("aria-valuetext")).toBe("3 of 7 done");
     expect(element<HTMLElement>(view, ".computer__bar-fill").style.width).toBe("43%");
-    // The panel and the Chat's activity row read one count: both say 3 / 7.
-    expect(element(view, ".activity__count").textContent).toBe("3 / 7");
+    // The panel and the Chat's activity row read one count: the row names the
+    // entry in progress and the same 3 / 7.
+    expect(element(view, ".activity__title").textContent).toBe("Line 4 · 3/7");
 
     // The record replaces the plan, and the panel follows it.
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
     await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("5 / 7"));
+    expect(element(view, ".activity__title").textContent).toBe("Line 6 · 5/7");
     await drain();
   });
 

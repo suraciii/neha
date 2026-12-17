@@ -489,7 +489,7 @@ describe("App with Files", () => {
     expect(view.baseElement.querySelector(".activity")).toBeNull();
 
     startRun("r1");
-    await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
     expect(queueText(view)).toBeUndefined();
     // The Chat works, and the composer stays live without a per-Message mode.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);

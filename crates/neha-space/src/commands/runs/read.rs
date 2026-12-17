@@ -1268,6 +1268,7 @@ fn trace(
         };
         let result = RunTraceResult {
             run: plan.header.clone(),
+            usage: run.usage,
             position: plan.position,
             approval: run.approval,
             question: run.question,

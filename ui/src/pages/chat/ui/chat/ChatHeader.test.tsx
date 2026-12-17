@@ -374,9 +374,9 @@ describe("ChatHeader state precedence", () => {
     expect(view.container.querySelector(".chat__state")).toBeNull();
   });
 
-  it("shows the working pill while the Chat works, and the wait replaces it", () => {
+  it("shows no working pill while the Chat works, and a wait still shows", () => {
     const working = header({ status: "working", busy: true });
-    expect(element(working.container, ".chat__state").textContent).toContain("Working");
+    expect(working.container.querySelector(".chat__state")).toBeNull();
     expect(working.container.querySelector(".chat__attention")).toBeNull();
 
     const waiting = header({ status: "working", busy: true, approvals: [firstUse] });

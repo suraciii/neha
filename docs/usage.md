@@ -18,7 +18,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-Select a Run's live activity row to see token counters. For both cost and token counts, open Run details or **Advanced settings → Usage & runs** in the Bot's settings.
+Open a Run's live activity row to inspect its plan, actions, Files, and subagents, and choose **View full process** to open Run details. For both cost and token counts, open Run details or **Advanced settings → Usage & runs** in the Bot's settings; select the token total in Run details' header to expand the five counters.
 
 Costs for Personal and Space Providers are estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model charges are authoritative debits against the Space's credit balance.
 
@@ -28,11 +28,11 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 ## Run activity
 
-While a Run works, the Chat shows its current activity above the message field. Select the row when it shows an arrow to open the live plan, actions, Files, and Usage as they become available.
+While a Run works, the Chat shows one quiet activity line above the message field. It says what the Bot is doing in a short phrase, such as `Checking the deployment…`, then switches to the current plan item or a next-steps line. When the Run has details beyond that phrase, the line carries an arrow: select it to open the process inline above the message field, without covering the Chat, the header, or the Stop control. The inline process shows the plan, the newest actions with earlier ones folded behind `Completed N earlier steps`, consecutive successes of the same tool as `×N`, Subagent key nodes, produced Files, and an explicit failure reason.
 
-After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **Run details**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions. Choose **Run details** to open a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
+Select an action in the inline process to open Run details at that action, or choose **View full process →** for the whole Run. A failed Run opens its reason by itself; a Run the User stops leaves one quiet stopped row. If the inline process is open when a Run finishes normally, it stays open as completed until you collapse it or send the next Message.
 
-With the **Run details** preference enabled, choose **View process** instead. Only this opt-in reader requests reasoning text and each call's input and output.
+Completed work leaves no open panel. After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **View process**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions; the menu names the action count, such as `View process · 3 actions`. **View process** opens Run details with the whole trace: human-readable action summaries and result cues (for example `exit 2` or `5 entries`), model reasoning when the Model supplies it, and each call's input and output on demand. There is no separate Run details preference: reasoning and each call's input and output are available on demand to every reader who can read the Run.
 
 ## Space Member quotas
 

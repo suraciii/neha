@@ -121,12 +121,12 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
                         CommandCall::RunTrace(_) => {
                             client::command_typed::<RunTraceResult>(&credential, command)
                                 .await
-                                .map(TraceAnswer::Trace)
+                                .map(|page| TraceAnswer::Trace(Box::new(page)))
                         }
                         CommandCall::RunItemDetail(_) => {
                             client::command_typed::<RunItemDetailResult>(&credential, command)
                                 .await
-                                .map(TraceAnswer::Detail)
+                                .map(|detail| TraceAnswer::Detail(Box::new(detail)))
                         }
                         other => bail!("the trace asked for an unexpected command: {other:?}"),
                     }
@@ -237,9 +237,9 @@ fn write_list(out: &mut impl Write, result: &RunListResult) -> Result<()> {
 /// One page of a Run trace, or one full item's details.
 enum TraceAnswer {
     /// One trace page.
-    Trace(neha::surface::RunTraceResult),
+    Trace(Box<neha::surface::RunTraceResult>),
     /// One full action or step reasoning body.
-    Detail(RunItemDetailResult),
+    Detail(Box<RunItemDetailResult>),
 }
 
 /// A Run's joined trace, as `run show` reads it.
@@ -645,6 +645,7 @@ mod tests {
     fn page(run: RunListItem, steps: Vec<TraceStep>) -> RunTraceResult {
         RunTraceResult {
             run,
+            usage: None,
             position: None,
             approval: None,
             question: None,
@@ -999,11 +1000,11 @@ mod tests {
         let trace = collect_trace(run_id, None, false, false, true, |command| {
             calls.push(command.clone());
             let answer = match command {
-                CommandCall::RunTrace(_) => Ok(TraceAnswer::Trace(page.clone())),
+                CommandCall::RunTrace(_) => Ok(TraceAnswer::Trace(Box::new(page.clone()))),
                 CommandCall::RunItemDetail(RunItemDetail {
                     target: RunItemTarget::Step { step: 1 },
                     ..
-                }) => Ok(TraceAnswer::Detail(detail.clone())),
+                }) => Ok(TraceAnswer::Detail(Box::new(detail.clone()))),
                 other => panic!("unexpected command: {other:?}"),
             };
             async move { answer }
@@ -1218,15 +1219,15 @@ mod tests {
             calls.push(command.clone());
             let answer = match &command {
                 CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => {
-                    Ok(TraceAnswer::Trace(first.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(first.clone())))
                 }
                 CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => {
-                    Ok(TraceAnswer::Trace(second.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(second.clone())))
                 }
                 CommandCall::RunItemDetail(RunItemDetail {
                     target: RunItemTarget::Action { action: asked },
                     ..
-                }) if *asked == action_id => Ok(TraceAnswer::Detail(detail.clone())),
+                }) if *asked == action_id => Ok(TraceAnswer::Detail(Box::new(detail.clone()))),
                 other => panic!("unexpected command: {other:?}"),
             };
             async move { answer }
@@ -1300,10 +1301,10 @@ mod tests {
             calls.push(command.clone());
             let answer = match &command {
                 CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => {
-                    Ok(TraceAnswer::Trace(first.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(first.clone())))
                 }
                 CommandCall::RunTrace(trace) if trace.action_cursor == Some(1) => {
-                    Ok(TraceAnswer::Trace(second.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(second.clone())))
                 }
                 other => panic!("unexpected command: {other:?}"),
             };
@@ -1328,10 +1329,10 @@ mod tests {
             calls.push(command.clone());
             let answer = match &command {
                 CommandCall::RunTrace(trace) if trace.action_cursor.is_none() => {
-                    Ok(TraceAnswer::Trace(first.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(first.clone())))
                 }
                 CommandCall::RunTrace(trace) if trace.action_cursor == Some(1) => {
-                    Ok(TraceAnswer::Trace(second.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(second.clone())))
                 }
                 other => panic!("unexpected command: {other:?}"),
             };
@@ -1357,10 +1358,10 @@ mod tests {
             assert!(!matches!(command, CommandCall::RunItemDetail(_)));
             let answer = match &command {
                 CommandCall::RunTrace(trace) if trace.step_cursor.is_none() => {
-                    Ok(TraceAnswer::Trace(first.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(first.clone())))
                 }
                 CommandCall::RunTrace(trace) if trace.step_cursor == Some(2) => {
-                    Ok(TraceAnswer::Trace(second.clone()))
+                    Ok(TraceAnswer::Trace(Box::new(second.clone())))
                 }
                 other => panic!("unexpected command: {other:?}"),
             };
@@ -1376,7 +1377,7 @@ mod tests {
         last.has_later = false;
         let error = collect_trace(run_id, Some(9), false, false, false, |_command| {
             let last = last.clone();
-            async move { Ok(TraceAnswer::Trace(last)) }
+            async move { Ok(TraceAnswer::Trace(Box::new(last))) }
         })
         .await
         .unwrap_err();

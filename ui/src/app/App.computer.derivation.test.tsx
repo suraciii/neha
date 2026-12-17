@@ -70,7 +70,7 @@ describe("the Chat's plan count", () => {
     // The panel, the activity row, and the roster badge all show the shared
     // rule's answer, not a count of the plan's done lines.
     await waitFor(() => expect(element(view, ".computer__count").textContent).toBe("2 / 2"));
-    expect(element(view, ".activity__count").textContent).toBe("2 / 2");
+    expect(element(view, ".activity__title").textContent).toBe("Write the summary · 2/2");
     expect(states(view)).toContain("Working 2/2");
   });
 });

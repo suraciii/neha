@@ -70,6 +70,7 @@ describe("PreferencesSection", () => {
   it("leaves approval mode in Settings → Approvals", () => {
     const view = renderSection();
     expect(view.container.querySelector('input[name="approval_mode"]')).toBeNull();
+    expect(view.container.querySelector('input[name="run_details"]')).toBeNull();
     expect(view.getByRole("button", { name: /While a Bot is working/ })).toBeTruthy();
     expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
   });
