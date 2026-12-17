@@ -232,7 +232,16 @@ async fn read_details_within(
             timeout,
             derived_public,
         ),
-        probe_server_card(derived_http, &address, security, derived_public),
+        // The card is an enrichment stage of its own, so its public-resolution
+        // preflight and request share the same stage budget as the handshake.
+        async {
+            tokio::time::timeout(
+                timeout,
+                probe_server_card(derived_http, &address, security, derived_public),
+            )
+            .await
+            .unwrap_or(None)
+        },
     )
     .await;
 
@@ -1300,7 +1309,7 @@ async fn public_resolution_allowed(address: &Url) -> bool {
     }
     let port = address.port_or_known_default().unwrap_or(443);
     let Ok(Ok(addresses)) = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(2),
         tokio::net::lookup_host((host, port)),
     )
     .await
