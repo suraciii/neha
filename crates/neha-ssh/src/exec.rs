@@ -29,7 +29,30 @@ async fn cleanup_step<F>(step: F)
 where
     F: Future<Output = Result<(), russh::Error>>,
 {
+    #[cfg(test)]
+    test_cleanup::hold().await;
     let _ = tokio::time::timeout(CLEANUP_TIMEOUT, step).await;
+}
+
+/// Evicts the action's connection when dropped.
+///
+/// A timed-out action creates one before it starts any cleanup await, so a
+/// caller that cancels the action mid-cleanup still removes the failed
+/// connection from the pool instead of leaving it cached for later actions.
+struct EvictOnDrop<'a> {
+    lease: &'a SshLease,
+}
+
+impl<'a> EvictOnDrop<'a> {
+    fn new(lease: &'a SshLease) -> Self {
+        Self { lease }
+    }
+}
+
+impl Drop for EvictOnDrop<'_> {
+    fn drop(&mut self) {
+        self.lease.disconnect();
+    }
 }
 
 /// Runs one command and collects its bounded output.
@@ -61,8 +84,8 @@ pub(super) async fn run(
     };
     let channel = match tokio::time::timeout_at(deadline, channel.exec(true, command)).await {
         Err(_) => {
+            let _evict = EvictOnDrop::new(lease);
             cleanup_step(channel.close()).await;
-            lease.disconnect();
             // The exec request never got an answer: whether the command
             // started is unknown, so do not report a clean timeout.
             return unknown("the remote command did not start before the time limit");
@@ -88,9 +111,8 @@ pub(super) async fn run(
     };
     match tokio::time::timeout_at(deadline, shell.send_input(&stdin)).await {
         Err(_) => {
-            let result = stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
-            lease.disconnect();
-            return result;
+            let _evict = EvictOnDrop::new(lease);
+            return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
         }
         Ok(Err(_)) => {
             shell.finish();
@@ -101,9 +123,8 @@ pub(super) async fn run(
     loop {
         match tokio::time::timeout_at(deadline, shell.read()).await {
             Err(_) => {
-                let result = stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
-                lease.disconnect();
-                return result;
+                let _evict = EvictOnDrop::new(lease);
+                return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
             }
             Ok(Some(message)) => {
                 if collect(message, &mut stdout, &mut stderr, &mut exit) {
@@ -222,10 +243,14 @@ impl RemoteShell {
     }
 
     async fn kill(&mut self) {
-        if let Some(write) = self.write.take() {
-            cleanup_step(write.signal(Sig::KILL)).await;
-            cleanup_step(write.close()).await;
-        }
+        let Some(write) = self.write.as_ref() else {
+            return;
+        };
+        cleanup_step(write.signal(Sig::KILL)).await;
+        // The write half stays in place until both steps finish: a cancelled
+        // kill leaves it to `Drop`, which arranges the channel's cleanup.
+        cleanup_step(write.close()).await;
+        self.write = None;
     }
 
     /// Marks the channel closed, so dropping the value starts no cleanup.
@@ -278,6 +303,81 @@ fn unknown(message: impl Into<String>) -> ActionResult {
         status: ActionStatus::Unknown,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+    }
+}
+
+/// Drives one channel's kill cleanup for a test that cancels it midway, so
+/// the test can observe what dropping the shell still arranges.
+#[cfg(test)]
+pub(crate) async fn kill_channel_for_test(channel: russh::Channel<Msg>) {
+    let (read, write) = channel.split();
+    let mut shell = RemoteShell {
+        read,
+        write: Some(write),
+    };
+    shell.kill().await;
+}
+
+/// Test support for holding a scoped task's channel cleanup steps.
+#[cfg(test)]
+pub(crate) mod test_cleanup {
+    use std::future::Future;
+    use std::sync::Arc;
+
+    use tokio::sync::Notify;
+
+    tokio::task_local! {
+        static CLEANUP_STALL: CleanupStall;
+    }
+
+    /// A one-way gate that holds every cleanup step of the task it is scoped
+    /// to until the test opens it.
+    ///
+    /// The gate is task-scoped, so other tests' cleanup runs normally, and a
+    /// cancelled task's `Drop`-spawned cleanup (which runs in a new task) is
+    /// not held: a test can observe the cleanup it arranges.
+    #[derive(Clone)]
+    pub(crate) struct CleanupStall {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    impl CleanupStall {
+        /// A gate that holds cleanup steps until released.
+        pub(crate) fn new() -> Self {
+            Self {
+                entered: Arc::new(Notify::new()),
+                release: Arc::new(Notify::new()),
+            }
+        }
+
+        /// Runs `future` with every cleanup step of this task held.
+        pub(crate) async fn scope<F: Future>(self, future: F) -> F::Output {
+            CLEANUP_STALL.scope(self, future).await
+        }
+
+        /// Waits until a scoped cleanup step reached the gate.
+        pub(crate) async fn wait_entered(&self) {
+            self.entered.notified().await;
+        }
+
+        /// Lets a held cleanup step proceed.
+        pub(crate) fn release(&self) {
+            self.release.notify_one();
+        }
+
+        async fn hold(&self) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+    }
+
+    /// Holds one cleanup step when the current task is scoped at a gate.
+    pub(super) async fn hold() {
+        let Ok(stall) = CLEANUP_STALL.try_with(Clone::clone) else {
+            return;
+        };
+        stall.hold().await;
     }
 }
 

@@ -18,6 +18,7 @@ use russh::keys::{Algorithm, PrivateKey};
 
 use crate::{SshCredentialStore, SshSecret};
 
+use super::exec::{kill_channel_for_test, test_cleanup::CleanupStall};
 use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
 use super::pool::{
     CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE,
@@ -1151,6 +1152,97 @@ async fn a_closed_connection_is_replaced_on_the_next_action() {
         .await;
     assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
     assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn a_cancelled_timeout_cleanup_still_evicts_the_connection_and_releases_its_slot() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    // Warm the connection so the test can watch its slot count after the
+    // cancelled action is dropped.
+    let warm = fixture.pool.acquire(&target, generation).await.unwrap();
+    let connection = warm.connection_arc_for_test();
+    drop(warm);
+    let runtime = Arc::new(SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_millis(300),
+        test_encoder,
+    ));
+    let stall = CleanupStall::new();
+    let action = tokio::spawn(stall.clone().scope(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "sleep 30".to_owned(),
+            })
+            .await
+    }));
+    tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
+        .await
+        .expect("the timed-out command reached its TERM cleanup");
+
+    // Cancel the action while its timeout cleanup is still running.
+    action.abort();
+    let _ = action.await;
+
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the cancelled cleanup still evicted the connection"
+    );
+    assert_eq!(
+        connection.in_use_for_test(),
+        0,
+        "the cancelled action released its slot"
+    );
+    assert_eq!(fixture.pool.generation(computer), generation);
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.pool.acquire(&target, generation),
+    )
+    .await
+    .expect("the next acquire does not wait for the cancelled cleanup")
+    .expect("the next acquire dials a fresh connection");
+    assert!(!Arc::ptr_eq(&next.connection_arc_for_test(), &connection));
+    assert_eq!(server.connections(), 2);
+    stall.release();
+    drop(next);
+}
+
+#[tokio::test]
+async fn a_kill_cancelled_mid_cleanup_still_schedules_the_channel_cleanup() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let lease = fixture.pool.acquire(&target, generation).await.unwrap();
+    let channel = lease
+        .connection()
+        .open_session()
+        .await
+        .expect("a session channel");
+    let stall = CleanupStall::new();
+    let task = tokio::spawn(stall.clone().scope(kill_channel_for_test(channel)));
+    tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
+        .await
+        .expect("kill reached its KILL cleanup step");
+
+    // Cancel kill while its KILL step is held. The write half must survive
+    // in the shell, so dropping the shell still schedules the cleanup.
+    task.abort();
+    let _ = task.await;
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_signal_times(&server, "TERM"),
+    )
+    .await
+    .expect("the dropped shell still schedules its channel cleanup");
+    stall.release();
+    drop(lease);
 }
 
 #[tokio::test]
