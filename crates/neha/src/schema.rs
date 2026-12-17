@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 48;
+pub const SCHEMA_VERSION: i64 = 49;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -45,11 +45,23 @@ pub const EVENT_RETENTION_SCHEMA_VERSION: i64 = 47;
 /// receipts swept prematurely during a rolling upgrade.
 pub const COMMAND_TTL_SCHEMA_VERSION: i64 = 48;
 
+/// Space schema version that promoted `proj_run_actions` (with
+/// `screenshot_generation`) to the authoritative action store, added
+/// `proj_messages.bot_id` (Phase A retirement of `proj_message_cursors`), and
+/// added `proj_standing_firings_admitted`.
+///
+/// Stopping `proj_runs.actions_json` writes and cutting message-cursor reads
+/// over to `proj_messages.bot_id` are gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`], so N-1 schema 48 pods still see populated `actions_json`
+/// and `proj_message_cursors` throughout a rolling upgrade.
+pub const RUN_ACTIONS_SOT_SCHEMA_VERSION: i64 = 49;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMMAND_TTL_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(RUN_ACTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

@@ -22,15 +22,46 @@ pub struct StopDrafts {
     pub runs: Vec<Id>,
 }
 
+/// Builds an `ApprovalExpired` draft when ending an active Run that is still
+/// waiting on an undecided Approval, so the pending card closes atomically in
+/// the same commit and leaves `proj_approvals_pending` and hot state.
+pub fn close_pending_approval_draft(state: &State, run_id: Id) -> Option<EventDraft> {
+    let live = state.runs.get(&run_id)?;
+    if live.status != RunStatus::Waiting {
+        return None;
+    }
+    let approval_id = live.approval?;
+    let approval = state
+        .approvals
+        .iter()
+        .find(|approval| approval.approval == approval_id)?;
+    if approval.run != run_id || approval.decided.is_some() || approval.expired {
+        return None;
+    }
+    Some(
+        EventDraft::new(
+            EventKind::ApprovalExpired,
+            Author::Bot(approval.bot),
+            json!({
+                "approval": approval.approval,
+                "run": approval.run,
+            }),
+        )
+        .acting(approval.acting),
+    )
+}
+
 /// Records one Run's stopped end and the Actions it left unfinished.
 ///
 /// This is the one draft builder for ending a Run early, so the Run's own
 /// subtree and the Subagents its Task owns end the same way.
 pub fn stop_run_drafts(state: &State, run: &RunView) -> Vec<EventDraft> {
-    let mut drafts: Vec<EventDraft> = state
-        .runs
-        .get(&run.id)
-        .map(|view| {
+    let mut drafts = Vec::new();
+    if let Some(expired) = close_pending_approval_draft(state, run.id) {
+        drafts.push(expired);
+    }
+    if let Some(view) = state.runs.get(&run.id) {
+        drafts.extend(
             view.actions
                 .iter()
                 .filter(|action| !action.finished)
@@ -51,10 +82,9 @@ pub fn stop_run_drafts(state: &State, run: &RunView) -> Vec<EventDraft> {
                         }),
                     )
                     .acting(run.acting)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+                }),
+        );
+    }
     let tainted = run
         .tainted
         .or_else(|| crate::run::auto_review::known_run_tainted(state, run));

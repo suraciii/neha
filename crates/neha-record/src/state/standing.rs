@@ -486,26 +486,4 @@ impl State {
             })
             .count()
     }
-
-    /// Returns how many Standing Work runs were admitted in the last hour.
-    #[must_use]
-    pub fn standing_admitted_in_hour(&self, now: Timestamp) -> usize {
-        self.standing_admitted_in_hour_excluding(now, None)
-    }
-
-    /// Returns how many other Standing Work admissions occupy the hour.
-    #[must_use]
-    pub fn standing_admitted_in_hour_excluding(
-        &self,
-        now: Timestamp,
-        excluded: Option<Id>,
-    ) -> usize {
-        let start =
-            Timestamp::from_microseconds(now.as_microseconds().saturating_sub(60 * 60 * 1_000_000))
-                .unwrap_or(Timestamp::UNIX_EPOCH);
-        self.standing_admissions
-            .iter()
-            .filter(|(run, at)| Some(*run) != excluded && *at > start && *at <= now)
-            .count()
-    }
 }

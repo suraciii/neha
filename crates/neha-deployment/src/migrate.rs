@@ -237,8 +237,13 @@ async fn migrate_locked(
                     validate_source_plan(plan, &host.columns)?;
                 }
             }
+            let dry_run_space_min = target_versions
+                .map(|versions| versions.space_min_reader_version)
+                .unwrap_or(neha_space::schema::SCHEMA_VERSION);
             for space in &source.spaces {
-                let space_plans = space.build_plans(&mut transaction).await?;
+                let space_plans = space
+                    .build_plans(&mut transaction, dry_run_space_min)
+                    .await?;
                 space.validate_plans(&space_plans)?;
                 if has_data {
                     verify_space_read_only(
@@ -288,7 +293,12 @@ async fn migrate_locked(
             .await?;
         }
         for space in &source.spaces {
-            let space_plans = space.build_plans(&mut owner_connection).await?;
+            let space_plans = space
+                .build_plans(
+                    &mut owner_connection,
+                    target_versions.space_min_reader_version,
+                )
+                .await?;
             space.validate_plans(&space_plans)?;
             migrate_space(
                 space,
@@ -1704,6 +1714,7 @@ mod tests {
             "missing-v45",
             "missing-v46",
             "missing-v48",
+            "missing-v49",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1779,6 +1790,25 @@ mod tests {
                         .await
                         .unwrap();
                     sqlx::query("ALTER TABLE commands DROP COLUMN created_at")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v49" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE proj_messages DROP COLUMN bot_id")
                         .execute(&mut *transaction)
                         .await
                         .unwrap();
@@ -2606,8 +2636,9 @@ mod tests {
             "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')".to_owned(),
             format!("PRAGMA user_version = {prev_version}"),
             format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
-            "DROP INDEX IF EXISTS commands_created_at".to_owned(),
-            "ALTER TABLE commands DROP COLUMN created_at".to_owned(),
+            "DROP INDEX IF EXISTS proj_standing_firings_admitted".to_owned(),
+            "ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation".to_owned(),
+            "ALTER TABLE proj_messages DROP COLUMN bot_id".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)
@@ -2665,12 +2696,30 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            assert!(count > 0, "trusted v45 source left {table} empty");
+            assert!(count > 0, "migrated schema 48 source left {table} empty");
             assert!(
-                migrated.contains(&format!("{table}: {count} -> {count}")),
-                "trusted v45 source should copy {table} directly rather than rebuild: {migrated}"
+                migrated.contains(&format!("{table}: 0 -> {count}")),
+                "a schema 48 source lacking v49 projection columns must rebuild {table} on target: {migrated}"
             );
         }
+        let mut tx = target.admin.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(seed.space.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let target_actions_jsons: Vec<String> =
+            sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        tx.rollback().await.unwrap();
+        assert!(!target_actions_jsons.is_empty());
+        assert!(
+            target_actions_jsons.iter().all(|json| json == "[]"),
+            "rebuilt target projections on 49/49 must omit proj_runs.actions_json: {target_actions_jsons:?}"
+        );
         assert!(
             migrated.contains("background_processes: 0 -> 0"),
             "a v45 source has no background process rows yet: {migrated}"

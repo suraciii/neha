@@ -1968,10 +1968,6 @@ fn a_standalone_board_action_grants_no_private_first_run_consent() {
         state.script_runs.is_empty(),
         "Allow once in a Standalone Board must not mint private-Chat script consent"
     );
-    assert!(
-        state.mcp_calls.is_empty(),
-        "Allow once in a Standalone Board must not mint private-Chat MCP consent"
-    );
 }
 
 #[test]

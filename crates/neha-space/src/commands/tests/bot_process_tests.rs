@@ -258,6 +258,28 @@ mod standing_work {
         }
     }
 
+    fn seed_standing_admissions(state: &mut State, admitted: Timestamp, count: usize) -> Id {
+        let synthetic_work = Id::new();
+        let entry = state.standing_firings.entry(synthetic_work).or_default();
+        for index in 0..count {
+            let scheduled = Timestamp::from_microseconds(
+                admitted.as_microseconds() - i64::try_from(index).unwrap(),
+            )
+            .unwrap();
+            entry.push(StandingWorkFireView {
+                scheduled_at: scheduled,
+                fired_at: admitted,
+                outcome: StandingOutcome::Started {
+                    run: Id::new(),
+                    check: None,
+                },
+                run_status: None,
+                run_error: None,
+            });
+        }
+        synthetic_work
+    }
+
     #[tokio::test]
     async fn a_completed_one_time_update_is_refused_before_it_writes() {
         let (_directory, store) = store().await;
@@ -626,7 +648,7 @@ mod standing_work {
         state.write().unwrap().runs.clear();
         let now = expiry.clock().now();
         let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-        state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+        seed_standing_admissions(&mut state.write().unwrap(), admitted, 60);
         assert!(matches!(
             ops.admission(&work, true, None, true).await.unwrap(),
             Admission::Skip(StandingSkipReason::Throttled, _)
@@ -953,7 +975,7 @@ mod standing_work {
         state.write().unwrap().standing_firings.clear();
         let now = expiry.clock().now();
         let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-        state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 60];
+        seed_standing_admissions(&mut state.write().unwrap(), admitted, 60);
         let result = ops
             .fire(target.work, due, false, Id::new(), None, None)
             .await
@@ -1015,7 +1037,7 @@ mod standing_work {
         let admitted =
             Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
                 .unwrap();
-        state.write().unwrap().standing_admissions = vec![(Id::new(), admitted); 59];
+        seed_standing_admissions(&mut state.write().unwrap(), admitted, 59);
         let first = ops
             .fire(
                 work[0].work,
@@ -1103,26 +1125,24 @@ mod standing_work {
             Timestamp::from_microseconds(due.as_microseconds() - 300_000_000).unwrap();
         let previous = quiet_shell_run(work.work, bot, chat, user, previous_at, 1, "old");
         let current = quiet_shell_run(work.work, bot, chat, user, due, 2, "new");
-        {
+        let synthetic_work = {
             let mut state = state.write().unwrap();
+            let now = expiry.clock().now();
+            let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
             state.runs.insert(previous.id, previous.clone());
             state.runs.insert(current.id, current.clone());
             state.standing_firings.insert(
                 work.work,
-                vec![firing(
-                    work.work,
-                    previous_at,
-                    StandingOutcome::Checked { run: previous.id },
-                    1,
-                )],
+                vec![StandingWorkFireView {
+                    scheduled_at: previous_at,
+                    fired_at: admitted,
+                    outcome: StandingOutcome::Checked { run: previous.id },
+                    run_status: None,
+                    run_error: None,
+                }],
             );
-            let now = expiry.clock().now();
-            let admitted = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
-            let mut admissions = vec![(Id::new(), admitted); 58];
-            admissions.push((previous.id, admitted));
-            admissions.push((current.id, admitted));
-            state.standing_admissions = admissions;
-        }
+            seed_standing_admissions(&mut state, admitted, 58)
+        };
         ops.complete_check(current.id).await.unwrap();
         assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
         matches!(firing.outcome, StandingOutcome::Started { check: Some(check), .. } if check == current.id)
@@ -1139,8 +1159,21 @@ mod standing_work {
             let admitted =
                 Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
                     .unwrap();
-            state.standing_admissions.push((throttled.id, admitted));
-            state.standing_admissions.push((Id::new(), admitted));
+            state
+                .standing_firings
+                .entry(synthetic_work)
+                .or_default()
+                .push(StandingWorkFireView {
+                    scheduled_at: Timestamp::from_microseconds(admitted.as_microseconds() - 10_000)
+                        .unwrap(),
+                    fired_at: admitted,
+                    outcome: StandingOutcome::Started {
+                        run: Id::new(),
+                        check: None,
+                    },
+                    run_status: None,
+                    run_error: None,
+                });
         }
         ops.complete_check(throttled.id).await.unwrap();
         assert!(
@@ -1166,13 +1199,9 @@ mod standing_work {
         {
             let mut state = state.write().unwrap();
             state.runs.insert(retry.id, retry.clone());
-            state.standing_admissions.pop();
-            state.standing_admissions.pop();
-            state.standing_admissions.pop();
-            let admitted =
-                Timestamp::from_microseconds(expiry.clock().now().as_microseconds() - 1_000_000)
-                    .unwrap();
-            state.standing_admissions.push((retry.id, admitted));
+            let synthetic = state.standing_firings.get_mut(&synthetic_work).unwrap();
+            synthetic.pop();
+            synthetic.pop();
         }
         ops.complete_check(retry.id).await.unwrap();
         assert!(state.read().unwrap().standing_history(work.work, 20).iter().any(|firing| {
@@ -1194,14 +1223,6 @@ mod standing_work {
         previous: &neha_record::state::RunView,
         mode: ProjectedPreviousMode,
     ) {
-        let actions = serde_json::to_string(
-            &previous
-                .actions
-                .iter()
-                .map(crate::entities::ActionDto::from)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
         if mode == ProjectedPreviousMode::Legacy {
             sqlx::query(
                 "INSERT INTO proj_runs (\
@@ -1210,7 +1231,7 @@ mod standing_work {
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
              usage_reasoning, steps_json, actions_json, plan_json\
              ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, 'succeeded', ?, 0, 0, \
-             0, 0, 0, 0, 0, '[]', ?, '[]')",
+             0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(previous.id.to_string())
             .bind(previous.chat.to_string())
@@ -1221,7 +1242,6 @@ mod standing_work {
             .bind(work.to_string())
             .bind(previous.standing_scheduled_at.unwrap().as_microseconds())
             .bind(previous.seq.as_i64())
-            .bind(actions)
             .execute(pool)
             .await
             .unwrap();
@@ -1234,7 +1254,7 @@ mod standing_work {
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
              usage_reasoning, steps_json, actions_json, plan_json\
              ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, ?, ?, ?, 0, 'succeeded', \
-             ?, 0, 0, 0, 0, 0, 0, 0, '[]', ?, '[]')",
+             ?, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
             )
             .bind(previous.id.to_string())
             .bind(previous.chat.to_string())
@@ -1248,7 +1268,31 @@ mod standing_work {
             .bind(previous.standing_interval.map(|value| value as i64))
             .bind(previous.standing_generation.map(|value| value as i64))
             .bind(previous.seq.as_i64())
-            .bind(actions)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        for action in &previous.actions {
+            sqlx::query(
+                "INSERT INTO proj_run_actions (\
+             action_id, run_id, step, seq, tool, arguments_json, finished, status, output, \
+             shell_json, truncated, omitted_bytes\
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, 0, 0)",
+            )
+            .bind(action.id.to_string())
+            .bind(previous.id.to_string())
+            .bind(i64::from(action.step))
+            .bind(previous.seq.as_i64())
+            .bind(&action.tool)
+            .bind(serde_json::to_string(&action.arguments).unwrap())
+            .bind(i64::from(action.finished))
+            .bind(&action.output)
+            .bind(
+                action
+                    .shell
+                    .as_deref()
+                    .map(|shell| serde_json::to_string(shell).unwrap()),
+            )
             .execute(pool)
             .await
             .unwrap();
@@ -1277,11 +1321,13 @@ mod standing_work {
                 .unwrap();
             }
             ProjectedPreviousMode::MalformedActions => {
-                sqlx::query("UPDATE proj_runs SET actions_json = '{not json' WHERE run_id = ?")
-                    .bind(previous.id.to_string())
-                    .execute(pool)
-                    .await
-                    .unwrap();
+                sqlx::query(
+                    "UPDATE proj_run_actions SET shell_json = '{not json' WHERE run_id = ?",
+                )
+                .bind(previous.id.to_string())
+                .execute(pool)
+                .await
+                .unwrap();
             }
             ProjectedPreviousMode::Complete | ProjectedPreviousMode::Legacy => {}
         }

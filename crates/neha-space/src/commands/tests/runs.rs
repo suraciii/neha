@@ -5556,8 +5556,8 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
                     json!({"run": delivery_1, "status": "succeeded"}),
                 )
                 .acting(owner),
-                // User cursor at repeated_msg, followed by a Bot write of the
-                // SAME Message ID: budget must still reset on the User cursor.
+                // User Message followed by a Bot reply: budget must reset on
+                // the User Message and ignore the Bot reply (`bot_id IS NOT NULL`).
                 EventDraft::new(
                     EventKind::MessageAdded,
                     Author::User(owner),
@@ -5572,9 +5572,9 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
                     EventKind::MessageAdded,
                     Author::Bot(bot),
                     json!({
-                        "message": repeated_msg,
+                        "message": Id::new(),
                         "chat": group,
-                        "text": "bot rewrite with same id",
+                        "text": "bot reply after human turn",
                         "reply_to": root,
                     }),
                 )
@@ -9344,5 +9344,105 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
         recorder.instruction().await.unwrap(),
         None,
         "the refresh is read once, then the refreshed instruction freezes again"
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let approval = Id::new();
+    let action = Id::new();
+    space
+        .record(
+            Id::new(),
+            "wait-approval:request",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": action,
+                        "index": 0,
+                        "step": 1,
+                        "call": "c1",
+                        "tool": "shell",
+                        "arguments": {"command": "rm -rf /tmp/x"},
+                        "summary": "rm -rf /tmp/x",
+                        "reason": "rule",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .projection_metrics()
+            .await
+            .unwrap()
+            .approvals_pending,
+        1
+    );
+
+    let account = crate::identity::Account {
+        id: owner,
+        ..crate::commands::fixtures::account(true)
+    };
+    let outcome = crate::commands::runs::run_stop(
+        &space.context(),
+        &account,
+        Id::new(),
+        format!("run.stop:{run}"),
+        run,
+    )
+    .await
+    .unwrap();
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalExpired),
+        "stopping a Waiting Run must emit ApprovalExpired in the same commit"
+    );
+    let stored = space
+        .plane
+        .store
+        .reader()
+        .approval_by_id(approval)
+        .await
+        .unwrap()
+        .expect("Approval row stays in proj_approvals for audit history");
+    assert!(
+        stored.expired,
+        "proj_approvals.card_json must mark expired=true"
+    );
+    assert!(
+        space.plane.state.read().unwrap().approvals.is_empty(),
+        "evict_cold_history must remove the expired Approval from hot state"
+    );
+    let hot_approvals = space
+        .plane
+        .store
+        .record()
+        .projection_metadata()
+        .await
+        .unwrap()
+        .hot_projections
+        .expect("hot projections present")
+        .approvals;
+    assert!(
+        hot_approvals.is_empty(),
+        "expired Approval must leave proj_approvals_pending and cold hydration: {hot_approvals:?}"
     );
 }

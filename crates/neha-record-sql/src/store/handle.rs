@@ -887,6 +887,9 @@ impl RecordBackend for Store {
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend.workspace_archives_ready()
     }
+    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.backend.run_actions_sot_ready()
+    }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.backend.set_workspace_archive_policy(policy)
     }

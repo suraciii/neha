@@ -206,6 +206,7 @@ pub struct HotProjectionRows {
     pub pages: Vec<StoredPageAclRow>,
     pub approvals: Vec<StoredApprovalRow>,
     pub active_runs: Vec<StoredActiveRunChildrenRow>,
+    pub active_run_actions: Vec<crate::projection::ActionRow>,
 }
 
 /// A consistent snapshot of the cursor, trust markers, and required DTO rows.
@@ -911,6 +912,56 @@ mod tests {
             )
             .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
             HydratedProjectionTrust::Rebuild(ref reason) if reason.contains("duplicate action id")
+        ));
+        let dup_action_row = crate::projection::ActionRow {
+            action_id: dup_action.to_string(),
+            run_id: active_run_id.to_string(),
+            step: 1,
+            seq: 5,
+            tool: "shell".to_owned(),
+            arguments_json: "{}".to_owned(),
+            server_id: None,
+            computer_id: None,
+            skill_id: None,
+            script: None,
+            script_sha256: None,
+            finished: 0,
+            status: "unknown".to_owned(),
+            output: String::new(),
+            shell_json: None,
+            truncated: 0,
+            omitted_bytes: 0,
+            error: None,
+            image_sha256: None,
+            screenshot_generation: None,
+        };
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5), active_run_row.clone()],
+                HotProjectionRows {
+                    active_runs: vec![matching_proj_run.clone()],
+                    active_run_actions: vec![dup_action_row.clone(), dup_action_row.clone()],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("proj_run_actions") && reason.contains("duplicate action id")
+        ));
+        let mut ahead_action_row = dup_action_row;
+        ahead_action_row.seq = 6;
+        assert!(matches!(
+            make_metadata(
+                vec![settings_row(5), active_run_row.clone()],
+                HotProjectionRows {
+                    active_runs: vec![matching_proj_run.clone()],
+                    active_run_actions: vec![ahead_action_row],
+                    ..HotProjectionRows::default()
+                },
+            )
+            .trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION),
+            HydratedProjectionTrust::Rebuild(ref reason)
+                if reason.contains("proj_run_actions") && reason.contains("ahead of projection_seq")
         ));
 
         // Ahead-of-cursor proj_tasks, proj_pages, proj_approvals, and column/JSON

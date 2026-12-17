@@ -573,11 +573,20 @@ async fn finish_quiet_terminal(
         Some(taint.external),
         false,
     );
+    let mut drafts = Vec::new();
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
+    {
+        drafts.push(expired);
+    }
+    drafts.push(draft);
     let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.finish:{}", pending.run),
-        vec![draft],
+        drafts,
         None,
         None,
     )
@@ -611,11 +620,20 @@ async fn finish_quiet_cancelled(
         Some(taint.external),
         false,
     );
+    let mut drafts = Vec::new();
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, pending.run))
+    {
+        drafts.push(expired);
+    }
+    drafts.push(draft);
     let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.cancel:{}", pending.run),
-        vec![draft],
+        drafts,
         None,
         None,
     )

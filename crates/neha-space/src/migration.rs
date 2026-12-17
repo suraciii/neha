@@ -196,8 +196,12 @@ impl SourceSpace {
         self.id
     }
 
-    fn can_copy_projections(&self) -> bool {
-        !self.rebuild_projections
+    fn should_rebuild_projections(&self, target_minimum: i64) -> bool {
+        self.rebuild_projections || target_minimum < crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION
+    }
+
+    fn can_copy_projections(&self, target_minimum: i64) -> bool {
+        !self.should_rebuild_projections(target_minimum)
     }
 
     fn can_copy_v38(&self) -> bool {
@@ -362,6 +366,26 @@ impl SourceSpace {
             })?;
         }
 
+        let has_v49_projection_columns = columns
+            .get("proj_run_actions")
+            .is_some_and(|cols| cols.contains("screenshot_generation"))
+            && columns
+                .get("proj_messages")
+                .is_some_and(|cols| cols.contains("bot_id"));
+        if !has_v49_projection_columns {
+            let floor_seq: i64 = sqlx::query_scalar(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'floor_seq'",
+            )
+            .fetch_optional(&mut connection)
+            .await?
+            .unwrap_or(0);
+            if floor_seq > 0 {
+                return Err(invalid(format!(
+                    "source has pruned events (floor_seq = {floor_seq}) and lacks schema 49 projection columns; open with this build first"
+                )));
+            }
+        }
+
         let mut state = State::default();
         let replayed = replay_sqlite(&mut connection, &mut state).await?;
         require(replayed == max_seq, || {
@@ -371,29 +395,35 @@ impl SourceSpace {
                 max_seq.as_i64()
             )
         })?;
-        let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
-            .await
-            .map_err(|error| {
-                invalid(format!(
-                    "cannot read source projection trust metadata: {error}"
-                ))
-            })?;
-        // Accepted schema 38 and 39 sources share the v38 projection contract.
-        // Rebuild when the source marker lags (`CatchUp`) or is untrusted
-        // (`Rebuild`), or when an early schema 38 source predates either
-        // additive projection table. Fail closed on `Corrupt` (including a
-        // pruned source whose markers cannot be trusted).
-        let trust_requires_rebuild = match metadata.trust(crate::schema::build_schema_version()) {
-            ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
-            ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
-            ProjectionTrust::Corrupt(reason) => {
-                return Err(invalid(format!(
-                    "source projection metadata is corrupt: {reason}"
-                )));
+        let trust_requires_rebuild = if has_v49_projection_columns {
+            let metadata = sqlite::SqliteStore::read_projection_metadata(&mut connection)
+                .await
+                .map_err(|error| {
+                    invalid(format!(
+                        "cannot read source projection trust metadata: {error}"
+                    ))
+                })?;
+            // Accepted schema 48 and 49 sources: rebuild when the source
+            // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
+            // older source predates any additive projection table/column. Fail
+            // closed on `Corrupt` (including a pruned source whose markers
+            // cannot be trusted).
+            match metadata.trust(crate::schema::build_schema_version()) {
+                ProjectionTrust::Fresh | ProjectionTrust::Trusted => false,
+                ProjectionTrust::CatchUp(_) | ProjectionTrust::Rebuild(_) => true,
+                ProjectionTrust::Corrupt(reason) => {
+                    return Err(invalid(format!(
+                        "source projection metadata is corrupt: {reason}"
+                    )));
+                }
             }
+        } else {
+            true
         };
-        let rebuild_projections =
-            schema_version < 38 || trust_requires_rebuild || !file_scopes_present;
+        let rebuild_projections = schema_version < 38
+            || trust_requires_rebuild
+            || !file_scopes_present
+            || !has_v49_projection_columns;
         Ok(Self {
             root: root.to_path_buf(),
             id,
@@ -436,11 +466,12 @@ impl SourceSpace {
     pub async fn build_plans(
         &self,
         connection: &mut PgConnection,
+        target_minimum: i64,
     ) -> Result<Vec<TablePlan>, MigrationError> {
         build_space_plans(
             connection,
             &self.columns,
-            self.can_copy_projections(),
+            self.can_copy_projections(target_minimum),
             self.can_copy_v38(),
             self.can_copy_v40(),
             self.can_copy_v42(),
@@ -644,6 +675,7 @@ struct TableVerification {
 async fn projection_oracle(
     source: &mut SqliteConnection,
     last: Seq,
+    omit_run_actions_json: bool,
 ) -> Result<SqliteConnection, MigrationError> {
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     crate::schema::migrate(&mut oracle).await?;
@@ -663,8 +695,16 @@ async fn projection_oracle(
             continue;
         }
         let next = events.last().expect("nonempty event page").seq;
-        let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let plan = CommitPlan::build_replay_with_options(
+            &state,
+            applied_seq,
+            events,
+            &wakeup,
+            Timestamp::now(),
+            None,
+            omit_run_actions_json,
+        )
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
         let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
         crate::entities::write_entities(&mut exec, plan.entity_mutations()).await?;
@@ -1311,7 +1351,7 @@ pub async fn verify_target_space_version(
 }
 
 /// Validates that target Space schema has v37, v38, v40, v42, v44, v45, v46,
-/// and v48 objects present.
+/// v48, and v49 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1325,9 +1365,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v45_tables_present(connection).await?
         || !postgres::v46_schema_present(connection).await?
         || !postgres::v48_schema_present(connection).await?
+        || !postgres::v49_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, or 48 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, or 49 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1874,10 +1915,17 @@ pub async fn migrate_space(
         .bind(source.max_seq.as_i64())
         .execute(&mut *transaction)
         .await?;
-    if source.rebuild_projections {
-        // A v37 source or an untrusted v38 source has no certified cache.
-        // Rebuild from copied authority events instead of copying shadow rows.
-        postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
+    if source.should_rebuild_projections(space_min_reader_version) {
+        // Rebuild projections when the source lacks certified v49 projections or
+        // when targeting an expanded N-1 PG cluster that still reads `actions_json`.
+        let omit_run_actions_json =
+            space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+        postgres_store::rebuild_projections_in_transaction(
+            &mut transaction,
+            source.id,
+            omit_run_actions_json,
+        )
+        .await?;
     }
     let counts = verify_space_in_transaction(
         source,
@@ -1976,7 +2024,9 @@ async fn verify_space_in_transaction(
     require(state == source.state, || {
         format!("Space {} projection differs after replay", source.id)
     })?;
-    if source.rebuild_projections {
+    let rebuild_projections = source.should_rebuild_projections(target_minimum);
+    let omit_run_actions_json = target_minimum >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
+    if rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
             "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
@@ -2041,8 +2091,15 @@ async fn verify_space_in_transaction(
         }
     }
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
-    let mut oracle = if source.rebuild_projections {
-        Some(projection_oracle(&mut source_connection, source.max_seq).await?)
+    let mut oracle = if rebuild_projections {
+        Some(
+            projection_oracle(
+                &mut source_connection,
+                source.max_seq,
+                omit_run_actions_json,
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -2056,7 +2113,7 @@ async fn verify_space_in_transaction(
         let target = count_target_space(connection, &plan.target, source.id).await?;
         let is_rebuilt_projection = V37_TABLES.contains(&plan.target.as_str())
             || V38_PROJECTION_TABLES.contains(&plan.target.as_str());
-        let rebuilt_projections = source.rebuild_projections && is_rebuilt_projection;
+        let rebuilt_projections = rebuild_projections && is_rebuilt_projection;
         let expected = if plan.target == "space_master_keys" {
             match &key_plan.transfer {
                 KeyTransfer::Copy { .. } => source_count,
@@ -2065,7 +2122,7 @@ async fn verify_space_in_transaction(
             }
         } else if plan.target == "space_next_wakeups" {
             i64::from(next_wakeup.is_some())
-        } else if rebuilt_projections || (source.rebuild_projections && plan.target == "meta") {
+        } else if rebuilt_projections || (rebuild_projections && plan.target == "meta") {
             target
         } else {
             source_count
@@ -2797,5 +2854,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(streamed, one_batch);
+    }
+
+    #[tokio::test]
+    async fn pruned_schema_forty_eight_source_is_refused_with_upgrade_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = crate::store::Store::open(&home).await.unwrap();
+        let owner = Id::new();
+        let second = Id::new();
+        for (i, user) in [(1, owner), (2, second)] {
+            store
+                .append(crate::store::AppendRequest::new(
+                    Id::new(),
+                    format!("pruned-v48:{i}"),
+                    vec![neha::record::EventDraft::new(
+                        neha::record::EventKind::UserJoined,
+                        neha::record::Author::User(user),
+                        serde_json::json!({"display_name": format!("User {i}"), "is_admin": i == 1}),
+                    )],
+                ))
+                .await
+                .unwrap();
+        }
+        store.close().await.unwrap();
+
+        let db_path = dir.path().join("db").join(DATABASE_FILE);
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        for sql in [
+            "DELETE FROM events WHERE seq <= 1",
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
+            "DROP INDEX IF EXISTS proj_standing_firings_admitted",
+            "ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation",
+            "ALTER TABLE proj_messages DROP COLUMN bot_id",
+            "PRAGMA user_version = 48",
+            "UPDATE meta SET value = '48' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        }
+        conn.close().await.unwrap();
+
+        let error = SourceSpace::load(dir.path(), None)
+            .await
+            .err()
+            .expect("pruned schema 48 source must be refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("pruned events (floor_seq = 1)")
+                && message.contains("open with this build first"),
+            "pruned schema 48 source must fail with actionable upgrade message before replay: {message}"
+        );
     }
 }

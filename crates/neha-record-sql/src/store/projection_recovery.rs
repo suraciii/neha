@@ -1470,10 +1470,21 @@ async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpu
             .fetch_one(&pool)
             .await
             .unwrap();
-    let actions: serde_json::Value = serde_json::from_str(&actions_json).unwrap();
-    for action in actions.as_array().unwrap() {
-        assert_eq!(action["screenshot_generation"], serde_json::Value::Null);
-    }
+    assert_eq!(actions_json, "[]");
+    let screenshot_generations: Vec<Option<i64>> =
+        sqlx::query_scalar("SELECT screenshot_generation FROM proj_run_actions WHERE run_id = ?")
+            .bind(ids.screenshot_run.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !screenshot_generations.is_empty(),
+        "finished screenshot run keeps its proj_run_actions rows"
+    );
+    assert!(
+        screenshot_generations.iter().all(Option::is_none),
+        "RunFinished must clear proj_run_actions.screenshot_generation: {screenshot_generations:?}"
+    );
 
     let cards = sqlx::query_scalar::<_, String>("SELECT card_json FROM proj_approvals")
         .fetch_all(&pool)
@@ -4427,7 +4438,8 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
         ("proj_approvals_bad_json", "proj_approvals"),
         ("proj_runs_ahead", "proj_runs"),
         ("proj_runs_bad_steps", "proj_runs"),
-        ("proj_runs_bad_actions", "proj_runs"),
+        ("proj_run_actions_ahead", "proj_run_actions"),
+        ("proj_run_actions_bad_arguments", "proj_run_actions"),
         ("proj_runs_status_mismatch", "proj_runs"),
         ("proj_runs_missing_active", "proj_runs"),
     ] {
@@ -4507,8 +4519,15 @@ async fn sqlite_corrupt_hot_projection_tables_trigger_automatic_rebuild() {
                     .await
                     .unwrap();
             }
-            "proj_runs_bad_actions" => {
-                sqlx::query("UPDATE proj_runs SET actions_json = '{bad' WHERE run_id = ?")
+            "proj_run_actions_ahead" => {
+                sqlx::query("UPDATE proj_run_actions SET seq = 99999 WHERE run_id = ?")
+                    .bind(run.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            "proj_run_actions_bad_arguments" => {
+                sqlx::query("UPDATE proj_run_actions SET arguments_json = '{bad' WHERE run_id = ?")
                     .bind(run.to_string())
                     .execute(&pool)
                     .await

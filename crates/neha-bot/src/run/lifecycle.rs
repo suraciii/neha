@@ -402,6 +402,13 @@ pub async fn fail_queued_run(
     .acting(run.acting);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
     let mut drafts = Vec::new();
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::drafts::close_pending_approval_draft(&state, run.id))
+    {
+        drafts.push(expired);
+    }
     if let (Some(reply), Some(text)) = (&reply, &text) {
         drafts.push(
             MessageDraft::bot_reply(run.bot, run.acting, run.chat, *reply, text.clone(), run.id)
@@ -557,6 +564,13 @@ pub async fn fail_run_locked(
         "error": error,
     });
     let mut drafts = Vec::new();
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| crate::run::drafts::close_pending_approval_draft(&state, run.id))
+    {
+        drafts.push(expired);
+    }
     if let Some(reply) = reply {
         drafts.push(
             MessageDraft::bot_reply(

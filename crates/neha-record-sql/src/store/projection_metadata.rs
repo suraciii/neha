@@ -368,11 +368,31 @@ pub async fn load_hot_projection_rows(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let mut active_run_actions_q = exec.sql();
+    active_run_actions_q
+        .push("SELECT ")
+        .push(crate::store::read::ACTION_COLUMNS)
+        .push(" FROM proj_run_actions WHERE ")
+        .where_space()
+        .push("run_id IN (SELECT run_id FROM proj_runs WHERE ")
+        .where_space()
+        .push(
+            "status IN ('queued', 'running', 'waiting')) \
+             ORDER BY run_id ASC, step ASC, seq ASC, action_id ASC",
+        );
+    let active_run_actions = exec
+        .fetch_all(active_run_actions_q)
+        .await?
+        .iter()
+        .map(<crate::projection::ActionRow as crate::store::read::FromDbRow>::from_db_row)
+        .collect::<Result<Vec<_>, _>>()?;
+
     Ok(HotProjectionRows {
         tasks,
         pages,
         approvals,
         active_runs,
+        active_run_actions,
     })
 }
 
@@ -594,7 +614,10 @@ pub async fn finalize_rebuild_in_tx(
 /// single active write transaction (used by offline migration and single-tx
 /// rebuild paths). Refuses when `meta.floor_seq > 0`.
 #[cfg(feature = "postgres")]
-pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, Seq), StoreError> {
+pub async fn rebuild_projections_in_tx(
+    exec: &mut DbExec<'_>,
+    omit_run_actions_json: bool,
+) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
         return Err(corrupt(format!(
@@ -623,13 +646,14 @@ pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, 
         let preload_req =
             neha_record::store::preload::PreloadRequest::for_events(&state, applied_seq, &events);
         let preload = reads::read_preload_unchecked(exec, preload_req).await?;
-        let plan = CommitPlan::build_replay_with_preload(
+        let plan = CommitPlan::build_replay_with_options(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
             Some(preload),
+            omit_run_actions_json,
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;

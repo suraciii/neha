@@ -186,11 +186,8 @@ pub struct HistorySnapshot {
     pub bot: Id,
     pub acting: Id,
     pub cutoff: Seq,
-    /// The snapshot's Messages still come from the last-wins `proj_messages`
-    /// rows. Only the bounded compaction and handoff readers read the
-    /// append-only `proj_message_cursors` rows for a repeated ID's earlier
-    /// cursors: a full prompt snapshot would have to carry every Message
-    /// column once per cursor, so it keeps its single-row projection.
+    /// The snapshot's Messages come from `proj_messages` (which carries
+    /// `bot_id` and thread metadata in one row per Message).
     pub messages: Vec<MessageView>,
     pub files: HashMap<HistoryKey, FileView>,
     pub compactions: Vec<CompactionView>,
@@ -1188,6 +1185,11 @@ pub enum ReadRequest {
         until: Option<Timestamp>,
     },
     StandingUnfiredChecks,
+    StandingAdmissionsInWindow {
+        since: Timestamp,
+        until: Timestamp,
+        excluded: Option<Id>,
+    },
     WakeupHydration(WakeupHydrationRequest),
     Thread {
         group: Option<Id>,
@@ -1281,6 +1283,7 @@ pub enum ReadResponse {
     StandingOccurrence(Box<StandingOccurrence>),
     StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
     StandingUnfiredChecks(Vec<Id>),
+    StandingAdmissions(u64),
     WakeupHydration(Box<WakeupHydration>),
     Thread(Box<Option<ThreadView>>),
     FilesInScope(HashMap<Id, FileView>),
@@ -1489,6 +1492,13 @@ impl ReadResponse {
         match self {
             Self::StandingBaseline(shell) => Ok(shell),
             _ => Err(Self::wrong_response("Standing Work baseline")),
+        }
+    }
+
+    pub fn standing_admissions(self) -> Result<u64, StoreError> {
+        match self {
+            Self::StandingAdmissions(count) => Ok(count),
+            _ => Err(Self::wrong_response("Standing Work admissions")),
         }
     }
 
@@ -2038,15 +2048,6 @@ fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>,
     text.map(|text| json(&text)).transpose()
 }
 
-/// One projected candidate, decoded without trusting malformed legacy JSON.
-#[derive(Debug)]
-pub enum StandingBaselineCandidate {
-    /// The firing proves baseline ownership; the last Action may still omit a shell.
-    Shell(Option<neha::computer::ShellOutput>),
-    /// A malformed candidate makes the projection fall back to Hot state.
-    Invalid,
-}
-
 /// Decodes the same Checked/Started proof that Hot `standing_check_is_baseline`
 /// uses. A malformed outcome makes the projection fall back rather than guess.
 pub fn standing_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Option<HashSet<Id>> {
@@ -2068,74 +2069,6 @@ pub fn standing_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Opt
         }
     }
     Some(runs)
-}
-
-/// One coarse baseline candidate before Watcher identity is compared.
-#[derive(Debug)]
-pub struct StandingBaselineCandidateRow {
-    pub run_id: String,
-    pub actions_json: String,
-    pub standing_command: Option<String>,
-    pub standing_interval: Option<i64>,
-    pub standing_generation: Option<i64>,
-    pub standing_manual: Option<i64>,
-}
-
-pub fn standing_baseline_from_rows(
-    rows: impl IntoIterator<Item = StandingBaselineCandidateRow>,
-    outcomes: impl IntoIterator<Item = String>,
-    request: &StandingBaselineRequest,
-) -> Option<neha::computer::ShellOutput> {
-    let (command, interval, generation) = request.comparable_identity()?;
-    let manual = i64::from(request.manual);
-    let rows = rows.into_iter().collect::<Vec<_>>();
-    if rows.iter().any(|row| {
-        row.standing_command.is_none()
-            || row.standing_interval.is_none()
-            || row.standing_generation.is_none()
-            || row.standing_manual.is_none()
-    }) {
-        return None;
-    }
-    let baselines = standing_baseline_runs(outcomes)?;
-    for row in rows {
-        if row.standing_command.as_deref() != Some(command)
-            || row.standing_interval != Some(interval)
-            || row.standing_generation != Some(generation)
-            || row.standing_manual != Some(manual)
-        {
-            continue;
-        }
-        let Ok(run) = row.run_id.parse::<Id>() else {
-            return None;
-        };
-        if !baselines.contains(&run) {
-            continue;
-        }
-        match standing_baseline_shell(row.run_id, row.actions_json) {
-            StandingBaselineCandidate::Shell(shell) => {
-                if shell.is_some() {
-                    return shell;
-                }
-            }
-            StandingBaselineCandidate::Invalid => return None,
-        }
-    }
-    None
-}
-
-pub fn standing_baseline_shell(run_id: String, actions_json: String) -> StandingBaselineCandidate {
-    if run_id.parse::<Id>().is_err() {
-        return StandingBaselineCandidate::Invalid;
-    }
-    let Ok(actions) = serde_json::from_str::<Vec<ActionDto>>(&actions_json) else {
-        return StandingBaselineCandidate::Invalid;
-    };
-    StandingBaselineCandidate::Shell(
-        actions
-            .last()
-            .and_then(|action| action.shell.as_deref().cloned()),
-    )
 }
 
 impl MessageRow {
@@ -2427,21 +2360,6 @@ pub struct QuestionReadRow {
     pub seq: i64,
 }
 
-#[derive(Debug)]
-pub struct MessageCursorReadRow {
-    pub chat_id: String,
-    pub message_id: String,
-    pub seq: i64,
-    pub at: i64,
-    pub thread_id: Option<String>,
-    pub author: String,
-    pub reply_to_id: Option<String>,
-    pub handoff_json: Option<String>,
-    pub text: String,
-    pub file_id: Option<String>,
-    pub card_json: Option<String>,
-}
-
 impl SubagentReadRow {
     pub fn into_run(self) -> Result<SubagentRun, StoreError> {
         let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
@@ -2504,36 +2422,6 @@ impl QuestionReadRow {
             closed: boolean(self.closed)?,
             expires_at: self.expires_at.map(timestamp).transpose()?,
             seq: seq(self.seq)?,
-        })
-    }
-}
-
-impl MessageCursorReadRow {
-    pub fn into_view(self) -> Result<MessageView, StoreError> {
-        Ok(MessageView {
-            id: id(self.message_id)?,
-            chat: id(self.chat_id)?,
-            author: json(&self.author)?,
-            acting: None,
-            text: self.text,
-            file: optional_id(self.file_id)?,
-            card: optional_json(self.card_json)?,
-            app_context: Vec::new(),
-            at: timestamp(self.at)?,
-            seq: seq(self.seq)?,
-            run: None,
-            runs: Vec::new(),
-            mentions: Vec::new(),
-            all_bots: false,
-            thread_id: optional_id(self.thread_id)?,
-            reply_to: optional_id(self.reply_to_id)?,
-            handoff: optional_json(self.handoff_json)?,
-            compacted: Some(false),
-            compacted_summary: None,
-            run_summary: None,
-            // A cursor row keeps only the fields a history window needs; a
-            // Message compacted out of `proj_messages` has no attribution left.
-            automation: None,
         })
     }
 }

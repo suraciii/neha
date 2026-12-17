@@ -26,17 +26,16 @@ pub trait FromDbRow: Sized {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError>;
 }
 
-pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json";
+pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json, bot_id";
 pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 pub const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
 pub const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
-pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
+pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256, screenshot_generation";
 pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
 pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
-pub const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, thread_id, author, reply_to_id, handoff_json, text, file_id, card_json";
 
 impl FromDbRow for ActionImageRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
@@ -127,6 +126,7 @@ impl FromDbRow for MessageRow {
             compacted: row.get_int("compacted")?,
             compacted_summary: row.get_opt_str("compacted_summary")?,
             automation_json: row.get_opt_str("automation_json")?,
+            bot_id: row.get_opt_str("bot_id")?,
         })
     }
 }
@@ -278,6 +278,7 @@ impl FromDbRow for ActionRow {
             omitted_bytes: row.get_i64("omitted_bytes")?,
             error: row.get_opt_str("error")?,
             image_sha256: row.get_opt_str("image_sha256")?,
+            screenshot_generation: row.get_opt_i64("screenshot_generation")?,
         })
     }
 }
@@ -347,24 +348,6 @@ impl FromDbRow for QuestionReadRow {
             closed: row.get_int("closed")?,
             expires_at: row.get_opt_i64("expires_at")?,
             seq: row.get_i64("seq")?,
-        })
-    }
-}
-
-impl FromDbRow for MessageCursorReadRow {
-    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
-        Ok(Self {
-            chat_id: row.get_str("chat_id")?,
-            message_id: row.get_str("message_id")?,
-            seq: row.get_i64("seq")?,
-            at: row.get_i64("at")?,
-            thread_id: row.get_opt_str("thread_id")?,
-            author: row.get_str("author")?,
-            reply_to_id: row.get_opt_str("reply_to_id")?,
-            handoff_json: row.get_opt_str("handoff_json")?,
-            text: row.get_str("text")?,
-            file_id: row.get_opt_str("file_id")?,
-            card_json: row.get_opt_str("card_json")?,
         })
     }
 }
@@ -457,21 +440,6 @@ pub fn run_status_count_from_row(row: &DbRow) -> Result<(RunStatus, u64), StoreE
     Ok((status, count))
 }
 
-impl FromDbRow for StandingBaselineCandidateRow {
-    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
-        Ok(Self {
-            run_id: row.get_str("run_id")?,
-            actions_json: row.get_str("actions_json")?,
-            standing_command: row.get_opt_str("standing_command")?,
-            standing_interval: row.get_opt_i64("standing_interval")?,
-            standing_generation: row.get_opt_i64("standing_generation")?,
-            standing_manual: row.get_opt_int("standing_manual")?,
-        })
-    }
-}
-
-/// Selects a projected baseline without allowing an older complete row to hide
-/// a newer legacy row whose Watcher identity cannot be compared.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub struct HistoryFixture {
@@ -673,7 +641,8 @@ pub mod standing_baseline_fixture {
         pub quiet: i64,
         pub status: &'static str,
         pub outcome_json: Option<String>,
-        pub actions_json: String,
+        pub firing_run_id: Option<Id>,
+        pub action_shells: Vec<Option<String>>,
         pub legacy: bool,
     }
 
@@ -685,6 +654,12 @@ pub mod standing_baseline_fixture {
             outcome: Option<StandingOutcome>,
             outputs: &[Option<&str>],
         ) -> Self {
+            let firing_run_id = outcome.as_ref().and_then(|outcome| match outcome {
+                StandingOutcome::Started { run, .. } | StandingOutcome::Checked { run } => {
+                    Some(*run)
+                }
+                StandingOutcome::Skipped { .. } => None,
+            });
             Self {
                 run,
                 scheduled_at,
@@ -697,22 +672,22 @@ pub mod standing_baseline_fixture {
                 quiet: 1,
                 status: "succeeded",
                 outcome_json: outcome.map(|outcome| serde_json::to_string(&outcome).unwrap()),
-                actions_json: json!(
-                    outputs
-                        .iter()
-                        .map(|output| match output {
-                            Some(stdout) => json!({"shell": {
+                firing_run_id,
+                action_shells: outputs
+                    .iter()
+                    .map(|output| {
+                        output.map(|stdout| {
+                            json!({
                                 "exit_code": 0,
                                 "stdout_sha256": "a".repeat(64),
                                 "stdout": stdout,
                                 "stdout_truncated": false,
                                 "stdout_complete": true,
-                            }}),
-                            None => json!({}),
+                            })
+                            .to_string()
                         })
-                        .collect::<Vec<_>>()
-                )
-                .to_string(),
+                    })
+                    .collect(),
                 legacy: false,
             }
         }
@@ -902,7 +877,7 @@ pub mod standing_baseline_fixture {
             &[Some("broken")],
         );
         if actions {
-            seed.actions_json = "{not json".to_owned();
+            seed.action_shells = vec![Some("{not json".to_owned())];
         } else {
             seed.outcome_json = Some("{not json".to_owned());
         }
@@ -939,17 +914,12 @@ mod tests {
     }
 
     #[test]
-    fn standing_baseline_requires_firing_proof_and_uses_the_last_action() {
+    fn standing_baseline_requires_firing_proof_and_rejects_malformed_outcome() {
         let run = Id::new();
         let started = StandingOutcome::Started {
             run: Id::new(),
             check: Some(run),
         };
-        let actions = serde_json::json!([
-            {"shell": {"exit_code": 0, "stdout_sha256": "a".repeat(64), "stdout": "first", "stdout_truncated": false, "stdout_complete": true}},
-            {"shell": {"exit_code": 0, "stdout_sha256": "b".repeat(64), "stdout": "last", "stdout_truncated": false, "stdout_complete": true}},
-        ])
-        .to_string();
         let baselines = super::standing_baseline_runs([
             serde_json::to_string(&started).unwrap(),
             serde_json::to_string(&StandingOutcome::Checked { run }).unwrap(),
@@ -961,10 +931,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(baselines, [run].into_iter().collect());
-        assert!(matches!(
-            super::standing_baseline_shell(run.to_string(), actions),
-            super::StandingBaselineCandidate::Shell(Some(shell)) if shell.stdout == "last"
-        ));
         assert!(super::standing_baseline_runs(["{not json".to_owned()]).is_none());
     }
 

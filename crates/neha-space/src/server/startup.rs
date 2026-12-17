@@ -2815,23 +2815,31 @@ async fn fail_interrupted(
         .ok()
         .and_then(|state| neha_bot::run::auto_review::known_run_external_tainted(&state, run))
         .unwrap_or(true);
-    let drafts = vec![
+    let mut drafts = Vec::new();
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| neha_bot::run::drafts::close_pending_approval_draft(&state, run.id))
+    {
+        drafts.push(expired);
+    }
+    drafts.push(
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
-        neha_bot::run::finish_run(
-            run.bot,
-            run.acting,
-            run.id,
-            crate::state::RunStatus::Failed,
-            Some(message),
-            usage,
-            Some(error.clone()),
-            run.tainted,
-            Some(external_taint),
-            false,
-        ),
-    ];
+    );
+    drafts.push(neha_bot::run::finish_run(
+        run.bot,
+        run.acting,
+        run.id,
+        crate::state::RunStatus::Failed,
+        Some(message),
+        usage,
+        Some(error.clone()),
+        run.tainted,
+        Some(external_taint),
+        false,
+    ));
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

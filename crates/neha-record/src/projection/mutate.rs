@@ -78,12 +78,29 @@ impl ProjectionPlanner {
         events: &[neha::record::Event],
         scopes: &[RunScope],
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
+        Self::mutations_with_options(base, delta, events, scopes, true)
+    }
+
+    pub fn mutations_with_options(
+        base: &dyn ProjectionBase,
+        delta: &StateDelta,
+        events: &[neha::record::Event],
+        scopes: &[RunScope],
+        omit_run_actions_json: bool,
+    ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
         collect_messages(delta, scopes, &mut output)?;
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
-        collect_runs(base, delta, &mut event_rows, scopes, &mut output)?;
+        collect_runs(
+            base,
+            delta,
+            &mut event_rows,
+            scopes,
+            omit_run_actions_json,
+            &mut output,
+        )?;
         for scope in scopes {
             output.delete(ProjectionMutation::RunScopeDelete {
                 scope: scope.clone(),
@@ -225,7 +242,7 @@ impl EventRows {
                 }
                 neha::record::EventKind::ActionFinished => {
                     let data: ActionFinished = decode(event)?;
-                    rows.action_seqs.insert(data.action, event.seq);
+                    rows.action_seqs.entry(data.action).or_insert(event.seq);
                 }
                 neha::record::EventKind::StandingWorkFired => {
                     let data: StandingWorkFired = decode(event)?;
@@ -328,6 +345,10 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
         compacted: 0,
         compacted_summary: None,
         automation_json: optional_text(&message.automation)?,
+        bot_id: match message.author {
+            Author::Bot(bot) => Some(bot.to_string()),
+            Author::User(_) => None,
+        },
     })
 }
 
@@ -467,6 +488,7 @@ fn run_row(
     base: &dyn ProjectionBase,
     delta: &StateDelta,
     run: &RunView,
+    omit_run_actions_json: bool,
 ) -> Result<RunRow, ProjectionMaterializeError> {
     let usage = run.usage.unwrap_or_default();
     Ok(RunRow {
@@ -515,23 +537,27 @@ fn run_row(
                 })
                 .collect::<Vec<_>>(),
         )?,
-        actions_json: text(
-            &run.actions
-                .iter()
-                .map(|action| {
-                    let generation = changed_value(
-                        base.screenshot_generation(&action.id),
-                        &delta.screenshot_generations.changes,
-                        &action.id,
-                    );
-                    ActionDto {
-                        run: run.id,
-                        screenshot_generation: generation,
-                        ..ActionDto::from(action)
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )?,
+        actions_json: if omit_run_actions_json {
+            "[]".to_owned()
+        } else {
+            text(
+                &run.actions
+                    .iter()
+                    .map(|action| {
+                        let generation = changed_value(
+                            base.screenshot_generation(&action.id),
+                            &delta.screenshot_generations.changes,
+                            &action.id,
+                        );
+                        ActionDto {
+                            run: run.id,
+                            screenshot_generation: generation,
+                            ..ActionDto::from(action)
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )?
+        },
         plan_json: text(&run.plan)?,
         waiting_json: optional_text(&run.waiting)?,
         subagent: id(run.subagent),
@@ -550,6 +576,7 @@ fn action_row(
     run: Id,
     action: &ActionView,
     seq: Seq,
+    screenshot_generation: Option<u64>,
 ) -> Result<ActionRow, ProjectionMaterializeError> {
     Ok(ActionRow {
         action_id: action.id.to_string(),
@@ -571,6 +598,7 @@ fn action_row(
         omitted_bytes: bigint(action.omitted_bytes)?,
         error: action.error.clone(),
         image_sha256: action.image.clone(),
+        screenshot_generation: screenshot_generation.map(bigint).transpose()?,
     })
 }
 
@@ -579,32 +607,42 @@ fn collect_runs(
     delta: &StateDelta,
     event_rows: &mut EventRows,
     scopes: &[RunScope],
+    omit_run_actions_json: bool,
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     for (run_id, change) in &delta.runs.changes {
         match change {
             Change::Upsert(touch) => {
-                let row = run_row(base, delta, &touch.value)?;
+                let row = run_row(base, delta, &touch.value, omit_run_actions_json)?;
                 output.upsert(&row, false)?;
+                let base_run = base.run(run_id);
                 let final_actions = touch
                     .value
                     .actions
                     .iter()
                     .map(|action| action.id)
                     .collect::<BTreeSet<_>>();
-                let stale_actions = base
-                    .run(run_id)
+                let stale_actions = base_run
                     .into_iter()
                     .flat_map(|run| run.actions.iter())
                     .map(|action| action.id)
                     .filter(|action| !final_actions.contains(action))
                     .collect::<Vec<_>>();
-                output.delete(ProjectionMutation::RunActionsReconcile {
-                    run_id: touch.value.id,
-                    final_action_ids: final_actions.iter().copied().collect(),
-                    stale_action_ids: stale_actions,
-                    delete_all: final_actions.is_empty(),
-                });
+                if final_actions.is_empty() || base_run.is_none() {
+                    output.delete(ProjectionMutation::RunActionsReconcile {
+                        run_id: touch.value.id,
+                        final_action_ids: Vec::new(),
+                        stale_action_ids: Vec::new(),
+                        delete_all: true,
+                    });
+                } else if !stale_actions.is_empty() {
+                    output.delete(ProjectionMutation::RunActionsReconcile {
+                        run_id: touch.value.id,
+                        final_action_ids: final_actions.iter().copied().collect(),
+                        stale_action_ids: stale_actions,
+                        delete_all: false,
+                    });
+                }
                 output.insert(ProjectionMutation::ResolveRunThread {
                     run_id: touch.value.id,
                     chat_id: touch.value.chat,
@@ -612,9 +650,30 @@ fn collect_runs(
                     refresh_status: touch.value.subagent.is_none(),
                 });
                 for action in &touch.value.actions {
-                    if let Some(seq) = event_rows.action_seqs.get(&action.id) {
-                        output.upsert(&action_row(*run_id, action, *seq)?, false)?;
+                    let generation = changed_value(
+                        base.screenshot_generation(&action.id),
+                        &delta.screenshot_generations.changes,
+                        &action.id,
+                    );
+                    let seq = event_rows.action_seqs.get(&action.id).copied().or_else(|| {
+                        // When transitioning an active N-1 Run off legacy
+                        // `actions_json` after `--contract`, also persist any
+                        // in-flight `screenshot_generation` into
+                        // `proj_run_actions` before `actions_json` becomes "[]"
+                        // (ON CONFLICT preserves the original ActionStarted seq).
+                        (omit_run_actions_json
+                            && touch.value.status.is_active()
+                            && generation.is_some())
+                        .then_some(touch.value.seq)
+                    });
+                    if let Some(seq) = seq {
+                        output.upsert(&action_row(*run_id, action, seq, generation)?, false)?;
                     }
+                }
+                if event_rows.finished_runs.contains(run_id) || !touch.value.status.is_active() {
+                    output.insert(ProjectionMutation::RunClearScreenshotGenerations {
+                        run_id: touch.value.id,
+                    });
                 }
             }
             Change::Delete { .. } => {

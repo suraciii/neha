@@ -2192,18 +2192,39 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         .await
         .unwrap();
 
-    // The finished quiet check was evicted from Hot runs, while its
-    // admission slot remains recorded once.
+    // The finished quiet check was evicted from Hot runs, while SQL standing
+    // admissions count the unfired quiet check once (and excluding it frees
+    // the slot for escalation).
+    let window_start =
+        Timestamp::from_microseconds(t1.as_microseconds().saturating_sub(60 * 60 * 1_000_000))
+            .unwrap();
     {
         let shared = projected.shared_state();
         let hot = shared.read().unwrap();
         assert!(!hot.runs.contains_key(&check_run));
-        assert_eq!(hot.standing_admissions.len(), 1);
     }
+    assert_eq!(
+        projected
+            .record()
+            .reader()
+            .standing_admissions_in_window(window_start, t1, None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        projected
+            .record()
+            .reader()
+            .standing_admissions_in_window(window_start, t1, Some(check_run))
+            .await
+            .unwrap(),
+        0
+    );
 
-    // Watcher escalation queues the non-quiet Run for the same
-    // (work, scheduled_at) after check eviction; SQL preload must find the
-    // quiet check and transfer the slot rather than double-counting it.
+    // Watcher escalation queues the non-quiet Run and writes StandingWorkFired
+    // for the same (work, scheduled_at) after check eviction; SQL standing
+    // admissions must count the occurrence once rather than double-counting it.
     projected
         .append(
             AppendRequest::new(
@@ -2226,6 +2247,21 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
                         }),
                     )
                     .acting(owner),
+                    EventDraft::new(
+                        EventKind::StandingWorkFired,
+                        Author::Bot(bot),
+                        serde_json::to_value(neha::record::StandingWorkFired {
+                            work,
+                            scheduled_at,
+                            manual: false,
+                            outcome: neha::record::StandingOutcome::Started {
+                                run: escalated_run,
+                                check: Some(check_run),
+                            },
+                        })
+                        .unwrap(),
+                    )
+                    .acting(owner),
                 ],
             )
             .with_at(t2),
@@ -2233,15 +2269,16 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
         .await
         .unwrap();
 
-    {
-        let shared = projected.shared_state();
-        let hot = shared.read().unwrap();
-        assert_eq!(
-            hot.standing_admissions.len(),
-            1,
-            "Watcher escalation must reuse the quiet check's admission slot"
-        );
-    }
+    assert_eq!(
+        projected
+            .record()
+            .reader()
+            .standing_admissions_in_window(window_start, t2, None)
+            .await
+            .unwrap(),
+        1,
+        "Watcher escalation must reuse the quiet check's admission slot"
+    );
 
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
@@ -2249,7 +2286,15 @@ async fn watcher_escalation_transfers_quota_slot_after_quiet_check_eviction() {
     let mut replayed = State::default();
     record.replay(&mut replayed).await.unwrap();
     crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
-    assert_eq!(hydrated.standing_admissions.len(), 1);
+    assert_eq!(
+        reopened
+            .record()
+            .reader()
+            .standing_admissions_in_window(window_start, t2, None)
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -2415,4 +2460,289 @@ async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_proj_runs
         projected.checkpoint_for_drain().await.unwrap(),
         "checkpoint_for_drain must still detect the undelivered Subagent via proj_runs"
     );
+}
+
+#[tokio::test]
+async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_generations() {
+    let (directory, record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat, message, run) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "long-run:setup".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "go"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    // Execute 99 finished shell steps plus an in-flight 100th screenshot step
+    // on one active Run; `proj_runs.actions_json` must stay `"[]"` (O(1)) while
+    // `proj_run_actions` persists every action and the in-flight screenshot's
+    // `screenshot_generation`.
+    for step in 1_u32..=99 {
+        let action = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("long-run:step-{step}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": step,
+                            "action": action,
+                            "tool": "shell",
+                            "arguments": {"command": format!("echo {step}")},
+                            "computer": computer,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": step,
+                            "action": action,
+                            "tool": "shell",
+                            "status": "succeeded",
+                            "output": format!("step {step}"),
+                            "truncated": false,
+                            "omitted_bytes": 0,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+    }
+    let screen_action = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "long-run:step-100-screen".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 100,
+                        "action": screen_action,
+                        "tool": neha::tool::SCREENSHOT,
+                        "arguments": {},
+                        "computer": computer,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let db_path = sqlite_db_path(directory.path());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
+        .await
+        .unwrap();
+    let actions_json: String =
+        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        actions_json, "[]",
+        "100-step Run must keep proj_runs.actions_json O(1) empty"
+    );
+    let action_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = ?")
+            .bind(run.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(action_count, 100);
+    let stored_gen: Option<i64> = sqlx::query_scalar(
+        "SELECT screenshot_generation FROM proj_run_actions WHERE action_id = ?",
+    )
+    .bind(screen_action.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        stored_gen.is_some(),
+        "active screen action must persist screenshot_generation in proj_run_actions"
+    );
+
+    // Cold reopen hydrates all 100 actions + screenshot_generations from
+    // `proj_run_actions` and matches full replay identically.
+    drop(projected);
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let hydrated = reopened.shared_state().read().unwrap().clone();
+    let mut replayed = State::default();
+    record.replay(&mut replayed).await.unwrap();
+    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+    assert_eq!(hydrated.runs[&run].actions.len(), 100);
+    assert_eq!(
+        hydrated.screenshot_generations.get(&screen_action),
+        replayed.screenshot_generations.get(&screen_action)
+    );
+    assert!(hydrated.screenshot_generations.contains_key(&screen_action));
+
+    // Finishing the Run clears `proj_run_actions.screenshot_generation` to NULL.
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "long-run:finish".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "succeeded"}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let remaining_gens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM proj_run_actions \
+         WHERE run_id = ? AND screenshot_generation IS NOT NULL",
+    )
+    .bind(run.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        remaining_gens, 0,
+        "RunFinished must clear proj_run_actions.screenshot_generation"
+    );
+    // Point-reading the terminal Run via RunSnapshot still reconstructs all 100 actions.
+    let snapshot = record.reader().run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(snapshot.run.actions.len(), 100);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn legacy_retired_standing_admission_and_mcp_call_entities_hydrate_cleanly() {
+    let (directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "retired-entities:setup".to_owned(),
+            vec![joined(owner, "Ada")],
+        ))
+        .await
+        .unwrap();
+    let seq = projected.seq().as_i64();
+    drop(projected);
+
+    let db_path = sqlite_db_path(directory.path());
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
+        .await
+        .unwrap();
+    for (kind, entity_id, data_json) in [
+        (
+            "standing_admission",
+            Id::new().to_string(),
+            json!({"entity": "standing_admission", "run": Id::new(), "at": 1}).to_string(),
+        ),
+        (
+            "mcp_call",
+            format!("{}:{}:{}:tool", Id::new(), owner, Id::new()),
+            json!({"entity": "mcp_call", "bot": Id::new(), "acting": owner, "server": Id::new(), "tool": "tool"}).to_string(),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES (?, ?, 1, ?, ?)",
+        )
+        .bind(kind)
+        .bind(entity_id)
+        .bind(data_json)
+        .bind(seq)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    let metadata = record.projection_metadata().await.unwrap();
+    assert_eq!(
+        metadata.trust(crate::schema::build_schema_version()),
+        ProjectionTrust::Trusted,
+        "legacy standing_admission and mcp_call rows must hydrate cleanly without Rebuild"
+    );
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    let hydrated = reopened.shared_state().read().unwrap().clone();
+    let mut replayed = State::default();
+    record.replay(&mut replayed).await.unwrap();
+    crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
 }

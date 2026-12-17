@@ -23,7 +23,6 @@ use std::hash::Hash;
 
 use neha::id::Id;
 use neha::seq::Seq;
-use neha::time::Timestamp;
 
 use super::access::{EntityKind, Lookup, ReadSet};
 use super::{MessageView, State, ThreadView};
@@ -1828,12 +1827,6 @@ pub trait IdOf<K: EntityKind> {
 impl IdOf<super::access::Messages> for MessageView {
     fn id(&self) -> Id {
         self.id
-    }
-}
-
-impl IdOf<super::access::StandingAdmissions> for (Id, Timestamp) {
-    fn id(&self) -> Id {
-        self.0
     }
 }
 

@@ -10,9 +10,9 @@ use neha::search::normalize_search_character;
 
 pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -364,7 +364,7 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
          mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
          compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
-         PRIMARY KEY (message_id))",
+         bot_id TEXT, PRIMARY KEY (message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
       ON proj_messages(chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq \
@@ -407,8 +407,6 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
          tainted INTEGER, PRIMARY KEY (run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
-    "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
-      ON proj_runs(standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(status, started_at)",
     "CREATE TABLE IF NOT EXISTS proj_run_actions (\
@@ -417,7 +415,7 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
          finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
          shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
-         error TEXT, image_sha256 TEXT, PRIMARY KEY (action_id))",
+         error TEXT, image_sha256 TEXT, screenshot_generation BIGINT, PRIMARY KEY (action_id))",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq \
       ON proj_run_actions(run_id, step, seq)",
     "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action \
@@ -846,6 +844,21 @@ pub const V48_COMMANDS_CREATED_AT_INDEX: &str =
 /// `commands` table are skipped safely.
 const VERSION_FORTY_EIGHT_STATEMENTS: [&str; 0] = [];
 
+/// Supports hourly Standing Work admission-window counts directly on
+/// `proj_standing_firings` without retaining `standing_admissions` in hot state.
+pub const V49_STANDING_FIRINGS_ADMITTED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    proj_standing_firings_admitted ON proj_standing_firings(fired_at DESC) \
+    WHERE run_id IS NOT NULL";
+
+/// Version 49 adds `proj_run_actions.screenshot_generation`,
+/// `proj_messages.bot_id` (with one-time historical Bot backfill), and
+/// `proj_standing_firings_admitted`, and drops the unused
+/// `proj_runs_standing_seq` index.
+///
+/// Applied idempotently inside [`ensure_v49_schema`] from [`ensure_v37_columns`]
+/// so partial synthetic restore fixtures are handled safely.
+const VERSION_FORTY_NINE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -902,6 +915,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_SIX_STATEMENTS,
     &VERSION_FORTY_SEVEN_STATEMENTS,
     &VERSION_FORTY_EIGHT_STATEMENTS,
+    &VERSION_FORTY_NINE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1087,6 +1101,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v44_tables(connection).await?;
     ensure_v45_tables(connection).await?;
     ensure_v48_commands_column(connection).await?;
+    ensure_v49_schema(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1269,6 +1284,10 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_seq")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1348,6 +1367,80 @@ async fn ensure_v48_commands_column(connection: &mut SqliteConnection) -> Result
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Adds `proj_run_actions.screenshot_generation`, `proj_messages.bot_id` (with
+/// one-time backfill for historical Bot messages), and the
+/// `proj_standing_firings_admitted` partial index idempotently.
+async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_actions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_actions > 0 {
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        if !columns
+            .iter()
+            .any(|column| column == "screenshot_generation")
+        {
+            sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN screenshot_generation BIGINT")
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
+
+    let has_messages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_messages > 0 {
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        if !columns.iter().any(|column| column == "bot_id") {
+            sqlx::query("ALTER TABLE proj_messages ADD COLUMN bot_id TEXT")
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query(
+                "UPDATE proj_messages \
+                 SET bot_id = json_extract(author, '$.id') \
+                 WHERE bot_id IS NULL \
+                   AND json_valid(author) \
+                   AND json_extract(author, '$.kind') = 'bot' \
+                   AND json_extract(author, '$.id') IS NOT NULL \
+                   AND json_extract(author, '$.id') != ''",
+            )
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        }
+    }
+
+    let has_standing: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_standing > 0 {
+        sqlx::query(V49_STANDING_FIRINGS_ADMITTED_INDEX)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 

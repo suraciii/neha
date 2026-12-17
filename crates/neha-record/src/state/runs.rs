@@ -53,14 +53,6 @@ where
     if present(state.run(&data.run))? {
         return Err("a run is queued once".to_owned());
     }
-    if data.origin == neha::record::RunOrigin::StandingWork {
-        let transfers_check_slot = data
-            .standing_work
-            .is_some_and(|work| state.has_quiet_standing_check(work, data.standing_scheduled_at));
-        if !transfers_check_slot {
-            state.push_standing_admission((data.run, event.at));
-        }
-    }
     let source_message = optional(state.message(data.message, data.chat))?;
     let thread_id = source_message
         .and_then(|message| message.thread_id)
@@ -455,9 +447,6 @@ where
         && let (Some(skill), Some(script), Some(acting)) = (data.skill, data.script.clone(), acting)
     {
         state.insert_script_run((bot, acting, skill, script));
-    }
-    if !group && let (Some(server), Some(acting)) = (data.server, acting) {
-        state.insert_mcp_call((bot, acting, server, data.tool.clone()));
     }
     let screenshot = data.server.is_none()
         && neha::tool::observes_screen_result(&data.tool, &data.arguments, false);
