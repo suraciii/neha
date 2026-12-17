@@ -166,6 +166,7 @@ export default function ModelSection(props: ModelSectionProps) {
     setConfiguring(model);
   }
   function closeConfig() {
+    if (props.busy) return;
     const model = configuring();
     setConfiguring(null);
     if (!model) return;
@@ -185,6 +186,7 @@ export default function ModelSection(props: ModelSectionProps) {
         title: modelLabel(model),
         backLabel: t("settings.models.config.back"),
         onBack: closeConfig,
+        backDisabled: props.busy,
       };
     }
     if (!props.admin || adding()) return null;
@@ -220,7 +222,17 @@ export default function ModelSection(props: ModelSectionProps) {
       queueMicrotask(() => {
         configRoot?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
       });
-      return openShortcutLayer({ id: "model-config", close: closeConfig });
+      const layer = {
+        id: "model-config",
+        close: () => {
+          // A pending write owns the page: Escape stays here instead of
+          // closing the model configuration (and then the whole Settings).
+          if (props.busy) release = openShortcutLayer(layer);
+          else closeConfig();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
   onCleanup(() => {
@@ -481,6 +493,7 @@ export default function ModelSection(props: ModelSectionProps) {
                     })}
                     value={credit().remaining_micro_usd}
                     max={credit().granted_micro_usd}
+                    zeroMax="full"
                     valueText={t("settings.models.credit.progress", {
                       remaining: formatMicroUsd(credit().remaining_micro_usd),
                       granted: formatMicroUsd(credit().granted_micro_usd),

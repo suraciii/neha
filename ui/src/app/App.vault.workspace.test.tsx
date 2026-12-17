@@ -1216,6 +1216,26 @@ describe("App Vault workspace", () => {
     expect(history.length).toBe(stack);
   });
 
+  it("steps back through the entry page on Escape before closing Settings", async () => {
+    space.vaultEntries = [{ ...sshEntry }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(1));
+    openEntry(view, "Prod bastion");
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".vault-detail")).toBeNull());
+    expect(view.baseElement.querySelector(".dialog.settings")).toBeTruthy();
+
+    openEntry(view, "Prod bastion");
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+    flush(() => fireEvent.click(detailAction(view, "Edit")));
+    await waitFor(() => expect(pageBody(view, "edit")).toBeTruthy());
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-vault-edit]")).toBeNull());
+    expect(detail(view)).toBeTruthy();
+    expect(view.baseElement.querySelector(".dialog.settings")).toBeTruthy();
+  });
+
   it("restores a legacy standalone Vault route inside Settings", async () => {
     history.replaceState({ view: "vault", settings: false }, "");
     mobile();

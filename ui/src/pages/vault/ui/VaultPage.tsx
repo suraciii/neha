@@ -16,6 +16,7 @@ import type {
   VaultUpdate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Banner from "@/shared/ui/Banner";
@@ -181,6 +182,20 @@ export default function VaultPage(props: VaultPageProps) {
     () => head(),
     (value) => {
       props.onHead?.(value);
+      // Escape leaves the entry page or form before it closes the whole
+      // Settings. A write that is still pending owns the page, so the next
+      // Escape stays on it too.
+      const back = value?.onBack;
+      if (!back) return;
+      const layer = {
+        id: "vault-page",
+        close: () => {
+          if (workspace.busy()) release = openShortcutLayer(layer);
+          else back();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
   onCleanup(() => props.onHead?.(null));

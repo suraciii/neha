@@ -109,7 +109,8 @@ describe("the WeChat channel section", () => {
       />
     ));
 
-    fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+    const connect = await waitFor(() => view.getByRole("button", { name: "Connect WeChat" }));
+    fireEvent.click(connect);
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
     const head = heads.at(-1);
     expect(head?.title).toBe("Connect WeChat");
@@ -118,6 +119,11 @@ describe("the WeChat channel section", () => {
     expect(view.container.querySelector(".subpage-head")).toBeNull();
     flush(() => head?.onBack?.());
     await waitFor(() => expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy());
+    // The scan page replaced the opener, so the keyboard lands on the same
+    // action's new control.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Connect WeChat" })),
+    );
   });
 
   it("states that the Space does not enable the channel", async () => {

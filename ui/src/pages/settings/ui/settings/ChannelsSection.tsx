@@ -121,6 +121,9 @@ export default function ChannelsSection(props: {
   let authOperation = 0;
   // A section read must not overwrite a newer read or a write's answer.
   let readGeneration = 0;
+  // The control that opened the scan gets the keyboard back when the in-pane
+  // subpage closes, as the old dialog's restoreFocus did.
+  let scanTrigger: HTMLButtonElement | undefined;
 
   function stopTimer() {
     if (pollTimer !== undefined) {
@@ -135,7 +138,32 @@ export default function ChannelsSection(props: {
     stopTimer();
   }
 
-  function closeScan() {
+  function returnScanFocus() {
+    const trigger = scanTrigger;
+    scanTrigger = undefined;
+    setTimeout(() => {
+      if (trigger?.isConnected) {
+        trigger.focus();
+        return;
+      }
+      // The scan subpage replaces the channel controls, so the opener is gone
+      // by the time the pane returns: land on the same action's new control.
+      const section = document.querySelector<HTMLElement>(".channels-section");
+      const action = [...(section?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+        (button) => {
+          if (button.disabled) return false;
+          const label = button.textContent?.trim();
+          return (
+            label === t("settings.channels.connect") || label === t("settings.channels.rescan")
+          );
+        },
+      );
+      action?.focus();
+    });
+  }
+
+  function closeScan(restoreFocus = true) {
+    const wasOpen = scan() !== null;
     // Closing the dialog invalidates a QR-create request that is still in
     // flight, so its late answer cannot reopen the surface the User dismissed.
     authOperation += 1;
@@ -143,6 +171,7 @@ export default function ChannelsSection(props: {
     setConnecting(false);
     setScan(null);
     setActionError(null);
+    if (wasOpen && restoreFocus) returnScanFocus();
   }
 
   onCleanup(() => {
@@ -259,6 +288,7 @@ export default function ChannelsSection(props: {
       if (answer.status === "confirmed") {
         stopPolling();
         setScan(null);
+        returnScanFocus();
         if (answer.connection) {
           setConnection(answer.connection);
           setRead("ready");
@@ -290,7 +320,9 @@ export default function ChannelsSection(props: {
 
   async function beginAuth(targetBotId: string | null = null) {
     if (connecting() || busy()) return;
+    const trigger = scanTrigger;
     closeScan();
+    scanTrigger = trigger;
     const operation = ++authOperation;
     readGeneration += 1;
     setConnecting(true);
@@ -453,7 +485,10 @@ export default function ChannelsSection(props: {
                           <Button
                             variant="primary"
                             disabled={connecting()}
-                            onClick={() => void beginAuth()}
+                            onClick={(event) => {
+                              scanTrigger = event.currentTarget;
+                              void beginAuth();
+                            }}
                           >
                             {connecting()
                               ? t("settings.channels.scan.connecting")
@@ -546,7 +581,10 @@ export default function ChannelsSection(props: {
                                   current().status === "reauth_required" ? "primary" : "quiet"
                                 }
                                 disabled={busy() || connecting()}
-                                onClick={() => void beginAuth(current().target_bot_id ?? null)}
+                                onClick={(event) => {
+                                  scanTrigger = event.currentTarget;
+                                  void beginAuth(current().target_bot_id ?? null);
+                                }}
                               >
                                 {connecting()
                                   ? t("settings.channels.scan.connecting")
@@ -627,7 +665,7 @@ export default function ChannelsSection(props: {
                   class="channels-scan__head"
                   title={t("settings.channels.scan.title")}
                   backLabel={t("settings.channels.scan.close")}
-                  onBack={closeScan}
+                  onBack={() => closeScan()}
                 />
               </Show>
               <div class="channels-scan__notes">
@@ -667,7 +705,7 @@ export default function ChannelsSection(props: {
                 </p>
               </Show>
               <footer class="channels-scan__foot">
-                <Button variant="quiet" onClick={closeScan}>
+                <Button variant="quiet" onClick={() => closeScan()}>
                   {t("settings.channels.scan.close")}
                 </Button>
                 <Show when={current().status === "expired"}>

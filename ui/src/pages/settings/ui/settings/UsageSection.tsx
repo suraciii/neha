@@ -734,7 +734,18 @@ export default function UsageSection(props: {
                         label={t("settings.usage.quota.limitLabel")}
                         value={quota().spent_micro_usd}
                         max={quota().limit_micro_usd ?? 0}
+                        zeroMax="full"
                         tone={quota().exhausted ? "danger" : "accent"}
+                        valueText={t(
+                          showModel() && hasCompute()
+                            ? "settings.usage.quota.progressMerged"
+                            : "settings.usage.quota.progress",
+                          {
+                            spent: formatMicroUsd(quota().spent_micro_usd),
+                            limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
+                            resets: dateTimeLabel(quota().resets_at),
+                          },
+                        )}
                       />
                     </Show>
                     <Show when={quota().exhausted}>
@@ -769,7 +780,12 @@ export default function UsageSection(props: {
                       label={t("settings.spaceUsage.credit.title")}
                       value={credit().spent_micro_usd}
                       max={credit().granted_micro_usd}
+                      zeroMax="full"
                       tone={credit().exhausted ? "danger" : "accent"}
+                      valueText={t("settings.spaceUsage.credit.detail", {
+                        spent: formatMicroUsd(credit().spent_micro_usd),
+                        granted: formatMicroUsd(credit().granted_micro_usd),
+                      })}
                     />
                     <Show when={showModel() && showCompute() && !props.isLocalDeployment}>
                       <p class="usage-note">

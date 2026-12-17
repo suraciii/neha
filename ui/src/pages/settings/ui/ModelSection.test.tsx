@@ -5,6 +5,7 @@ import type { CatalogVendor, Model, ModelOverrides, Provider } from "@/shared/ap
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
+import type { SettingsSectionHead } from "./SettingsDialog";
 import { createModelSectionState } from "./settings/sectionState";
 
 const vendors: CatalogVendor[] = [
@@ -348,6 +349,44 @@ describe("the default Model card", () => {
 
     view.escape();
     expect(view.settingsEscape).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a pending Model configuration open on Escape and on the head's Back", async () => {
+    const heads: Array<SettingsSectionHead | null> = [];
+    const view = renderSection({
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no Provider card");
+    fireEvent.click(within(card).getByRole("button", { name: /Models/ }));
+    flush();
+    fireEvent.click(within(card).getByRole("button", { name: "Configure o3" }));
+    flush();
+    expect(document.querySelector(".model-config")).toBeTruthy();
+    expect(heads.at(-1)?.title).toBe("o3");
+
+    view.setBusy(true);
+    flush();
+    const pending = heads.at(-1);
+    expect(pending?.backDisabled).toBe(true);
+    view.escape();
+    flush();
+    expect(document.querySelector(".model-config")).toBeTruthy();
+    expect(view.settingsEscape).not.toHaveBeenCalled();
+    pending?.onBack?.();
+    flush();
+    expect(document.querySelector(".model-config")).toBeTruthy();
+    expect(view.settingsEscape).not.toHaveBeenCalled();
+
+    view.setBusy(false);
+    flush();
+    expect(heads.at(-1)?.backDisabled).toBe(false);
+    view.escape();
+    flush();
+    await waitFor(() => expect(document.querySelector(".model-config")).toBeNull());
+    expect(view.settingsEscape).not.toHaveBeenCalled();
   });
 
   it("dismisses on an outside press and gives the keyboard back to the trigger", async () => {

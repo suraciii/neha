@@ -48,6 +48,7 @@ describe("Meter", () => {
         <Meter label="Over" value={300} max={200} tone="danger" />
         <Meter label="Under" value={-20} max={100} tone="success" />
         <Meter label="Empty" value={5} max={0} />
+        <Meter label="Zero limit" value={10} max={0} zeroMax="full" />
       </>
     ));
     const meters = [...view.container.querySelectorAll<HTMLElement>(".meter")];
@@ -58,7 +59,11 @@ describe("Meter", () => {
     expect(meters[1]?.className).toContain("meter--success");
     expect(meters[1]?.getAttribute("aria-valuenow")).toBe("0");
     expect(fills[1]?.style.width).toBe("0%");
-    expect(meters[2]?.getAttribute("aria-valuemax")).toBe("0");
+    expect(meters[2]?.getAttribute("aria-valuemax")).toBe("100");
+    expect(meters[2]?.getAttribute("aria-valuenow")).toBe("0");
     expect(fills[2]?.style.width).toBe("0%");
+    expect(meters[3]?.getAttribute("aria-valuemax")).toBe("100");
+    expect(meters[3]?.getAttribute("aria-valuenow")).toBe("100");
+    expect(fills[3]?.style.width).toBe("100%");
   });
 });

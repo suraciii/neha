@@ -9,6 +9,8 @@ export interface SubpageHeaderProps {
   title: string;
   /** When set, the head starts with a Back control that runs this action. */
   onBack?: () => void;
+  /** Blocks Back while a write is pending, like the old dialog's close guard. */
+  backDisabled?: boolean;
   /** Accessible name of Back; says where it returns, not only "Back". */
   backLabel?: string;
   /** The one action control the head carries at its trailing edge. */
@@ -43,6 +45,7 @@ export default function SubpageHeader(props: SubpageHeaderProps) {
         <IconButton
           icon="chevron-left"
           label={props.backLabel ?? "Back"}
+          disabled={props.backDisabled}
           class={backClasses()}
           onClick={() => props.onBack?.()}
         />

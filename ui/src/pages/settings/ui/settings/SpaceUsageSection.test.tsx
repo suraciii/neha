@@ -284,9 +284,10 @@ describe("SpaceUsageSection bill", () => {
     expect(ada.textContent).toContain("You");
     expect(ada.textContent).toContain("Owner");
     const linus = ledgerRow(view, "Linus");
+    // Linus is in the roster but has no period summary row: unknown, not $0.00.
     expect(
       linus.querySelector(".usage-ledger__amount, .space-usage__member-amount")?.textContent,
-    ).toBe("$0.00");
+    ).toBe("—");
   });
 
   it("keeps a Member's month, calls, split, and token counters in the row detail", () => {
@@ -633,6 +634,9 @@ describe("SpaceUsageSection reads", () => {
     expect(view.queryByText("$1.00+")).toBeNull();
     expect(view.getByText("Loading…")).toBeTruthy();
     expect(view.container.textContent).toContain("$25.00");
+    expect(ledgerRow(view, "Ada").querySelector(".space-usage__member-amount")?.textContent).toBe(
+      "—",
+    );
 
     cleanup();
     const onRefresh = vi.fn(async () => {});
@@ -642,6 +646,9 @@ describe("SpaceUsageSection reads", () => {
       onRefresh,
     });
     expect(failed.getByText("Usage for this period couldn't be read.")).toBeTruthy();
+    expect(ledgerRow(failed, "Ada").querySelector(".space-usage__member-amount")?.textContent).toBe(
+      "—",
+    );
     click(failed.getByRole("button", { name: "Try again" }));
     await Promise.resolve();
     expect(onRefresh).toHaveBeenCalledTimes(1);
@@ -652,6 +659,10 @@ describe("SpaceUsageSection reads", () => {
     expect(view.getByText("Deployment credit balance")).toBeTruthy();
     expect(view.getByText(/\$87\.50/)).toBeTruthy();
     expect(view.getAllByText("$25.00").length).toBeGreaterThan(0);
+    // Unknown spend is never presented as a real zero.
+    expect(ledgerRow(view, "Ada").querySelector(".space-usage__member-amount")?.textContent).toBe(
+      "—",
+    );
   });
 
   it("keeps a same-period bill after a failed retry but not another period's", () => {

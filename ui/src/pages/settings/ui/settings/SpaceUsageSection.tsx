@@ -448,7 +448,7 @@ export default function SpaceUsageSection(props: {
   // and this month's limit spend; the period summary supplies the period total.
   interface MemberEntry {
     line: UsageLedgerRow;
-    periodSpent: number;
+    periodSpent: number | null;
   }
 
   const memberEntry = (
@@ -456,9 +456,13 @@ export default function SpaceUsageSection(props: {
     spend: MemberUsageRow | undefined,
     rosterRow: MemberUsageRow | undefined,
   ): MemberEntry => {
+    const known = spend !== undefined;
     const calls = spend?.calls ?? 0;
     const unpricedCalls = spend?.unpriced_calls ?? 0;
-    const periodSpent = spend?.period_spent_micro_usd ?? 0;
+    // A missing period summary (still loading, failed, or for another period)
+    // leaves the spend unknown, not zero: the row says so instead of printing
+    // a false $0.00.
+    const periodSpent = known ? spend.period_spent_micro_usd : null;
     const monthSpent = rosterRow?.month_spent_micro_usd ?? spend?.month_spent_micro_usd ?? 0;
     const facts: UsageBillFact[] = [
       {
@@ -468,14 +472,16 @@ export default function SpaceUsageSection(props: {
             ? formatCostCoverage(monthSpent, unpricedCalls, calls)
             : formatMicroUsd(monthSpent),
       },
-      { label: t("settings.usage.col.calls"), value: calls.toLocaleString() },
+      { label: t("settings.usage.col.calls"), value: known ? calls.toLocaleString() : "—" },
       {
         label: t("settings.usage.kind.model"),
-        value: formatCostCoverage(
-          (spend?.space_cost_micro_usd ?? 0) + (spend?.deployment_cost_micro_usd ?? 0),
-          unpricedCalls,
-          calls,
-        ),
+        value: known
+          ? formatCostCoverage(
+              (spend.space_cost_micro_usd ?? 0) + (spend.deployment_cost_micro_usd ?? 0),
+              unpricedCalls,
+              calls,
+            )
+          : "—",
       },
     ];
     if (hasCompute()) {
@@ -483,10 +489,14 @@ export default function SpaceUsageSection(props: {
       const runtime = formatComputeDuration(spend?.compute_seconds ?? 0);
       facts.push({
         label: t("settings.usage.kind.compute"),
-        value: props.isLocalDeployment ? runtime : `${formatMicroUsd(computeCost)} · ${runtime}`,
+        value: known
+          ? props.isLocalDeployment
+            ? runtime
+            : `${formatMicroUsd(computeCost)} · ${runtime}`
+          : "—",
       });
     }
-    if (unpricedCalls > 0) {
+    if (known && unpricedCalls > 0) {
       facts.push({
         label: t("settings.usage.detail.unpriced"),
         value: unpricedCalls.toLocaleString(),
@@ -510,9 +520,12 @@ export default function SpaceUsageSection(props: {
         key: `member:${identity.user_id}`,
         name: identity.display_name,
         sub: subParts.length > 0 ? subParts.join(" · ") : undefined,
-        amount: localRuntimeOnlyMember
-          ? formatComputeDuration(spend?.compute_seconds ?? 0)
-          : formatCostCoverage(periodSpent, unpricedCalls, calls),
+        amount:
+          periodSpent === null
+            ? "—"
+            : localRuntimeOnlyMember
+              ? formatComputeDuration(spend?.compute_seconds ?? 0)
+              : formatCostCoverage(periodSpent, unpricedCalls, calls),
         facts,
         usage: spend?.usage,
       },
@@ -555,7 +568,7 @@ export default function SpaceUsageSection(props: {
     roster: MemberUsageRow | undefined;
     spend: MemberUsageRow | undefined;
     line: UsageLedgerRow;
-    periodSpent: number;
+    periodSpent: number | null;
     muted: boolean;
     formerCount?: number;
   }
@@ -586,7 +599,7 @@ export default function SpaceUsageSection(props: {
           muted: false,
         };
       });
-      current.sort((left, right) => right.periodSpent - left.periodSpent);
+      current.sort((left, right) => (right.periodSpent ?? -1) - (left.periodSpent ?? -1));
       entries.push(...current);
       // A roster can lag a Member who just joined. Their spend stays named
       // rather than being folded into the former total or hidden.
@@ -604,7 +617,7 @@ export default function SpaceUsageSection(props: {
             muted: false,
           };
         });
-      extra.sort((left, right) => right.periodSpent - left.periodSpent);
+      extra.sort((left, right) => (right.periodSpent ?? -1) - (left.periodSpent ?? -1));
       entries.push(...extra);
     } else {
       // Without a confirmed roster every row stays named, so a failed quota
@@ -1221,6 +1234,7 @@ export default function SpaceUsageSection(props: {
                   label={t("settings.spaceUsage.credit.title")}
                   value={balance().spent_micro_usd}
                   max={balance().granted_micro_usd}
+                  zeroMax="full"
                   tone={balance().exhausted ? "danger" : "accent"}
                   valueText={t("settings.spaceUsage.credit.detail", {
                     spent: formatMicroUsd(balance().spent_micro_usd),

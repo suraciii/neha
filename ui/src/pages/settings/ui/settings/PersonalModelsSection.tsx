@@ -107,6 +107,7 @@ export default function PersonalModelsSection(props: {
     setConfiguring(model);
   }
   function closeConfig() {
+    if (props.busy) return;
     const model = configuring();
     setConfiguring(null);
     if (!model) return;
@@ -125,6 +126,7 @@ export default function PersonalModelsSection(props: {
         title: modelLabel(model),
         backLabel: t("settings.models.config.back"),
         onBack: closeConfig,
+        backDisabled: props.busy,
       };
     }
     if (!props.allowPersonalProviders || adding()) return null;
@@ -163,7 +165,15 @@ export default function PersonalModelsSection(props: {
       queueMicrotask(() => {
         configRoot?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
       });
-      return openShortcutLayer({ id: "model-config", close: closeConfig });
+      const layer = {
+        id: "model-config",
+        close: () => {
+          if (props.busy) release = openShortcutLayer(layer);
+          else closeConfig();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
   // Disabling Personal Providers removes the permission that opened the editor.

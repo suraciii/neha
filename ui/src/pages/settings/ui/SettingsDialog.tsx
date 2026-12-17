@@ -231,6 +231,8 @@ export interface SettingsSectionHead {
   backLabel?: string;
   /** Replaces the head's Back; the Settings list is the default. */
   onBack?: () => void;
+  /** Blocks Back while a subpage's write is pending. */
+  backDisabled?: boolean;
 }
 
 export interface SettingsDialogActions {
@@ -759,6 +761,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             icon="chevron-left"
             label={sectionHead()?.backLabel ?? t("settings.back")}
             class="page__back settings__back"
+            disabled={sectionHead()?.backDisabled}
             onClick={() => {
               const back = sectionHead()?.onBack;
               if (back) back();
@@ -775,6 +778,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               title={sectionHead()?.title ?? titleOf(active() ?? shown())}
               titleClass="settings__heading"
               onBack={sectionHead()?.onBack}
+              backDisabled={sectionHead()?.backDisabled}
               backLabel={sectionHead()?.backLabel ?? t("settings.back")}
               backClass="settings__back"
               action={sectionHead()?.action}

@@ -1939,6 +1939,28 @@ describe("ComputersSection SSH Computers", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.updated"));
   });
 
+  it("gives the SSH edit page a head whose Back returns to its detail page", () => {
+    const heads: Array<{ title?: string; backLabel?: string; onBack?: () => void } | null> = [];
+    const view = renderSection({
+      computers: [sshComputer()],
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    openDetail(view, "Build");
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit connection Build"));
+    flush();
+    const head = heads.at(-1);
+    expect(head?.title).toBe("Edit SSH connection");
+    expect(head?.backLabel).toBe("Back");
+    head?.onBack?.();
+    flush();
+    // Closing the editor lands on the SSH Computer's own page, not the list.
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
   it("tests an edited SSH Computer with its stored credential", async () => {
     const onProbeSsh = vi.fn(async () => ({
       reachable: true,

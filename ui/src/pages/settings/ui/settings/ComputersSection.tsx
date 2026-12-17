@@ -994,13 +994,11 @@ export default function ComputersSection(
   const head = createMemo<SettingsSectionHead | null>(() => {
     if (!props.shown) return null;
     if (addOpen()) {
-      return addOrigin() === "add"
-        ? {
-            title: addStageTitle(),
-            backLabel: t("common.back"),
-            onBack: backFromAdd,
-          }
-        : null;
+      return {
+        title: addStageTitle(),
+        backLabel: t("common.back"),
+        onBack: addOrigin() === "add" ? backFromAdd : closeSshStage,
+      };
     }
     if (selected()) {
       return {
@@ -2719,7 +2717,11 @@ export default function ComputersSection(
       >
         <Show
           when={addOrigin() !== "edit"}
-          fallback={<h3 class="computers-add__title">{addStageTitle()}</h3>}
+          fallback={
+            <Show when={!props.onHead}>
+              <h3 class="computers-add__title">{addStageTitle()}</h3>
+            </Show>
+          }
         >
           <Show when={!props.onHead}>
             <div class="computers-add__head">
