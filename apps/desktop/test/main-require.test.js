@@ -146,7 +146,12 @@ function loadShell(t, env) {
   const ownHome = NEHA_DESKTOP_HOME === undefined;
   const home = NEHA_DESKTOP_HOME ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-require-main-"));
   const previous = {};
-  for (const [name, value] of Object.entries({ ...environment, NEHA_DESKTOP_HOME: home })) {
+  for (const [name, value] of Object.entries({
+    // New Workspaces live under the test profile, never the developer's ~/.neha.
+    NEHA_WORKSPACE_BASE: path.join(home, "workspaces"),
+    ...environment,
+    NEHA_DESKTOP_HOME: home,
+  })) {
     previous[name] = process.env[name];
     process.env[name] = value;
   }
@@ -245,9 +250,9 @@ test("the shell starts through a real CommonJS require", async (t) => {
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
   assert.equal(calls.windows.length, 1, "the shell created its window");
   const declared = new Set(Object.values(CHANNELS));
-  // 38 channels are invoked by a page; the other ten are events the main
+  // 42 channels are invoked by a page; the other ten are events the main
   // process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 38, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 42, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }

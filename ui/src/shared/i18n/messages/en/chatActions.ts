@@ -17,6 +17,11 @@ const chatActions = {
     "This run read external or cloud content, and now asks to act on {computer}. Allow only if you trust this request.",
   "chatActions.approval.reason.crossComputerPivot.generic":
     "This run read external or cloud content, and now asks to act on your computer. Allow only if you trust this request.",
+  // A dropped folder cannot ride along as an attachment: a browser page never
+  // learns a folder's path, so the composer asks for the desktop app or a
+  // pasted path instead.
+  "chatActions.composer.dropFolderHint":
+    "To reference a folder, drag it into the Neha desktop app or paste its path.",
 } as const;
 
 export default chatActions;

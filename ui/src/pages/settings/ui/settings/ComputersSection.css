@@ -336,6 +336,7 @@
   }
 
   .computer-working-dir__offline,
+  .computer-working-dir__open-error,
   .computer-working-dir__hint {
     margin: 0;
     color: var(--ink-3);

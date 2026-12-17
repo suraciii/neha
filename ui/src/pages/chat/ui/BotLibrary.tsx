@@ -14,10 +14,16 @@ import type {
   User,
 } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
+import {
+  openSpaceFileInDesktop,
+  saveSpaceFileAsInDesktop,
+  spacePageBridge,
+} from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -51,6 +57,15 @@ interface BotLibraryProps {
   fileEvents: number;
 }
 
+// Whether this window's desktop shell opens and saves Space files itself. A
+// browser keeps the Library's download links.
+function desktopFiles(): boolean {
+  const bridge = spacePageBridge();
+  return (
+    typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
+  );
+}
+
 type LibraryStatus = "loading" | "ready" | "failed";
 
 export default function BotLibrary(props: BotLibraryProps) {
@@ -60,6 +75,9 @@ export default function BotLibrary(props: BotLibraryProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
   const [pins, setPins] = createSignal<ReadonlySet<string>>(new Set());
+  // What the shell said about the last File action, when it has something to
+  // say: only a revealed executable leaves one quiet line.
+  const [fileNotice, setFileNotice] = createSignal<string | null>(null);
   // A filter the current Deployment no longer offers falls back to All.
   createEffect(
     () => [props.soloLocal, filter()] as const,
@@ -228,7 +246,48 @@ export default function BotLibrary(props: BotLibraryProps) {
     );
   }
 
+  // The shell opens the File, or reveals an executable kind in the file
+  // manager instead of running it. A refusal and a dismissed save dialog stay
+  // quiet, so a Library row never grows an error of its own.
+  async function openFile(file: FileSummary) {
+    if (!desktopFiles()) return;
+    setFileNotice(null);
+    const answer = await openSpaceFileInDesktop(file.id, file.name);
+    if (answer.revealed) setFileNotice(t("file.revealed"));
+  }
+
+  async function saveFileAs(file: FileSummary) {
+    if (!desktopFiles()) return;
+    setFileNotice(null);
+    await saveSpaceFileAsInDesktop(file.id, file.name);
+  }
+
   function fileRow(file: FileSummary) {
+    if (desktopFiles()) {
+      return (
+        <div class="bot-library__item" data-library-file={file.id}>
+          <span class="bot-library__glyph">
+            <Icon name="file" size="sm" />
+          </span>
+          <span class="bot-library__text">
+            <span class="bot-library__name">{file.name}</span>
+            <span class="bot-library__meta">
+              <span>{formatBytes(file.size)}</span>
+              <span class="bot-library__dot" aria-hidden="true">
+                ·
+              </span>
+              <span>{`${dayLabel(file.at, locale())} · ${timeOfDay(file.at)}`}</span>
+            </span>
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => void openFile(file)}>
+            {t("file.open")}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => void saveFileAs(file)}>
+            {t("file.saveAs")}
+          </Button>
+        </div>
+      );
+    }
     return (
       <a
         class="bot-library__item"
@@ -289,6 +348,9 @@ export default function BotLibrary(props: BotLibraryProps) {
           }))}
           onChange={setFilter}
         />
+        <Show when={fileNotice()}>
+          <Banner tone="info">{fileNotice()}</Banner>
+        </Show>
 
         {/* `answer` is the read that succeeded. Until one lands, a refusal has
             nothing to sit beside, so it takes the whole surface. */}

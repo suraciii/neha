@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../src/preload.js"), "utf8");
 
-function load(kind, protocol = "https:", platform = "darwin") {
+function load(kind, protocol = "https:", platform = "darwin", options = {}) {
   const exposed = {};
   const calls = [];
   const listeners = new Map();
@@ -19,7 +19,7 @@ function load(kind, protocol = "https:", platform = "darwin") {
       ipcRenderer: {
         invoke: async (...args) => {
           calls.push(args);
-          return { ok: true };
+          return options.invoke ? options.invoke(...args) : { ok: true };
         },
         on: (name, listener) => listeners.set(name, listener),
         removeListener: (name, listener) => {
@@ -27,6 +27,7 @@ function load(kind, protocol = "https:", platform = "darwin") {
           removed.push(name);
         },
       },
+      webUtils: options.webUtils,
     }),
     process: { argv: [`--neha-${kind}`], platform },
     window: { location: { protocol } },
@@ -100,11 +101,15 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "onOpenPhoneConnect",
     "onPreferencesChanged",
     "onSpaceAttention",
+    "openLocalWorkspace",
+    "openSpaceFile",
     "openSpaces",
     "openYourSpaces",
     "pairLocalComputer",
     "pickLocalFolder",
+    "resolveDroppedFolderPath",
     "retryLocalComputer",
+    "saveSpaceFileAs",
     "setLocale",
     "setTimeZone",
     "spaceOpenRemoteAccess",
@@ -189,7 +194,13 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.onPreferencesChanged, "function");
   // The folder picker belongs only to a Space page; a trusted page cannot
   // open the picker.
-  for (const name of ["pickLocalFolder"]) {
+  for (const name of [
+    "pickLocalFolder",
+    "openLocalWorkspace",
+    "resolveDroppedFolderPath",
+    "openSpaceFile",
+    "saveSpaceFileAs",
+  ]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
   assert.equal(exposed.nehaDesktop.spaceOpenRemoteAccess, undefined);
@@ -236,4 +247,50 @@ test("a trusted page starts the Local Space without a Computer flag", async () =
     ["desktop:choose-local"],
     ["desktop:choose-local"],
   ]);
+});
+
+test("a Space page opens its Workspace and Files only through the narrow bridge", async () => {
+  const id = "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+  const page = load("space", "https:", "darwin", {
+    webUtils: { getPathForFile: (file) => file.path },
+    invoke: async (channel, value) =>
+      channel === "desktop:verify-dropped-folder" ? value : { ok: true },
+  });
+  const bridge = page.exposed.nehaDesktop;
+
+  await bridge.openLocalWorkspace();
+  await bridge.openLocalWorkspace("Neha");
+  assert.equal(await bridge.resolveDroppedFolderPath({ path: "/projects/dropped" }), "/projects/dropped");
+  // A dropped File with no path on disk (for example, a pasted or synthetic
+  // File) needs no main-process check and resolves null.
+  assert.equal(await bridge.resolveDroppedFolderPath({ path: "" }), null);
+  assert.deepEqual(await bridge.openSpaceFile(id, "Report.pdf"), { ok: true });
+  assert.deepEqual(await bridge.saveSpaceFileAs(id, "Report.pdf"), { ok: true });
+  // A non-string argument cannot smuggle another shape across the bridge.
+  await bridge.openSpaceFile(123, null);
+  await bridge.saveSpaceFileAs({}, ["Report.pdf"]);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(page.calls)),
+    [
+      ["desktop:open-local-workspace"],
+      ["desktop:open-local-workspace", "Neha"],
+      ["desktop:verify-dropped-folder", "/projects/dropped"],
+      ["desktop:open-space-file", id, "Report.pdf"],
+      ["desktop:save-space-file-as", id, "Report.pdf"],
+      ["desktop:open-space-file", "", ""],
+      ["desktop:save-space-file-as", "", ""],
+    ],
+  );
+
+  // Without Electron's `webUtils` the page learns no local path at all.
+  const bare = load("space");
+  assert.equal(await bare.exposed.nehaDesktop.resolveDroppedFolderPath({ path: "/projects/dropped" }), null);
+  assert.deepEqual(bare.calls, []);
+
+  // A path the main process refuses never reaches the renderer as a string.
+  const refused = load("space", "https:", "darwin", {
+    webUtils: { getPathForFile: () => "/projects/dropped" },
+    invoke: async () => null,
+  });
+  assert.equal(await refused.exposed.nehaDesktop.resolveDroppedFolderPath({}), null);
 });

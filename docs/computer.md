@@ -174,7 +174,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client. In **Settings → Personal → Personal Computers**, choose **Add a computer** → **Add another computer or server (command line)**. That view holds the copyable pairing command, the code field, and a hint to run `neha computer service install` on Linux or `neha computer run` on the target machine after pairing. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Sign in to the Space on any client. In **Settings → Personal Computers**, choose **Add a computer** → **Add another computer or server (command line)**. That view holds the copyable pairing command, the code field, and a hint to run `neha computer service install` on Linux or `neha computer run` on the target machine after pairing. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.
@@ -317,7 +317,7 @@ A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers
 
 Your Primary Bot can add an SSH Computer from Chat. It opens a one-off secure form for the credential, then shows an Approval card naming the target host and the real host-key fingerprint it probed without the credential. After you approve, the Bot signs in with the sealed credential and creates the Computer. A deployment that refuses private endpoints or routes egress through a proxy refuses before any card appears. The Bot never asks you to paste a private key or password in Chat.
 
-In **Settings → Personal → Personal Computers**, choose **Add a computer**, then the SSH option:
+In **Settings → Personal Computers**, choose **Add a computer**, then the SSH option:
 
 1. Enter a name for the Computer, then the host, port, and sign-in user, and choose **Check host**. The form shows the host key's SHA-256 fingerprint and the sign-in methods the host offers. The browser form starts the new Computer exclusive to one Bot; `neha computer ssh add` starts it shared.
 2. Compare the fingerprint with the host's own key, then confirm it. No credential is sent before this step.
@@ -449,7 +449,9 @@ Each Bot works in its own `<bot-folder>` inside the root, named from the Bot's n
 
 The working directory is created when you set it; the Bot's folder is created before the Bot's first action there. Every action of the Bot starts in its own folder, or in the directory `neha chat send --cwd` names for that Run. A relative path in an action names a file inside that directory, and `pwd` prints it. The `Workspace root:` line from `neha computer run` names the root the daemon actually serves.
 
-A Local Computer carries no operating-system sandbox. After the owner consents, the Bot's shell and file tools run as the machine's own user with the machine's real `PATH` and installed tools. Any directory depth works, and symlinks, junctions, and hard links work as they do for your own terminal. Naming another absolute path in your message is enough; the Bot's own folder is only where runs start by default.
+The Bot's settings show its folder read-only under **Advanced settings → Computer & permissions**. For a Local Computer that is this machine's paired Computer, the desktop app adds **Open folder** beside the path to open it in the file manager; a browser, another Computer, and a Hosted or SSH Computer show no such button. A failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row.
+
+A Local Computer carries no operating-system sandbox. After the owner consents, the Bot's shell and file tools run as the machine's own user with the machine's real `PATH` and installed tools. Any directory depth works, and symlinks, junctions, and hard links work as they do for your own terminal. Naming another absolute path in your message is enough; the Bot's own folder is only where runs start by default. In the desktop app, drag a folder into the message box to insert its path as plain text; in a browser, paste the path instead. [Send and receive Files](files.md#reference-a-folder-by-path) covers the hint and behavior.
 
 The built-in file tools still refuse two places: the machine's Neha configuration directory, which holds the saved pairing and the machine token, and the Space's home, where a co-located Space keeps its database. That refusal protects Neha's own data from a mistaken write; it is not a fence around your files.
 
@@ -457,7 +459,7 @@ A Bot delivers finished work as a File (`neha chat send --file`) or a Page (`neh
 
 ### Working directory
 
-A Local Computer has one working directory: the root of its Workspace. Change it in **Settings → Personal Computers** by typing a path or, in the desktop app, choosing a folder; the web client takes a typed path. An offline Local Computer cannot change it until it reconnects. From the CLI, use:
+A Local Computer has one working directory: the root of its Workspace. In a personal Local Space (one Member), Settings is one flat list without Personal or Space headings, so **Personal Computers** is a top-level entry; a multi-member Local Space and a Hosted Deployment keep the Personal and Space groups. Change the working directory in **Settings → Personal Computers** by typing a path or, in the desktop app, choosing a folder; the web client takes a typed path. In the desktop app, when the Computer is this machine's paired Local Computer, the **Working directory** row also shows **Open** beside **Change**; **Open** opens the saved folder in the file manager. A browser and another machine show no **Open** action, and a failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row. An offline Local Computer cannot change it until it reconnects. From the CLI, use:
 
 ```bash
 target/debug/neha computer update "$COMPUTER_ID" --workspace /data/project

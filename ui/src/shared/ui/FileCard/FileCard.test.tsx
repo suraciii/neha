@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
@@ -190,5 +190,79 @@ describe("FileCard", () => {
     fireEvent.pointerDown(element(view.baseElement, ".dialog-layer"));
     await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(secondTrigger));
+  });
+});
+
+describe("FileCard on the desktop shell", () => {
+  afterEach(() => {
+    cleanup();
+    forgetShortcutLayers();
+    Reflect.deleteProperty(window, "nehaDesktop");
+  });
+
+  // The shell stub answers the way the main process does: `{ ok: true }`
+  // unless the case needs a reveal, a refusal, or a dismissal.
+  function desktopShell(answers: { open?: unknown; save?: unknown } = {}) {
+    const shell = {
+      openSpaces: () => {},
+      openSpaceFile: vi.fn(async () => answers.open ?? { ok: true }),
+      saveSpaceFileAs: vi.fn(async () => answers.save ?? { ok: true }),
+    };
+    Object.defineProperty(window, "nehaDesktop", { configurable: true, value: shell });
+    return shell;
+  }
+
+  it("trades the download link for open and save actions", async () => {
+    const shell = desktopShell();
+    const view = renderCard(fileOf({ name: "report.pdf", media_type: "application/pdf" }));
+    expect(view.container.querySelector("a[download]")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(shell.openSpaceFile).toHaveBeenCalledWith("f1", "report.pdf"));
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "Save as…" }));
+    await waitFor(() => expect(shell.saveSpaceFileAs).toHaveBeenCalledWith("f1", "report.pdf"));
+  });
+
+  it("says so quietly when the shell revealed an executable instead", async () => {
+    desktopShell({ open: { ok: true, revealed: true } });
+    const view = renderCard(fileOf({ name: "tool.sh", media_type: "application/x-sh" }));
+    fireEvent.click(view.getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Showed the file in the file manager"),
+    );
+    expect(view.container.querySelector('[role="status"]')).not.toBeNull();
+  });
+
+  it("keeps a refused open quiet", async () => {
+    desktopShell({ open: { ok: false, error: "the disk is not connected" } });
+    const view = renderCard(fileOf({ name: "tool.sh", media_type: "application/x-sh" }));
+    fireEvent.click(view.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(view.container.textContent).toContain("tool.sh"));
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Showed the file");
+  });
+
+  it("keeps the preview and adds the actions to the image card", async () => {
+    desktopShell({ save: { ok: true, canceled: true } });
+    const view = renderCard(image());
+    expect(element<HTMLImageElement>(view.container, "img").getAttribute("src")).toBe(
+      "/api/files/f1?inline=1",
+    );
+    expect(view.container.querySelector("a[download]")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Save as…" }));
+    await waitFor(() => expect(view.container.textContent).toContain("photo.png"));
+    expect(view.container.querySelector('[role="status"]')).toBeNull();
+
+    // The lightbox keeps the same actions in its footer.
+    openLightbox(view);
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(dialog.querySelector("a[download]")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Save as…" })).toBeTruthy(),
+    );
+    // A plain open leaves no note; only a revealed executable does.
+    expect(dialog.textContent).not.toContain("Showed the file");
   });
 });

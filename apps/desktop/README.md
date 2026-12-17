@@ -32,6 +32,7 @@ Environment:
 - `NEHA_UI_DIR` — the built client directory.
 - `NEHA_HOME` — the Space data directory; defaults to `<userData>/space`.
 - `NEHA_DESKTOP_HOME` — the app's user-data directory, useful in tests.
+- `NEHA_WORKSPACE_BASE` — the directory new Workspaces are placed under; defaults to `~/.neha`.
 - `NEHA_DESKTOP_CAPTURE` — write a screenshot of the loaded page and quit.
 
 ## Your Spaces
@@ -152,11 +153,15 @@ secret stay in the main process; the Space page receives only the one-use code
 it approves through its signed-in session. The same explicit action repairs a
 pairing the Space dropped (for example after a Remove from another client).
 
-Each paired Space has its own daemon, credential, and Workspace. The Local Space
-keeps `<userData>/workspace`; a Hosted Space uses
-`<userData>/workspaces/<slug>`. A Local Space that restarts on a new random port
-has its saved pairing URL refreshed before the daemon starts, so the port never
-strands the pairing.
+Each paired Space has its own daemon, credential, and Workspace. A new Local
+Space uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any
+other Space paired for the first time uses `~/.neha/<space-slug>`, under
+`NEHA_WORKSPACE_BASE` when set. A pairing that already saved a Workspace in
+`computer.json` keeps that path, including the earlier `<userData>/workspace`
+and `<userData>/workspaces/<slug>` roots; the shell starts every daemon with the
+saved root, so a Change in Settings survives restarts. A Local Space that
+restarts on a new random port has its saved pairing URL refreshed before the
+daemon starts, so the port never strands the pairing.
 
 While Neha runs, the shell starts a daemon for every saved remote Space this
 computer was explicitly added to and keeps them online across Space switches.

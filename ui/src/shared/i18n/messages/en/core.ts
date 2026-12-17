@@ -540,6 +540,11 @@ const core = {
   "error.session": "The session ended. Reload the page and sign in again.",
   "error.username": "Use a username of 1 to 64 printable characters, with no spaces at the ends.",
   "error.unreachable": "The client cannot reach this Space. Is it still running?",
+  // The desktop shell's own File actions, shared by the File card, the image
+  // viewer, and the Library rows.
+  "file.open": "Open",
+  "file.revealed": "Showed the file in the file manager",
+  "file.saveAs": "Save as…",
   "format.today": "Today",
   "group.threads.retry": "Try again",
   "console.login.forgot": "Forgot password?",

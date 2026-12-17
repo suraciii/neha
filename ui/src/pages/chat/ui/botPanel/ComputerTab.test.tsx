@@ -376,6 +376,96 @@ describe("ComputerTab native Local Computer", () => {
     expect(view.container.textContent).toContain("/work/b1");
   });
 
+  it("opens this machine's Bot folder from the desktop shell", async () => {
+    const openLocalWorkspace = vi.fn(async () => ({ ok: true }));
+    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { openSpaces: () => {}, localComputerId, openLocalWorkspace },
+    });
+    const { view } = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const open = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
+    );
+    fireEvent.click(open);
+    await waitFor(() => expect(openLocalWorkspace).toHaveBeenCalledWith("tickets"));
+    expect(localComputerId).toHaveBeenCalledWith("p1");
+
+    // A Bot recorded before folder names were locked opens its id folder.
+    cleanup();
+    const fallback = renderTab(bot, [nativeHome()]);
+    const openFallback = await waitFor(() =>
+      fallback.view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
+    );
+    fireEvent.click(openFallback);
+    await waitFor(() => expect(openLocalWorkspace).toHaveBeenLastCalledWith("b1"));
+  });
+
+  it("keeps the folder action to this machine's Local Computer with a calm refusal", async () => {
+    // A browser tab has no shell action.
+    const browser = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    await waitFor(() => expect(browser.view.container.textContent).toContain("/work/tickets"));
+    expect(browser.view.queryByRole("button", { name: "Open folder" })).toBeNull();
+    cleanup();
+
+    // Another machine's paired shell answers a different id.
+    const otherId = vi.fn(async () => "p2");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: otherId,
+        openLocalWorkspace: async () => ({ ok: true }),
+      },
+    });
+    const other = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    await waitFor(() => expect(otherId).toHaveBeenCalledWith("p1"));
+    expect(other.view.queryByRole("button", { name: "Open folder" })).toBeNull();
+    cleanup();
+
+    // An older shell knows this computer but has no action to open it.
+    const oldId = vi.fn(async () => "p1");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: { openSpaces: () => {}, localComputerId: oldId },
+    });
+    const old = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    await waitFor(() => expect(oldId).toHaveBeenCalledWith("p1"));
+    expect(old.view.queryByRole("button", { name: "Open folder" })).toBeNull();
+    cleanup();
+
+    // A Hosted Computer's Workspace is not a folder on this machine.
+    const hostedView = renderTab({ ...bot, computer: hosted.id }, [hosted]);
+    expect(hostedView.view.queryByRole("button", { name: "Open folder" })).toBeNull();
+    cleanup();
+
+    // A failure stays on the row as a calm sentence.
+    const openLocalWorkspace = vi.fn(async () => ({
+      ok: false,
+      error: "drive E: is not connected",
+    }));
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId: async (candidate?: string) => (candidate === "p1" ? "p1" : null),
+        openLocalWorkspace,
+      },
+    });
+    const failed = renderTab({ ...bot, workspace_dir: "tickets" }, [nativeHome()]);
+    const open = await waitFor(() =>
+      failed.view.getByRole<HTMLButtonElement>("button", { name: "Open folder" }),
+    );
+    fireEvent.click(open);
+    await waitFor(() =>
+      expect(
+        failed.view.getByText(
+          "The folder could not be opened. Open it from your file manager instead.",
+        ),
+      ).toBeTruthy(),
+    );
+  });
+
   it("joins a Windows Computer's Workspace with its own separator", () => {
     const windows = nativeHome({
       workspace: "C:\\Users\\ada\\Neha",

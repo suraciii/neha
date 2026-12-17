@@ -253,6 +253,24 @@ export interface SpacePageBridge {
   // Space and a Space paired to this machine can open a dialog; any other
   // Space resolves `null`. An older shell has no such method.
   pickLocalFolder?(): Promise<string | null>;
+  // Opens this Space's own working directory on this computer, or one Bot's
+  // folder inside it. The page names no path: the main process reads the saved
+  // Workspace and validates the optional single folder name. An older shell
+  // has no such method.
+  openLocalWorkspace?(botFolder?: string): Promise<OpenLocalWorkspaceResult>;
+  // Resolves a dropped File to its verified local folder path. The shell asks
+  // Electron for the path and the main process confirms it is a directory; a
+  // non-folder, a browser, or an older shell answers `null`.
+  resolveDroppedFolderPath?(file: File): Promise<string | null>;
+  // Opens one File of this Space through the shell: the main process downloads
+  // it with this page's session, then opens it or, for an executable kind,
+  // reveals it in the file manager without running it. An older shell has no
+  // such method.
+  openSpaceFile?(fileId: string, fileName: string): Promise<OpenSpaceFileResult>;
+  // Saves a copy of one File of this Space through a native save dialog.
+  // `canceled` is the User dismissing the dialog, not a failure. An older
+  // shell has no such method.
+  saveSpaceFileAs?(fileId: string, fileName: string): Promise<SaveSpaceFileResult>;
   // A pairing started from the native menu delivers its one-use code here.
   onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The shell's terminal pairing state. Connected means the pairing table, the
@@ -297,6 +315,30 @@ export interface LocalComputerPairResult {
   // A pairing was written before a later step failed; the saved token is still
   // usable, so the next attempt must reuse it.
   paired?: boolean;
+}
+
+/** The shell's answer to opening a folder on this computer. */
+export interface OpenLocalWorkspaceResult {
+  ok: boolean;
+  // The shell's redacted sentence when it could not open the folder.
+  error?: string;
+}
+
+/** The shell's answer to opening a File of this Space. */
+export interface OpenSpaceFileResult {
+  ok: boolean;
+  // The file kind is executable, so the shell showed it in the file manager
+  // instead of running it.
+  revealed?: boolean;
+  error?: string;
+}
+
+/** The shell's answer to saving a copy of a File of this Space. */
+export interface SaveSpaceFileResult {
+  ok: boolean;
+  // The User dismissed the save dialog; this is not a failure.
+  canceled?: boolean;
+  error?: string;
 }
 
 /** This machine's own Local Computer, as only the desktop shell knows it. */
@@ -365,6 +407,98 @@ export async function localComputerId(candidateId?: string): Promise<string | nu
     // An unknown shell answer must not turn into permission to mirror this
     // machine's own screen back to itself.
     return undefined;
+  }
+}
+
+// Opens this Space's working directory, or one Bot's folder inside it, when the
+// desktop shell offers that. A browser and an older shell answer `{ ok: false }`
+// without naming a path, and a failing IPC call never rejects the caller's
+// event handler.
+export async function openLocalWorkspaceOnThisComputer(
+  botFolder?: string,
+): Promise<OpenLocalWorkspaceResult> {
+  const bridge = spacePageBridge();
+  const open = bridge?.openLocalWorkspace;
+  if (!bridge || typeof open !== "function") return { ok: false };
+  try {
+    const answer: unknown =
+      botFolder === undefined ? await open.call(bridge) : await open.call(bridge, botFolder);
+    if (!answer || typeof answer !== "object") return { ok: false };
+    const { ok, error } = answer as { ok?: unknown; error?: unknown };
+    return {
+      ok: ok === true,
+      ...(typeof error === "string" && error !== "" ? { error } : {}),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// The verified local folder path of a dropped File. Only the shell can turn a
+// File into a path, so a browser and an older shell answer `null`.
+export async function resolveDroppedFolderPath(file: File): Promise<string | null> {
+  const bridge = spacePageBridge();
+  const resolve = bridge?.resolveDroppedFolderPath;
+  if (!bridge || typeof resolve !== "function") return null;
+  try {
+    const path: unknown = await resolve.call(bridge, file);
+    return typeof path === "string" && path !== "" ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+// Opens one File of this Space in the desktop shell. A browser and an older
+// shell answer `{ ok: false }`, so a caller can keep its download link.
+export async function openSpaceFileInDesktop(
+  fileId: string,
+  fileName: string,
+): Promise<OpenSpaceFileResult> {
+  const bridge = spacePageBridge();
+  const open = bridge?.openSpaceFile;
+  if (!bridge || typeof open !== "function") return { ok: false };
+  try {
+    const answer: unknown = await open.call(bridge, fileId, fileName);
+    if (!answer || typeof answer !== "object") return { ok: false };
+    const { ok, revealed, error } = answer as {
+      ok?: unknown;
+      revealed?: unknown;
+      error?: unknown;
+    };
+    return {
+      ok: ok === true,
+      ...(revealed === true ? { revealed: true } : {}),
+      ...(typeof error === "string" && error !== "" ? { error } : {}),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// Saves a copy of one File of this Space through the desktop shell's native
+// save dialog. A browser and an older shell answer `{ ok: false }`.
+export async function saveSpaceFileAsInDesktop(
+  fileId: string,
+  fileName: string,
+): Promise<SaveSpaceFileResult> {
+  const bridge = spacePageBridge();
+  const save = bridge?.saveSpaceFileAs;
+  if (!bridge || typeof save !== "function") return { ok: false };
+  try {
+    const answer: unknown = await save.call(bridge, fileId, fileName);
+    if (!answer || typeof answer !== "object") return { ok: false };
+    const { ok, canceled, error } = answer as {
+      ok?: unknown;
+      canceled?: unknown;
+      error?: unknown;
+    };
+    return {
+      ok: ok === true,
+      ...(canceled === true ? { canceled: true } : {}),
+      ...(typeof error === "string" && error !== "" ? { error } : {}),
+    };
+  } catch {
+    return { ok: false };
   }
 }
 

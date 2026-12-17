@@ -71,15 +71,23 @@ The command prints the path it wrote. Where the File goes follows `--out`:
 target/debug/neha file get "$FILE_ID" --out summary.md
 ```
 
-## Send and download in the browser
+## Send and download in the browser and desktop app
 
 Open the Chat. The + control at the left of the composer opens a file picker. The chosen file then shows as a chip above the input with its name and size; its × removes it.
 
-Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size. Every file card has its own download control.
+Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size. In a browser, every file card, image viewer, and Bot Library File row keeps its download link. In the Neha desktop app, a File card and a row-style File row (for example in a Board's Library) offer **Open** and **Save as…** instead of a download link; an image's card and its viewer offer them too.
 
-For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. Press **Esc** to return to the preview. If you use the keyboard, the outline follows the card. Press **Tab** to move to its download control. Other file types download directly.
+For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. Press **Esc** to return to the preview. If you use the keyboard, the outline follows the card. In a browser, press **Tab** to reach the download control; other file types download directly. In the Neha desktop app, the image card and the image viewer offer **Open** and **Save as…**.
+
+**Open** opens the File in the system's default application. A File that could run, such as an executable, script, or installer, is never opened directly: the desktop app shows it in the file manager instead and says **Showed the file in the file manager**. **Save as…** opens a native save dialog and writes a copy where you choose; dismissing the dialog changes nothing. The browser keeps its download links and offers none of these actions.
+
+The Bot's Library lists the Files the Bot delivered; its File rows follow the same desktop and browser rules.
 
 When the file is over the limit or the upload fails, the Chat says so and keeps the Message in the composer.
+
+## Reference a folder by path
+
+To point a Bot at a folder on your computer, drag the folder into the message box. In the Neha desktop app, when the Bot you are writing to (or a Bot member in a Group) works on this computer, the composer inserts the folder's path at the caret as plain text and no File is attached. Otherwise, including in a browser, for a Bot on another computer, or when the path cannot be resolved, nothing is attached and the composer shows one line: **To reference a folder, drag it into the Neha desktop app or paste its path.** You can also type or paste a path. Dragging a regular file still attaches it as a File.
 
 ## Let the Bot take and deliver
 

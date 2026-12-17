@@ -30,10 +30,19 @@
   .file-lightbox__actions {
     display: flex;
     flex: none;
+    gap: var(--sp-2);
     justify-content: flex-end;
     min-width: 0;
     padding: var(--sp-3) var(--sp-5);
     border-top: 1px solid var(--line);
+  }
+
+  .file-lightbox__revealed {
+    margin: 0;
+    align-self: center;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
   }
 
   .file-lightbox__download {

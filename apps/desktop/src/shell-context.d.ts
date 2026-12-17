@@ -79,6 +79,7 @@ export interface ShellContext {
   labelFor?: (key: any) => any;
   layout?: () => any;
   legacyAccountFile?: () => any;
+  legacyLocalComputerWorkspace?: () => any;
   liveView?: (view: any) => any;
   localComputerWorkspace?: () => any;
   localComputerStatusForPage?: () => { paired: boolean; online: boolean; phase: string; message: string | null };
