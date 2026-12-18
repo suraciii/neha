@@ -397,6 +397,7 @@ async fn discover_unnamed_tool(
     let offered = offered_tools(
         context.state,
         context.local_plugins,
+        context.store,
         context.blobs,
         context.config.policy.security.clone(),
         context.oauth,
@@ -410,6 +411,7 @@ async fn discover_unnamed_tool(
         None,
         None,
         Some(context.links),
+        None,
     )
     .await;
     let known = offered
@@ -477,6 +479,7 @@ async fn discover_server_tool(
     let offered = offered_tools(
         context.state,
         context.local_plugins,
+        context.store,
         context.blobs,
         context.config.policy.security.clone(),
         context.oauth,
@@ -490,6 +493,7 @@ async fn discover_server_tool(
         None,
         None,
         Some(context.links),
+        None,
     )
     .await;
     let known = offered

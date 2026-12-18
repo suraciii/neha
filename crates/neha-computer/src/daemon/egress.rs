@@ -50,8 +50,10 @@ const NFT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 ///
 /// It mirrors `deploy/space.Dockerfile`'s `useradd --uid 10001 --gid neha`
 /// and the Supervisor's `WORKER_USER`.
+#[cfg(target_os = "linux")]
 const WORKER_UID: u32 = 10_001;
 /// The Worker image's group id.
+#[cfg(target_os = "linux")]
 const WORKER_GID: u32 = 10_001;
 
 /// Docker's embedded DNS server, reachable inside every container network.
@@ -409,12 +411,12 @@ fn drop_privileges() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, cleaned_command, enforce, ipv4_gateway,
-        wait_bounded,
-    };
+    #[cfg(unix)]
+    use super::wait_bounded;
+    use super::{DROPPED_IPV4, DROPPED_IPV6, EgressPolicy, cleaned_command, enforce, ipv4_gateway};
     use std::cell::Cell;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    #[cfg(unix)]
     use std::time::Duration;
 
     fn policy() -> EgressPolicy {

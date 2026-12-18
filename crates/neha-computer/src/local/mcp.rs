@@ -64,7 +64,7 @@ pub const MAX_IDLE_TIMEOUT_SECS: u64 = 24 * 60 * 60;
 /// The default time a server may take to start and finish its handshake.
 pub const DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 60;
 /// The longest startup window a configuration may ask for, in seconds.
-pub const MAX_STARTUP_TIMEOUT_SECS: u64 = 300;
+pub const MAX_STARTUP_TIMEOUT_SECS: u64 = neha::computer::COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS;
 /// The default time one Computer MCP tool call may take.
 pub const DEFAULT_CALL_TIMEOUT_SECS: u64 = 180;
 /// The longest call window a configuration may ask for, in seconds.
@@ -209,7 +209,9 @@ pub struct ServerConfig {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// The working directory to start the server in. A relative path resolves
-    /// against `<computer_home>`; absent uses `<computer_home>` itself.
+    /// against `<computer_home>`; absent uses the daemon's Workspace when one
+    /// is known, otherwise the machine user's home (or the system temp
+    /// directory), never `<computer_home>` itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// How long the server may sit idle before its process group is stopped.
@@ -316,7 +318,12 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
     if config.command.trim().is_empty() {
         return Err(format!("the Computer MCP server {name:?} needs a command"));
     }
-    if config.command.contains('\0') || config.command.len() > 4096 {
+    if config
+        .command
+        .chars()
+        .any(|character| matches!(character, '\0' | '\r' | '\n'))
+        || config.command.len() > 4096
+    {
         return Err(format!(
             "the Computer MCP server {name:?} has an unusable command"
         ));
@@ -328,7 +335,10 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
     }
     let mut args_bytes = 0_usize;
     for arg in &config.args {
-        if arg.contains('\0') {
+        if arg
+            .chars()
+            .any(|character| matches!(character, '\0' | '\r' | '\n'))
+        {
             return Err(format!(
                 "the Computer MCP server {name:?} has an argument that is not usable"
             ));
@@ -766,6 +776,10 @@ struct RunningServer {
     call_timeout: Duration,
     /// The last bytes this server wrote to stderr, bounded and redacted.
     stderr: Arc<Mutex<String>>,
+    /// Requests this client cancelled recently. MCP forbids a response to a
+    /// cancelled request, but a server may still race one out; a late frame
+    /// for such an id is dropped instead of proving the stream out of order.
+    cancelled: VecDeque<u64>,
 }
 
 /// Kills one server's process group from synchronous code (a dropped request
@@ -950,6 +964,7 @@ static WRITE_PAUSE: Mutex<Option<(u64, BarrierPause)>> = Mutex::new(None);
 static CALL_WAIT_NOTIFY: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 fn pause_begin_request_for_test(request_id: u64) -> BeginPause {
     let pair = (
         Arc::new(std::sync::Barrier::new(2)),
@@ -962,6 +977,7 @@ fn pause_begin_request_for_test(request_id: u64) -> BeginPause {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 fn pause_call_after_begin_for_test(request_id: u64) -> BarrierPause {
     let pair = (
         Arc::new(tokio::sync::Barrier::new(2)),
@@ -975,6 +991,7 @@ fn pause_call_after_begin_for_test(request_id: u64) -> BarrierPause {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 fn pause_write_for_test(request_id: u64) -> BarrierPause {
     let pair = (
         Arc::new(tokio::sync::Barrier::new(2)),
@@ -987,6 +1004,7 @@ fn pause_write_for_test(request_id: u64) -> BarrierPause {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 fn notify_call_wait_for_test(request_id: u64) -> tokio::sync::oneshot::Receiver<()> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     *CALL_WAIT_NOTIFY
@@ -1481,7 +1499,15 @@ impl McpHost {
             match outcome {
                 Ok(result) => {
                     guard.armed = false;
-                    parse_call_result(&slot.config, &result)
+                    match parse_call_result(&slot.config, &result) {
+                        Ok(parsed) => {
+                            // A successful call proves the server healthy
+                            // again after an earlier kept timeout.
+                            slot.failed.store(false, Ordering::SeqCst);
+                            Ok(parsed)
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 Err(failure) => {
                     guard.armed = false;
@@ -2061,6 +2087,7 @@ async fn spawn_process(
         startup_deadline: Instant::now() + startup_timeout,
         call_timeout: config.call_timeout(),
         stderr,
+        cancelled: VecDeque::new(),
     };
     Ok((running, control))
 }
@@ -2343,41 +2370,106 @@ fn is_cmd_script(path: &Path) -> bool {
 }
 
 #[cfg(any(windows, test))]
+fn escape_cmd_percent(text: &str) -> String {
+    // `%VAR%` expands even inside quotes, and a caret cannot stop it. This
+    // sequence interrupts the name and expands to nothing, leaving one `%`;
+    // it needs the command extensions `/e:on` enables.
+    text.replace('%', "%%cd:~,%")
+}
+
+/// Quotes one argument for a `.cmd`/`.bat` command line through `cmd.exe`.
+///
+/// A batch file forwards arguments with `%*` or reads them with `"%~1"`, which
+/// makes `cmd.exe` parse them a second time after caret escapes are consumed.
+/// Like Rust's standard library and cross-spawn after BatBadBut, this keeps
+/// metacharacters literal inside double quotes instead of caret-escaping them:
+/// inner quotes are doubled, backslashes before a quote or the ending quote
+/// are doubled, and every `%` is neutralized.
+#[cfg(any(windows, test))]
 fn quote_cmd_arg(argument: &str) -> String {
-    if argument.is_empty() {
-        return "\"\"".to_owned();
+    let mut quoted = String::with_capacity(argument.len() + 4);
+    quoted.push('"');
+    let mut backslashes = 0_usize;
+    for character in argument.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..backslashes * 2 {
+                    quoted.push('\\');
+                }
+                quoted.push_str("\"\"");
+                backslashes = 0;
+            }
+            other => {
+                for _ in 0..backslashes {
+                    quoted.push('\\');
+                }
+                quoted.push(other);
+                backslashes = 0;
+            }
+        }
     }
-    let needs_quotes = argument.chars().any(|character| {
-        character.is_whitespace()
-            || matches!(
-                character,
-                '"' | '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!'
-            )
-    });
-    if !needs_quotes {
-        return argument.to_owned();
+    // Backslashes before the closing quote are doubled the same way.
+    for _ in 0..backslashes * 2 {
+        quoted.push('\\');
     }
-    format!("\"{}\"", argument.replace('"', "\\\""))
+    quoted.push('"');
+    escape_cmd_percent(&quoted)
+}
+
+/// Quotes the batch file path itself for the `cmd.exe` command line.
+#[cfg(any(windows, test))]
+fn quote_cmd_command(argument: &str) -> String {
+    format!("\"{}\"", escape_cmd_percent(argument))
+}
+
+/// Resolves the search `PATH` and `PATHEXT` a server's command sees.
+///
+/// The owner's configured `env` is read first, matching names without case,
+/// because that is the environment the child inherits; the daemon's own
+/// process environment is only the fallback.
+#[cfg(any(windows, test))]
+fn windows_search_environment(
+    config: &ServerConfig,
+) -> (Option<String>, Option<std::ffi::OsString>) {
+    let path = config
+        .env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned()));
+    let pathext = config
+        .env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATHEXT"))
+        .map(|(_, value)| std::ffi::OsString::from(value.clone()))
+        .or_else(|| std::env::var_os("PATHEXT"));
+    (path, pathext)
 }
 
 #[cfg(windows)]
 fn windows_command(config: &ServerConfig, cwd: &Path) -> Command {
     // Resolve against the same augmented PATH the child inherits, not only
     // the daemon's possibly minimal parent PATH.
-    let raw = std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned());
+    let (raw, pathext) = windows_search_environment(config);
     let augmented = augmented_path(raw.as_deref());
     let path_dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
-    let pathext = std::env::var_os("PATHEXT");
     let target = resolve_windows_command_in(&config.command, cwd, &path_dirs, pathext.as_deref())
         .unwrap_or_else(|| PathBuf::from(&config.command));
     if is_cmd_script(&target) {
         // `.cmd`/`.bat` are batch scripts; run them through cmd.exe with the
-        // standard /d /s /c form and explicit argument quoting.
+        // standard /d /s /c form and batch-safe quoting. `/e:on` enables the
+        // command extensions the `%` guard needs; `/v:off` keeps `!` literal.
         let comspec =
             std::env::var_os("COMSPEC").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
         let mut command = Command::new(comspec);
-        command.arg("/d").arg("/s").arg("/c");
-        let mut line = quote_cmd_arg(&target.to_string_lossy());
+        command
+            .arg("/d")
+            .arg("/e:on")
+            .arg("/v:off")
+            .arg("/s")
+            .arg("/c");
+        let mut line = quote_cmd_command(&target.to_string_lossy());
         for argument in &config.args {
             line.push(' ');
             line.push_str(&quote_cmd_arg(argument));
@@ -2502,14 +2594,24 @@ async fn rpc_call(
     }
 }
 
-/// Sends `notifications/cancelled` and waits for the pending request to
-/// settle. Returns whether the connection stayed framed and clean.
+/// Sends `notifications/cancelled` and probes the server with a fresh `ping`.
+///
+/// MCP forbids answering a cancelled request, so waiting for the original id
+/// would kill every spec-compliant stateful server. The `ping` proves the
+/// stream is framed and the server alive; a late frame for the cancelled id
+/// is recorded and dropped quietly by [`wait_for_reply`].
 async fn settle_cancelled(
     server: &mut RunningServer,
     id: u64,
     reason: &str,
     shutdown: &CancelToken,
 ) -> bool {
+    // Record the id before the notification leaves: a server may race a late
+    // response out before the ping answer arrives.
+    if server.cancelled.len() >= 32 {
+        server.cancelled.pop_front();
+    }
+    server.cancelled.push_back(id);
     let notification = json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
@@ -2532,8 +2634,35 @@ async fn settle_cancelled(
     if shutdown.is_cancelled() {
         return false;
     }
+    // A fresh request id proves framing and liveness without waiting on the
+    // cancelled request: Ok or a JSON-RPC error (such as MethodNotFound for a
+    // server without `ping`) both mean the stream is intact.
+    let ping_id = server.next_id;
+    server.next_id = server.next_id.saturating_add(1);
+    let ping = json!({"jsonrpc": "2.0", "id": ping_id, "method": "ping"});
+    let Ok(mut bytes) = serde_json::to_vec(&ping) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    let write = async {
+        server.stdin.write_all(&bytes).await?;
+        server.stdin.flush().await
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), write).await,
+        Ok(Ok(()))
+    ) {
+        return false;
+    }
+    if shutdown.is_cancelled() {
+        return false;
+    }
     matches!(
-        tokio::time::timeout(CANCEL_GRACE, wait_for_reply(server, id, None, shutdown)).await,
+        tokio::time::timeout(
+            CANCEL_GRACE,
+            wait_for_reply(server, ping_id, None, shutdown)
+        )
+        .await,
         Ok(Ok(_)) | Ok(Err(RpcFailure::Server(_)))
     )
 }
@@ -2583,6 +2712,15 @@ async fn wait_for_reply(
             return Err(RpcFailure::Protocol(
                 "the MCP server's answer names another JSON-RPC version".to_owned(),
             ));
+        }
+        // A late response to a request this client already cancelled must
+        // not be judged as the wrong answer of the request waiting now.
+        if let Some(frame_id) = object.get("id").and_then(Value::as_u64)
+            && frame_id != id
+            && let Some(position) = server.cancelled.iter().position(|known| *known == frame_id)
+        {
+            server.cancelled.remove(position);
+            continue;
         }
         if object.get("id") != Some(&Value::from(id)) {
             return Err(RpcFailure::Protocol(
@@ -2895,18 +3033,20 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
 
 /// Converts one base64 image block into a bounded JPEG [`WirePicture`].
 fn image_block(data: &str) -> Result<WirePicture, String> {
-    if data.len() > MAX_IMAGE_DATA_BYTES {
-        return Err("the image is too large".to_owned());
-    }
     let compact: String = data
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect();
+    // Base64 expands the decoded bytes by 4/3; compare the encoded text with
+    // the expanded bound first, then check the decoded size.
+    if image_data_too_large(compact.len()) {
+        return Err("the image is too large".to_owned());
+    }
     let bytes = BASE64_STANDARD
         .decode(compact.as_bytes())
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact.as_bytes()))
         .map_err(|_| "the image data is not base64".to_owned())?;
-    if bytes.len() > MAX_IMAGE_DATA_BYTES {
+    if image_bytes_too_large(bytes.len()) {
         return Err("the image is too large".to_owned());
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
@@ -2932,6 +3072,20 @@ fn image_block(data: &str) -> Result<WirePicture, String> {
         display_width: picture.display_width,
         display_height: picture.display_height,
     })
+}
+
+/// Whether a base64 image's encoded length exceeds the decoded size limit.
+///
+/// A base64 string is 4/3 its decoded length (rounded up in groups of 4), so
+/// the old comparison against the decoded limit refused valid images above
+/// 12 MiB. The decoded bytes are checked again after decoding.
+fn image_data_too_large(encoded_len: usize) -> bool {
+    encoded_len > MAX_IMAGE_DATA_BYTES.div_ceil(3) * 4
+}
+
+/// Whether the decoded image bytes exceed the 16 MiB limit.
+fn image_bytes_too_large(decoded_len: usize) -> bool {
+    decoded_len > MAX_IMAGE_DATA_BYTES
 }
 
 /// Removes the server's configured environment values from text a server
@@ -3029,8 +3183,10 @@ fn url_credentials(value: &str, bare_authority: bool) -> Vec<String> {
         && decoded != userinfo
         && !decoded.is_empty()
     {
+        // Push the decoded userinfo before its password so a password that
+        // contains `@` leaves the username in the set too.
+        pieces.push(decoded.clone());
         add_password(&decoded, &mut pieces);
-        pieces.push(decoded);
     }
     pieces
 }
@@ -3198,6 +3354,36 @@ mod tests {
         );
         assert!(!direct.contains("alice:s3cret") && !direct.contains("s3cret"));
         assert!(direct.contains("DSH_CUA_CONSENT=allow"));
+    }
+
+    #[test]
+    fn url_credentials_redacts_the_decoded_userinfo_before_its_password() {
+        let pieces = url_credentials("https://u:p%40ssword@proxy.example", false);
+        let decoded = pieces
+            .iter()
+            .position(|piece| piece == "u:p@ssword")
+            .expect("the decoded userinfo is present");
+        let password = pieces
+            .iter()
+            .position(|piece| piece == "p@ssword")
+            .expect("the decoded password is present");
+        assert!(
+            decoded < password,
+            "the full decoded userinfo clears before its password: {pieces:?}"
+        );
+        let mut config = config_with("python3", &[]);
+        config.env.insert(
+            "HTTPS_PROXY".to_owned(),
+            "https://u:p%40ssword@proxy.example".to_owned(),
+        );
+        let text = "HTTPS_PROXY=https://u:p%40ssword@proxy.example echo u:p@ssword p@ssword";
+        let clean = redact_text_against(&config, text, &[]);
+        assert!(!clean.contains("u:p@ssword"), "{clean}");
+        assert!(!clean.contains("p@ssword"), "{clean}");
+        assert!(
+            !clean.contains("u:[redacted]"),
+            "the decoded username is redacted with the whole userinfo: {clean}"
+        );
     }
 
     #[test]
@@ -3626,9 +3812,87 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolved.file_name().unwrap(), "npx.cmd");
-        assert_eq!(quote_cmd_arg("plain"), "plain");
+        assert_eq!(quote_cmd_arg("plain"), "\"plain\"");
         assert_eq!(quote_cmd_arg("with space"), "\"with space\"");
         assert_eq!(quote_cmd_arg("a&b"), "\"a&b\"");
+        assert_eq!(
+            quote_cmd_command("C:\\Tools\\npx.cmd"),
+            "\"C:\\Tools\\npx.cmd\""
+        );
+    }
+
+    #[test]
+    fn cmd_batch_arguments_guard_quotes_metacharacters_backslashes_and_percent() {
+        // Embedded quotes are doubled so cmd.exe's quoting stays balanced.
+        assert_eq!(quote_cmd_arg(r#"{"a":"b c"}"#), r#""{""a"":""b c""}""#);
+        // A percent sign would expand even inside quotes; the guard expands
+        // to nothing, leaving the literal text.
+        assert_eq!(quote_cmd_arg("%PATH%"), r#""%%cd:~,%PATH%%cd:~,%""#);
+        // Metacharacters stay literal inside the quotes instead of being
+        // caret-escaped (a batch file parses %* a second time).
+        assert_eq!(quote_cmd_arg("a&b|c"), r#""a&b|c""#);
+        assert_eq!(quote_cmd_arg("echo <x> ^ (y)"), r#""echo <x> ^ (y)""#);
+        // Backslashes before a quote or the closing quote are doubled.
+        assert_eq!(quote_cmd_arg("dir\\"), "\"dir\\\\\"");
+        assert_eq!(
+            quote_cmd_arg("C:\\Program Files\\x\\"),
+            "\"C:\\Program Files\\x\\\\\""
+        );
+        assert_eq!(quote_cmd_arg("a\\\"b"), "\"a\\\\\"\"b\"");
+        // A line break cannot be quoted; validate_server refuses it first.
+        let mut bad = config_with("echo", &["ok\n"]);
+        assert!(validate_server("bad", &bad).is_err());
+        bad.args = vec!["ok".into()];
+        bad.command = "echo\r".into();
+        assert!(validate_server("bad", &bad).is_err());
+        bad.command = "echo\0".into();
+        assert!(validate_server("bad", &bad).is_err());
+        let bad_arg = config_with("echo", &["a\0b"]);
+        assert!(validate_server("bad", &bad_arg).is_err());
+        let ok = config_with("echo", &["a+b", "%PATH%"]);
+        assert!(validate_server("ok", &ok).is_ok());
+    }
+
+    #[test]
+    fn windows_search_environment_prefers_config_env_case_insensitively() {
+        let mut config = config_with("npx", &[]);
+        config
+            .env
+            .insert("Path".to_owned(), "C:\\Custom\\bin".to_owned());
+        config
+            .env
+            .insert("pathext".to_owned(), ".CMD;.EXE".to_owned());
+        let (path, pathext) = windows_search_environment(&config);
+        assert_eq!(path.as_deref(), Some("C:\\Custom\\bin"));
+        assert_eq!(pathext.as_deref(), Some(std::ffi::OsStr::new(".CMD;.EXE")));
+        // Without a configured override the daemon's own environment is used.
+        let plain = config_with("npx", &[]);
+        let (path, _) = windows_search_environment(&plain);
+        assert_eq!(
+            path,
+            std::env::var_os("PATH").map(|p| p.to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
+    fn image_limit_allows_decoded_images_up_to_sixteen_mib() {
+        for decoded in [13_usize, 14, 15, 16].map(|mib| mib * 1024 * 1024) {
+            let encoded = decoded.div_ceil(3) * 4;
+            assert!(
+                !image_data_too_large(encoded),
+                "{decoded} decoded bytes must fit the expanded limit"
+            );
+        }
+        assert!(image_data_too_large(
+            MAX_IMAGE_DATA_BYTES.div_ceil(3) * 4 + 1
+        ));
+        // Base64 rounds up to a 4-byte group, so the next decoded byte shares
+        // the encoded bound; the decoded size check rejects it afterwards.
+        assert!(image_data_too_large(
+            MAX_IMAGE_DATA_BYTES.div_ceil(3) * 4 + 4
+        ));
+        assert!(!image_bytes_too_large(16 * 1024 * 1024));
+        assert!(image_bytes_too_large(16 * 1024 * 1024 + 1));
     }
 
     #[test]
@@ -3752,6 +4016,8 @@ for line in sys.stdin:
         }})
     elif method == "notifications/initialized":
         pass
+    elif method == "ping":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "tools/list":
         delay_ms = float(os.environ.get("FAKE_LIST_DELAY_MS", "0"))
         if delay_ms > 0:
@@ -3835,11 +4101,26 @@ for line in sys.stdin:
                     break
                 message = json.loads(raw)
                 if message.get("method") == "notifications/cancelled" and (message.get("params") or {}).get("requestId") == mid:
-                    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32800, "message": "Request cancelled"}})
                     settled = True
                     break
             if not settled:
                 send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
+        elif name == "late_cancellable":
+            if marker:
+                with open(marker, "w") as handle:
+                    handle.write(str(os.getpid()))
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                ready, _, _ = select.select([sys.stdin], [], [], 0.1)
+                if not ready:
+                    continue
+                raw = sys.stdin.readline()
+                if not raw:
+                    break
+                message = json.loads(raw)
+                if message.get("method") == "notifications/cancelled" and (message.get("params") or {}).get("requestId") == mid:
+                    send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late-cancel"}], "isError": False}})
+                    break
         elif name == "bigshot":
             data = base64.b64encode(png(4, 4)).decode()
             send({"jsonrpc": "2.0", "id": mid, "result": {
@@ -4104,6 +4385,7 @@ for line in sys.stdin:
                 startup_deadline: Instant::now() + Duration::from_secs(60),
                 call_timeout: Duration::from_secs(180),
                 stderr: Arc::new(Mutex::new(String::new())),
+                cancelled: VecDeque::new(),
             };
             let mut state = slot.runtime.lock().await;
             *state = RuntimeState::Running(Box::new(running));
@@ -4567,6 +4849,55 @@ for line in sys.stdin:
         }
 
         #[tokio::test]
+        async fn a_late_answer_for_a_cancelled_id_does_not_kill_the_server() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            host.list_tools("fake").await.unwrap();
+            let worker = {
+                let host = host.clone();
+                tokio::spawn(
+                    async move { host.call(64, "fake", "late_cancellable", json!({})).await },
+                )
+            };
+            let marker = directory.path().join("marker");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                marker.exists(),
+                "the late-cancelling call reached the server"
+            );
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            host.cancel(64);
+            let result = tokio::time::timeout(Duration::from_secs(5), worker)
+                .await
+                .expect("the cancelled call returns")
+                .unwrap();
+            assert!(result.unwrap_err().contains("cancelled"));
+            assert!(
+                !process_dead(pid),
+                "a late answer to the cancelled id is dropped instead of killing the server"
+            );
+            let echo = host
+                .call(65, "fake", "echo", json!({"text": "after-late"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                echo.content,
+                vec![McpContentBlock::Text {
+                    text: "echo:after-late".to_owned()
+                }]
+            );
+            assert!(!process_dead(pid), "the next call reused the same process");
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
         async fn a_call_timeout_settles_with_notifications_cancelled_and_keeps_the_server() {
             let directory = tempfile::tempdir().unwrap();
             let script = write_script(directory.path());
@@ -4589,6 +4920,11 @@ for line in sys.stdin:
                 !process_dead(pid),
                 "the server settled the timed-out call and stayed alive"
             );
+            let slot = host.inner.slots.get("fake").expect("the configured slot");
+            assert!(
+                slot.failed.load(Ordering::SeqCst),
+                "a kept timeout marks the server failed until a call succeeds"
+            );
             let echo = host
                 .call(63, "fake", "echo", json!({"text": "after-timeout"}))
                 .await
@@ -4598,6 +4934,10 @@ for line in sys.stdin:
                 vec![McpContentBlock::Text {
                     text: "echo:after-timeout".to_owned()
                 }]
+            );
+            assert!(
+                !slot.failed.load(Ordering::SeqCst),
+                "a successful call clears the failed flag"
             );
             host.shutdown().await;
         }

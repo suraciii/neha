@@ -808,6 +808,10 @@ describe("ComputersSection confirmations", () => {
       "mcp.json was refused",
     );
     expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain("chmod 600");
+    expect(
+      detail.querySelector(".computer-mcp__empty"),
+      "an error hides the misleading 'no servers configured' message",
+    ).toBeNull();
   });
 
   it("lists a Bot's read & write and read-only paths on a Local Computer", () => {

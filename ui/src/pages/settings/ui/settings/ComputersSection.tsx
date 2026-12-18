@@ -2304,7 +2304,11 @@ export default function ComputersSection(
             {(list) => (
               <Show
                 when={list().length > 0}
-                fallback={<p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>}
+                fallback={
+                  <Show when={!computer.mcp_error}>
+                    <p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>
+                  </Show>
+                }
               >
                 <ul class="computer-mcp__list">
                   <For each={list()}>

@@ -446,6 +446,7 @@ fn record_mcp_task_reaped() {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
     (
         MCP_TASKS_SPAWNED.load(Ordering::SeqCst),
@@ -454,6 +455,7 @@ pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
 }
 
 #[cfg(test)]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) fn reset_mcp_task_counts_for_test() {
     MCP_TASKS_SPAWNED.store(0, Ordering::SeqCst);
     MCP_TASKS_REAPED.store(0, Ordering::SeqCst);
@@ -657,7 +659,7 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
-        app_control_driver,
+        app_control_driver: Some(app_control_driver),
         // A Hosted desktop types text through the X keyboard map; a Local one
         // only when control is actually available, so a read-only Local screen
         // never advertises text input (or a Vault fill gated on it). On Local
@@ -5165,6 +5167,7 @@ for line in sys.stdin:
 
 #[cfg(test)]
 mod working_dir_tests {
+    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::Mutex;
 

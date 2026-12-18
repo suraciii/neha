@@ -106,7 +106,18 @@ impl BrowserSession {
     ///
     /// Returns a readable error when the pipe cannot join the runtime.
     pub(crate) fn attach(&mut self, pipes: BrowserPipes) -> Result<(), String> {
-        let client = pipes.into_pipe().map_err(|error| unavailable(&error))?;
+        let client = match pipes.into_pipe() {
+            Ok(client) => client,
+            Err(error) => {
+                // The pipe was taken and cannot be attached: the running
+                // Chromium has no usable DevTools connection and must be
+                // rebuilt instead of being reused as a zombie browser.
+                self.had_client = true;
+                self.client = None;
+                self.invalidate_page();
+                return Err(unavailable(&error));
+            }
+        };
         self.client = Some(client);
         self.had_client = true;
         self.target_id = None;
@@ -326,8 +337,19 @@ impl BrowserSession {
         expression: &str,
         context_id: u64,
     ) -> Result<Value, CdpError> {
+        self.evaluate_isolated_timeout(expression, context_id, COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Runs one expression in the isolated world within one bounded timeout.
+    async fn evaluate_isolated_timeout(
+        &mut self,
+        expression: &str,
+        context_id: u64,
+        timeout: Duration,
+    ) -> Result<Value, CdpError> {
         let result = self
-            .command_raw(
+            .command_raw_timeout(
                 "Runtime.evaluate",
                 json!({
                     "expression": expression,
@@ -336,6 +358,7 @@ impl BrowserSession {
                     "awaitPromise": false,
                     "userGesture": true
                 }),
+                timeout,
             )
             .await?;
         Self::evaluation_value(result)
@@ -398,40 +421,68 @@ impl BrowserSession {
 
     /// Ensures the isolated world exists and has the helper methods installed.
     async fn ensure_isolated_world(&mut self) -> Result<u64, String> {
+        self.ensure_isolated_world_until(None).await
+    }
+
+    /// Ensures the isolated world exists, bounded by `deadline` when one is
+    /// given.
+    ///
+    /// A timeout means the page is still loading: it is reported as a
+    /// retryable error, never as "browser tools are unavailable", so a poll
+    /// loop keeps its healthy connection.
+    async fn ensure_isolated_world_until(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<u64, String> {
         if let Some(context_id) = self.context_id {
             return Ok(context_id);
         }
+        let budget = || {
+            deadline.map_or(COMMAND_TIMEOUT, |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(COMMAND_TIMEOUT)
+                    .max(Duration::from_millis(200))
+            })
+        };
         let tree = self
-            .request("Page.getFrameTree", json!({}))
+            .command_raw_timeout("Page.getFrameTree", json!({}), budget())
             .await
-            .map_err(|error| self.stale_if_lost(error))?;
+            .map_err(|error| self.world_error(error, "Page.getFrameTree"))?;
         let frame_id = tree
             .pointer("/frameTree/frame/id")
             .and_then(Value::as_str)
             .ok_or_else(|| "the browser did not report the page's main frame".to_owned())?
             .to_owned();
         let created = self
-            .request(
+            .command_raw_timeout(
                 "Page.createIsolatedWorld",
                 json!({
                     "frameId": frame_id,
                     "worldName": ISOLATED_WORLD,
                     "grantUniveralAccess": false
                 }),
+                budget(),
             )
             .await
-            .map_err(|error| self.stale_if_lost(error))?;
+            .map_err(|error| self.world_error(error, "Page.createIsolatedWorld"))?;
         let context_id = created
             .get("executionContextId")
             .and_then(Value::as_u64)
             .ok_or_else(|| "the browser did not create an isolated world".to_owned())?;
-        match self.evaluate_isolated(script::INSTALL, context_id).await {
+        match self
+            .evaluate_isolated_timeout(script::INSTALL, context_id, budget())
+            .await
+        {
             Ok(Value::Bool(true)) => {}
             Ok(_) => {
                 return Err("the browser isolated world did not install its helper".to_owned());
             }
             Err(error) if error.context_lost() => {
                 return Err(stale_snapshot(None));
+            }
+            Err(CdpError::Timeout) => {
+                return Err("the browser is still loading the page".to_owned());
             }
             Err(error) if error.is_transport() => {
                 return Err(unavailable(&error.to_string()));
@@ -445,6 +496,21 @@ impl BrowserSession {
         }
         self.context_id = Some(context_id);
         Ok(context_id)
+    }
+
+    /// Maps one isolated-world command failure; a timeout is still loading.
+    fn world_error(&mut self, error: CdpError, method: &str) -> String {
+        if matches!(error, CdpError::Timeout) {
+            return "the browser is still loading the page".to_owned();
+        }
+        if error.is_transport() {
+            return unavailable(&error.to_string());
+        }
+        let message = format!(
+            "the browser refused {method}: {}",
+            truncate(&error.to_string(), 200)
+        );
+        self.stale_if_lost(message)
     }
 
     /// Maps a failed request that may mean the page context is gone.
@@ -709,12 +775,19 @@ impl BrowserSession {
                 }
                 // The isolated world is destroyed by navigation, so create a
                 // fresh one for the new document's readiness and title.
-                match self.ensure_isolated_world().await {
+                // Give one world-creation attempt only the current poll
+                // budget, so a timeout while the frame is still changing
+                // leaves room to retry before the overall deadline.
+                match self
+                    .ensure_isolated_world_until(Some(Instant::now() + poll_timeout))
+                    .await
+                {
                     Ok(context_id) => {
                         match self
-                            .evaluate_isolated(
+                            .evaluate_isolated_timeout(
                                 "({ready: document.readyState, url: location.href, title: document.title})",
                                 context_id,
+                                poll_timeout,
                             )
                             .await
                         {
@@ -1374,7 +1447,19 @@ fn parse_key_chord(input: &str) -> Result<KeyChord, String> {
     if trimmed.is_empty() || trimmed.len() > MAX_BROWSER_KEY_BYTES {
         return Err("a key chord is 1 through 64 bytes".to_owned());
     }
-    let parts: Vec<&str> = trimmed.split('+').collect();
+    // Keep a literal `+` key unambiguous: `"+"` is the key itself, and
+    // `"Ctrl++"` ends in that key rather than in an empty modifier part.
+    let parts: Vec<&str> = if trimmed == "+" {
+        vec!["+"]
+    } else if let Some(modifiers) = trimmed.strip_suffix("++") {
+        modifiers
+            .split('+')
+            .map(str::trim)
+            .chain(std::iter::once("+"))
+            .collect()
+    } else {
+        trimmed.split('+').map(str::trim).collect()
+    };
     if parts.iter().any(|part| part.is_empty()) {
         return Err(format!("invalid key chord {input:?}"));
     }
@@ -1732,6 +1817,17 @@ mod tests {
         let ctrl_shift = parse_key_chord("ctrl+shift+a").unwrap().events();
         assert_eq!(ctrl_shift[0]["type"], "rawKeyDown");
         assert!(ctrl_shift[0].get("text").is_none());
+
+        // A literal plus key is unambiguous both alone and as a chord tail.
+        let plus = parse_key_chord("+").unwrap().events();
+        assert_eq!(plus[0]["key"], "+");
+        assert_eq!(plus[0]["code"], "Equal");
+        assert_eq!(plus[0]["text"], "+");
+        let ctrl_plus = parse_key_chord("Ctrl++").unwrap().events();
+        assert_eq!(ctrl_plus[0]["type"], "rawKeyDown");
+        assert_eq!(ctrl_plus[0]["modifiers"], 2);
+        assert_eq!(ctrl_plus[0]["key"], "+");
+        assert!(ctrl_plus[0].get("text").is_none());
 
         assert!(parse_key_chord("ctrl+").is_err());
         assert!(parse_key_chord("not-a-key").is_err());

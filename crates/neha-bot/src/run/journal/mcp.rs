@@ -14,6 +14,12 @@ use serde_json::Value;
 
 use super::MAX_TOOL_NAME_BYTES;
 
+/// The largest description and schema the Space accepts from one tool.
+pub const MAX_MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
+/// The largest JSON schema the Space accepts from one tool.
+pub const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
+pub use neha::computer::{COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET};
+
 /// The most model-visible MCP tools a Run receives directly.
 pub const DIRECT_MCP_TOOL_LIMIT: usize = 20;
 
@@ -79,6 +85,69 @@ pub struct ComputerMcpSource {
     pub server: String,
 }
 
+/// One configured Computer-local MCP server whose tools were not loaded when
+/// the Run started.
+///
+/// The Model loads it on demand with `load_tools` naming its catalog group
+/// `computer:<server>`, which starts the server with the full cold-start
+/// budget instead of blocking every ordinary Run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingComputerMcp {
+    /// The Computer that serves the server.
+    pub computer: Id,
+    /// The server's configured name on that Computer.
+    pub server: String,
+    /// The catalog group name the Model passes back, `computer:<server>`.
+    pub server_name: String,
+}
+
+/// Builds the exposed tools one Computer MCP server lists, keeping only
+/// declarations a Model call can carry.
+///
+/// A malformed schema (such as a non-object `inputSchema`) would make every
+/// model request of the Run invalid, so that tool is left out while the
+/// server's other tools stay usable.
+pub fn computer_mcp_exposed_tools(
+    computer: Id,
+    server: &str,
+    tools: impl IntoIterator<Item = neha::computer::McpToolInfo>,
+) -> Vec<ExposedMcpTool> {
+    let server_id = neha::computer::computer_mcp_server_id(computer, server);
+    let server_name = format!("computer:{server}");
+    tools
+        .into_iter()
+        .filter(computer_tool_declaration_fits)
+        .map(|tool| ExposedMcpTool {
+            model_name: String::new(),
+            server: server_id,
+            server_name: server_name.clone(),
+            tool: tool.name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+            ui_resource: None,
+            read_only_hint: tool.read_only_hint,
+            destructive_hint: tool.destructive_hint,
+            computer: Some(ComputerMcpSource {
+                computer,
+                server: server.to_owned(),
+            }),
+        })
+        .collect()
+}
+
+/// Whether a Computer-local MCP tool declaration fits what a Model call can
+/// carry.
+fn computer_tool_declaration_fits(tool: &neha::computer::McpToolInfo) -> bool {
+    !tool.name.is_empty()
+        && tool.name.len() <= 256
+        && !tool.name.contains('\0')
+        && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
+        && tool.input_schema.is_object()
+        && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")
+        && serde_json::to_vec(&tool.input_schema)
+            .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
+}
+
 /// The tools one run offers on demand: MCP groups and the built-in `neha` group.
 ///
 /// The MCP half keeps its server identities. The built-in half is a separate
@@ -92,6 +161,8 @@ pub struct McpCatalog {
     catalog_of: HashMap<String, String>,
     /// The built-in `neha` group's schemas, empty unless offered.
     builtin: Vec<neha_loop::ToolSpec>,
+    /// Configured Computer MCP servers not loaded yet, loadable on demand.
+    pending_computer: Vec<PendingComputerMcp>,
 }
 
 /// The unified tool catalog a Run offers through `load_tools`.
@@ -242,7 +313,57 @@ impl McpCatalog {
             by_identity,
             catalog_of,
             builtin: Vec::new(),
+            pending_computer: Vec::new(),
         }
+    }
+
+    /// Records the Computer-local MCP servers whose tools were not loaded when
+    /// the Run started.
+    pub fn with_pending_computer(mut self, pending: Vec<PendingComputerMcp>) -> Self {
+        self.pending_computer = pending;
+        self
+    }
+
+    /// Returns the pending Computer MCP group one `load_tools` request names.
+    pub fn pending_computer_group(&self, name: &str) -> Option<&PendingComputerMcp> {
+        self.pending_computer
+            .iter()
+            .find(|group| group.server_name == name)
+    }
+
+    /// Returns every pending Computer MCP group in the catalog.
+    pub fn pending_computer_groups(&self) -> &[PendingComputerMcp] {
+        &self.pending_computer
+    }
+
+    /// Adds one Computer MCP server's tools after an on-demand cold start.
+    pub fn extend_computer_server(
+        &mut self,
+        group: &PendingComputerMcp,
+        tools: Vec<ExposedMcpTool>,
+    ) {
+        let builtin = std::mem::take(&mut self.builtin);
+        let pending = std::mem::take(&mut self.pending_computer);
+        let mut all: Vec<ExposedMcpTool> = self.by_name.values().cloned().collect();
+        all.extend(tools);
+        *self = Self::build(all);
+        self.builtin = builtin;
+        self.pending_computer = pending;
+        self.pending_computer.retain(|pending| {
+            !(pending.computer == group.computer && pending.server == group.server)
+        });
+    }
+
+    /// Returns the model-facing names of one Computer MCP server's tools.
+    pub fn model_names_for_server(&self, server: Id) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .by_name
+            .iter()
+            .filter(|(_, tool)| tool.server == server)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
     }
 
     /// Adds the built-in `neha` Space-management group to the catalog.
@@ -269,7 +390,7 @@ impl McpCatalog {
 
     /// Whether the Run needs the `load_tools` loader for this catalog.
     pub fn needs_loader(&self) -> bool {
-        self.is_on_demand() || self.has_builtin()
+        self.is_on_demand() || self.has_builtin() || !self.pending_computer.is_empty()
     }
 
     /// The number of tools the catalog offers.
@@ -417,26 +538,53 @@ impl McpCatalog {
     /// falls back to per-server counts above either bound.
     pub fn prompt_catalog(&self) -> String {
         let neha = self.neha_group_line();
+        let pending = self.pending_computer_prompt();
         if self.is_on_demand() {
-            let section = neha
-                .map(|line| {
-                    // The built-in group is a section of its own: appending its
-                    // line to the last MCP server would read as that server's tool.
-                    format!("\n\n[{NEHA_GROUP}]\n{line}")
-                })
-                .unwrap_or_default();
-            let mut text = self.mcp_prompt_catalog(section.len());
-            if !section.is_empty() {
-                text.push_str(&section);
+            let reserved = pending.len()
+                + neha
+                    .as_ref()
+                    .map_or(0, |line| line.len() + NEHA_GROUP.len() + 5);
+            let mut text = self.mcp_prompt_catalog(reserved);
+            if !pending.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&pending);
+            }
+            if let Some(line) = neha {
+                // The built-in group is a section of its own: appending its
+                // line to the last MCP server would read as that server's tool.
+                text.push_str(&format!("\n\n[{NEHA_GROUP}]\n{line}"));
             }
             return text;
         }
+        if pending.is_empty() {
+            return neha.map_or_else(String::new, |line| {
+                format!(
+                    "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}"
+                )
+            });
+        }
         match neha {
             Some(line) => format!(
-                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}"
+                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}\n\n{pending}"
             ),
-            None => String::new(),
+            None => pending,
         }
+    }
+
+    /// Returns the paragraph naming Computer MCP servers that were not loaded
+    /// when the Run started, so the Model can start one on demand.
+    fn pending_computer_prompt(&self) -> String {
+        if self.pending_computer.is_empty() {
+            return String::new();
+        }
+        let mut text = String::from(
+            "Computer MCP servers (on-demand): call `load_tools` with a server's `computer:<server>` name in `tools` to start it and load its tools.",
+        );
+        for group in &self.pending_computer {
+            text.push_str("\n- ");
+            text.push_str(&group.server_name);
+        }
+        text
     }
 
     /// The one summary line that stands for the built-in `neha` group.

@@ -12,7 +12,9 @@ use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{RunStatus, State};
-use neha_bot::approval::{persistable_grant_for, recorded_derived_rule, screen_answer_rules};
+use neha_bot::approval::{
+    DerivedRule, persistable_grant_for, recorded_derived_rule, screen_answer_rules,
+};
 
 use crate::commands::runs::offered_tools;
 use crate::commands::{

@@ -386,6 +386,25 @@ impl TestSpace {
             .await;
     }
 
+    /// Records one append and returns the events it committed, so a test can
+    /// read the cursor of an event whose Hot row was evicted right after.
+    pub(crate) async fn record_events(
+        &self,
+        command: Id,
+        fingerprint: &str,
+        drafts: Vec<EventDraft>,
+        result: serde_json::Value,
+    ) -> Vec<neha::record::Event> {
+        let appended = self
+            .plane
+            .store
+            .append(AppendRequest::new(command, fingerprint.to_owned(), drafts).with_result(result))
+            .await
+            .unwrap();
+        assert!(!appended.existing);
+        appended.events
+    }
+
     pub(crate) async fn record_with_vault(
         &self,
         command: Id,
