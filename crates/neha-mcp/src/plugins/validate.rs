@@ -677,7 +677,7 @@ fn read_mcp_outgoing_drafts(
     };
     let mut forced = false;
     for (tool, value) in object {
-        if tool.is_empty() || tool.chars().any(char::is_control) {
+        if tool.is_empty() || tool.len() > 128 || tool.chars().any(char::is_control) {
             skipped.push(format!(
                 "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].mcpOutgoingDrafts` names an \
                  invalid tool, so it is ignored"

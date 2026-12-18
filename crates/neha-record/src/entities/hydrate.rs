@@ -1743,8 +1743,28 @@ fn hydrate_hot_projections(
                 ));
             }
         }
-        let scripts = serde_json::from_str(&row.scripts_json)
+        let scripts_json: serde_json::Value = serde_json::from_str(&row.scripts_json)
             .map_err(|error| invalid("skills", &row.skill_id, format!("scripts_json: {error}")))?;
+        let (scripts, script_safety_history) = if scripts_json.is_array() {
+            (
+                serde_json::from_value(scripts_json).map_err(|error| {
+                    invalid("skills", &row.skill_id, format!("scripts_json: {error}"))
+                })?,
+                std::collections::BTreeMap::new(),
+            )
+        } else {
+            #[derive(serde::Deserialize)]
+            struct StoredSkillScripts {
+                scripts: Vec<neha::record::SkillScript>,
+                #[serde(default)]
+                script_safety_history: std::collections::BTreeMap<String, bool>,
+            }
+            let stored: StoredSkillScripts =
+                serde_json::from_value(scripts_json).map_err(|error| {
+                    invalid("skills", &row.skill_id, format!("scripts_json: {error}"))
+                })?;
+            (stored.scripts, stored.script_safety_history)
+        };
         let references = serde_json::from_str(&row.references_json).map_err(|error| {
             invalid("skills", &row.skill_id, format!("references_json: {error}"))
         })?;
@@ -1768,6 +1788,7 @@ fn hydrate_hot_projections(
                 description: row.description.clone(),
                 body: row.body.clone(),
                 scripts,
+                script_safety_history,
                 references,
                 assets,
                 by,

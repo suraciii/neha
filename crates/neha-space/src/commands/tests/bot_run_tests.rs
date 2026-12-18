@@ -2736,6 +2736,7 @@ mod approval {
                 always_ask,
                 outgoing_draft: spec,
             }],
+            script_safety_history: Default::default(),
             references: Vec::new(),
             assets: Vec::new(),
             by: panel.acting,

@@ -285,6 +285,16 @@ pub struct SkillView {
     pub body: String,
     /// The scripts it carries, each stored in the File store by digest.
     pub scripts: Vec<neha::record::SkillScript>,
+    /// Immutable external-read history for scripts this Skill has carried.
+    ///
+    /// Each entry binds one script name and digest to whether the Skill ever
+    /// declared that exact script an external read. The projection stores it
+    /// in the existing `scripts_json` column, so no SQL column is added; it
+    /// survives a plugin replacing the bytes and later restoring the same
+    /// ones. Values only grow from `false` to `true` and are never cleared by
+    /// an update, so historical taint cannot be washed by a later manifest.
+    #[serde(default, skip)]
+    pub script_safety_history: std::collections::BTreeMap<String, bool>,
     /// The reference documents it carries, each stored by digest.
     #[serde(default)]
     pub references: Vec<SkillFile>,

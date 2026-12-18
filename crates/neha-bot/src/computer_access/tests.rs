@@ -502,6 +502,7 @@ fn an_external_read_skill_script_taints_a_later_local_mutation() {
             always_ask: false,
             outgoing_draft: None,
         }],
+        script_safety_history: Default::default(),
         references: Vec::new(),
         assets: Vec::new(),
         by: owner,

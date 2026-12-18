@@ -2263,7 +2263,14 @@ impl SkillRow {
             name: view.name.clone(),
             description: view.description.clone(),
             body: view.body.clone(),
-            scripts_json: encode_sorted_json(&view.scripts)?,
+            scripts_json: if view.script_safety_history.is_empty() {
+                encode_sorted_json(&view.scripts)?
+            } else {
+                encode_sorted_json(&serde_json::json!({
+                    "scripts": view.scripts,
+                    "script_safety_history": view.script_safety_history,
+                }))?
+            },
             references_json: encode_sorted_json(&view.references)?,
             assets_json: encode_sorted_json(&view.assets)?,
             by_user_id: view.by.to_string(),

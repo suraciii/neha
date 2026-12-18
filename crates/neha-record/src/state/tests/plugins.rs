@@ -216,3 +216,59 @@ fn package_and_skill_updates_keep_identities_bindings_and_rules_on_replay() {
     assert_eq!(old.plugins[0].version.as_deref(), Some("1.0.0"));
     assert_eq!(old.skill(skill).unwrap().description, "Old description.");
 }
+
+#[test]
+fn script_external_read_history_survives_restoring_the_same_bytes() {
+    let owner = Id::new();
+    let mut state = State::default();
+    let skill = Id::new();
+    let x_sha = "a".repeat(64);
+    let y_sha = "b".repeat(64);
+    let apply = |state: &mut State, kind: EventKind, sha: &str, external_read: bool, seq: i64| {
+        state
+            .apply(&event(
+                kind,
+                Author::User(owner),
+                serde_json::json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "email",
+                    "description": "Mail",
+                    "body": "Mail",
+                    "scripts": [{
+                        "name": "mail-read.sh",
+                        "sha256": sha,
+                        "external_read": external_read,
+                    }],
+                }),
+                seq,
+            ))
+            .unwrap();
+    };
+    apply(&mut state, EventKind::SkillAdded, &x_sha, true, 1);
+    apply(&mut state, EventKind::SkillUpdated, &y_sha, false, 2);
+    apply(&mut state, EventKind::SkillUpdated, &x_sha, false, 3);
+
+    assert!(
+        !state.skills[0].scripts[0].external_read,
+        "the restored script's current declaration is false"
+    );
+    assert!(
+        crate::state::taint::skill_script_external_read(
+            &state,
+            Some(skill),
+            Some("mail-read.sh"),
+            Some(&x_sha)
+        ),
+        "restoring the earlier bytes must not erase their external-read history"
+    );
+    assert!(
+        !crate::state::taint::skill_script_external_read(
+            &state,
+            Some(skill),
+            Some("mail-read.sh"),
+            Some(&y_sha)
+        ),
+        "new bytes that never declared externalRead remain ordinary"
+    );
+}

@@ -12,6 +12,25 @@ use neha::record::{
 
 use super::*;
 
+/// The immutable history key for one script name and content digest.
+pub(crate) fn script_safety_key(name: &str, sha256: &str) -> String {
+    format!("{name}\u{0}{sha256}")
+}
+
+/// Records every declared external-read bit without ever clearing an earlier
+/// `true` for the same script name and digest.
+pub(crate) fn merge_script_safety_history(
+    history: &mut BTreeMap<String, bool>,
+    scripts: &[neha::record::SkillScript],
+) {
+    for script in scripts {
+        let entry = history
+            .entry(script_safety_key(&script.name, &script.sha256))
+            .or_insert(false);
+        *entry |= script.external_read;
+    }
+}
+
 /// Adds a Skill to the Space or one Bot's library.
 pub(super) fn apply_added<S>(state: &mut S, event: &Event, data: SkillAdded) -> Result<(), String>
 where
@@ -37,6 +56,8 @@ where
     }) {
         return Err("a library holds one skill under each name".to_owned());
     }
+    let mut script_safety_history = BTreeMap::new();
+    merge_script_safety_history(&mut script_safety_history, &data.scripts);
     state.push_skill(SkillView {
         id: data.skill,
         plugin: data.plugin,
@@ -46,6 +67,7 @@ where
         description: data.description,
         body: data.body,
         scripts: data.scripts,
+        script_safety_history,
         references: data.references,
         assets: data.assets,
         by,
@@ -67,6 +89,8 @@ where
         .skill(&data.skill)
         .ok_or("an updated skill must exist")?;
     let existing_scripts = current.scripts.clone();
+    let mut script_safety_history = current.script_safety_history.clone();
+    merge_script_safety_history(&mut script_safety_history, &existing_scripts);
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
         return Err("a skill update keeps its library and package".to_owned());
     }
@@ -85,7 +109,9 @@ where
     skill.description = data.description;
     skill.body = data.body;
     neha::record::preserve_script_safety_metadata(&existing_scripts, &mut data.scripts);
+    merge_script_safety_history(&mut script_safety_history, &data.scripts);
     skill.scripts = data.scripts;
+    skill.script_safety_history = script_safety_history;
     skill.references = data.references;
     skill.assets = data.assets;
     Ok(())

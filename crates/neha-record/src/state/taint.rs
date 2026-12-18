@@ -67,8 +67,11 @@ pub fn skill_script_external_read(
     script: Option<&str>,
     script_sha256: Option<&str>,
 ) -> bool {
-    let (Some(skill), Some(script)) = (skill, script) else {
+    if skill.is_none() && script.is_none() {
         return false;
+    }
+    let (Some(skill), Some(script)) = (skill, script) else {
+        return true;
     };
     let Some(view) = state.skills.iter().find(|view| view.id == skill) else {
         // The Skill left the record after the action ran. Its metadata is no
@@ -76,6 +79,13 @@ pub fn skill_script_external_read(
         // external read: fail closed.
         return true;
     };
+    if let Some(sha256) = script_sha256
+        && let Some(external) = view
+            .script_safety_history
+            .get(&crate::state::skills::script_safety_key(script, sha256))
+    {
+        return *external;
+    }
     let Some(candidate) = view
         .scripts
         .iter()
@@ -1003,6 +1013,7 @@ mod tests {
                 always_ask: false,
                 outgoing_draft: None,
             }],
+            script_safety_history: Default::default(),
             references: Vec::new(),
             assets: Vec::new(),
             by: Id::new(),
@@ -1061,6 +1072,7 @@ mod tests {
                 always_ask: false,
                 outgoing_draft: None,
             }],
+            script_safety_history: Default::default(),
             references: Vec::new(),
             assets: Vec::new(),
             by: Id::new(),

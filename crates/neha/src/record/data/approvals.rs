@@ -386,10 +386,16 @@ impl OutgoingDraftSpec {
         let object = arguments.as_object()?;
         let (to, subject, body) = if !binding.flags.is_empty() {
             let tokens = object.get("arguments")?.as_array()?;
+            if tokens.iter().any(|value| !value.is_string()) {
+                return None;
+            }
             let tokens: Vec<&str> = tokens
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .collect();
+            if !script_arguments_are_unambiguous(&tokens, &binding.flags) {
+                return None;
+            }
             let read = |field: &str| -> Option<String> {
                 let flag = binding.flags.get(field)?;
                 tokens
@@ -427,6 +433,39 @@ impl OutgoingDraftSpec {
             reply_link: self.reply_link.clone(),
         })
     }
+}
+
+/// Whether a script argument list can be rewritten without guessing flag
+/// arity for an undeclared option.
+///
+/// Declared flags always take the next token as their value, even when that
+/// value happens to spell another declared flag (`--body --to`). An
+/// undeclared option immediately followed by a declared flag is ambiguous:
+/// the declared flag could be that option's value (`--folder --to`) or an
+/// independent pair after a boolean option (`--verbose --to old`). Neither
+/// interpretation can be proved from the declaration, so no editable draft
+/// is offered and the call falls back to an ordinary forced Approval.
+fn script_arguments_are_unambiguous(
+    tokens: &[&str],
+    declared: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let declared: std::collections::HashSet<&str> = declared.values().map(String::as_str).collect();
+    let mut index = 0;
+    let mut previous_was_undeclared_flag = false;
+    while index < tokens.len() {
+        let token = tokens[index];
+        if declared.contains(token) {
+            if previous_was_undeclared_flag || index + 1 >= tokens.len() {
+                return false;
+            }
+            index += 2;
+            previous_was_undeclared_flag = false;
+            continue;
+        }
+        previous_was_undeclared_flag = token.starts_with('-') && token != "-";
+        index += 1;
+    }
+    true
 }
 
 impl OutgoingDraftBinding {
@@ -573,6 +612,19 @@ pub fn apply_outgoing_draft_override(
             .get("arguments")
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| "a script outgoing action names no arguments list".to_owned())?;
+        if original.iter().any(|token| !token.is_string()) {
+            return Err("a script outgoing argument is not text".to_owned());
+        }
+        let original_tokens: Vec<&str> = original
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        if !script_arguments_are_unambiguous(&original_tokens, &draft.binding.flags) {
+            return Err(
+                "a script outgoing call has an ambiguous undeclared option before a declared flag"
+                    .to_owned(),
+            );
+        }
         let mut tokens: Vec<String> = Vec::with_capacity(original.len());
         let mut index = 0;
         while index < original.len() {
@@ -580,21 +632,7 @@ pub fn apply_outgoing_draft_override(
                 .as_str()
                 .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
             if declared.contains(token) {
-                // A declared flag is a real pair only when it is followed by a
-                // value that is not itself a declared flag. Otherwise the
-                // token may be the value of an undeclared boolean or option
-                // flag (for example `--folder --to`), so keep it verbatim
-                // instead of consuming the following token.
-                let value_is_plain = original
-                    .get(index + 1)
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|value| !declared.contains(value));
-                if value_is_plain {
-                    index += 2;
-                    continue;
-                }
-                tokens.push(token.to_owned());
-                index += 1;
+                index += 2;
                 continue;
             }
             tokens.push(token.to_owned());
@@ -1903,31 +1941,27 @@ mod tests {
                 .is_none()
         );
 
-        // A value that happens to spell a declared flag belongs to its
-        // undeclared flag and must not be mistaken for a pair to replace.
-        let tricky_original = serde_json::json!({
+        // A declared flag's value may itself spell another declared flag;
+        // the declared pair still owns the following token.
+        let flag_value_original = serde_json::json!({
             "skill": "email",
             "script": "mail-send.sh",
             "arguments": [
                 "send",
-                "--reply-to", "1",
-                "--folder", "--to",
                 "--to", "old@example.com",
                 "--subject", "Old subject",
-                "--body", "old body",
+                "--body", "--to",
             ],
         });
-        let tricky_draft = spec.draft_from_arguments(&tricky_original).unwrap();
+        let flag_value_draft = spec.draft_from_arguments(&flag_value_original).unwrap();
+        assert_eq!(flag_value_draft.values.body, "--to");
         let effective =
-            apply_outgoing_draft_override(&tricky_original, &tricky_draft, &edited).unwrap();
+            apply_outgoing_draft_override(&flag_value_original, &flag_value_draft, &edited)
+                .unwrap();
         assert_eq!(
             effective["arguments"],
             serde_json::json!([
                 "send",
-                "--reply-to",
-                "1",
-                "--folder",
-                "--to",
                 "--to",
                 "new@example.com",
                 "--subject",
@@ -1936,31 +1970,37 @@ mod tests {
                 "new body",
             ])
         );
-        let verbose_original = serde_json::json!({
-            "arguments": [
-                "send",
-                "--verbose",
-                "--to", "old@example.com",
-                "--subject", "Old subject",
-                "--body", "old body",
-            ],
-        });
-        let verbose_draft = spec.draft_from_arguments(&verbose_original).unwrap();
-        let effective =
-            apply_outgoing_draft_override(&verbose_original, &verbose_draft, &edited).unwrap();
-        assert_eq!(
-            effective["arguments"],
-            serde_json::json!([
-                "send",
-                "--verbose",
-                "--to",
-                "new@example.com",
-                "--subject",
-                "New subject",
-                "--body",
-                "new body",
-            ])
-        );
+
+        // An undeclared option immediately before a declared flag is
+        // ambiguous: it may be boolean or it may take the declared token as
+        // its value. No editable draft is offered; the call keeps an ordinary
+        // forced Approval instead of guessing either interpretation.
+        for ambiguous in [
+            serde_json::json!({
+                "arguments": [
+                    "send",
+                    "--verbose",
+                    "--to", "old@example.com",
+                    "--subject", "Old subject",
+                    "--body", "old body",
+                ],
+            }),
+            serde_json::json!({
+                "arguments": [
+                    "send",
+                    "--reply-to", "1",
+                    "--folder", "--to",
+                    "--to", "old@example.com",
+                    "--subject", "Old subject",
+                    "--body", "old body",
+                ],
+            }),
+        ] {
+            assert!(
+                spec.draft_from_arguments(&ambiguous).is_none(),
+                "an ambiguous script option does not become an editable draft"
+            );
+        }
 
         // A partial binding only edits and validates the fields it maps; an
         // unmapped subject is ignored instead of faking content the tool never
