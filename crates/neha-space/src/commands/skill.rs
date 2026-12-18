@@ -353,6 +353,10 @@ pub(super) async fn skill_update(
         None => view.scripts.clone(),
     };
     neha::record::preserve_script_safety_metadata(&view.scripts, &mut scripts);
+    neha_record::state::skills::apply_script_safety_history(
+        &view.script_safety_history,
+        &mut scripts,
+    );
     let result = json!({
         "skill": view.id,
         "name": view.name,

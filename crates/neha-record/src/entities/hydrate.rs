@@ -1757,7 +1757,8 @@ fn hydrate_hot_projections(
             struct StoredSkillScripts {
                 scripts: Vec<neha::record::SkillScript>,
                 #[serde(default)]
-                script_safety_history: std::collections::BTreeMap<String, bool>,
+                script_safety_history:
+                    std::collections::BTreeMap<String, crate::state::ScriptSafetyRecord>,
             }
             let stored: StoredSkillScripts =
                 serde_json::from_value(scripts_json).map_err(|error| {

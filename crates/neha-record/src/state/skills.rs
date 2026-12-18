@@ -17,17 +17,45 @@ pub(crate) fn script_safety_key(name: &str, sha256: &str) -> String {
     format!("{name}\u{0}{sha256}")
 }
 
-/// Records every declared external-read bit without ever clearing an earlier
-/// `true` for the same script name and digest.
-pub(crate) fn merge_script_safety_history(
-    history: &mut BTreeMap<String, bool>,
+/// Records every protective script declaration without ever weakening an
+/// earlier one for the same script name and digest.
+///
+/// Ordinary scripts that declare no protection leave no entry, so their
+/// projection stays the legacy JSON array readable by the previous release.
+pub fn record_script_safety_history(
+    history: &mut BTreeMap<String, ScriptSafetyRecord>,
     scripts: &[neha::record::SkillScript],
 ) {
     for script in scripts {
+        if !script.external_read && !script.always_ask && script.outgoing_draft.is_none() {
+            continue;
+        }
         let entry = history
             .entry(script_safety_key(&script.name, &script.sha256))
-            .or_insert(false);
-        *entry |= script.external_read;
+            .or_default();
+        entry.external_read |= script.external_read;
+        entry.always_ask |= script.always_ask;
+        if entry.outgoing_draft.is_none() {
+            entry.outgoing_draft = script.outgoing_draft.clone();
+        }
+    }
+}
+
+/// Applies the immutable strongest history to the Skill's current scripts so
+/// restored bytes keep their external-read taint and approval/draft gates.
+pub fn apply_script_safety_history(
+    history: &BTreeMap<String, ScriptSafetyRecord>,
+    scripts: &mut [neha::record::SkillScript],
+) {
+    for script in scripts {
+        let Some(record) = history.get(&script_safety_key(&script.name, &script.sha256)) else {
+            continue;
+        };
+        script.external_read |= record.external_read;
+        script.always_ask |= record.always_ask;
+        if let Some(spec) = &record.outgoing_draft {
+            script.outgoing_draft = Some(spec.clone());
+        }
     }
 }
 
@@ -57,7 +85,7 @@ where
         return Err("a library holds one skill under each name".to_owned());
     }
     let mut script_safety_history = BTreeMap::new();
-    merge_script_safety_history(&mut script_safety_history, &data.scripts);
+    record_script_safety_history(&mut script_safety_history, &data.scripts);
     state.push_skill(SkillView {
         id: data.skill,
         plugin: data.plugin,
@@ -90,7 +118,7 @@ where
         .ok_or("an updated skill must exist")?;
     let existing_scripts = current.scripts.clone();
     let mut script_safety_history = current.script_safety_history.clone();
-    merge_script_safety_history(&mut script_safety_history, &existing_scripts);
+    record_script_safety_history(&mut script_safety_history, &existing_scripts);
     if current.library != data.library || current.bot != data.bot || current.plugin != data.plugin {
         return Err("a skill update keeps its library and package".to_owned());
     }
@@ -109,7 +137,8 @@ where
     skill.description = data.description;
     skill.body = data.body;
     neha::record::preserve_script_safety_metadata(&existing_scripts, &mut data.scripts);
-    merge_script_safety_history(&mut script_safety_history, &data.scripts);
+    record_script_safety_history(&mut script_safety_history, &data.scripts);
+    apply_script_safety_history(&script_safety_history, &mut data.scripts);
     skill.scripts = data.scripts;
     skill.script_safety_history = script_safety_history;
     skill.references = data.references;

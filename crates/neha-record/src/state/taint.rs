@@ -80,11 +80,11 @@ pub fn skill_script_external_read(
         return true;
     };
     if let Some(sha256) = script_sha256
-        && let Some(external) = view
+        && let Some(record) = view
             .script_safety_history
             .get(&crate::state::skills::script_safety_key(script, sha256))
     {
-        return *external;
+        return record.external_read;
     }
     let Some(candidate) = view
         .scripts

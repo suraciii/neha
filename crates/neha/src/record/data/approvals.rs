@@ -393,17 +393,8 @@ impl OutgoingDraftSpec {
                 .iter()
                 .filter_map(serde_json::Value::as_str)
                 .collect();
-            if !script_arguments_are_unambiguous(&tokens, &binding.flags) {
-                return None;
-            }
-            let read = |field: &str| -> Option<String> {
-                let flag = binding.flags.get(field)?;
-                tokens
-                    .windows(2)
-                    .rev()
-                    .find(|pair| pair[0] == flag)
-                    .map(|pair| pair[1].to_owned())
-            };
+            let parsed = parse_script_flags(&tokens, &binding.flags).ok()?;
+            let read = |field: &str| -> Option<String> { parsed.values.get(field).cloned() };
             (
                 read("to").unwrap_or_default(),
                 read("subject").filter(|value| !value.trim().is_empty()),
@@ -435,8 +426,18 @@ impl OutgoingDraftSpec {
     }
 }
 
-/// Whether a script argument list can be rewritten without guessing flag
-/// arity for an undeclared option.
+/// The sequential reading of one script argument list.
+struct ParsedScriptFlags {
+    /// The value each canonical draft field's flag carried; the last pair for
+    /// a repeated flag wins.
+    values: std::collections::BTreeMap<String, String>,
+    /// Tokens belonging to a declared `--flag value` pair, including values
+    /// that themselves spell a declared flag.
+    declared_indices: std::collections::BTreeSet<usize>,
+}
+
+/// Parses declared script flag pairs in one pass shared by drafting and
+/// rewriting.
 ///
 /// Declared flags always take the next token as their value, even when that
 /// value happens to spell another declared flag (`--body --to`). An
@@ -445,19 +446,34 @@ impl OutgoingDraftSpec {
 /// independent pair after a boolean option (`--verbose --to old`). Neither
 /// interpretation can be proved from the declaration, so no editable draft
 /// is offered and the call falls back to an ordinary forced Approval.
-fn script_arguments_are_unambiguous(
+fn parse_script_flags(
     tokens: &[&str],
     declared: &std::collections::BTreeMap<String, String>,
-) -> bool {
-    let declared: std::collections::HashSet<&str> = declared.values().map(String::as_str).collect();
+) -> Result<ParsedScriptFlags, &'static str> {
+    let mapping: std::collections::BTreeMap<&str, &str> = declared
+        .iter()
+        .map(|(field, flag)| (flag.as_str(), field.as_str()))
+        .collect();
+    let mut parsed = ParsedScriptFlags {
+        values: std::collections::BTreeMap::new(),
+        declared_indices: std::collections::BTreeSet::new(),
+    };
     let mut index = 0;
     let mut previous_was_undeclared_flag = false;
     while index < tokens.len() {
         let token = tokens[index];
-        if declared.contains(token) {
-            if previous_was_undeclared_flag || index + 1 >= tokens.len() {
-                return false;
+        if let Some(field) = mapping.get(token) {
+            if previous_was_undeclared_flag {
+                return Err("an undeclared option immediately before a declared flag is ambiguous");
             }
+            let Some(value) = tokens.get(index + 1) else {
+                return Err("a declared flag names no value");
+            };
+            parsed
+                .values
+                .insert((*field).to_owned(), (*value).to_owned());
+            parsed.declared_indices.insert(index);
+            parsed.declared_indices.insert(index + 1);
             index += 2;
             previous_was_undeclared_flag = false;
             continue;
@@ -465,7 +481,7 @@ fn script_arguments_are_unambiguous(
         previous_was_undeclared_flag = token.starts_with('-') && token != "-";
         index += 1;
     }
-    true
+    Ok(parsed)
 }
 
 impl OutgoingDraftBinding {
@@ -602,12 +618,6 @@ pub fn apply_outgoing_draft_override(
         .cloned()
         .ok_or_else(|| "the outgoing action arguments are not a JSON object".to_owned())?;
     if !draft.binding.flags.is_empty() {
-        let declared = draft
-            .binding
-            .flags
-            .values()
-            .map(String::as_str)
-            .collect::<std::collections::HashSet<_>>();
         let original = object
             .get("arguments")
             .and_then(serde_json::Value::as_array)
@@ -619,24 +629,14 @@ pub fn apply_outgoing_draft_override(
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        if !script_arguments_are_unambiguous(&original_tokens, &draft.binding.flags) {
-            return Err(
-                "a script outgoing call has an ambiguous undeclared option before a declared flag"
-                    .to_owned(),
-            );
-        }
+        let parsed =
+            parse_script_flags(&original_tokens, &draft.binding.flags).map_err(str::to_owned)?;
         let mut tokens: Vec<String> = Vec::with_capacity(original.len());
-        let mut index = 0;
-        while index < original.len() {
-            let token = original[index]
-                .as_str()
-                .ok_or_else(|| "a script outgoing argument is not text".to_owned())?;
-            if declared.contains(token) {
-                index += 2;
+        for (index, token) in original_tokens.iter().enumerate() {
+            if parsed.declared_indices.contains(&index) {
                 continue;
             }
-            tokens.push(token.to_owned());
-            index += 1;
+            tokens.push((*token).to_owned());
         }
         let mut push_pair = |field: &str, value: &str| {
             if let Some(flag) = draft.binding.flags.get(field)
@@ -1958,6 +1958,38 @@ mod tests {
         let effective =
             apply_outgoing_draft_override(&flag_value_original, &flag_value_draft, &edited)
                 .unwrap();
+        assert_eq!(
+            effective["arguments"],
+            serde_json::json!([
+                "send",
+                "--to",
+                "new@example.com",
+                "--subject",
+                "New subject",
+                "--body",
+                "new body",
+            ])
+        );
+        let message_spec = OutgoingDraftSpec {
+            kind: OutgoingDraftKind::Message,
+            ..spec.clone()
+        };
+        let spoof_original = serde_json::json!({
+            "skill": "message",
+            "script": "message-send.sh",
+            "arguments": [
+                "send",
+                "--to", "real@example.com",
+                "--body", "--to",
+                "--subject", "Old subject",
+            ],
+        });
+        let spoof_draft = message_spec.draft_from_arguments(&spoof_original).unwrap();
+        assert_eq!(spoof_draft.values.to, "real@example.com");
+        assert_eq!(spoof_draft.values.subject.as_deref(), Some("Old subject"));
+        assert_eq!(spoof_draft.values.body, "--to");
+        let effective =
+            apply_outgoing_draft_override(&spoof_original, &spoof_draft, &edited).unwrap();
         assert_eq!(
             effective["arguments"],
             serde_json::json!([

@@ -394,7 +394,8 @@ copy_dto!(SkillDto, SkillView {
     description: String = "String::new",
     body: String = "String::new",
     scripts: Vec<SkillScript> = "Default::default",
-    script_safety_history: BTreeMap<String, bool> = "Default::default",
+    script_safety_history: BTreeMap<String, crate::state::ScriptSafetyRecord> =
+        "Default::default",
     references: Vec<SkillFile> = "Default::default",
     assets: Vec<SkillFile> = "Default::default",
     by: Id = "Default::default",

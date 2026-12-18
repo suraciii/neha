@@ -2562,6 +2562,10 @@ fn component_events(
         let mut scripts = files.scripts.clone();
         if let Some(old) = existing {
             neha::record::preserve_script_safety_metadata(&old.scripts, &mut scripts);
+            neha_record::state::skills::apply_script_safety_history(
+                &old.script_safety_history,
+                &mut scripts,
+            );
         }
         let safety_metadata = scripts.iter().any(|script| {
             script.external_read || script.always_ask || script.outgoing_draft.is_some()
