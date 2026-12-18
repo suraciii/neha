@@ -54,6 +54,7 @@ export interface ShellContext {
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
   ensureLocalSpace?: (options?: { fromRestart?: boolean }) => Promise<string>;
   ensureLocalSession?: (origin: any) => Promise<boolean>;
+  exchangeDesktopSessionTicket?: (origin: any) => Promise<boolean>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
   fetchHostConfig?: (origin: any) => Promise<any>;
@@ -93,6 +94,7 @@ export interface ShellContext {
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: () => Promise<any>;
   openLocalSpaceInBrowser?: () => Promise<{ ok: boolean; message?: string }>;
+  openLocalSpaceInBrowserFromMenu?: () => void;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;

@@ -1109,8 +1109,14 @@ impl HostStore {
     ) -> Result<Option<HostAccount>, HostError> {
         let identifier = identifier.trim();
         if identifier.contains('@') {
+            if let Some((account, _)) = self.account_by_email(identifier).await? {
+                return Ok(Some(account));
+            }
+            // A Local username may itself contain '@' (for example a Windows
+            // UPN). Resolve it as an email only when one matches, then fall
+            // back to the username so offline recovery still finds the Owner.
             Ok(self
-                .account_by_email(identifier)
+                .account_by_username(identifier)
                 .await?
                 .map(|(account, _)| account))
         } else {

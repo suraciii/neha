@@ -249,7 +249,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                 </Show>
                 <span class="group-members__name">
                   {botName(known.member.id)}
-                  <Show when={known.added_by}>
+                  <Show when={props.soloLocal === true ? null : known.added_by}>
                     {(adder) => (
                       <span class="group-members__note">
                         {t("group.members.addedBy", { name: userName(adder()) })}
@@ -257,7 +257,9 @@ export default function GroupMembers(props: GroupMembersProps) {
                     )}
                   </Show>
                 </span>
-                <Badge>{roleLabel(roleOf(known))}</Badge>
+                <Show when={!props.soloLocal}>
+                  <Badge>{roleLabel(roleOf(known))}</Badge>
+                </Show>
                 <Show
                   when={canManage()}
                   fallback={
@@ -290,11 +292,11 @@ export default function GroupMembers(props: GroupMembersProps) {
                   <Button
                     disabled={busy()}
                     ariaLabel={
-                      canManage()
-                        ? t("group.members.revokeBot", {
+                      props.soloLocal || !canManage()
+                        ? t("group.members.removeBot", {
                             name: botName(known.member.id),
                           })
-                        : t("group.members.removeBot", {
+                        : t("group.members.revokeBot", {
                             name: botName(known.member.id),
                           })
                     }
@@ -304,7 +306,9 @@ export default function GroupMembers(props: GroupMembersProps) {
                         : void change(known.member, false)
                     }
                   >
-                    {canManage() ? t("group.members.revoke") : t("common.remove")}
+                    {props.soloLocal || !canManage()
+                      ? t("common.remove")
+                      : t("group.members.revoke")}
                   </Button>
                 </Show>
               </div>

@@ -23,6 +23,9 @@ export type SidebarSettingsEntry = "standing" | "memory";
 
 export interface SidebarScheduleProps {
   standing: StandingWorkState;
+  // A one-person Local Deployment speaks in the personal voice when its
+  // Automations are paused; a shared Space names the admin.
+  soloLocal?: boolean;
   onPause: (work: string, paused: boolean) => void;
   // Re-reads the list after a failed read; it is not a refresh control.
   onLoad: () => void;
@@ -129,7 +132,11 @@ export default function SidebarSchedule(props: {
         </div>
 
         <Show when={standing().spacePaused}>
-          <Banner tone="info">{t("bot.standing.spacePaused")}</Banner>
+          <Banner tone="info">
+            {props.schedule.soloLocal
+              ? t("bot.standing.spacePausedPersonal")
+              : t("bot.standing.spacePaused")}
+          </Banner>
         </Show>
 
         {/* A failed read or an unanswered pause gets one plain sentence and a

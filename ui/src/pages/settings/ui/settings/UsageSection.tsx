@@ -74,6 +74,8 @@ function dayText(day: string, withYear: boolean): string {
 
 export default function UsageSection(props: {
   shown: boolean;
+  /** A personal Local Space names its one-person usage simply Usage. */
+  soloLocal?: boolean;
   /** Declares the period control in the Settings head instead of the pane. */
   onHead?: (head: SettingsSectionHead | null) => void;
   period: UsagePeriod;
@@ -606,7 +608,9 @@ export default function UsageSection(props: {
         class="settings-section personal-usage"
         aria-busy={props.status === "loading" ? "true" : undefined}
       >
-        <h2 class="settings-section__title">{t("settings.usage.title")}</h2>
+        <h2 class="settings-section__title">
+          {props.soloLocal ? t("settings.solo.usage") : t("settings.usage.title")}
+        </h2>
         <Show when={!props.onHead}>
           <UsagePeriodPicker
             period={props.period}

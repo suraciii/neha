@@ -872,7 +872,9 @@ export default function BoardThread(props: BoardThreadProps) {
           when={narrow()}
           fallback={
             <span class="board-thread__meta">
-              {t("boards.threadOwner", { name: userName(props.task.owner) })}
+              <Show when={!props.soloLocal}>
+                {t("boards.threadOwner", { name: userName(props.task.owner) })}
+              </Show>
               <Show when={props.task.assignee}>
                 {(bot) => (
                   <span>
@@ -884,9 +886,11 @@ export default function BoardThread(props: BoardThreadProps) {
           }
         >
           <span class="board-thread__meta board-thread__meta--phone">
-            <span class="board-thread__meta-text">
-              {t("boards.threadOwner", { name: userName(props.task.owner) })}
-            </span>
+            <Show when={!props.soloLocal}>
+              <span class="board-thread__meta-text">
+                {t("boards.threadOwner", { name: userName(props.task.owner) })}
+              </span>
+            </Show>
             <Show when={taskExecutor(props.task)}>
               {(bot) => (
                 <span class="board-thread__meta-text">
@@ -960,7 +964,11 @@ export default function BoardThread(props: BoardThreadProps) {
             <section class="board-thread__requests" aria-label={t("boards.thread.requests")}>
               <h2 class="board-thread__requests-title">{t("boards.thread.requests")}</h2>
               <Show when={!canPost() && waitingApprovals().length > 0}>
-                <p class="board-thread__note">{t("boards.thread.waitingApproval")}</p>
+                <p class="board-thread__note">
+                  {props.soloLocal
+                    ? t("boards.thread.waitingApprovalPersonal")
+                    : t("boards.thread.waitingApproval")}
+                </p>
               </Show>
               <For each={shownApprovals()}>
                 {(approval) =>

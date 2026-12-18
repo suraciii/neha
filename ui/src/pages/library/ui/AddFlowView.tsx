@@ -14,6 +14,8 @@ export interface AddFlowViewProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  // A one-person Local Deployment never offers a Space credential scope.
+  soloLocal?: boolean;
   busy: boolean;
   onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
   onOAuthClientSet: (
@@ -78,6 +80,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
           accountId={props.accountId}
           isAdmin={props.isAdmin}
           members={props.members}
+          soloLocal={props.soloLocal}
           busy={props.busy}
           scope={props.flow.connectionScope()}
           onScopeChange={props.flow.actions.setScope}

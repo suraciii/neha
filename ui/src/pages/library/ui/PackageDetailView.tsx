@@ -27,6 +27,8 @@ export interface PackageDetailViewProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  // A one-person Local Deployment never offers a Space credential scope.
+  soloLocal?: boolean;
   busy: boolean;
   error: string | null;
   updateAvailable: boolean;
@@ -450,6 +452,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             accountId={props.accountId}
             isAdmin={props.isAdmin}
             members={props.members}
+            soloLocal={props.soloLocal}
             busy={props.busy}
             scope={props.scope}
             onScopeChange={props.onScopeChange}
@@ -487,7 +490,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
               const read = () => props.serverTools[server.server];
               const result = () => read()?.result ?? null;
               function signIn() {
-                void props.onSignIn(server.server, props.scope);
+                void props.onSignIn(server.server, props.soloLocal ? "user" : props.scope);
               }
               function retry() {
                 void props.onRetry(server.server);

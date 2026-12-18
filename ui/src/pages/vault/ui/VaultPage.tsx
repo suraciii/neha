@@ -51,6 +51,9 @@ export interface VaultPageProps {
   computers?: Accessor<Computer[]>;
   entries: Accessor<VaultEntry[]>;
   status: Accessor<VaultReadStatus>;
+  // A one-person Local Deployment has no other person to attribute a Space
+  // MCP credential to, so its rows omit the scope/owner prefix.
+  soloLocal?: boolean;
   onRefresh: () => Promise<"ready" | "error" | "superseded">;
   onOpenPlugins: () => void;
   // Narrows the phone's Settings head to the page that is open.
@@ -342,7 +345,11 @@ export default function VaultPage(props: VaultPageProps) {
             </Show>
             <Show when={workspace.mcpServers().length > 0}>
               <ul class="vault-rows">
-                <ForMcp servers={workspace.mcpServers()} onOpenPlugins={props.onOpenPlugins} />
+                <ForMcp
+                  servers={workspace.mcpServers()}
+                  soloLocal={props.soloLocal === true}
+                  onOpenPlugins={props.onOpenPlugins}
+                />
               </ul>
             </Show>
           </section>
@@ -419,7 +426,7 @@ export default function VaultPage(props: VaultPageProps) {
   );
 }
 
-function ForMcp(props: { servers: McpServer[]; onOpenPlugins: () => void }) {
+function ForMcp(props: { servers: McpServer[]; soloLocal?: boolean; onOpenPlugins: () => void }) {
   return (
     <For each={props.servers}>
       {(server) => (
@@ -427,8 +434,10 @@ function ForMcp(props: { servers: McpServer[]; onOpenPlugins: () => void }) {
           <span class="vault-entry__copy">
             <span class="vault-entry__label">{server.name}</span>
             <span class="vault-entry__meta">
-              {server.scope === "space" ? t("vault.mcp.scope.space") : t("vault.mcp.scope.user")} ·{" "}
-              {server.by_name} ·{" "}
+              <Show when={!props.soloLocal}>
+                {server.scope === "space" ? t("vault.mcp.scope.space") : t("vault.mcp.scope.user")}{" "}
+                · {server.by_name} ·{" "}
+              </Show>
               {server.connected ? t("vault.mcp.connected") : t("vault.mcp.disconnected")}
               <Show when={server.credential}>{(kind) => <> · {credentialLabel(kind())}</>}</Show>
             </span>

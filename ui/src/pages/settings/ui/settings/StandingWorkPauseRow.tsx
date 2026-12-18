@@ -1,5 +1,6 @@
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
 import CheckRow from "@/shared/ui/CheckRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
@@ -14,6 +15,8 @@ export default function StandingWorkPauseRow(props: {
   canManage: boolean;
   busy: boolean;
   soloLocal?: boolean;
+  // The section's Retry, when its policy read failed.
+  onRefresh?: () => Promise<void>;
   onStandingWorkPaused: (value: boolean) => Promise<boolean>;
 }) {
   const [confirming, setConfirming] = createSignal(false);
@@ -67,6 +70,15 @@ export default function StandingWorkPauseRow(props: {
           : undefined
       }
     >
+      <Show when={props.status === "error"}>
+        <Banner
+          tone="error"
+          retryLabel={t("common.retry")}
+          onRetry={() => void props.onRefresh?.()}
+        >
+          {t("settings.read.error")}
+        </Banner>
+      </Show>
       <InlineConfirm
         armed={confirming()}
         label={confirmLabel()}

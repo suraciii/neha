@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::super::CommandContext;
 use super::super::fixtures::TestSpace;
-use super::super::space_info::space_info;
+use super::super::space_info::{is_solo_local, space_info};
 use super::test_support::{pending, vault_recorder_space};
 use crate::config::{DeploymentMode, SpaceConfig};
 use crate::ssh::{SshEgress, SshPool};
@@ -31,6 +31,24 @@ async fn seed_members(space: &TestSpace, count: usize, is_admin: bool) {
     space
         .record(Id::new(), "seed-space-info-members", drafts, json!({}))
         .await;
+}
+
+/// Records one User joining the Space and returns their id.
+async fn seed_member(space: &TestSpace, display_name: &str, is_admin: bool) -> Id {
+    let user = Id::new();
+    space
+        .record(
+            Id::new(),
+            "seed-space-info-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(user),
+                json!({"display_name": display_name, "is_admin": is_admin}),
+            )],
+            json!({}),
+        )
+        .await;
+    user
 }
 
 #[tokio::test]
@@ -99,6 +117,56 @@ async fn a_local_space_stops_being_solo_local_once_a_second_member_joins() {
         value.get("solo_local").is_none(),
         "a false solo_local is omitted from the wire: {value}"
     );
+}
+
+#[tokio::test]
+async fn a_member_leaving_restores_solo_local() {
+    let space = TestSpace::open().await;
+    let owner = seed_member(&space, "Owner", true).await;
+    let member = seed_member(&space, "Member", false).await;
+    assert!(
+        !space_info(&space.context()).await.unwrap().solo_local,
+        "two members keep collaboration"
+    );
+    assert!(!space.plane.solo_local());
+    space
+        .record(
+            Id::new(),
+            "member-leaves-space-info",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+            json!({}),
+        )
+        .await;
+    let info = space_info(&space.context()).await.unwrap();
+    assert!(
+        info.solo_local,
+        "the remaining owner is solo again after the second member leaves"
+    );
+    assert_eq!(serde_json::to_value(&info).unwrap()["solo_local"], true);
+    assert!(space.plane.solo_local());
+}
+
+#[tokio::test]
+async fn the_solo_local_rule_needs_a_local_deployment_and_at_most_one_member() {
+    let space = TestSpace::open().await;
+    seed_members(&space, 1, true).await;
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(is_solo_local(DeploymentMode::Local, &state));
+        assert!(!is_solo_local(DeploymentMode::Standalone, &state));
+        assert!(!is_solo_local(DeploymentMode::Cluster, &state));
+    }
+    assert!(space.plane.solo_local());
+    seed_members(&space, 1, false).await;
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(!is_solo_local(DeploymentMode::Local, &state));
+    }
+    assert!(!space.plane.solo_local());
 }
 
 #[tokio::test]

@@ -8,6 +8,11 @@ import type { ConsoleLinks } from "./consoleLinks";
 export default function RosterAccountMenu(props: {
   accountName: string;
   role: string;
+  // A one-person Local Space has no role distinction to name beside the User.
+  soloLocal?: boolean;
+  // Signing out this client while it has no password or passkey would leave
+  // the Desktop app with no way to sign back in, so the item is withheld.
+  lockedOutIfSignedOut?: boolean;
   // The Console pages this Hosted Space links to; null on a Local Space, which
   // keeps Settings and Sign out alone.
   consoleLinks?: ConsoleLinks | null;
@@ -60,7 +65,9 @@ export default function RosterAccountMenu(props: {
         header={
           <div class="action-menu__head">
             <span class="action-menu__name">{props.accountName}</span>
-            <span class="action-menu__role">{props.role}</span>
+            <Show when={!props.soloLocal}>
+              <span class="action-menu__role">{props.role}</span>
+            </Show>
           </div>
         }
       >
@@ -97,7 +104,9 @@ export default function RosterAccountMenu(props: {
           label={t(props.consoleLinks ? "spaces.hosted.settings" : "roster.settings")}
           onSelect={props.onSettings}
         />
-        <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
+        <Show when={!props.lockedOutIfSignedOut}>
+          <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
+        </Show>
       </MenuPanel>
     </div>
   );

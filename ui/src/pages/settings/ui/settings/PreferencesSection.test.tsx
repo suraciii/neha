@@ -117,6 +117,24 @@ describe("PreferencesSection", () => {
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
+  it("shows the Automations read failure with Retry in a personal Local Space", () => {
+    const onRefreshPolicies = vi.fn(async () => {});
+    const view = renderSection({
+      soloLocal: true,
+      standingWorkPaused: false,
+      standingLoaded: false,
+      standingStatus: "error",
+      canManageStanding: true,
+      onStandingWorkPaused: vi.fn(async () => true),
+      onRefreshPolicies,
+    });
+
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    const retry = view.getByRole("button", { name: "Try again" });
+    flush(() => fireEvent.click(retry));
+    expect(onRefreshPolicies).toHaveBeenCalledOnce();
+  });
+
   it("groups choices by where they survive in the app and in a browser", () => {
     const restore = installDesktopBridge();
     try {

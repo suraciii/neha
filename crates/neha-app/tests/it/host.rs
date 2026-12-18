@@ -374,6 +374,7 @@ async fn host_me(headers: HeaderMap) -> Json<Value> {
         "created_at": CREATED_AT,
         "has_authenticator": false,
         "has_password": true,
+        "has_passkey": false,
     }))
 }
 
@@ -1451,6 +1452,7 @@ async fn email_change_me(State(host): State<EmailChangeHost>, headers: HeaderMap
     let mut me = host.account.lock().await.clone();
     me["has_password"] = json!(host.setup.has_password);
     me["has_authenticator"] = json!(host.setup.has_authenticator);
+    me["has_passkey"] = json!(false);
     Json(me).into_response()
 }
 

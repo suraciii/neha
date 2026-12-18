@@ -64,6 +64,14 @@ export default function PageViewer(props: PageViewerProps) {
   const [shareUsers, setShareUsers] = createSignal<string[]>([]);
   const [shareError, setShareError] = createSignal<string | null>(null);
   const [savingShare, setSavingShare] = createSignal(false);
+  // A live Member change can shrink the Space into a personal Local one while
+  // Share is open: drop the dialog so its focus trap does not outlive it.
+  createEffect(
+    () => props.soloLocal === true && sharing(),
+    (close) => {
+      if (close) setSharing(false);
+    },
+  );
 
   const [confirmingDelete, setConfirmingDelete] = createSignal(false);
   const [deleteError, setDeleteError] = createSignal<string | null>(null);

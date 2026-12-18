@@ -24,6 +24,9 @@ export interface InstallFlowDeps {
   bots: Accessor<Bot[]>;
   servers: Accessor<McpServer[]>;
   members: Accessor<number>;
+  // Whether this is a one-person Local Deployment; its installs never offer a
+  // Space credential scope. Absent keeps the multi-member Admin behavior.
+  soloLocal?: Accessor<boolean>;
   libraryBusy: Accessor<boolean>;
   error: Accessor<string | null>;
   previewEntry: (entry: IndexEntryView) => Promise<PackageView | null>;
@@ -60,7 +63,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   const name = () => packageView()?.name ?? entry()?.name ?? "";
   const displayName = () => displayPackageName(name(), packageView()?.source ?? entrySource());
   const error = () => failure() ?? deps.error();
-  const canChooseScope = () => deps.isAdmin();
+  const canChooseScope = () => !(deps.soloLocal?.() ?? false) && deps.isAdmin();
   const connectionScope = (): "space" | "user" => (canChooseScope() ? scope() : "user");
   const servers = () => {
     const ids = new Set(packageServerIds(packageView() ?? { servers: [], skills: [] }));

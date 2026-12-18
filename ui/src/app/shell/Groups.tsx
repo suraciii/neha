@@ -22,6 +22,9 @@ import MemberPictures from "@/shared/ui/MemberPictures";
 interface GroupRowProps {
   group: Group;
   account: Account;
+  // A one-person Local Deployment has no other people to share a Group with,
+  // so its Public badge never appears.
+  soloLocal?: boolean;
   bots: Bot[];
   users: User[];
   active: boolean;
@@ -101,7 +104,7 @@ export function GroupRow(props: GroupRowProps) {
       <span class="roster__text">
         <span class="roster__top">
           <span class="roster__name">{props.group.name}</span>
-          <Show when={props.group.everyone}>
+          <Show when={!props.soloLocal && props.group.everyone}>
             <Badge class="roster__badge">{t("group.public")}</Badge>
           </Show>
           <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>

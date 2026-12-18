@@ -648,7 +648,7 @@ test("remove-if keeps a record that names another Computer", async (t) => {
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 0);
 });
 
-test("pairing CLI children never inherit relay settings", async (t) => {
+test("pairing CLI children never inherit relay or desktop sign-in settings", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-env-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const log = path.join(home, "env.log");
@@ -660,6 +660,7 @@ test("pairing CLI children never inherit relay settings", async (t) => {
       `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({`,
       '  url: process.env.NEHA_RELAY_URL ?? null,',
       '  token: process.env.NEHA_RELAY_TOKEN ?? null,',
+      '  auth: process.env.NEHA_DESKTOP_LOCAL_AUTH ?? null,',
       '  home: process.env.NEHA_COMPUTER_HOME ?? null,',
       '}) + "\\n");',
       `require(${JSON.stringify(FAKE_CLI)});`,
@@ -671,9 +672,11 @@ test("pairing CLI children never inherit relay settings", async (t) => {
   const saved = {
     url: process.env.NEHA_RELAY_URL,
     token: process.env.NEHA_RELAY_TOKEN,
+    auth: process.env.NEHA_DESKTOP_LOCAL_AUTH,
   };
   process.env.NEHA_RELAY_URL = "https://relay.example.com";
   process.env.NEHA_RELAY_TOKEN = "inherited-secret";
+  process.env.NEHA_DESKTOP_LOCAL_AUTH = "1";
   try {
     // The synchronous read path (`computer pairings --json`) and the async
     // writer path both start from the Desktop's environment.
@@ -684,6 +687,8 @@ test("pairing CLI children never inherit relay settings", async (t) => {
     else process.env.NEHA_RELAY_URL = saved.url;
     if (saved.token === undefined) delete process.env.NEHA_RELAY_TOKEN;
     else process.env.NEHA_RELAY_TOKEN = saved.token;
+    if (saved.auth === undefined) delete process.env.NEHA_DESKTOP_LOCAL_AUTH;
+    else process.env.NEHA_DESKTOP_LOCAL_AUTH = saved.auth;
   }
   const runs = fs
     .readFileSync(log, "utf8")
@@ -694,6 +699,7 @@ test("pairing CLI children never inherit relay settings", async (t) => {
   for (const run of runs) {
     assert.equal(run.url, null, "the pairing CLI child does not inherit NEHA_RELAY_URL");
     assert.equal(run.token, null, "the pairing CLI child does not inherit NEHA_RELAY_TOKEN");
+    assert.equal(run.auth, null, "the pairing CLI child does not inherit NEHA_DESKTOP_LOCAL_AUTH");
     assert.equal(run.home, path.join(home, "computer"));
   }
 });

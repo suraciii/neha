@@ -35,7 +35,13 @@ pub fn has_forwarding_marker(headers: &HeaderMap) -> bool {
         "x-forwarded-for",
         "x-forwarded-host",
         "x-forwarded-proto",
+        "x-forwarded-port",
         "x-real-ip",
+        "x-client-ip",
+        "cf-connecting-ip",
+        "true-client-ip",
+        "fly-client-ip",
+        "fastly-client-ip",
     ]
     .iter()
     .any(|name| headers.contains_key(*name))
@@ -661,7 +667,13 @@ mod tests {
             "x-forwarded-for",
             "x-forwarded-host",
             "x-forwarded-proto",
+            "x-forwarded-port",
             "x-real-ip",
+            "x-client-ip",
+            "cf-connecting-ip",
+            "true-client-ip",
+            "fly-client-ip",
+            "fastly-client-ip",
         ] {
             let mut headers = HeaderMap::new();
             headers.insert(name, HeaderValue::from_static("1"));

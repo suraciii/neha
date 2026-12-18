@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { AccountSection, createAccountSectionState } from "@/shared/account";
 import {
@@ -10,6 +10,7 @@ import {
   type ExternalProviderView,
   type HostMe,
   type LinkedIdentityView,
+  type Session,
   type User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -46,6 +47,7 @@ const identity: HostMe = {
   created_at: 0,
   has_authenticator: false,
   has_password: false,
+  has_passkey: false,
 };
 
 type SectionProps = Parameters<typeof AccountSection>[0];
@@ -53,6 +55,7 @@ type SectionProps = Parameters<typeof AccountSection>[0];
 function renderSection(
   overrides: Partial<DeploymentConfig> = {},
   extra: Partial<SectionProps> = {},
+  liveHostIdentity?: () => HostMe | null,
 ) {
   return render(() => (
     <AccountSection
@@ -81,6 +84,7 @@ function renderSection(
       onChangePassword={async () => false}
       onNote={() => {}}
       {...extra}
+      hostIdentity={liveHostIdentity ? liveHostIdentity() : extra.hostIdentity}
     />
   ));
 }
@@ -124,7 +128,31 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   history.replaceState(null, "", "/");
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
 });
+
+// Stands in for the Desktop Space page's preload bridge, whose presence is
+// what tells the client it runs inside the app.
+function installDesktopBridge(): void {
+  (window as Window).nehaDesktop = { openSpaces: vi.fn() } as unknown as Window["nehaDesktop"];
+}
+
+const soloLocalDeployment: Partial<DeploymentConfig> = {
+  require_email: false,
+  email_delivery: false,
+  deployment_mode: "local",
+  address_mode: "single_origin",
+  connect_enabled: false,
+};
+
+function sessionFixtures(): Session[] {
+  const seen = { createdAt: 1_700_000_000_000_000, lastSeen: 1_700_000_001_000_000 };
+  return [
+    { id: "s1", kind: "browser", name: "This browser", current: true, ...seen },
+    { id: "s2", kind: "cli", name: "laptop", current: false, ...seen },
+    { id: "s3", kind: "desktop", name: "Work desktop", current: false, ...seen },
+  ];
+}
 
 describe("AccountSection email verification", () => {
   it("keeps the code input to six digits", async () => {
@@ -862,6 +890,117 @@ describe("AccountSection Local loopback mode", () => {
     expect(view.container.querySelector('input[name="current_password"]')).toBeNull();
     expect(view.container.textContent).toContain(
       "Set a password so you can sign in from another browser with this username and password.",
+    );
+  });
+});
+
+describe("AccountSection sign-out self-lockout guard", () => {
+  it("hides the self-lockout sign-outs on a passwordless Desktop solo Space and keeps other-session revocation", async () => {
+    installDesktopBridge();
+    const view = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      sessions: sessionFixtures(),
+      sessionsStatus: "ready",
+    });
+
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull(),
+    );
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(
+      view.getByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeTruthy();
+    // Ending the other sessions is still safe and stays available.
+    expect(view.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Session actions for Work desktop" })).toBeTruthy();
+    // A Desktop session names its client kind in the User's words.
+    expect(view.container.textContent).toContain("Desktop app ·");
+  });
+
+  it("returns the sign-out controls once a password or passkey exists without re-reading the shell's identity", async () => {
+    installDesktopBridge();
+    const [current, setCurrent] = createSignal<HostMe>({
+      ...identity,
+      has_password: false,
+      has_passkey: false,
+    });
+    const view = renderSection(soloLocalDeployment, { soloLocal: true }, () => current());
+
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    // The shell already read this identity; the section does not duplicate it.
+    expect(hostMe).not.toHaveBeenCalled();
+
+    flush(() => setCurrent({ ...current(), has_password: true }));
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    expect(
+      view.queryByText(
+        "Set a password or passkey under Password & sign-in before signing out this client.",
+      ),
+    ).toBeNull();
+
+    flush(() => setCurrent({ ...current(), has_password: false, has_passkey: true }));
+    expect(view.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+  });
+
+  it("keeps sign-out available in an external browser, a shared Local Space, and a Hosted Space", () => {
+    const passwordless = { ...identity, has_password: false, has_passkey: false };
+    const browser = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: passwordless,
+    });
+    expect(browser.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(browser.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    browser.unmount();
+
+    installDesktopBridge();
+    const multiMember = renderSection(soloLocalDeployment, {
+      soloLocal: false,
+      hostIdentity: passwordless,
+    });
+    expect(multiMember.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(multiMember.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    multiMember.unmount();
+
+    const hosted = renderSection({}, { soloLocal: false, hostIdentity: passwordless });
+    expect(hosted.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(hosted.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+  });
+
+  it("names the Devices & security title and omits the redundant role in a solo Local Space", () => {
+    installDesktopBridge();
+    const owner = { id: "account-1", display_name: "Ada", is_admin: true, role: "owner" as const };
+    const view = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hideTitle: false,
+      account: owner,
+      hostIdentity: identity,
+    });
+    expect(view.getByRole("heading", { level: 2, name: "Devices & security" })).toBeTruthy();
+    expect(view.queryByRole("heading", { level: 2, name: "Account & security" })).toBeNull();
+    expect(view.container.querySelector(".settings-section__meta")?.textContent?.trim()).toBe(
+      "Ada",
+    );
+    view.unmount();
+
+    const shared = renderSection(
+      {},
+      {
+        soloLocal: false,
+        hideTitle: false,
+        account: owner,
+        identity: null,
+        hostIdentity: identity,
+      },
+    );
+    expect(shared.getByRole("heading", { level: 2, name: "Account & security" })).toBeTruthy();
+    expect(shared.container.querySelector(".settings-section__meta")?.textContent?.trim()).toBe(
+      "Ada · Space Owner",
     );
   });
 });

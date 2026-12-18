@@ -265,6 +265,9 @@ impl ControlPlane {
                 name.as_deref(),
             )
             .await?;
+        // Binding a passkey is a credential change: automatic Desktop restore
+        // must not outlive it.
+        self.withdraw_desktop_session_tickets().await?;
         Ok(PasskeyView {
             id: URL_SAFE_NO_PAD.encode(credential_id),
             created_at: stored.created_at,
@@ -500,6 +503,9 @@ impl ControlPlane {
             return Err(invalid_code());
         }
         self.authenticators.clear_confirmation(account).await;
+        // A confirmed Authenticator is a credential change: automatic Desktop
+        // restore must not outlive it.
+        self.withdraw_desktop_session_tickets().await?;
         Ok(())
     }
 
@@ -632,6 +638,11 @@ impl ControlPlane {
     /// Returns whether the Account has a confirmed Authenticator.
     pub async fn has_authenticator(&self, account: Id) -> Result<bool, HostingError> {
         Ok(self.store.has_authenticator(account).await?)
+    }
+
+    /// Returns whether the Account has at least one bound passkey.
+    pub async fn has_passkey(&self, account: Id) -> Result<bool, HostingError> {
+        Ok(self.store.has_passkey(account).await?)
     }
 
     /// Confirms one current RFC 6238 step for an Account change.

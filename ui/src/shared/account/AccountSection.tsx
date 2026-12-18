@@ -5,12 +5,14 @@ import {
   api,
   type DeploymentConfig,
   type HostAccount,
+  type HostMe,
   isLocalDeployment,
   isLocalLoopbackOnly,
   type Session,
   type User,
 } from "@/shared/api";
 import { createResendCooldown } from "@/shared/authentication";
+import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -32,6 +34,7 @@ import ExternalIdentities from "./ExternalIdentities";
 import { roleLabel } from "./labels";
 import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
+import { lockedOutIfSignedOut as lockedOutRule } from "./state";
 import TerminalLoginSection from "./TerminalLoginSection";
 
 // What a session's client kind is called in the User's words. A kind this build
@@ -73,6 +76,15 @@ export default function AccountSection(props: {
   // A personal Local Space leads with its devices and folds its credential
   // factors under "Password & sign-in".
   soloLocal?: boolean;
+  // The Host identity the shell already read. Omitted in the Console and
+  // standalone tests, where this section reads it itself.
+  hostIdentity?: HostMe | null;
+  // Reports a fresh identity after a credential change, so the shell's
+  // account menu lockout state follows immediately.
+  onHostIdentityChange?: (identity: HostMe | null) => void;
+  // Whether signing out this client would lock the User out of a personal
+  // Local Space. The shell owns the condition; omitted callers derive it.
+  lockedOutIfSignedOut?: boolean;
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
@@ -188,9 +200,24 @@ export default function AccountSection(props: {
       return openShortcutLayer({ id: "phone-connect", close: closePhone });
     },
   );
-  const [hostIdentity, setHostIdentity] = createSignal<
-    (HostAccount & { has_authenticator: boolean; has_password?: boolean }) | null
-  >(null);
+  const [localHostIdentity, setLocalHostIdentity] = createSignal<HostMe | null>(null);
+  const hostIdentity = () =>
+    props.hostIdentity !== undefined ? props.hostIdentity : localHostIdentity();
+  function applyHostIdentity(next: HostMe | null): void {
+    if (props.hostIdentity !== undefined) props.onHostIdentityChange?.(next);
+    else setLocalHostIdentity(next);
+  }
+  // The shell's identity is the one authority when it hands one in; otherwise
+  // this section reads its own on first show. Either way the lockout rule reads
+  // the same identity fields.
+  const lockedOut = () =>
+    props.lockedOutIfSignedOut ??
+    lockedOutRule({
+      soloLocal: soloLocal(),
+      isDesktopClient: spacePageBridge() !== null,
+      hasPassword: hostIdentity()?.has_password,
+      hasPasskey: hostIdentity()?.has_passkey,
+    });
   const needsCurrentPassword = () => hostIdentity()?.has_password !== false;
   const [verifyRequested, setVerifyRequested] = createSignal(false);
   const [verifyCode, setVerifyCode] = createSignal("");
@@ -231,16 +258,16 @@ export default function AccountSection(props: {
 
   async function refreshHostIdentity(): Promise<void> {
     try {
-      setHostIdentity(await api.hostMe());
+      applyHostIdentity(await api.hostMe());
     } catch {
-      setHostIdentity(null);
+      applyHostIdentity(null);
     }
   }
 
   createEffect(
-    () => props.shown,
-    (visible) => {
-      if (visible) void refreshHostIdentity();
+    () => props.shown && props.hostIdentity === undefined,
+    (ownsRead) => {
+      if (ownsRead) void refreshHostIdentity();
     },
   );
 
@@ -351,10 +378,11 @@ export default function AccountSection(props: {
   // flight; the re-read is what the caller reports either way.
   async function settleEmailChange(account: HostAccount | null): Promise<void> {
     if (account) {
-      setHostIdentity((current) =>
+      const current = hostIdentity();
+      applyHostIdentity(
         current
           ? { ...current, ...account }
-          : { ...account, has_authenticator: false, has_password: false },
+          : { ...account, has_authenticator: false, has_password: false, has_passkey: false },
       );
     }
     setEmailChangeOpen(false);
@@ -671,7 +699,11 @@ export default function AccountSection(props: {
             </div>
             <Show when={passkeysOpen()}>
               <div id="settings-account-passkeys" class="settings-account__factor-body">
-                <AccountPasskeys state={props.state} onSessionExpired={props.onSessionExpired} />
+                <AccountPasskeys
+                  state={props.state}
+                  onSessionExpired={props.onSessionExpired}
+                  onChanged={() => void refreshHostIdentity()}
+                />
               </div>
             </Show>
           </div>
@@ -811,10 +843,14 @@ export default function AccountSection(props: {
             class="settings-section settings-account"
           >
             <Show when={!props.hideTitle}>
-              <h2 class="settings-section__title">{t("settings.section.account")}</h2>
+              <h2 class="settings-section__title">
+                {soloLocal() ? t("settings.accountDevices") : t("settings.section.account")}
+              </h2>
             </Show>
             <p class="settings-section__meta">
-              {props.account.display_name} · {props.identity || roleLabel(props.account.role)}
+              {soloLocal()
+                ? props.account.display_name
+                : `${props.account.display_name} · ${props.identity || roleLabel(props.account.role)}`}
             </p>
             <Show when={props.operator && !isLocalDeployment(props.deployment)}>
               <Badge tone="subtle">{t("settings.members.operator")}</Badge>
@@ -1127,7 +1163,14 @@ export default function AccountSection(props: {
                     </Show>
                   </Show>
                 </Show>
-                <div class="panel__foot panel__foot--end">{signOutControls()}</div>
+                <div class="panel__foot panel__foot--end">
+                  <Show
+                    when={!lockedOut()}
+                    fallback={<p class="panel__note">{t("settings.account.signOut.lockedOut")}</p>}
+                  >
+                    {signOutControls()}
+                  </Show>
+                </div>
               </div>
             </section>
 

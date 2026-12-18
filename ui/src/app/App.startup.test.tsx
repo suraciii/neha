@@ -108,6 +108,9 @@ beforeEach(() => {
     root_origin: window.location.origin,
   });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue(config);
+  // The signed-in shell reads the Host identity for the account menu's
+  // sign-out guard; a Space without that route answers not_found.
+  vi.spyOn(api, "hostMe").mockRejectedValue(new ApiError(404, "not_found", "not found"));
 });
 
 describe("App startup", () => {

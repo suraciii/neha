@@ -1138,7 +1138,13 @@ fn loopback_address(address: std::net::IpAddr) -> bool {
 /// Returns whether Neha Desktop launched this process with its Local-only
 /// authentication routes enabled (`NEHA_DESKTOP_LOCAL_AUTH=1`).
 fn desktop_local_auth_from_env() -> bool {
-    std::env::var("NEHA_DESKTOP_LOCAL_AUTH").is_ok_and(|value| value == "1")
+    desktop_local_auth_from_value(std::env::var("NEHA_DESKTOP_LOCAL_AUTH").ok().as_deref())
+}
+
+/// Returns whether a `NEHA_DESKTOP_LOCAL_AUTH` value enables the Local-only
+/// authentication routes.
+fn desktop_local_auth_from_value(value: Option<&str>) -> bool {
+    value == Some("1")
 }
 
 /// Returns whether a Host authority names the SingleOrigin listener's origin.
@@ -1650,7 +1656,6 @@ impl DeploymentRuntime {
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
-        let pool_config = ComputePoolConfig::default();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
@@ -1662,6 +1667,19 @@ impl DeploymentRuntime {
             None,
         )
         .expect("a test deployment policy");
+        Self::for_test_with_policy(config, store, policy)
+    }
+
+    /// Builds hosting state from one resolved policy for policy-boundary tests.
+    #[cfg(test)]
+    pub(crate) fn for_test_with_policy(
+        config: Config,
+        store: HostStore,
+        policy: DeploymentPolicy,
+    ) -> Arc<Self> {
+        let pool_config = ComputePoolConfig::default();
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let proxy = ProxyConfig::from_env(neha_space::config::DeploymentMode::Local)
             .expect("the local proxy policy");
         let mail_http = mail::build_http_client().expect("a mail client");
@@ -1720,6 +1738,7 @@ impl DeploymentRuntime {
                 #[cfg(feature = "postgres")]
                 cluster_pool: None,
                 space_control: std::sync::Mutex::new(None),
+                desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
@@ -2215,6 +2234,7 @@ impl DeploymentRuntime {
                 #[cfg(feature = "postgres")]
                 cluster_pool,
                 space_control: std::sync::Mutex::new(None),
+                desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
@@ -2650,6 +2670,7 @@ impl DeploymentRuntime {
                 env_default_space_quota,
                 cluster_pool: Some(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
+                desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
             }),
@@ -2869,5 +2890,21 @@ mod relay_visitor_tests {
         assert_eq!(relay_visitor(Some(loopback)), zero);
         assert_eq!(relay_visitor(Some(mapped)), zero);
         assert_eq!(relay_visitor(None), zero);
+    }
+}
+
+#[cfg(test)]
+mod desktop_local_auth_tests {
+    use super::desktop_local_auth_from_value;
+
+    #[test]
+    fn only_one_enables_desktop_local_auth() {
+        assert!(desktop_local_auth_from_value(Some("1")));
+        for value in [Some("true"), Some("0"), Some(""), Some(" 1"), None] {
+            assert!(
+                !desktop_local_auth_from_value(value),
+                "only the exact value 1 enables Desktop routes: {value:?}"
+            );
+        }
     }
 }

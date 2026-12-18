@@ -186,6 +186,8 @@ function rowActionLabel(action: string, name: string): string {
 export default function ComputersSection(
   props: SectionProps & {
     state: ReturnType<typeof createComputersSectionState>;
+    /** A personal Local Space names its own machine simply Computers. */
+    soloLocal?: boolean;
     /** A narrow viewport draws the page head in the dialog, not in the pane. */
     mobile?: boolean;
     /** A section page that is not its list names the phone's head. */
@@ -3118,7 +3120,9 @@ export default function ComputersSection(
         }}
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
-        <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
+        <h2 class="settings-section__title">
+          {props.soloLocal ? t("settings.solo.computers") : t("settings.section.computers")}
+        </h2>
         <Show when={!addOpen() && selected() === null}>
           <p class="settings-section__meta">{t("settings.computers.intro")}</p>
         </Show>

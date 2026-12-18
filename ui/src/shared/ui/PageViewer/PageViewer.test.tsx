@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Commands, PageView, User } from "@/shared/api";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
@@ -241,5 +242,31 @@ describe("PageViewer", () => {
     expect(meta).toContain("Version 2");
     expect(meta).not.toContain("Only you");
     expect(meta.split("·")).toHaveLength(2);
+  });
+
+  it("closes an open Share dialog when the Space becomes a personal Local one", async () => {
+    const shown = page();
+    const [solo, setSolo] = createSignal(false);
+    const commands = {
+      command: vi.fn(async () => shown),
+    } as unknown as Commands;
+    const view = render(() => (
+      <PageViewer
+        page={shown.id}
+        commands={commands}
+        account={account}
+        users={users}
+        boards={[board()]}
+        soloLocal={solo()}
+        pageEvents={0}
+        onClose={() => {}}
+      />
+    ));
+    await waitFor(() => expect(element(view.container, ".page-viewer__frame")).toBeTruthy());
+    fireEvent.click(button(view.container, "Share"));
+    await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
+
+    flush(() => setSolo(true));
+    await waitFor(() => expect(sheet(".page-share")).toBeNull());
   });
 });

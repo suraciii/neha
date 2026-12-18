@@ -766,11 +766,14 @@ const core = {
   "settings.account.signOut.everywhere.armed": "Sign out everywhere?",
   "settings.account.signOut.everywhere.hint":
     "This signs out every client in every Space, including this one.",
+  "settings.account.signOut.lockedOut":
+    "Set a password or passkey under Password & sign-in before signing out this client.",
   "settings.account.signOut.others": "Sign out other sessions",
   "settings.account.signOut.others.confirm": "Sign out others",
   "settings.account.signOut.others.done": "Other sessions signed out",
   "settings.account.signOut.others.hint":
     "Sign out all other sessions across Spaces? You’ll stay signed in here.",
+  "settings.accountDevices": "Devices & security",
   "settings.account.yourSpaces.failed": "Your Spaces could not be opened.",
   "settings.account.yourSpaces.note":
     "This Space belongs to a hosted deployment. Open Your Spaces to manage the Spaces on your account.",

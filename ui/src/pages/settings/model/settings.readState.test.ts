@@ -321,6 +321,7 @@ function harness(
       writeReviewModel: vi.fn(async () => {}),
       open: () => route.open,
       section: () => route.section,
+      soloLocal: () => false,
     } satisfies SettingsDeps);
     return () => {
       runtime?.dispose();

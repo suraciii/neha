@@ -1139,9 +1139,22 @@ pub fn require_admin_origin(
 }
 
 pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(), HostApiError> {
-    let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(first) = origins.next() else {
         return Ok(());
     };
+    // A malformed or repeated Origin is never treated as absent: failing
+    // closed keeps a proxy from smuggling an unreadable value past the check.
+    let Ok(origin) = first.to_str() else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
+    if origins.next().is_some() {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    }
     // The Host decides which origin this request should have come from; a
     // Local Space accepts its loopback origin and its external HTTPS origin,
     // and nothing else.
@@ -2446,10 +2459,12 @@ async fn me(
 ) -> Result<Json<HostMe>, HostApiError> {
     let has_authenticator = hosting.has_authenticator(authed.account.id).await?;
     let has_password = hosting.has_password(authed.account.id).await?;
+    let has_passkey = hosting.has_passkey(authed.account.id).await?;
     Ok(Json(HostMe {
         account: authed.account,
         has_authenticator,
         has_password,
+        has_passkey,
     }))
 }
 
