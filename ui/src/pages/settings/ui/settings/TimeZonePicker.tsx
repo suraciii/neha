@@ -51,7 +51,8 @@ export default function TimeZonePicker() {
     return [
       follow,
       ...listTimeZones(locale()).map((option) => ({
-        ...zoneOption(option.id),
+        value: option.id,
+        label: `${option.id} · ${option.offsetLabel}`,
         description: option.localizedName === "" ? undefined : option.localizedName,
         keywords: option.searchText,
       })),

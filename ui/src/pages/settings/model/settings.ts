@@ -369,7 +369,7 @@ export function createSettings(deps: SettingsDeps) {
   // invitation list, so the section stays idle for that reader.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
-    if (!account()?.is_admin) {
+    if (!untrack(account)?.is_admin) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
     }

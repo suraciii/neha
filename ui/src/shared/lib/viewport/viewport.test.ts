@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { watchViewportHeight } from "./viewport";
 
@@ -8,6 +8,16 @@ interface FakeViewport {
   addEventListener: (type: string, listener: () => void) => void;
   removeEventListener: (type: string, listener: () => void) => void;
 }
+
+const originalVisualViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+
+afterEach(() => {
+  if (originalVisualViewport) {
+    Object.defineProperty(window, "visualViewport", originalVisualViewport);
+  } else {
+    Reflect.deleteProperty(window, "visualViewport");
+  }
+});
 
 describe("the viewport height", () => {
   it("follows the visual viewport and removes it on cleanup", () => {

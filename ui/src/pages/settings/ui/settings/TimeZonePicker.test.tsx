@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
@@ -69,6 +69,22 @@ function mockDeviceWithoutTimeZone(): () => void {
   };
 }
 
+// Full ICU enumeration is covered in timeZone.test.ts; picker UI tests use a
+// small representative set covering standard, localized, and quarter-hour zones.
+const TEST_TIME_ZONES = [
+  "America/New_York",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Australia/Eucla",
+  "Europe/London",
+];
+
+let supportedValuesSpy: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  supportedValuesSpy = vi.spyOn(Intl, "supportedValuesOf").mockReturnValue(TEST_TIME_ZONES);
+});
+
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
@@ -77,6 +93,7 @@ afterEach(() => {
   flush(() => setLocale("en-US"));
   setTimeZonePreference("system");
   localStorage.clear();
+  vi.restoreAllMocks();
 });
 
 describe("TimeZonePicker", () => {
@@ -235,19 +252,16 @@ describe("TimeZonePicker", () => {
     // An untouched locale and preference pair stays off the 15-minute cache.
     flush(() => setLocale("zh-CN"));
     flush(() => setTimeZonePreference("Asia/Tokyo"));
-    const spy = vi.spyOn(Intl, "supportedValuesOf");
-    try {
-      const view = render(() => <TimeZonePicker />);
-      const trigger = view.getByRole("button", { name: "时区" });
-      expect(trigger.textContent).toContain("Asia/Tokyo · UTC+09:00");
-      expect(spy).not.toHaveBeenCalled();
-      expect(document.querySelector(".combobox__popover")).toBeNull();
+    supportedValuesSpy.mockClear();
 
-      flush(() => fireEvent.click(trigger));
-      expect(spy).toHaveBeenCalled();
-      expect(optionLabels().length).toBeGreaterThan(300);
-    } finally {
-      spy.mockRestore();
-    }
+    const view = render(() => <TimeZonePicker />);
+    const trigger = view.getByRole("button", { name: "时区" });
+    expect(trigger.textContent).toContain("Asia/Tokyo · UTC+09:00");
+    expect(supportedValuesSpy).not.toHaveBeenCalled();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
+
+    flush(() => fireEvent.click(trigger));
+    expect(supportedValuesSpy).toHaveBeenCalledWith("timeZone");
+    expect(optionLabels().length).toBeGreaterThanOrEqual(TEST_TIME_ZONES.length);
   });
 });

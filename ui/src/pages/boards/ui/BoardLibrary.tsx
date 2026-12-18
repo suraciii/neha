@@ -74,11 +74,10 @@ export default function BoardLibrary(props: BoardLibraryProps) {
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
 
-  async function load(): Promise<void> {
-    const targetBoard = props.board.board;
+  async function load(targetBoard = props.board.board, commands = props.commands): Promise<void> {
     const current = ++generation;
     try {
-      const answer = await props.commands.command("board_library", {
+      const answer = await commands.command("board_library", {
         board: targetBoard,
       });
       if (disposed || current !== generation || props.board.board !== targetBoard) return;
@@ -132,8 +131,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   );
 
   createEffect(
-    () => [props.board.board, props.events(), props.pageEvents] as const,
-    ([board], previous) => {
+    () => [props.board.board, props.commands, props.events(), props.pageEvents] as const,
+    ([board, commands], previous) => {
       if (previous === undefined || previous[0] !== board) {
         uploadGeneration += 1;
         deleteGeneration += 1;
@@ -148,7 +147,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         setArmedFile(null);
         setDeletingFile(null);
       }
-      void load();
+      void load(board, commands);
     },
   );
 

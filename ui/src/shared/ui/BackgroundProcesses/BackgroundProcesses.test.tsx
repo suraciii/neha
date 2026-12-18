@@ -65,8 +65,6 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
   return found;
 }
 
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
 function setClipboard(writeText: ReturnType<typeof vi.fn>) {
@@ -419,19 +417,20 @@ describe("BackgroundProcessSection refreshes", () => {
 
     // The process exits while its terminal is open. The transport wake must
     // refresh the list and the row must stay open and pull the final screen.
-    status = "exited";
-    sessions = [item({ status: "exited", exit_code: 0 })];
-    commands.onBackgroundProcessesChanged?.("p1");
-    await waitFor(
-      () =>
-        expect(
-          command.mock.calls.filter(([name]) => name === "process_session_inspect"),
-        ).toHaveLength(2),
-      { timeout: 2000 },
-    );
-    await waitFor(() =>
-      expect(view.container.querySelector(".process-screen")?.textContent).toContain("bye"),
-    );
+    vi.useFakeTimers();
+    try {
+      status = "exited";
+      sessions = [item({ status: "exited", exit_code: 0 })];
+      commands.onBackgroundProcessesChanged?.("p1");
+      await vi.advanceTimersByTimeAsync(200);
+      flush();
+      expect(
+        command.mock.calls.filter(([name]) => name === "process_session_inspect"),
+      ).toHaveLength(2);
+      expect(view.container.querySelector(".process-screen")?.textContent).toContain("bye");
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
       view.container
         .querySelector<HTMLButtonElement>(".process-expand")
@@ -450,33 +449,44 @@ describe("BackgroundProcessSection refreshes", () => {
     await waitFor(() => expect(listCalls(command)).toBe(1));
 
     // A Computer this surface is not watching cannot make it read.
-    commands.onBackgroundProcessesChanged?.("p2");
-    await wait(150);
-    expect(listCalls(command)).toBe(1);
+    vi.useFakeTimers();
+    try {
+      commands.onBackgroundProcessesChanged?.("p2");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(listCalls(command)).toBe(1);
 
-    // Three wakes of one batch cost one read, the reconnect wake included.
-    commands.onBackgroundProcessesChanged?.("p1");
-    commands.onBackgroundProcessesChanged?.("p1");
-    commands.onBackgroundProcessesChanged?.("");
-    await waitFor(() => expect(listCalls(command)).toBe(2), { timeout: 2000 });
-    await wait(150);
-    expect(listCalls(command)).toBe(2);
+      // Three wakes of one batch cost one read, the reconnect wake included.
+      commands.onBackgroundProcessesChanged?.("p1");
+      commands.onBackgroundProcessesChanged?.("p1");
+      commands.onBackgroundProcessesChanged?.("");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(listCalls(command)).toBe(2);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(listCalls(command)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe("BackgroundProcessesPill", () => {
   it("asks nothing when the Space predates the process commands", async () => {
-    const command = vi.fn(async () => {
-      throw new Error("unexpected command");
-    });
-    const commands = {
-      command,
-      supportsBackgroundProcesses: () => false,
-    } as unknown as Commands;
-    const view = render(() => <BackgroundProcessesPill commands={commands} chat="h1" />);
-    await wait(150);
-    expect(command).not.toHaveBeenCalled();
-    expect(view.container.querySelector(".chat__processes")).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async () => {
+        throw new Error("unexpected command");
+      });
+      const commands = {
+        command,
+        supportsBackgroundProcesses: () => false,
+      } as unknown as Commands;
+      const view = render(() => <BackgroundProcessesPill commands={commands} chat="h1" />);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(command).not.toHaveBeenCalled();
+      expect(view.container.querySelector(".chat__processes")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

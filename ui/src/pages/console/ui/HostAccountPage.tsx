@@ -29,22 +29,24 @@ export default function HostAccountPage(props: {
   const [sessionsStatus, setSessionsStatus] = createSignal<SessionsStatus>("idle");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<unknown | null>(null);
-  const [identity, setIdentity] = createSignal<HostMe>({
-    ...props.account,
-    has_authenticator: false,
-    has_password: false,
-  });
+  const [fetchedIdentity, setFetchedIdentity] = createSignal<HostMe | null>(null);
+  const identity = (): HostMe =>
+    fetchedIdentity() ?? {
+      ...props.account,
+      has_authenticator: false,
+      has_password: false,
+    };
   const [identityStatus, setIdentityStatus] = createSignal<"loading" | "ready" | "error">(
     "loading",
   );
-  const [users, setUsers] = createSignal([
+  const users = () => [
     {
       id: identity().id,
       display_name: identity().display_name,
       role: (identity().is_operator ? "owner" : "member") as SpaceAccount["role"],
       authenticator: identity().has_authenticator,
     },
-  ]);
+  ];
   const account = (): SpaceAccount => ({
     id: identity().id,
     display_name: identity().display_name,
@@ -68,8 +70,7 @@ export default function HostAccountPage(props: {
     setIdentityStatus("loading");
     try {
       const value = await api.hostMe();
-      setIdentity(value);
-      setUsers((rows) => rows.map((row) => ({ ...row, authenticator: value.has_authenticator })));
+      setFetchedIdentity(value);
       setIdentityStatus("ready");
     } catch (reason) {
       setIdentityStatus("error");

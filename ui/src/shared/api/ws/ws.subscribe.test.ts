@@ -293,9 +293,12 @@ describe("record subscription", () => {
   });
 
   it("omits the time zone when the browser cannot name one", async () => {
-    const dateTimeFormat = vi.spyOn(Intl, "DateTimeFormat").mockImplementationOnce(() => {
+    function brokenDateTimeFormat(): Intl.DateTimeFormat {
       throw new Error("no time zone");
-    });
+    }
+    const dateTimeFormat = vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementationOnce(brokenDateTimeFormat);
     vi.stubGlobal("WebSocket", FakeSocket);
     const commands = new Commands();
     try {

@@ -962,38 +962,36 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 initialScope={shown() === "personal-models" ? "personal" : undefined}
                 lastProviderDefault={props.state.lastProviderDefault}
                 failure={props.state.error}
-                model={{
-                  state: sections.models,
-                  providers: props.state.providers,
-                  models: props.state.models,
-                  catalogLoadStatus: props.state.catalogLoadStatus,
-                  providersStatus: props.state.providersStatus,
-                  deploymentCredit: props.state.quotaStatus?.deployment_credit ?? null,
-                  defaultThinking: props.state.defaultThinking,
-                  vendors: props.state.vendors,
-                  catalog: props.state.catalog,
-                  admin: props.state.account.is_admin,
-                  busy: props.state.busy,
-                  onConnect: props.actions.onConnect,
-                  onProvider: props.actions.onProvider,
-                  onProviderEdit: props.actions.onProviderEdit,
-                  onRefresh: props.actions.onRefresh,
-                  onTest: props.actions.onProviderTest,
-                  onTestProvider: props.actions.onProviderTestDraft,
-                  onAddModels: props.actions.onProviderAddModels,
-                  onRemoveModel: props.actions.onProviderRemoveModel,
-                  onSetModelsEnabled: props.actions.onProviderSetModelsEnabled,
-                  onRefreshCatalog: props.actions.onRefreshCatalog,
-                  onRefreshProviders: props.actions.onRefreshProviders,
-                  onRemove: props.actions.onRemove,
-                  onDefault: props.actions.onDefault,
-                  onSet: props.actions.onSet,
-                  onReset: props.actions.onResetModel,
-                  onPreviewCatalog: props.actions.onPreviewCatalog,
-                  onPreviewProvider: props.actions.onPreviewProvider,
-                  onCatalog: props.actions.onCatalog,
-                  onNote: noteFor("models"),
-                }}
+                state={sections.models}
+                providers={props.state.providers}
+                models={props.state.models}
+                catalogLoadStatus={props.state.catalogLoadStatus}
+                providersStatus={props.state.providersStatus}
+                deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
+                defaultThinking={props.state.defaultThinking}
+                vendors={props.state.vendors}
+                catalog={props.state.catalog}
+                admin={props.state.account.is_admin}
+                busy={props.state.busy}
+                onConnect={props.actions.onConnect}
+                onProvider={props.actions.onProvider}
+                onProviderEdit={props.actions.onProviderEdit}
+                onRefresh={props.actions.onRefresh}
+                onTest={props.actions.onProviderTest}
+                onTestProvider={props.actions.onProviderTestDraft}
+                onAddModels={props.actions.onProviderAddModels}
+                onRemoveModel={props.actions.onProviderRemoveModel}
+                onSetModelsEnabled={props.actions.onProviderSetModelsEnabled}
+                onRefreshCatalog={props.actions.onRefreshCatalog}
+                onRefreshProviders={props.actions.onRefreshProviders}
+                onRemove={props.actions.onRemove}
+                onDefault={props.actions.onDefault}
+                onSet={props.actions.onSet}
+                onReset={props.actions.onResetModel}
+                onPreviewCatalog={props.actions.onPreviewCatalog}
+                onPreviewProvider={props.actions.onPreviewProvider}
+                onCatalog={props.actions.onCatalog}
+                onNote={noteFor("models")}
               />
             </Show>
 

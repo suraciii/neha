@@ -7,6 +7,7 @@ import {
   onCleanup,
   onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import type { Bot, BotListEntry, Commands, Computer, VaultBots, VaultEntry } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
@@ -180,7 +181,8 @@ export default function VaultTab(props: VaultTabProps) {
       // write based on it may meet a Space that changed since. It never leaves
       // a loading state it did not own: with no answer to show, the read
       // failure and its retry are the honest state.
-      if (read() === "loading" || read() === "idle") {
+      const currentRead = untrack(read);
+      if (currentRead === "loading" || currentRead === "idle") {
         setRead("error");
         return;
       }
@@ -320,7 +322,7 @@ export default function VaultTab(props: VaultTabProps) {
       setGrantError(null);
       setRevokeErrors({});
       setSelected("");
-      synced = props.vaultEvents() ?? null;
+      synced = untrack(() => props.vaultEvents() ?? null);
       pendingSync = false;
       void load();
     },
@@ -344,7 +346,8 @@ export default function VaultTab(props: VaultTabProps) {
       // arrived meanwhile waits for it instead of superseding it: if its own
       // read failed, the generation guard would discard the answer the loading
       // state is waiting to show and the tab would never leave it.
-      if (read() === "loading" || read() === "idle") {
+      const currentRead = untrack(read);
+      if (currentRead === "loading" || currentRead === "idle") {
         pendingSync = true;
         return;
       }

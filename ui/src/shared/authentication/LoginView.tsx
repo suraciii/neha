@@ -65,7 +65,7 @@ export default function LoginView(props: LoginViewProps) {
   // Deployment with password sign-in off), and open registration leads with it
   // as well. Every other entry point still opens on the password it has always
   // used.
-  const [mode, setMode] = createSignal<AuthMode>(
+  const [mode, setMode] = createSignal<AuthMode>(() =>
     emailOtpEnabled() && (!passwordLogin() || openRegistration()) ? "otp" : "password",
   );
   const [identifier, setIdentifier] = createSignal("");

@@ -128,8 +128,13 @@ describe("the mobile client", () => {
     space.holdCreates();
     flush(() => fireEvent.click(create() as HTMLButtonElement));
     await waitFor(() => expect(space.asked).toContain("bot_create"));
-    fireEvent.keyDown(document, { key: "Escape" });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(document, { key: "Escape" });
+      await vi.advanceTimersByTimeAsync(50);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(sheet()).toBeTruthy();
     // Once the Space has refused, the sheet can be left again: the refusal is
     // named, Escape closes the sheet, and the plus takes the focus back.

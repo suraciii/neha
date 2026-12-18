@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { ApiError, api, type BrowserConnectStarted, type DeploymentConfig } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
@@ -54,7 +54,7 @@ function unreachable(reason: unknown): boolean {
 // holds a credential; an approval leaves the page for the workspace.
 export default function ConnectView(props: ConnectViewProps) {
   const [state, setState] = createSignal<ConnectState>(
-    props.initiallyOffline === true ? "offline" : "idle",
+    untrack(() => (props.initiallyOffline === true ? "offline" : "idle")),
   );
   const [started, setStarted] = createSignal<BrowserConnectStarted | null>(null);
   const [remaining, setRemaining] = createSignal(0);

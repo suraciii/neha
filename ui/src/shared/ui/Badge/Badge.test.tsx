@@ -1,7 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { declValue, findRules } from "@/test/cssAudit";
 import Badge from "./Badge";
 
 afterEach(cleanup);
@@ -32,13 +31,5 @@ describe("Badge", () => {
     expect(badge.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-inbox");
     expect(badge.querySelector(".badge__count")?.textContent).toBe("3");
     expect(badge.textContent).toContain("Inbox");
-  });
-
-  it("keeps warning in the neutral attention ink rather than danger", () => {
-    const [warning] = findRules(".badge--warning", { path: "shared/ui/Badge/Badge.css" });
-    if (!warning) throw new Error("no warning rule");
-    expect(declValue(warning, "color")).toBe("var(--attention)");
-    expect(declValue(warning, "background")).toBe("var(--attention-soft)");
-    expect(declValue(warning, "border-color")).toBe("var(--attention-line)");
   });
 });

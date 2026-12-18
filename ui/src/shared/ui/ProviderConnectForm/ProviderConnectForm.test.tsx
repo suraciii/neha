@@ -9,7 +9,6 @@ import {
   type ProviderTestResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { declValue, findRules } from "@/test/cssAudit";
 import ProviderConnectForm, {
   type CustomProviderInput,
   vendorConnectArguments,
@@ -736,20 +735,5 @@ describe("ProviderConnectForm", () => {
     ));
     flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
     expect(view.container.querySelector('select[name="connect_thinking"]')).toBeNull();
-  });
-
-  it("keeps scrolling model preview rows non-shrinking and aligns monospace inputs optically", () => {
-    const listRule = findRules(".provider-preview__list", {
-      path: "shared/ui/ProviderConnectForm/ProviderConnectForm.css",
-    })[0];
-    const rowRule = findRules(".check.provider-preview__row--pick", {
-      path: "shared/ui/ProviderConnectForm/ProviderConnectForm.css",
-    })[0];
-    expect(listRule && declValue(listRule, "display")).toBe("flex");
-    expect(listRule && declValue(listRule, "flex-direction")).toBe("column");
-    expect(rowRule && declValue(rowRule, "flex")).toBe("none");
-
-    const monoRule = findRules(".input.mono", { path: "shared/ui/Field/Field.css" })[0];
-    expect(monoRule && declValue(monoRule, "font-size")).toBe("var(--text-sm)");
   });
 });

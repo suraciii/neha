@@ -6,6 +6,7 @@ import { type ComponentProps, createSignal, createStore, flush } from "solid-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Account,
+  ApiError,
   api,
   type Bot,
   type Computer,
@@ -358,6 +359,8 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
 beforeEach(() => {
   setLocale("en-US");
   vi.spyOn(api, "passkeys").mockResolvedValue([]);
+  vi.spyOn(api, "hostMe").mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  vi.spyOn(api, "identities").mockResolvedValue({ identities: [] });
 });
 
 afterEach(() => {

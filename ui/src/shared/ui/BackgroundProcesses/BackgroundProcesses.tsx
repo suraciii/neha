@@ -168,7 +168,7 @@ function createProcessDialogState(
 // reduces that key to one string, because a Solid effect reruns on every
 // upstream notification even when every field still reads the same.
 function createLiveProcessInspect(
-  commands: Commands,
+  commands: () => Commands,
   item: () => ProcessSessionItem | undefined,
   active: () => boolean,
 ) {
@@ -210,7 +210,7 @@ function createLiveProcessInspect(
       setFailed(false);
     }
     try {
-      const answer = await commands.command("process_session_inspect", {
+      const answer = await commands().command("process_session_inspect", {
         computer: target.computer,
         session_id: target.sessionId,
         // A pipe has no terminal screen; its retained stream is the readable
@@ -670,7 +670,7 @@ function ProcessRow(props: {
   const cwd = () => processCwd(props.item);
   const agent = createMemo(() => (props.item.can_inspect ? detectCodingAgent(props.item) : null));
   const inspect = createLiveProcessInspect(
-    props.commands,
+    () => props.commands,
     () => props.item,
     () =>
       props.expanded && props.item.can_inspect && props.dialogSessionId() !== props.item.session_id,
@@ -777,7 +777,11 @@ function ProcessTerminalDialog(props: {
   restoreFocus?: () => HTMLElement | undefined;
 }) {
   const item = () => props.item();
-  const inspect = createLiveProcessInspect(props.commands, item, () => item().can_inspect);
+  const inspect = createLiveProcessInspect(
+    () => props.commands,
+    item,
+    () => item().can_inspect,
+  );
   const agent = createMemo(() => {
     const current = item();
     return current.can_inspect ? detectCodingAgent(current) : null;

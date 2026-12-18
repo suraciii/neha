@@ -207,10 +207,10 @@ export default function BoardView(props: BoardViewProps) {
     return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
   }
 
-  async function loadBoard(): Promise<void> {
+  async function loadBoard(boardId = props.boardId, commands = props.commands): Promise<void> {
     const current = ++boardGeneration;
     try {
-      const answer = await props.commands.command("board_show", { board: props.boardId });
+      const answer = await commands.command("board_show", { board: boardId });
       if (current !== boardGeneration) return;
       if (!answer.standalone) {
         // A legacy Board attached to a Group has no standalone container; it
@@ -238,10 +238,10 @@ export default function BoardView(props: BoardViewProps) {
     await Promise.all([loadBoard(), loadTasks()]);
   }
 
-  async function loadTasks(): Promise<void> {
+  async function loadTasks(boardId = props.boardId, commands = props.commands): Promise<void> {
     const current = ++taskGeneration;
     try {
-      const answer = await props.commands.command("task_list", { board: props.boardId });
+      const answer = await commands.command("task_list", { board: boardId });
       if (current !== taskGeneration) return;
       const rows = Array.isArray(answer) ? answer : [];
       setTasks(rows);
@@ -437,8 +437,8 @@ export default function BoardView(props: BoardViewProps) {
   // Every Board, Task, Canvas, or Message event re-reads the Board quietly;
   // the first read and a changed Board show the loading state.
   createEffect(
-    () => [props.boardId, props.events(), props.openings] as const,
-    ([id], previous) => {
+    () => [props.boardId, props.events(), props.openings, props.commands] as const,
+    ([id, , , commands], previous) => {
       const changed = previous === undefined || previous[0] !== id;
       if (changed) {
         setStatus("loading");
@@ -467,8 +467,8 @@ export default function BoardView(props: BoardViewProps) {
         returnBoard = null;
         appliedFocus = 0;
       }
-      void loadBoard();
-      void loadTasks();
+      void loadBoard(id, commands);
+      void loadTasks(id, commands);
     },
   );
 
@@ -496,12 +496,12 @@ export default function BoardView(props: BoardViewProps) {
   }
 
   createEffect(
-    () => props.taskId,
-    (task, previous) => {
-      if (previous === undefined || previous === null || task !== null) return;
+    () => [props.taskId, props.boardId] as const,
+    ([task, boardId], previous) => {
+      if (previous === undefined || previous[0] === null || task !== null) return;
       // A Board switch resets the saved position before this runs; never
       // carry one Board's scroll into another Board's list.
-      if (returnBoard !== props.boardId) {
+      if (returnBoard !== boardId) {
         returnBoard = null;
         return;
       }

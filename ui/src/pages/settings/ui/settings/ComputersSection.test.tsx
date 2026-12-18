@@ -2277,8 +2277,12 @@ describe("ComputersSection SSH Computers", () => {
     expect(field(first, "ssh_host").disabled).toBe(true);
 
     first.unmount();
-    const again = renderSection({ state, computers, onProbeSsh });
+    const onHead = vi.fn();
+    const again = renderSection({ state, computers, onProbeSsh, onHead });
     expect(state.sshOpen()).toBe(true);
+    expect(onHead).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Connect a machine over SSH" }),
+    );
     const answer = settle as unknown as ((result: SshProbeResult) => void) | null;
     answer?.({
       reachable: true,

@@ -25,7 +25,9 @@ interface BoardCanvasProps {
 }
 
 export default function BoardCanvas(props: BoardCanvasProps) {
-  const [confirmed, setConfirmed] = createSignal<CanvasView | null>(props.board.canvas ?? null);
+  const [confirmed, setConfirmed] = createSignal<CanvasView | null>(
+    untrack(() => props.board.canvas ?? null),
+  );
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [baseRevision, setBaseRevision] = createSignal(0);

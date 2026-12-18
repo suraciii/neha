@@ -1,12 +1,8 @@
 import { fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
-
-afterEach(() => {
-  document.body.replaceChildren();
-});
 
 const TABS = ["Stream", "Threads", "Canvas"] as const;
 

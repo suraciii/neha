@@ -174,6 +174,7 @@ export default function DevicePushSetting(props: {
 }) {
   const controller = props.controller ?? createDevicePushSetting();
   const { state, busy, error } = controller;
+  const [pending, setPending] = createSignal<boolean | null>(null);
   const switchable = () => state() === "on" || state() === "off";
   // A switch already shows whether it is on. Its note names the scope instead,
   // or the one reason delivery is currently stopped.
@@ -199,12 +200,14 @@ export default function DevicePushSetting(props: {
         <div class="detail-row__value">
           <Show when={switchable()}>
             <Switch
-              checked={state() === "on"}
+              checked={pending() ?? state() === "on"}
               disabled={busy()}
               ariaLabel={t("settings.notifications.device.switch")}
               onChange={(enabled) => {
-                if (enabled) void controller.enable();
-                else void controller.turnOff();
+                setPending(enabled);
+                const action = enabled ? controller.enable() : controller.turnOff();
+                const clearPending = () => setPending(null);
+                void action.then(clearPending, clearPending);
               }}
             />
           </Show>

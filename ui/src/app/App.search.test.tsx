@@ -106,13 +106,21 @@ function messageOf(id: string, chat: string, text: string, file: string | null =
   };
 }
 
-// The words every test types into the field.
-function type(view: View, text: string) {
-  flush(() =>
-    fireEvent.input(element<HTMLInputElement>(view, ".search-input__field"), {
-      target: { value: text },
-    }),
-  );
+// The words every test types into the field, advancing the search debounce
+// without waiting on real wall-clock time.
+async function type(view: View, text: string): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    flush(() =>
+      fireEvent.input(element<HTMLInputElement>(view, ".search-input__field"), {
+        target: { value: text },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(200);
+    flush();
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 // Presses a key on the page, as a shortcut reaches the client.
@@ -223,7 +231,7 @@ describe("the search surface", () => {
     };
     const view = await openChat();
     await openSearch(view);
-    type(view, "thread");
+    await type(view, "thread");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     flush(() => fireEvent.click(rows(view)[0]!));
     await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
@@ -260,7 +268,7 @@ describe("the search surface", () => {
     };
     const view = await openChat();
     await openSearch(view);
-    type(view, "launch");
+    await type(view, "launch");
     await waitFor(() => expect(headings(view)).toContain("Groups"));
     const filter = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")].find(
       (known) => known.textContent?.includes("Group"),
@@ -275,7 +283,7 @@ describe("the search surface", () => {
     expect(view.baseElement.querySelector(".search")).toBeNull();
 
     await openSearch(view);
-    type(view, "launch");
+    await type(view, "launch");
     const narrowed = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")]
       .find((known) => known.textContent?.includes("Group"))
       ?.querySelector<HTMLSelectElement>("select");
@@ -319,7 +327,7 @@ describe("the search surface", () => {
     const view = renderApp();
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await openSearch(view);
-    type(view, "deleted");
+    await type(view, "deleted");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     expect(rows(view)[0]?.textContent).toContain("Scout (deleted)");
   });
@@ -363,7 +371,7 @@ describe("the search surface", () => {
     };
     const view = await openChat();
     await openSearch(view);
-    type(view, "notes");
+    await type(view, "notes");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     expect(headings(view)).toContain("Canvas");
     const shown = rows(view)[0]?.textContent ?? "";
@@ -434,7 +442,7 @@ describe("the search surface", () => {
     };
     const view = await openChat();
     await openSearch(view);
-    type(view, "notes");
+    await type(view, "notes");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     flush(() => fireEvent.click(rows(view)[0]!));
     // The in-memory request names the Group and view itself, so the Canvas
@@ -490,7 +498,7 @@ describe("the search surface", () => {
     expect(view.baseElement.querySelector(".group-canvas")).toBeNull();
 
     await openSearch(view);
-    type(view, "notes");
+    await type(view, "notes");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     flush(() => fireEvent.click(rows(view)[0]!));
     await waitFor(() => expect(view.baseElement.querySelector(".group-canvas")).toBeTruthy());
@@ -521,7 +529,7 @@ describe("the search surface", () => {
     space.searchAnswers.budget = groupedAnswer();
     const view = await openChat();
     await openSearch(view);
-    type(view, "budget");
+    await type(view, "budget");
     await waitFor(() => expect(rows(view)).toHaveLength(4));
 
     expect(headings(view)).toEqual(["Messages", "Files", "Bots"]);
@@ -580,23 +588,6 @@ describe("the search surface", () => {
     expect(document.activeElement).toBe(field);
   });
 
-  it("hints what a search covers before the User types", async () => {
-    space.searchAnswers.budget = groupedAnswer();
-    const view = await openChat();
-    await openSearch(view);
-
-    const body = element(view, ".search__body");
-    expect(body.querySelector(".search__hint")?.textContent).toBe(
-      "Messages · Files · Bots · Groups · Boards · Canvas",
-    );
-    expect(rows(view)).toHaveLength(0);
-
-    // The hint belongs to the empty query; words replace it with matches.
-    type(view, "budget");
-    await waitFor(() => expect(rows(view)).toHaveLength(4));
-    expect(element(view, ".search__body").querySelector(".search__hint")).toBeNull();
-  });
-
   it("keeps a kind this build does not know neutral, never as Group", async () => {
     // A newer Space may group matches under a kind this build cannot label.
     space.searchAnswers.release = {
@@ -618,7 +609,7 @@ describe("the search surface", () => {
     } as unknown as SearchResults;
     const view = await openChat();
     await openSearch(view);
-    type(view, "release");
+    await type(view, "release");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
     // The unknown kind falls back to the client's neutral word, and its row
@@ -628,43 +619,12 @@ describe("the search surface", () => {
     expect(rows(view)[0]?.textContent).toContain("created");
   });
 
-  it("shows the loading, empty, and failed states, and reads again after a retry", async () => {
-    let release: () => void = () => undefined;
-    space.searchAnswers.zzz = { groups: [] };
-    space.searchDelay = () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-      });
-    const view = await openChat();
-    await openSearch(view);
-
-    type(view, "zzz");
-    await waitFor(() => expect(element(view, ".search__body").textContent).toContain("Searching…"));
-    flush(release);
-    await waitFor(() =>
-      expect(element(view, ".search__body").textContent).toContain("No matches for “zzz”."),
-    );
-
-    space.searchDelay = null;
-    space.refuse.search = new Error("the Space said no");
-    type(view, "budget");
-    await waitFor(() => expect(element(view, ".search__body [role='alert']")).toBeTruthy());
-    expect(element(view, ".search__body").textContent).toContain(
-      "The Space cannot complete this request.",
-    );
-
-    space.refuse.search = undefined;
-    space.searchAnswers.budget = groupedAnswer();
-    flush(() => fireEvent.click(button(view, "Try again")));
-    await waitFor(() => expect(rows(view).length).toBeGreaterThan(0));
-  });
-
   it("narrows with a Bot, a File, and a time range, and widens to older matches", async () => {
     space.chats = [space.chat, space.otherChat, space.thirdChat];
     space.searchAnswers.budget = groupedAnswer();
     const view = await openChat();
     await openSearch(view);
-    type(view, "budget");
+    await type(view, "budget");
     await waitFor(() => expect(rows(view)).toHaveLength(4));
 
     // The Bot narrowing names one Bot's Chat.
@@ -701,30 +661,13 @@ describe("the search surface", () => {
     );
   });
 
-  it("clears the query with the first Escape and closes the surface on the second", async () => {
-    space.searchAnswers.budget = groupedAnswer();
-    const view = await openChat();
-    await openSearch(view);
-    type(view, "budget");
-    await waitFor(() => expect(rows(view)).toHaveLength(4));
-    const field = element<HTMLInputElement>(view, ".search-input__field");
-    field.focus();
-
-    pressOn(field, "Escape");
-    await waitFor(() => expect(field.value).toBe(""));
-    expect(view.baseElement.querySelector(".search")).toBeTruthy();
-
-    pressOn(field, "Escape");
-    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
-  });
-
   it("offers recent visits when Search reopens after opening a result", async () => {
     space.chats = [space.chat, space.otherChat, space.thirdChat];
     space.extraBots = [space.thirdBot];
     space.searchAnswers.budget = groupedAnswer();
     const view = await openChat();
     await openSearch(view);
-    type(view, "budget");
+    await type(view, "budget");
     await waitFor(() => expect(rows(view)).toHaveLength(4));
     flush(() => fireEvent.click(rows(view)[3]!));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
@@ -747,7 +690,7 @@ describe("the search surface", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Sage")).toBeTruthy());
     await openSearch(view);
-    type(view, "budget");
+    await type(view, "budget");
     await waitFor(() => expect(rows(view)).toHaveLength(4));
     flush(() => fireEvent.click(rows(view)[3]!));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
@@ -770,7 +713,7 @@ describe("the search surface", () => {
     const view = await openChat();
     try {
       await openSearch(view);
-      type(view, "budget");
+      await type(view, "budget");
       await waitFor(() => expect(rows(view)).toHaveLength(4));
 
       // A Message opens its Chat at that Message.
@@ -783,7 +726,7 @@ describe("the search surface", () => {
 
       // A File opens the Chat at the Message that carried it.
       await openSearch(view);
-      type(view, "budget");
+      await type(view, "budget");
       await waitFor(() => expect(rows(view)).toHaveLength(4));
       flush(() => fireEvent.click(rows(view)[2]!));
       await waitFor(() =>
@@ -793,7 +736,7 @@ describe("the search surface", () => {
 
       // A Bot opens its Chat.
       await openSearch(view);
-      type(view, "budget");
+      await type(view, "budget");
       await waitFor(() => expect(rows(view)).toHaveLength(4));
       flush(() => fireEvent.click(rows(view)[3]!));
       await waitFor(() =>

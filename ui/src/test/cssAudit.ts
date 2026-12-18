@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import postcss from "postcss";
 
@@ -35,17 +35,44 @@ export function parseSheet(path: string, css: string): Sheet {
   return { path, css, root: postcss.parse(css, { from: path }) };
 }
 
+const sheetByPath = new Map<string, Sheet>();
+let allSheetsCache: Sheet[] | null = null;
+
+function readSingleSheet(relPath: string): Sheet | null {
+  const cached = sheetByPath.get(relPath);
+  if (cached) return cached;
+  if (!relPath.endsWith(".css")) return null;
+  const fullPath = resolve(src, relPath);
+  if (relative(src, fullPath).split(sep).join("/") !== relPath) return null;
+  try {
+    if (!statSync(fullPath).isFile()) return null;
+  } catch {
+    return null;
+  }
+  const css = readFileSync(fullPath, "utf8");
+  const sheet: Sheet = { path: relPath, css, root: postcss.parse(css, { from: fullPath }) };
+  sheetByPath.set(relPath, sheet);
+  return sheet;
+}
+
 export function readAllSheets(): Sheet[] {
-  return cssFiles(src)
-    .map((path) => ({
-      path: relative(src, path).split(sep).join("/"),
-      css: readFileSync(path, "utf8"),
+  if (allSheetsCache !== null) return [...allSheetsCache];
+  const sheets = cssFiles(src)
+    .map((fullPath) => ({
+      fullPath,
+      path: relative(src, fullPath).split(sep).join("/"),
     }))
     .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
-    .map((sheet) => ({
-      ...sheet,
-      root: postcss.parse(sheet.css, { from: resolve(src, sheet.path) }),
-    }));
+    .map(({ fullPath, path }) => {
+      const cached = sheetByPath.get(path);
+      if (cached) return cached;
+      const css = readFileSync(fullPath, "utf8");
+      const sheet: Sheet = { path, css, root: postcss.parse(css, { from: fullPath }) };
+      sheetByPath.set(path, sheet);
+      return sheet;
+    });
+  allSheetsCache = sheets;
+  return [...sheets];
 }
 
 function matches(filter: string | RegExp | undefined, value: string): boolean {
@@ -146,10 +173,19 @@ export function flatten(sheet: Sheet): FlatRule[] {
 export function findFlatRules(
   selector: string | RegExp,
   opts: FindRuleOptions = {},
-  sheets: Sheet[] = readAllSheets(),
+  sheets?: Sheet[],
 ): FlatRule[] {
+  let targetSheets: Sheet[];
+  if (sheets !== undefined) {
+    targetSheets = sheets;
+  } else if (typeof opts.path === "string") {
+    const one = readSingleSheet(opts.path);
+    targetSheets = one ? [one] : [];
+  } else {
+    targetSheets = readAllSheets();
+  }
   const found: FlatRule[] = [];
-  for (const sheet of sheets) {
+  for (const sheet of targetSheets) {
     if (!matches(opts.path, sheet.path)) continue;
     for (const entry of flatOf(sheet)) {
       // A grouped query names a rule that carries every arm, so each arm must

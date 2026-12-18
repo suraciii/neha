@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 import type {
   Account,
   BoardView,
@@ -44,10 +44,14 @@ const ROLES: GroupRole[] = ["read", "post", "manage"];
 // Canvas, and Task changes, so a manager can still revoke a leaked Grant
 // without restoring the Board's scheduling.
 export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
-  const [name, setName] = createSignal(props.board().name);
-  const [description, setDescription] = createSignal(props.board().description ?? "");
-  const [claimants, setClaimants] = createSignal<string[]>([...props.board().claimants]);
-  const [tags, setTags] = createSignal(props.board().tags.join(", "));
+  // Seed editable fields once when the sheet opens so member grant refreshes do
+  // not overwrite unsaved edits to the Board's name, description, or labels.
+  const initial = untrack(() => props.board());
+  const [name, setName] = createSignal(initial.name);
+  const [description, setDescription] = createSignal(initial.description ?? "");
+  const [claimants, setClaimants] = createSignal<string[]>([...initial.claimants]);
+  const [pendingClaimant, setPendingClaimant] = createSignal<string | null>(null);
+  const [tags, setTags] = createSignal(initial.tags.join(", "));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [addUser, setAddUser] = createSignal("");
@@ -121,14 +125,19 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       (known) => known.member.kind === "bot" && known.member.id === id,
     );
     if (!member) {
-      const granted = await apply(() =>
-        props.commands.command("board_grant_set", {
-          board: props.board().board,
-          principal: { kind: "bot", id },
-          role: "post",
-        }),
-      );
-      if (!granted) return;
+      setPendingClaimant(id);
+      try {
+        const granted = await apply(() =>
+          props.commands.command("board_grant_set", {
+            board: props.board().board,
+            principal: { kind: "bot", id },
+            role: "post",
+          }),
+        );
+        if (!granted) return;
+      } finally {
+        setPendingClaimant(null);
+      }
     }
     setClaimants([...claimants(), id]);
   }
@@ -289,7 +298,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             {(bot) => (
               <Checkbox
                 class="board-settings__choice"
-                checked={claimants().includes(bot.id)}
+                checked={claimants().includes(bot.id) || pendingClaimant() === bot.id}
                 disabled={busy()}
                 onChange={() => void toggleClaimant(bot.id)}
               >

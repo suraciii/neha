@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
@@ -33,14 +33,16 @@ const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? S
 
 export default function QuestionCard(props: QuestionCardProps) {
   const [option, setOption] = createSignal<number | null>(
-    props.initialOption != null &&
+    untrack(() =>
+      props.initialOption != null &&
       props.initialOption >= 0 &&
       props.initialOption < (props.question.input.options ?? []).length
-      ? props.initialOption
-      : null,
+        ? props.initialOption
+        : null,
+    ),
   );
   const [draftOpen, setDraftOpen] = createSignal(false);
-  const [text, setText] = createSignal(props.initialText ?? "");
+  const [text, setText] = createSignal(untrack(() => props.initialText ?? ""));
   let textField: HTMLTextAreaElement | undefined;
   const options = () => props.question.input.options ?? [];
   const hasOptions = () => options().length > 0;

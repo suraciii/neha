@@ -3,7 +3,7 @@
 // this viewer's own pins and the Page viewer behind each Page row.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pinStorageKey } from "@/pages/chat/model/library";
 import type { PageView } from "@/shared/api";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
@@ -26,14 +26,25 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
+// Mid-week noon UTC keeps Today (Thu), This week (Tue), and Older in the same
+// Monday-first buckets across every time zone without midnight drift.
+const FIXED_NOW = "2026-06-18T12:00:00.000Z";
+const THIS_WEEK = "2026-06-16T12:00:00.000Z";
+const OLDER = "2026-05-01T12:00:00.000Z";
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(FIXED_NOW) });
   // A pin is a browser preference: each test starts with a fresh viewer.
   localStorage.clear();
 });
 
-// One Page the Library lists, last changed now unless the test says otherwise.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+// One Page the Library lists, last changed at the pinned clock unless overridden.
 function page(overrides: Partial<PageView> = {}): PageView {
-  return pageOf({ updated: new Date().toISOString(), ...overrides });
+  return pageOf({ updated: FIXED_NOW, ...overrides });
 }
 
 // Library belongs to the overview and needs no settings read.
@@ -206,15 +217,17 @@ describe("the Bot's Library tab", () => {
   });
 
   it("groups the remaining rows into Today, This week, and Older", async () => {
-    space.pages = [page({ id: "today" })];
-    space.files = [
-      fileOf({ id: "older", at: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString() }),
+    space.pages = [
+      page({ id: "today" }),
+      page({ id: "week", title: "Weekly notes", updated: THIS_WEEK }),
     ];
+    space.files = [fileOf({ id: "older", at: OLDER })];
     const view = await openLibrary();
     await waitFor(() => expect(element(view, '[data-library-page="today"]')).toBeTruthy());
 
-    expect(groupTitles(view)).toEqual(["Today", "Older"]);
+    expect(groupTitles(view)).toEqual(["Today", "This week", "Older"]);
     expect(groupKeys(view, "Today")).toEqual(["page:today"]);
+    expect(groupKeys(view, "This week")).toEqual(["page:week"]);
     expect(groupKeys(view, "Older")).toEqual(["file:older"]);
   });
 

@@ -13,7 +13,7 @@ import type {
   RecordEvent,
   SpaceInvitation,
 } from "@/shared/api";
-import { api, ProtocolError } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
 import { FakeCommands, space } from "./fakeSpace";
@@ -124,6 +124,27 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
   });
   // No WeChat channel is connected in the fake Space unless a test says so.
   vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+  if (!vi.isMockFunction(api.hostMe)) {
+    vi.spyOn(api, "hostMe").mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  }
+  if (!vi.isMockFunction(api.identities)) {
+    vi.spyOn(api, "identities").mockResolvedValue({ identities: [] });
+  }
+  if (!vi.isMockFunction(globalThis.fetch)) {
+    const baseFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "/api/space/invitations/received-count") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ pending_count: 0 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }
+      return baseFetch(input, init);
+    });
+  }
   vi.spyOn(api, "spaceMembers").mockImplementation(async () => {
     const users = await fake.command("user_list");
     return users.map((user, index) => ({
