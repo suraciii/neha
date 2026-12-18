@@ -3139,18 +3139,6 @@ mod tests {
                 .await
                 .unwrap();
         }
-        for (legacy, clean) in V54_TABLE_RENAMES {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {clean} RENAME TO {legacy}"
-            )))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        }
-        sqlx::query("DROP TABLE IF EXISTS messages_fts")
-            .execute(&mut conn)
-            .await
-            .unwrap();
         let prev_version = SCHEMA_VERSION - 1;
         for sql in [
             "DELETE FROM events WHERE seq <= 1".to_owned(),
