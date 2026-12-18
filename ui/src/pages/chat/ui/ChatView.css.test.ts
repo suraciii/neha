@@ -78,8 +78,9 @@ describe("ChatView stylesheet", () => {
     // within 1px of the viewport centre).
     const shifted = rulesWhere(
       (rule) =>
-        rule.selectors.some((selector) => selector.includes(".chat__head--quiet .chat__identity")) &&
-        declarationsOf(rule).has("transform"),
+        rule.selectors.some((selector) =>
+          selector.includes(".chat__head--quiet .chat__identity"),
+        ) && declarationsOf(rule).has("transform"),
     );
     expect(shifted, "the quiet identity is centred by its grid, not a transform").toEqual([]);
   });
