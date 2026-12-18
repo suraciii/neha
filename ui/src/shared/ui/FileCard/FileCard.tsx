@@ -185,16 +185,20 @@ export default function FileCard(props: FileCardProps) {
               }
             >
               <div class="file-card">
-                <span class="file-card__icon">
-                  <Icon name="file" size="sm" />
-                </span>
-                <span class="file-card__text">
-                  <span class="file-card__name">{name()}</span>
-                  <Show when={props.file}>
-                    {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
-                  </Show>
-                </span>
-                {openSaveActions()}
+                {/* The head stays one line: the file name shrinks inside its
+                    own ellipsis before the actions could ever leave it. */}
+                <div class="file-card__head">
+                  <span class="file-card__icon">
+                    <Icon name="file" size="sm" />
+                  </span>
+                  <span class="file-card__text">
+                    <span class="file-card__name">{name()}</span>
+                    <Show when={props.file}>
+                      {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
+                    </Show>
+                  </span>
+                  {openSaveActions()}
+                </div>
                 {actionNote()}
               </div>
             </Show>

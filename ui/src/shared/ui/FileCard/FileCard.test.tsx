@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
-import { findFlatRules } from "@/test/cssAudit";
+import { declValue, findFlatRules } from "@/test/cssAudit";
 import { fileOf } from "@/test/fakeSpace";
 import FileCard from "./FileCard";
 
@@ -400,6 +400,56 @@ describe("FileCard on the desktop shell", () => {
     );
     // A plain open leaves no note; only a revealed executable does.
     expect(dialog.textContent).not.toContain("Showed the file");
+  });
+
+  it("keeps the desktop card's head on one line and the note below it", async () => {
+    // The head row holds the icon, the name, and the actions together: a long
+    // file name ellipsizes inside its own block instead of pushing the
+    // actions off the line, and the note takes a full row underneath.
+    desktopShell({ open: { ok: true, revealed: true } });
+    const view = renderCard(
+      fileOf({ name: "quarterly-report-2026-final.pdf", media_type: "application/pdf" }),
+    );
+    const head = view.container.querySelector<HTMLElement>(".file-card__head");
+    expect(head).not.toBeNull();
+    expect(head?.querySelector(".file-card__icon")).not.toBeNull();
+    expect(head?.querySelector(".file-card__text .file-card__name")).not.toBeNull();
+    expect(head?.querySelector(".file-card__actions")).not.toBeNull();
+
+    const card = view.container.querySelector<HTMLElement>(".file-card");
+    expect(card?.contains(head)).toBe(true);
+
+    // The note (a revealed executable, here) sits beside the head, never
+    // inside it: it owns a full row of its own below the actions.
+    fireEvent.click(view.getByRole("button", { name: "Open quarterly-report-2026-final.pdf" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Showed the file in the file manager"),
+    );
+    const note = card?.querySelector<HTMLElement>(".file-card__notice");
+    expect(note).not.toBeNull();
+    expect(note?.closest(".file-card__head")).toBeNull();
+
+    // The browser's link card keeps its flat structure without a head row.
+    cleanup();
+    Reflect.deleteProperty(window, "nehaDesktop");
+    const browser = renderCard(fileOf({ name: "notes.txt", media_type: "text/plain" }));
+    expect(browser.container.querySelector(".file-card__head")).toBeNull();
+    expect(browser.container.querySelector(".file-card__name")).not.toBeNull();
+  });
+
+  it("styles the head as a shrinking single-line row", () => {
+    const head = findFlatRules(".file-card__head", { path: "shared/ui/FileCard/FileCard.css" });
+    const rule = head.find((entry) => entry.layer === "primitives");
+    if (!rule) throw new Error("no .file-card__head rule in the primitives layer");
+    expect(declValue(rule.rule, "display")).toBe("flex");
+    expect(declValue(rule.rule, "min-width")).toBe("0");
+    const text = findFlatRules(".file-card__head .file-card__text", {
+      path: "shared/ui/FileCard/FileCard.css",
+    });
+    expect(
+      text.some((entry) => declValue(entry.rule, "flex")?.split(" ")[1] === "1"),
+      "the name block may shrink inside the head",
+    ).toBe(true);
   });
 
   it("the desktop viewport hands the hidden actions a press", () => {

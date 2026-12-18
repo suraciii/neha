@@ -24,6 +24,21 @@
 
   /* The desktop shell's open and save controls sit where the download link
      would, and a revealed executable leaves one quiet line under them. */
+  .file-card__head {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* The head keeps its line by letting the name's own ellipsis do the
+     yielding, so a long file name never pushes the actions off it. */
+  .file-card__head .file-card__text {
+    flex: 0 1 auto;
+  }
+
   .file-card__actions {
     display: inline-flex;
     flex: none;

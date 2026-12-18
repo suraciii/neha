@@ -2190,6 +2190,25 @@ async fn local_workspace_update(
             "the Computer named an empty working directory",
         ));
     }
+    let mut canonical = canonical;
+    if style == neha::folder::PathStyle::Windows
+        && let Some(stripped) = canonical.strip_prefix(r"\\?\")
+    {
+        canonical = stripped.to_owned();
+    }
+    // The daemon acknowledged a path; only a canonical recorded workspace may
+    // reach the record. Refuse an unusable answer and put the daemon back on
+    // the recorded directory (or drop its channel) rather than publish it.
+    let canonical = match neha::folder::normalize_recorded_workspace_for(&canonical, style) {
+        Ok(canonical) => canonical,
+        Err(error) => {
+            rollback_workspace_change(context, &link, &old_workspace).await;
+            return Err(ApiError::invalid_argument(format!(
+                "the Computer named an unusable working directory: {}",
+                error.reason()
+            )));
+        }
+    };
 
     // Record the change under the short global lock. The daemon already
     // serves `canonical`; if the record cannot follow, put the daemon back on
@@ -7602,6 +7621,151 @@ mod tests {
         assert_eq!(event.kind, EventKind::ComputerUpdated);
         assert_eq!(event.version, 2);
         assert_eq!(event.data["workspace"], "/home/ada/Work");
+    }
+
+    #[tokio::test]
+    async fn a_windows_workspace_acknowledgement_is_normalized_before_it_is_recorded() {
+        let (space, account, computer) = local_computer_space(r"C:\Users\Ada\Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities {
+                path_style: neha::folder::PathStyle::Windows,
+                ..crate::computer_link::AccessCapabilities::SUPPORTED
+            },
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let mut context = space.context();
+        context.links = &links;
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "windows-workspace".to_owned(),
+            workspace_update(computer, Some(r"C:\Users\Ada\Work")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, r"C:\Users\Ada\Work");
+                    id
+                }
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        // A Windows daemon may acknowledge the directory with its verbatim
+        // prefix; the record, event, result, and link keep the drive-letter
+        // spelling of the same path.
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some(r"\\?\C:\Users\Ada\Work".to_owned()),
+                error: None,
+            },
+        );
+        let outcome = update
+            .await
+            .expect("the normalized acknowledgement commits");
+        assert_eq!(outcome.result["workspace"], r"C:\Users\Ada\Work");
+        let event = outcome.events.last().expect("the recorded event");
+        assert_eq!(event.kind, EventKind::ComputerUpdated);
+        assert_eq!(event.version, 2);
+        assert_eq!(event.data["workspace"], r"C:\Users\Ada\Work");
+        assert_eq!(
+            link.reported_workspace().as_deref(),
+            Some(r"C:\Users\Ada\Work")
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            r"C:\Users\Ada\Work"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unusable_workspace_acknowledgement_is_refused_and_rolled_back() {
+        let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+        let links = crate::computer_link::ComputerLinks::new();
+        let (link, mut outgoing) =
+            connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
+        let mut context = space.context();
+        context.links = &links;
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "workspace-unusable".to_owned(),
+            workspace_update(computer, Some("/home/ada/Work")),
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Work");
+                    id
+                }
+                other => panic!("expected the workspace request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its workspace request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            request,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Wo\u{7}rk".to_owned()),
+                error: None,
+            },
+        );
+        // The daemon acknowledged a path with a control character: the Space
+        // refuses the record and restores the directory it kept.
+        let rollback = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetWorkspace { id, workspace }) => {
+                    assert_eq!(workspace, "/home/ada/Neha");
+                    id
+                }
+                other => panic!("expected the rollback request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its rollback request: ok={}", result.is_ok())
+            }
+        };
+        link.deliver(
+            rollback,
+            Answer::WorkspaceUpdated {
+                workspace: Some("/home/ada/Neha".to_owned()),
+                error: None,
+            },
+        );
+        let error = match update.await {
+            Err(error) => error,
+            Ok(_) => panic!("an unusable acknowledgement must be refused"),
+        };
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert!(
+            error.message().contains("unusable working directory")
+                && error.message().contains("control characters"),
+            "{error}"
+        );
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].workspace,
+            "/home/ada/Neha"
+        );
+        assert_eq!(
+            link.reported_workspace().as_deref(),
+            Some("/home/ada/Neha"),
+            "the link keeps the old reported directory"
+        );
+        assert!(links.online(computer));
     }
 
     #[tokio::test]
