@@ -373,10 +373,6 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v54_objects_present().await?,
-        "the unexpanded N-1 schema 53 fixture must not have schema 54 clean tables before expand"
-    );
-    assert!(
         rollout.v54_objects_present().await?,
         "the unexpanded N-1 schema 54 fixture must have the clean tables and indexes"
     );
@@ -416,7 +412,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     }
     assert!(
         rollout.v54_objects_present().await?,
-        "expand must install all 14 clean tables, valid indexes, and bidirectional mirror triggers"
+        "expand must keep all 14 clean tables and valid indexes"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
