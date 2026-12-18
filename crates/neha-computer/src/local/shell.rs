@@ -3897,13 +3897,11 @@ mod path_tests {
         const HOST_DEV_VAR: &str = "CARGO_REGISTRIES_NEHA_LOCAL_TEST";
         const STRIP_UPPER: &str = "NEHA_MASTER_KEY_LOCAL_TEST";
         const STRIP_LOWER: &str = "neha_provider_key_local_test";
-        // SAFETY: uniquely named test env vars restored before returning.
-        unsafe {
-            std::env::set_var(HOST_PROXY_VAR, "http://127.0.0.1:7890");
-            std::env::set_var(HOST_DEV_VAR, "custom-registry");
-            std::env::set_var(STRIP_UPPER, "daemon-master-secret");
-            std::env::set_var(STRIP_LOWER, "daemon-lower-secret");
-        }
+        let mut env = crate::test_env::EnvGuard::lock_async().await;
+        env.set(HOST_PROXY_VAR, "http://127.0.0.1:7890");
+        env.set(HOST_DEV_VAR, "custom-registry");
+        env.set(STRIP_UPPER, "daemon-master-secret");
+        env.set(STRIP_LOWER, "daemon-lower-secret");
         let host_home = std::env::var("HOME").ok().filter(|value| !value.is_empty());
 
         let fixture = tempfile::tempdir().unwrap();
@@ -3929,14 +3927,7 @@ mod path_tests {
         let managed_dir = fixture.path().join("managed");
         let managed = LocalRuntime::new(&managed_dir).unwrap();
         let managed_result = managed.shell(&command).await;
-
-        // SAFETY: remove the uniquely named test env vars.
-        unsafe {
-            std::env::remove_var(HOST_PROXY_VAR);
-            std::env::remove_var(HOST_DEV_VAR);
-            std::env::remove_var(STRIP_UPPER);
-            std::env::remove_var(STRIP_LOWER);
-        }
+        drop(env);
 
         assert_eq!(
             shell_result.status,
@@ -4294,7 +4285,6 @@ mod path_tests {
 mod container_shell_tests {
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
-    use std::sync::Mutex;
 
     use tokio::process::Command;
 
@@ -4349,12 +4339,6 @@ mod container_shell_tests {
     const LOWER_SECRET: &str = "neha_provider_key_container_shell_test";
     /// A process variable outside the allowlist.
     const HOST_ONLY: &str = "HTTPS_PROXY_CONTAINER_SHELL_TEST";
-    /// Serializes tests that mutate the process environment.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner())
-    }
 
     fn environment(runtime: &LocalRuntime) -> Vec<(OsString, Option<OsString>)> {
         runtime
@@ -4377,30 +4361,16 @@ mod container_shell_tests {
 
     #[test]
     fn container_shell_inherits_the_worker_environment_and_no_neha_variables() {
-        let _env = lock_env();
-        let mut touched: Vec<&str> = INHERITED.iter().map(|(key, _)| *key).collect();
-        touched.extend(PROXIES.iter().map(|(key, _)| *key));
-        touched.push(SECRET);
-        touched.push(LOWER_SECRET);
-        touched.push(HOST_ONLY);
-        let restore: Vec<(&str, Option<OsString>)> = touched
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-
-        // SAFETY: nextest runs each test in its own process, and every
-        // variable set here is restored before the test returns.
-        unsafe {
-            for (key, value) in INHERITED {
-                std::env::set_var(key, value);
-            }
-            for (key, value) in PROXIES {
-                std::env::set_var(key, value);
-            }
-            std::env::set_var(SECRET, "daemon-master-secret");
-            std::env::set_var(LOWER_SECRET, "daemon-lower-secret");
-            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        let mut env = crate::test_env::EnvGuard::new();
+        for (key, value) in INHERITED {
+            env.set(key, value);
         }
+        for (key, value) in PROXIES {
+            env.set(key, value);
+        }
+        env.set(SECRET, "daemon-master-secret");
+        env.set(LOWER_SECRET, "daemon-lower-secret");
+        env.set(HOST_ONLY, "http://127.0.0.1:7890");
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
         let shell = environment(&runtime);
@@ -4440,12 +4410,9 @@ mod container_shell_tests {
         // The image always sets LANG, but a Worker started without it still
         // gets a UTF-8 locale instead of the daemon's C locale.
         for missing in [None, Some("")] {
-            // SAFETY: as above; the value is restored with the rest.
-            unsafe {
-                match missing {
-                    Some(value) => std::env::set_var("LANG", value),
-                    None => std::env::remove_var("LANG"),
-                }
+            match missing {
+                Some(value) => env.set("LANG", value),
+                None => env.remove("LANG"),
             }
             let shell = environment(&runtime);
             assert_eq!(
@@ -4454,38 +4421,16 @@ mod container_shell_tests {
                 "a missing or empty LANG must fall back to C.UTF-8"
             );
         }
-
-        // SAFETY: restores the process variables this test changed.
-        unsafe {
-            for (key, value) in restore {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 
     #[test]
     fn a_non_container_workspace_shell_does_not_inherit_the_proxy_environment() {
-        let _env = lock_env();
-        let mut touched: Vec<&str> = PROXIES.iter().map(|(key, _)| *key).collect();
-        touched.push(SECRET);
-        touched.push(HOST_ONLY);
-        let restore: Vec<(&str, Option<OsString>)> = touched
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-
-        // SAFETY: nextest runs each test in its own process, and every
-        // variable set here is restored before the test returns.
-        unsafe {
-            for (key, value) in PROXIES {
-                std::env::set_var(key, value);
-            }
-            std::env::set_var(SECRET, "daemon-master-secret");
-            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        let mut env = crate::test_env::EnvGuard::new();
+        for (key, value) in PROXIES {
+            env.set(key, value);
         }
+        env.set(SECRET, "daemon-master-secret");
+        env.set(HOST_ONLY, "http://127.0.0.1:7890");
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::new(fixture.path()).expect("a workspace runtime");
         let shell = environment(&runtime);
@@ -4512,16 +4457,6 @@ mod container_shell_tests {
                 !super::is_neha_env_key(key),
                 "{key:?} leaked a daemon variable into the shell environment"
             );
-        }
-
-        // SAFETY: restores the process variables this test changed.
-        unsafe {
-            for (key, value) in restore {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
         }
     }
 }

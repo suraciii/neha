@@ -133,7 +133,7 @@ async fn clock_provider(
 async fn wait_requests(recorded: &Arc<Mutex<Vec<Value>>>, count: usize) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while recorded.lock().unwrap().len() < count {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -147,7 +147,7 @@ async fn wait_finished(socket: &mut Socket, run: Id) -> Value {
             if matches!(shown["status"].as_str(), Some("succeeded" | "failed")) {
                 return shown;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -201,7 +201,7 @@ async fn wait_approval(socket: &mut Socket, run: Id, after: Option<Id>) -> Value
             }) {
                 return found;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await

@@ -598,22 +598,27 @@ async fn wait_for_next_turn(running: &Running, chat: Id, subagent: Id, first: Id
 async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent acknowledged"),
-        tool("shell", json!({"command": "printf untrusted"})),
-        text("the child read the value"),
-        text("the first delivery was noted"),
-        text("send placeholder"),
-        hold("queued"),
-        text("it was the untrusted value"),
-        tool("automation_create", draft_automation()),
-        text("done"),
-    ])
-    .await;
+    let (base, provider_task, gates, _child_gates, recorded, script) =
+        subagent_gated_provider_with_script(
+            vec![
+                tool(
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "Research", "prompt": "Find X"}),
+                ),
+                text("the parent acknowledged"),
+                text("the first delivery was noted"),
+                text("send placeholder"),
+                hold("queued"),
+                tool("automation_create", draft_automation()),
+                text("done"),
+            ],
+            vec![
+                tool("shell", json!({"command": "printf untrusted"})),
+                text("the child read the value"),
+                text("it was the untrusted value"),
+            ],
+        )
+        .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
     command(
@@ -636,7 +641,7 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
 
     // A later Run sends the same Subagent a follow-up. The continuation turn
     // only restates the earlier answer and calls no tool.
-    script.lock().unwrap()[5] = tool(
+    script.lock().unwrap()[3] = tool(
         neha_loop::tools::SUBAGENT_SEND,
         json!({"subagent": subagent, "message": "Now explain it."}),
     );

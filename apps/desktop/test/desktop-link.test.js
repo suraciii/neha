@@ -5,6 +5,12 @@ const selection = require("../src/selection");
 
 const CODE = "a".repeat(43);
 
+async function flush() {
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 function shell(handler, { confirm = 1 } = {}) {
   const opened = [];
   const requests = [];
@@ -60,7 +66,7 @@ test("a join link redeems its code and opens the Space it names", async () => {
   await link.handleDesktopLink(
     `neha://join?code=${CODE}&origin=https%3A%2F%2Facme.example`,
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   assert.deepEqual(opened, ["https://design.acme.example/"]);
   assert.equal(requests.length, 1);
 });
@@ -76,7 +82,7 @@ test("a link that arrives before startup waits for it", async () => {
   );
   assert.equal(requests.length, 0);
   link.markDesktopLinkReady();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   assert.equal(requests.length, 1);
   assert.deepEqual(opened, ["https://space.example/"]);
 });
@@ -97,7 +103,7 @@ test("anything but a join link on a safe origin is ignored", async () => {
   ]) {
     await link.handleDesktopLink(value);
   }
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   assert.equal(requests.length, 0);
   assert.deepEqual(opened, []);
 });
@@ -108,7 +114,7 @@ test("a refused code opens nothing and says so", async () => {
   await link.handleDesktopLink(
     `neha://join?code=${"c".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   assert.deepEqual(opened, []);
   assert.equal(dialogs.length, 2, "one confirmation, one failure");
 });
@@ -124,7 +130,7 @@ test("a person who declines the confirmation spends no code", async () => {
   await link.handleDesktopLink(
     `neha://join?code=${"d".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   assert.equal(dialogs.length, 1);
   assert.equal(requests.length, 0);
   assert.deepEqual(opened, []);

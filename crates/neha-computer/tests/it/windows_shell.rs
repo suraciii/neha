@@ -44,9 +44,8 @@ async fn the_managed_runtime_runs_powershell_and_keeps_files_in_the_folder() {
 #[tokio::test]
 async fn windows_shell_uses_the_common_environment_and_stdio_path() {
     const DAEMON_MARKER: &str = "NEHA_WINDOWS_DAEMON_MARKER";
-    // SAFETY: this test changes one uniquely named environment variable and
-    // removes it before returning; no other test reads or writes this name.
-    unsafe { std::env::set_var(DAEMON_MARKER, "daemon-secret") };
+    let mut env = crate::test_env::EnvGuard::lock_async().await;
+    env.set(DAEMON_MARKER, "daemon-secret");
     let folder = tempfile::tempdir().unwrap();
     let runtime = LocalRuntime::new(folder.path().join("workspace"))
         .unwrap()
@@ -59,7 +58,7 @@ async fn windows_shell_uses_the_common_environment_and_stdio_path() {
             command: "Write-Output $env:NEHA_WINDOWS_INJECTED; if ($null -ne $env:NEHA_WINDOWS_DAEMON_MARKER) { Write-Output 'daemon-leak' } else { Write-Output 'daemon-hidden' }".to_owned(),
         })
         .await;
-    unsafe { std::env::remove_var(DAEMON_MARKER) };
+    drop(env);
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     assert!(result.output.text.contains("visible"), "{result:?}");
     assert!(result.output.text.contains("daemon-hidden"), "{result:?}");

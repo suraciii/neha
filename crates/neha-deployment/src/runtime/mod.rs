@@ -657,10 +657,8 @@ const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
 /// How long shutdown lets the Cluster task finish a rejoin drain already in
 /// progress before aborting it, so a fresh identity is not left `draining =
 /// false` in `cluster_nodes`.
-#[cfg(all(feature = "postgres", not(any(test, feature = "test-support"))))]
+#[cfg(feature = "postgres")]
 const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(3);
-#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
-const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(1);
 
 /// How long one control request relayed through the Gateway may take.
 ///

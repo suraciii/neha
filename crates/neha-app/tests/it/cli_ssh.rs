@@ -231,9 +231,8 @@ fn an_ssh_computer_survives_a_space_restart() {
         .and_then(|port| port.parse().ok())
         .expect("the Space URL names its port");
     // Restart the Space on the same origin so the CLI's saved credential still
-    // reaches it; the SSH Computer and its sealed key must survive.
+    // reaches it; `SpaceProcess::drop` kills and reaps the child synchronously.
     drop(fixture._space.take());
-    std::thread::sleep(std::time::Duration::from_millis(300));
     fixture._space = Some(cli::serve_on(&fixture.home, port).0);
     let probe = fixture.run(&["computer", "ssh", "probe", "--computer", &id]);
     assert!(probe.contains("Authentication: ok"), "{probe}");

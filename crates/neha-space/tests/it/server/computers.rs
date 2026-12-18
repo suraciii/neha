@@ -3469,6 +3469,23 @@ async fn a_watch_that_fires_before_the_start_answer_is_not_lost() {
         listed.contains("\\\"watch_armed\\\":false"),
         "the row was disarmed by the early notice: {listed}"
     );
+    // `recorded` captures each request as it arrives at the fake Provider,
+    // before the Space has finished reading the final response and writing its
+    // message. Wait for the wake Run to complete before reading `last_message`.
+    let wake_run: Id = live_record(&running)
+        .await
+        .into_iter()
+        .find_map(|event| {
+            (event.kind == neha::record::EventKind::RunQueued
+                && event.data["chat"] == json!(local.chat)
+                && event.data["run"] != json!(run))
+            .then(|| serde_json::from_value(event.data["run"].clone()).unwrap())
+        })
+        .expect("the watch wake queued a Run");
+    assert_eq!(
+        wait_run(&mut local.socket, wake_run).await["status"],
+        "succeeded"
+    );
     assert_eq!(
         last_message(&mut local.socket, local.chat).await["text"],
         json!("the silence watch woke me")

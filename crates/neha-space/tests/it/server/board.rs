@@ -364,16 +364,18 @@ async fn standalone_board_archive_with_succeeded_parent_and_running_child_return
     // Parent spawns child and finishes immediately (subagents_pending: true)
     // while child is held running. Archiving must return task1 to Ready (NOT
     // Completed) and keep dependent task2 Waiting.
-    let (base, provider, gates, _) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title":"Research", "prompt":"Find X"}),
-        ),
-        text("parent done waiting on child"),
-        hold("child still running"),
-        text("reclaimed task1 complete"),
-        text("downstream task2 complete"),
-    ])
+    let (base, provider, _parent_gates, child_gates, _) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title":"Research", "prompt":"Find X"}),
+            ),
+            text("parent done waiting on child"),
+            text("reclaimed task1 complete"),
+            text("downstream task2 complete"),
+        ],
+        vec![hold("child still running")],
+    )
     .await;
     let (bot, _, _) = tool_bot(&mut socket, base).await;
     let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
@@ -418,7 +420,7 @@ async fn standalone_board_archive_with_succeeded_parent_and_running_child_return
         "waiting",
         "downstream Task must stay waiting when upstream was archived mid-Subagent"
     );
-    for gate in &gates {
+    for gate in &child_gates {
         gate.open();
     }
     command(
@@ -1665,22 +1667,27 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
     // The parent spawns two children in one step, then holds its next turn.
     // Each child asks before its shell runs, and every later turn is a silent
     // success, so the delivery Runs settle the Task without extra script.
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tools(&[
-            (
-                neha_loop::tools::SUBAGENT_SPAWN,
-                json!({"title": "A", "prompt": "Find A"}),
-            ),
-            (
-                neha_loop::tools::SUBAGENT_SPAWN,
-                json!({"title": "B", "prompt": "Find B"}),
-            ),
-        ]),
-        hold("the parent finished its turn"),
-        tool("shell", json!({"command": "printf child-a"})),
-        tool("shell", json!({"command": "printf child-b"})),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tools(&[
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "A", "prompt": "Find A"}),
+                ),
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "B", "prompt": "Find B"}),
+                ),
+            ]),
+            hold("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![
+            tool("shell", json!({"command": "printf child-a"})),
+            tool("shell", json!({"command": "printf child-b"})),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     // The User asks before any shell action, so a child's shell becomes a card.
@@ -2513,14 +2520,17 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
 async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child finished"),
-    ])
+    let (base, provider_task, _parent_gates, gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -2570,14 +2580,16 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
 async fn canceling_a_board_task_stops_the_subagent_of_an_ended_parent_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child finished"),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+        ],
+        vec![hold("the child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -2643,14 +2655,16 @@ async fn stopping_the_bound_run_stops_the_board_tasks_subagent() {
 async fn the_last_stopped_subagent_settles_a_board_task_instead_of_stranding_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child never finishes"),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+        ],
+        vec![hold("the child never finishes")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -2700,22 +2714,23 @@ async fn an_exhausted_delivery_budget_fails_the_board_task_with_a_reason() {
     let (mut socket, _owner) = admin(&running, &invite).await;
     // Two children: the first delivery spends the only wake-up, then the second
     // child's answer has no delivery left and the Task must fail cleanly.
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tools(&[
-            (
-                neha_loop::tools::SUBAGENT_SPAWN,
-                json!({"title": "A", "prompt": "Find A"}),
-            ),
-            (
-                neha_loop::tools::SUBAGENT_SPAWN,
-                json!({"title": "B", "prompt": "Find B"}),
-            ),
-        ]),
-        text("the parent finished its turn"),
-        hold("a child finished"),
-        hold("another child finished"),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, _parent_gates, gates, _recorded) = subagent_gated_provider(
+        vec![
+            tools(&[
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "A", "prompt": "Find A"}),
+                ),
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "B", "prompt": "Find B"}),
+                ),
+            ]),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("a child finished"), hold("another child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -2798,15 +2813,20 @@ async fn child_approval(socket: &mut Socket, child: Id) -> Value {
 async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answered() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        tool("shell", json!({"command": "printf child"})),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![
+            tool("shell", json!({"command": "printf child"})),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     command(
@@ -2862,15 +2882,20 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
 async fn stopping_the_last_waiting_subagent_completes_its_board_task() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        tool("shell", json!({"command": "printf child"})),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![
+            tool("shell", json!({"command": "printf child"})),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     command(
@@ -2919,15 +2944,17 @@ async fn stopping_the_last_waiting_subagent_completes_its_board_task() {
 async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child finished"),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, _parent_gates, gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -3013,14 +3040,16 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
 async fn deleting_the_bot_releases_the_task_it_claimed_and_stops_its_subagent() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child finished"),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+        ],
+        vec![hold("the child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -3445,15 +3474,18 @@ async fn create_group_with_bots(socket: &mut Socket, bots: Vec<Id>, users: Vec<I
 async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child never finishes"),
-        hold_tool("shell", json!({"command": "printf ordinary"})),
-    ])
+    let (base, provider_task, parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            hold_tool("shell", json!({"command": "printf ordinary"})),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the child never finishes")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -3498,7 +3530,7 @@ async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
     )
     .await;
     let ordinary = run_of(&sent);
-    gates[1].open();
+    parent_gates[0].open();
     let card = child_approval(&mut socket, ordinary).await;
 
     // The request belongs to the ordinary Run, not to the Task's claim: it
@@ -3516,10 +3548,6 @@ async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
 
     // Let the ordinary Run answer and finish: its next request reads a silent
     // success once the approved action ran.
-    script
-        .lock()
-        .unwrap()
-        .push(text(neha_loop::silent::NO_REPLY));
     decide_approval(&mut socket, id_of(&card["approval"]), true, false).await;
     wait_status(&mut socket, ordinary, "succeeded").await;
 
@@ -3666,15 +3694,20 @@ async fn board_manage_stop_covers_only_the_binding_claim() {
 async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        hold_tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        hold("the parent still runs"),
-        hold_tool("shell", json!({"command": "printf child"})),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            hold_tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            hold("the parent still runs"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![
+            hold_tool("shell", json!({"command": "printf child"})),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     command(
@@ -3697,14 +3730,11 @@ async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered()
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
     wait_status(&mut socket, run, "running").await;
 
-    // The child start is paused until the parent has issued its own request, so
-    // both are in flight: the parent keeps running while the child asks.
-    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
-    gates[0].open();
-    reach_start_pause(&reached).await;
-    child_release.notify_one();
+    // Both queues stay held until the parent spawns the child; parent and child
+    // draw from separate queues, so the parent keeps running while the child asks.
+    parent_gates[0].open();
     let child = wait_for_subagents(&running, group, 1).await[0];
-    gates[2].open();
+    child_gates[0].open();
     let card = child_approval(&mut socket, child).await;
     let blocked = wait_task_state(&mut socket, task, "blocked").await;
     assert_eq!(blocked["active_run"], json!(run));
@@ -3729,7 +3759,7 @@ async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered()
         "the claim commits in the answering command's own transaction"
     );
 
-    gates[1].open();
+    parent_gates[1].open();
     wait_status(&mut socket, run, "succeeded").await;
     let completed = wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
@@ -3743,14 +3773,17 @@ async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered()
 async fn a_canceled_task_does_not_redeliver_after_a_restart() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child finished"),
-    ])
+    let (base, provider_task, _parent_gates, gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the child finished")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
@@ -3810,14 +3843,16 @@ async fn a_canceled_task_does_not_redeliver_after_a_restart() {
 async fn a_finished_binding_can_be_stopped_to_end_the_tasks_remaining_work() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent finished its turn"),
-        hold("the child never finishes"),
-    ])
+    let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent finished its turn"),
+        ],
+        vec![hold("the child never finishes")],
+    )
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;

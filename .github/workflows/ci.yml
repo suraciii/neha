@@ -498,8 +498,22 @@ jobs:
           # Pinned: the gate's output and timing are compared across runs.
           tool: just,nextest@0.9.152
 
-      # Overlap the SeaweedFS container pull/startup with apt package installs
-      # so the two network waits run concurrently. Ubuntu 24.04 blocks
+      - name: Restore SeaweedFS image cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/s3-image
+          key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
+
+      - name: Cache SeaweedFS image
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/s3-image
+          key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
+
+      # Overlap the SeaweedFS container load/startup with apt package installs
+      # so the two setup waits run concurrently. Ubuntu 24.04 blocks
       # unprivileged user namespaces, and this bubblewrap is not setuid.
       - name: Prepare sandbox, display server, and S3 test store
         env:
@@ -507,6 +521,8 @@ jobs:
           # requests; otherwise a screen regression can merge on a green PR
           # and fail only after it reaches main.
           INCLUDE_HOSTED_DESKTOP: 'true'
+          NEHA_S3_IMAGE_TAR: ${{ runner.temp }}/s3-image/seaweedfs.tar
+          NEHA_S3_SAVE_IMAGE_TAR: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
           set -euo pipefail
           s3_log="$RUNNER_TEMP/s3-up.log"
@@ -614,12 +630,13 @@ jobs:
           if-no-files-found: error
 
       # The mount outlives the step that created it. Unmount it so a
-      # self-hosted runner is left clean even when the suite failed.
+      # self-hosted runner is left clean even when the suite failed. Fall back
+      # to a lazy unmount when fail-fast leaves a dying child holding a handle.
       - name: Unmount the test tmpfs
         if: always()
         run: |
           if mountpoint -q "$RUNNER_TEMP/ramtmp"; then
-            sudo umount "$RUNNER_TEMP/ramtmp"
+            sudo umount "$RUNNER_TEMP/ramtmp" || sudo umount -l "$RUNNER_TEMP/ramtmp"
           fi
 
   chaos:
@@ -694,7 +711,24 @@ jobs:
         with:
           tool: just
 
+      - name: Restore SeaweedFS image cache
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/s3-image
+          key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
+
+      - name: Cache SeaweedFS image
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/s3-image
+          key: seaweedfs-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/s3.sh') }}
+
       - name: Start the S3 test store and install mold
+        env:
+          NEHA_S3_IMAGE_TAR: ${{ runner.temp }}/s3-image/seaweedfs.tar
+          NEHA_S3_SAVE_IMAGE_TAR: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
           set -euo pipefail
           eng/s3.sh up > "$RUNNER_TEMP/s3-up.log" 2>&1 &

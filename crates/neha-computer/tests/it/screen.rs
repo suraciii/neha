@@ -825,6 +825,14 @@ async fn local_control_verifies_the_receiving_x11_application() {
             .expect_err("Neha's own window refuses key down and key up");
         assert!(protected(error).contains("Neha"));
     }
+    // Restore focus to the external client before clicking it: otherwise the
+    // click hits an unfocused xterm and triggers Openbox's synchronous
+    // click-to-focus pointer grab, racing the following pointer move.
+    connection
+        .set_input_focus(InputFocus::PARENT, external, x11rb::CURRENT_TIME)
+        .expect("the external focus is restored")
+        .check()
+        .expect("the external focus restore is checked");
     driver
         .pointer(Pointer::Move {
             x: u32::from(point.0),
@@ -846,6 +854,15 @@ async fn local_control_verifies_the_receiving_x11_application() {
             y: u32::from(own_point.1),
         })
         .expect("the test places the pointer over its own window");
+    let move_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while driver.pointer_position().expect("the pointer is read") != own_point {
+        assert!(
+            tokio::time::Instant::now() < move_deadline,
+            "the pointer did not settle over Neha's own window (at {:?}, want {own_point:?})",
+            driver.pointer_position()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let error = local
         .inject(
             "bot-1",
@@ -855,7 +872,8 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a release into Neha's own window is also refused");
-    assert!(protected(error).contains("Neha"));
+    let reason = protected(error);
+    assert!(reason.contains("Neha"), "{reason}");
     driver
         .pointer(Pointer::Move {
             x: u32::from(point.0),
@@ -2286,7 +2304,7 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     let browser = script(
         &root.path().join("chromium-browser.sh"),
         &format!(
-            "#!/bin/sh\nsleep 1\nexec '{chromium}' --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir='{}' --window-size=800,600 --app='file://{}'\n",
+            "#!/bin/sh\nexec '{chromium}' --no-sandbox --disable-gpu --disable-dev-shm-usage --disable-extensions --disable-background-networking --disable-sync --no-first-run --no-default-browser-check --user-data-dir='{}' --window-size=800,600 --app='file://{}'\n",
             profile.display(),
             page.display()
         ),
@@ -2316,7 +2334,8 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     let (connection, screen) = x11rb::connect(Some(&display)).expect("the display opens");
     let root_window = connection.setup().roots[screen].root;
     let mut window = None;
-    for _ in 0..800 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    while tokio::time::Instant::now() < deadline {
         if let Some(found) = titled_window(&connection, root_window, "Neha Chromium Ready") {
             window = Some(found);
             break;

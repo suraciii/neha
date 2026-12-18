@@ -1226,11 +1226,9 @@ impl Desktops {
                 guard.watch(&child);
                 // Do not let the browser map before the manager owns the
                 // display: such a window can stay unmapped forever.
-                let _ = crate::screen_driver::wait_for_window_manager(
-                    &display,
-                    Duration::from_millis(500),
-                )
-                .await;
+                let _ =
+                    crate::screen_driver::wait_for_window_manager(&display, Duration::from_secs(3))
+                        .await;
                 child
             }
             Err(error) => {
@@ -2433,10 +2431,8 @@ pub(crate) mod tests {
                 .map(std::ffi::OsStr::to_os_string)
         }
 
-        let original = std::env::var_os("LANG");
-        // SAFETY: nextest runs each test in its own process, and the variable
-        // is restored before this test returns.
-        unsafe { std::env::set_var("LANG", "de_DE.UTF-8") };
+        let mut env = crate::test_env::EnvGuard::new();
+        env.set("LANG", "de_DE.UTF-8");
         let command = super::browser_command(
             &settings("x"),
             90,
@@ -2450,8 +2446,7 @@ pub(crate) mod tests {
             "the browser keeps the Worker process locale"
         );
 
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("LANG") };
+        env.remove("LANG");
         let command = super::browser_command(
             &settings("x"),
             90,
@@ -2464,11 +2459,6 @@ pub(crate) mod tests {
             Some(std::ffi::OsString::from("C.UTF-8")),
             "a Worker without LANG still gets a UTF-8 locale"
         );
-
-        match original {
-            Some(value) => unsafe { std::env::set_var("LANG", value) },
-            None => unsafe { std::env::remove_var("LANG") },
-        }
     }
 
     /// A Worker container's Chromium reaches the internet through the Worker
@@ -2505,23 +2495,12 @@ pub(crate) mod tests {
         ];
         const SECRET: &str = "NEHA_MASTER_KEY_SCREEN_TEST";
         const HOST_ONLY: &str = "HTTPS_PROXY_SCREEN_TEST";
-        let mut touched: Vec<&str> = PROXIES.iter().map(|(key, _)| *key).collect();
-        touched.push(SECRET);
-        touched.push(HOST_ONLY);
-        let restore: Vec<(&str, Option<std::ffi::OsString>)> = touched
-            .iter()
-            .map(|key| (*key, std::env::var_os(key)))
-            .collect();
-
-        // SAFETY: nextest runs each test in its own process, and every
-        // variable set here is restored before the test returns.
-        unsafe {
-            for (key, value) in PROXIES {
-                std::env::set_var(key, value);
-            }
-            std::env::set_var(SECRET, "daemon-master-secret");
-            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        let mut env = crate::test_env::EnvGuard::new();
+        for (key, value) in PROXIES {
+            env.set(key, value);
         }
+        env.set(SECRET, "daemon-master-secret");
+        env.set(HOST_ONLY, "http://127.0.0.1:7890");
         let command = super::browser_command(
             &settings("x"),
             90,
@@ -2633,8 +2612,7 @@ pub(crate) mod tests {
         );
 
         // An empty proxy variable is not a configured proxy.
-        // SAFETY: as above; the value is restored with the rest.
-        unsafe { std::env::set_var("HTTP_PROXY", "") };
+        env.set("HTTP_PROXY", "");
         let command = super::browser_command(
             &settings("x"),
             90,
@@ -2651,16 +2629,6 @@ pub(crate) mod tests {
             None,
             "an empty HTTP_PROXY must not be passed to Chromium"
         );
-
-        // SAFETY: restores the process variables this test changed.
-        unsafe {
-            for (key, value) in restore {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
     }
 
     #[test]

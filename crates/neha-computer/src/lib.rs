@@ -86,3 +86,72 @@ pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use local::test_support;
+
+#[cfg(all(test, unix))]
+pub(crate) mod test_env {
+    use std::ffi::OsString;
+    use std::sync::OnceLock;
+    use tokio::sync::{Mutex, MutexGuard};
+
+    fn mutex() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    /// Serializes process-environment mutations across every unit test in this
+    /// crate (both sync and async) and restores all touched keys on drop.
+    pub(crate) struct EnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        saved: Vec<(String, Option<OsString>)>,
+    }
+
+    impl EnvGuard {
+        pub(crate) fn new() -> Self {
+            Self {
+                _lock: mutex().blocking_lock(),
+                saved: Vec::new(),
+            }
+        }
+
+        pub(crate) async fn lock_async() -> Self {
+            Self {
+                _lock: mutex().lock().await,
+                saved: Vec::new(),
+            }
+        }
+
+        fn remember(&mut self, key: &str) {
+            if !self.saved.iter().any(|(saved, _)| saved == key) {
+                self.saved.push((key.to_owned(), std::env::var_os(key)));
+            }
+        }
+
+        pub(crate) fn set(&mut self, key: &str, value: &str) {
+            self.remember(key);
+            // SAFETY: every unit-test env mutation in this crate holds `_lock`
+            // and restores the original value in `Drop`.
+            unsafe { std::env::set_var(key, value) };
+        }
+
+        pub(crate) fn remove(&mut self, key: &str) {
+            self.remember(key);
+            // SAFETY: every unit-test env mutation in this crate holds `_lock`
+            // and restores the original value in `Drop`.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..).rev() {
+                // SAFETY: `_lock` is still held until after `drop` finishes.
+                unsafe {
+                    match value {
+                        Some(value) => std::env::set_var(&key, value),
+                        None => std::env::remove_var(&key),
+                    }
+                }
+            }
+        }
+    }
+}

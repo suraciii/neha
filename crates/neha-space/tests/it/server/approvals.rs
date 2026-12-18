@@ -1110,7 +1110,6 @@ async fn a_specific_allow_rule_beats_a_wide_ask_rule() {
 
     // ...until the User always allows one command.
     let second = run_of(&submit(&mut local.socket, local.chat, "printf again", None).await);
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let approval = approval_for_run(&mut local.socket, second).await;
     assert_eq!(approval["reason"], "rule");
     assert_eq!(approval["rule"], json!(ask_id));
