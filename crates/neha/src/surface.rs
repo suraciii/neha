@@ -13,8 +13,8 @@ use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
     ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event,
     GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode,
-    LocalExecutionPolicy, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect,
-    RunOrigin, RunStatus, ScreenGeometry, SkillLibrary,
+    LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision,
+    RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -25,7 +25,7 @@ use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 42;
+pub const PROTOCOL_VERSION: u16 = 43;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -52,6 +52,10 @@ pub const PROTOCOL_VERSION: u16 = 42;
 /// a new command on the version: an older Space refuses the hello before the
 /// request leaves, so it never sees an unknown command. This build serves
 /// `33..=42`.
+/// Version 43 adds the editable `outgoing_draft` values an approval answer may
+/// carry behind [`OUTGOING_DRAFT_CAPABILITY`]; an older client never sends
+/// them, and the server strips them from events for a client that does not
+/// name the capability. This build serves `33..=43`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -292,6 +296,13 @@ pub const MESSAGE_PAGINATION_CAPABILITY: &str = "message_pagination_v1";
 /// `MessageSend.files` with more than one File. Without it, a multi-File send
 /// is refused instead of being silently narrowed to its first File.
 pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
+
+/// The capability a caller names to read an approval's editable outgoing
+/// draft and send edited values back.
+///
+/// A caller that does not name it reads the approval shape before the field
+/// existed: `outgoing_draft` is removed and the event version falls back to 1.
+pub const OUTGOING_DRAFT_CAPABILITY: &str = "outgoing_draft_v1";
 
 /// Default page size for paginated `chat_read` and `conversation_read`.
 pub const DEFAULT_MESSAGE_PAGE_LIMIT: usize = 50;
@@ -1263,6 +1274,10 @@ pub enum CommandCall {
         allow: bool,
         /// Whether the answer also makes a lasting rule.
         lasting: bool,
+        /// The User's edited outgoing draft values, when this card carries one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        outgoing_draft: Option<OutgoingDraftValues>,
     },
     /// Answers or skips a Question.
     QuestionDecide {
@@ -5064,7 +5079,7 @@ mod protocol_version_tests {
         // Bumping the window is a deliberate release step: pin both ends so a
         // new command or closed-enum value cannot ship without the handshake
         // gate that protects older Spaces and older clients.
-        assert_eq!(PROTOCOL_VERSION, 42);
+        assert_eq!(PROTOCOL_VERSION, 43);
         assert_eq!(MIN_PROTOCOL_VERSION, 33);
     }
 

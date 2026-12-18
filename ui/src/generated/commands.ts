@@ -5,7 +5,7 @@ import type { DirectorySearchView, MessageSendResult, PackageBrowseView, Package
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { DeploymentMode } from "./deployment";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
+import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -145,6 +145,14 @@ grant_folder?: string | null,
  * The sentence Auto review gave for asking.
  */
 review_reason?: string | null,
+/**
+ * The editable outgoing draft, when this card asks to send externally.
+ */
+outgoing_draft?: OutgoingDraft | null,
+/**
+ * The final edited draft values the User sent, when answered.
+ */
+decided_outgoing_draft?: OutgoingDraftValues | null,
 /**
  * The cursor of `approval.requested`.
  */

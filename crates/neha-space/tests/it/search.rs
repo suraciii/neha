@@ -20,8 +20,6 @@ use serde_json::json;
 /// and a File that carry the same word, and a Pages word spread over a
 /// private Page, a Space-shared Page, a Group Page, and Eve's private Page.
 struct Seeded {
-    // Dropped after the Space: it holds the directories the Space uses.
-    directory: tempfile::TempDir,
     running: Running,
     ada: Account,
     eve: Account,
@@ -30,6 +28,8 @@ struct Seeded {
     eve_bot: Id,
     /// Ada's private Group, whose Canvas carries the word "harbor".
     group: Id,
+    // Dropped after the Space: it holds the directories the Space uses.
+    directory: tempfile::TempDir,
     /// Ada's private Page in her Chat with Scout.
     ada_page: Id,
     /// Ada's Page in the same Chat, shared with every member of the Space.
@@ -397,6 +397,9 @@ async fn a_search_names_each_kind_it_matched() {
         pages.at.is_some() && pages.message.is_none() && pages.snippet.is_none(),
         "a Page result names its title, its place, its Bot, and its update"
     );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -427,6 +430,9 @@ async fn a_search_never_reads_another_users_record() {
         group(&eve, SearchKind::Page).is_none(),
         "another User's private Page is never returned"
     );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]

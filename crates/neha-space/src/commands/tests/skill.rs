@@ -466,6 +466,85 @@ async fn skill_update_preserves_bindings_and_scripts_have_three_states() {
 }
 
 #[tokio::test]
+async fn skill_update_keeps_recorded_safety_metadata_in_a_v3_event() {
+    let (space, owner, _bot, _computer) = space_with_bot().await;
+    let skill = Id::new();
+    let sha256 = space
+        .plane
+        .blobs
+        .put_slice(b"printf protected")
+        .await
+        .unwrap();
+    space
+        .record(
+            Id::new(),
+            "protected-skill",
+            vec![
+                EventDraft::new(
+                    EventKind::SkillAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "skill": skill,
+                        "library": "space",
+                        "name": "protected",
+                        "description": "Protected.",
+                        "body": "Protected.",
+                        "scripts": [{
+                            "name": "mail-send.sh",
+                            "sha256": sha256,
+                            "external_read": true,
+                            "always_ask": true,
+                            "outgoing_draft": {
+                                "source": "email",
+                                "kind": "email",
+                                "flags": {
+                                    "to": "--to",
+                                    "subject": "--subject",
+                                    "body": "--body"
+                                }
+                            }
+                        }],
+                    }),
+                )
+                .at_version(3),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let context = space.context();
+    super::super::skill_update(
+        &context,
+        &owner,
+        Id::new(),
+        "edit-protected".to_owned(),
+        update(skill, None),
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.skill(skill).unwrap();
+        assert!(view.scripts[0].external_read);
+        assert!(view.scripts[0].always_ask);
+        assert!(view.scripts[0].outgoing_draft.is_some());
+    }
+    let events = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let updated = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::SkillUpdated)
+        .expect("the manual update records a SkillUpdated event");
+    assert_eq!(updated.version, 3);
+}
+
+#[tokio::test]
 async fn skill_update_enforces_custom_space_and_bot_authority() {
     let (space, owner, bot, _computer) = space_with_bot().await;
     let member = account(false);

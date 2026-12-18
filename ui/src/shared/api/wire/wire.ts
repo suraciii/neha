@@ -37,6 +37,10 @@ import type {
   MemoryScope,
   MemorySourceKind,
   NotificationScope,
+  OutgoingDraft,
+  OutgoingDraftBinding,
+  OutgoingDraftKind,
+  OutgoingDraftValues,
   PageAccess,
   PageCardReference,
   PlanEntry,
@@ -268,6 +272,10 @@ export type {
   ModelUsageRow,
   NotificationScope,
   OriginUsageRow,
+  OutgoingDraft,
+  OutgoingDraftBinding,
+  OutgoingDraftKind,
+  OutgoingDraftValues,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -510,6 +518,7 @@ type ApprovalDecidedAudience = {
   subagent_title?: string | null;
   thread?: string | null;
   decided: boolean | null;
+  outgoing_draft?: OutgoingDraftValues | null;
   can_answer: boolean;
 };
 type ApprovalExpiredAudience = {
@@ -605,6 +614,10 @@ export interface Approval {
   grant_folder?: string | null;
   // The sentence Auto review gave for asking, when it raised the card.
   review_reason?: string | null;
+  // The editable outgoing draft, when this card asks to send externally.
+  outgoing_draft?: OutgoingDraft | null;
+  // The final edited values the User sent, when the answer carried a draft.
+  decided_outgoing_draft?: OutgoingDraftValues | null;
   // The cursor of `approval.requested`.
   seq?: string;
 }

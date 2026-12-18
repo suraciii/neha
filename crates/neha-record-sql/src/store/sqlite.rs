@@ -5789,6 +5789,37 @@ mod runtime_read_tests {
             "{standing_quiet}"
         );
         assert!(!standing_quiet.contains("TEMP B-TREE"), "{standing_quiet}");
+
+        let bot_messages = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT DISTINCT chat_id FROM messages \
+             WHERE bot_id IS NOT NULL AND bot_id = 'bot-1'",
+        )
+        .await;
+        assert!(
+            bot_messages.contains("messages_bot_chat"),
+            "bot message group lookup must use messages_bot_chat: {bot_messages}"
+        );
+        let handoff_messages = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT chat_id, handoff_json FROM messages \
+             WHERE handoff_json IS NOT NULL AND handoff_json LIKE '%bot-1%'",
+        )
+        .await;
+        assert!(
+            handoff_messages.contains("messages_handoff_chat"),
+            "handoff lookup must use messages_handoff_chat: {handoff_messages}"
+        );
+        let file_scope_author = plan(
+            &mut connection,
+            "EXPLAIN QUERY PLAN SELECT DISTINCT chat_id FROM file_scopes \
+             WHERE author = '{\"kind\":\"bot\",\"id\":\"bot-1\"}'",
+        )
+        .await;
+        assert!(
+            file_scope_author.contains("file_scopes_author_chat"),
+            "file_scopes author group lookup must use file_scopes_author_chat: {file_scope_author}"
+        );
     }
 
     #[tokio::test]

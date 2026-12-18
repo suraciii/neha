@@ -958,6 +958,7 @@ mod tests {
             description: String::new(),
             body: String::new(),
             scripts: Vec::new(),
+            script_safety_history: Default::default(),
             references: Vec::new(),
             assets: Vec::new(),
             by: Id::new(),

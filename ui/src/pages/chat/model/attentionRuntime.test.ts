@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { Approval, Commands, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
+import { createAttentionRuntime } from "./attentionRuntime";
+import { emptyChatState } from "./store";
+
+function draft(overrides: Partial<OutgoingDraft> = {}): OutgoingDraft {
+  return {
+    source: "email",
+    kind: "email",
+    values: {
+      to: "ada@example.com",
+      subject: "Weekly update",
+      body: "Hello from Neha.",
+    },
+    binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+    ...overrides,
+  };
+}
+
+function approval(id: string, outgoing?: OutgoingDraft): Approval {
+  return {
+    approval: id,
+    run: "r1",
+    bot: "b1",
+    chat: "h1",
+    action: "act1",
+    step: 1,
+    tool: "run_skill_script",
+    summary: "run_skill_script: email/mail-send.sh",
+    reason: "rule",
+    rule: null,
+    seq: "10",
+    ...(outgoing === undefined ? {} : { outgoing_draft: outgoing }),
+  };
+}
+
+function runtime() {
+  const state = emptyChatState();
+  const command = vi.fn(
+    async (_name: string, args: { approval: string; allow: boolean; lasting: boolean }) => ({
+      approval: args.approval,
+      run: "r1",
+      user: "u1",
+      status: args.allow ? "allowed" : "denied",
+    }),
+  );
+  const setChatState = ((update: unknown) => {
+    if (typeof update === "function") (update as (draft: typeof state) => void)(state);
+    else if (update && typeof update === "object") Object.assign(state, update);
+  }) as never;
+  const attention = createAttentionRuntime({
+    commands: { command } as unknown as Commands,
+    epochs: { run: () => 1 } as never,
+    chat: state,
+    setChatState,
+    updateChat: vi.fn(),
+    updateShell: vi.fn(),
+    isGroupConversation: () => false,
+    lastingAllowed: () => true,
+    answerGroupApproval: vi.fn(),
+    isFollowing: () => false,
+    resumeRun: vi.fn(),
+  });
+  return { state, command, attention };
+}
+
+describe("attention runtime outgoing drafts", () => {
+  it("sends edited values with a one-time allow and never sends lasting for a draft", async () => {
+    const world = runtime();
+    const card = approval("a1", draft());
+    world.state.approvals = [card];
+    world.state.pending = { a1: card };
+
+    await world.attention.decideApproval(card, true, true, {
+      to: "final@example.com",
+      subject: "  ",
+      body: "Final body.",
+    } as OutgoingDraftValues);
+
+    expect(world.command).toHaveBeenCalledWith("approval_decide", {
+      approval: "a1",
+      allow: true,
+      lasting: false,
+      outgoing_draft: { to: "final@example.com", body: "Final body." },
+    });
+    expect(card.decided).toBe(true);
+    expect(card.decidedLasting).toBe(false);
+    expect(card.decided_outgoing_draft).toEqual({
+      to: "final@example.com",
+      body: "Final body.",
+    });
+  });
+
+  it("declines a draft without carrying edited values", async () => {
+    const world = runtime();
+    const card = approval("a1", draft());
+    world.state.approvals = [card];
+
+    await world.attention.decideApproval(card, false, false, {
+      to: "final@example.com",
+      body: "Should not be sent.",
+    });
+
+    expect(world.command).toHaveBeenCalledWith("approval_decide", {
+      approval: "a1",
+      allow: false,
+      lasting: false,
+    });
+    expect(card.decided).toBe(false);
+    expect(card.decided_outgoing_draft).toBeUndefined();
+  });
+
+  it("skips outgoing draft cards in Allow all", async () => {
+    const world = runtime();
+    const draftCard = approval("a1", draft());
+    const ordinary = approval("a2");
+    world.state.approvals = [draftCard, ordinary];
+
+    await world.attention.allowAllApprovals([draftCard, ordinary]);
+
+    expect(world.command).toHaveBeenCalledTimes(1);
+    expect(world.command).toHaveBeenCalledWith("approval_decide", {
+      approval: "a2",
+      allow: true,
+      lasting: false,
+    });
+    expect(draftCard.decided).toBeUndefined();
+    expect(ordinary.decided).toBe(true);
+  });
+});

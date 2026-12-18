@@ -21,6 +21,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         assert_eq!(find(package.name), Some(package));
         let package_files = files(package);
         let coding = package.name == "coding";
+        let email = package.name == "email";
         let mail = matches!(package.name, "fastmail" | "gmail");
         let mcp_skill_name = match package.name {
             "fastmail" => Some("fastmail-inbox-manager"),
@@ -33,6 +34,16 @@ fn every_official_package_is_valid_embeddable_package_data() {
             expected_files.insert("skills/coding/SKILL.md".to_owned());
             for reference in ["dsh.md", "pi.md", "other-agents.md"] {
                 expected_files.insert(format!("skills/coding/references/{reference}"));
+            }
+        } else if email {
+            expected_files.insert("skills/email/SKILL.md".to_owned());
+            for script in [
+                "mail-read.sh",
+                "mail-read.ps1",
+                "mail-send.sh",
+                "mail-send.ps1",
+            ] {
+                expected_files.insert(format!("skills/email/scripts/{script}"));
             }
         } else {
             expected_files.insert("mcp.json".to_owned());
@@ -220,6 +231,140 @@ fn every_official_package_is_valid_embeddable_package_data() {
             }
             assert!(coding_body.is_none(), "coding is listed once");
             coding_body = Some(skill.body.clone());
+        } else if email {
+            assert_eq!(package.category, "communication");
+            assert_eq!(loaded.servers.len(), 0, "email brings no MCP server");
+            assert_eq!(loaded.skills.len(), 1, "email carries one Skill");
+            let skill = &loaded.skills[0];
+            assert_eq!(skill.directory, "email");
+            assert_eq!(skill.name, "email");
+            assert!(skill.references.is_empty());
+            assert!(skill.assets.is_empty());
+            let skill_bytes = package_files["skills/email/SKILL.md"].len();
+            assert!(
+                skill_bytes <= 3 * 1024,
+                "the email SKILL.md is at most 3 KiB ({skill_bytes} bytes)"
+            );
+            for name in [
+                "mail-read.sh",
+                "mail-read.ps1",
+                "mail-send.sh",
+                "mail-send.ps1",
+            ] {
+                assert!(skill.body.contains(name), "the email Skill names `{name}`");
+            }
+            for needle in [
+                "himalaya-password",
+                "HIMALAYA_PASSWORD",
+                "OutgoingDraftCard",
+                "never run `himalaya` through `shell`",
+                "Automation",
+                "request_credential",
+            ] {
+                assert!(
+                    skill.body.contains(needle),
+                    "the email Skill covers {needle}"
+                );
+            }
+            assert_eq!(skill.scripts.len(), 4, "email carries four scripts");
+            let script = |name: &str| {
+                skill
+                    .scripts
+                    .iter()
+                    .find(|script| script.name == name)
+                    .unwrap_or_else(|| panic!("email carries {name}"))
+            };
+            for name in ["mail-read.sh", "mail-read.ps1"] {
+                let read = script(name);
+                assert!(read.external_read, "{name} declares externalRead");
+                assert!(!read.always_ask, "{name} does not force ask");
+                assert!(read.outgoing_draft.is_none());
+                if name.ends_with(".sh") {
+                    assert_eq!(read.content.lines().next(), Some("#!/bin/sh"));
+                }
+            }
+            for name in ["mail-send.sh", "mail-send.ps1"] {
+                let send = script(name);
+                assert!(send.always_ask, "{name} always asks");
+                assert!(!send.external_read);
+                let draft = send
+                    .outgoing_draft
+                    .as_ref()
+                    .expect("mail-send declares an outgoing draft");
+                assert_eq!(draft.source, "email");
+                assert_eq!(draft.kind, neha::record::OutgoingDraftKind::Email);
+                for (field, flag) in [("to", "--to"), ("subject", "--subject"), ("body", "--body")]
+                {
+                    assert_eq!(
+                        draft.flags.get(field).map(String::as_str),
+                        Some(flag),
+                        "{name} maps {field} to {flag}"
+                    );
+                }
+                assert!(draft.keys.is_empty());
+                assert!(draft.reply_link.is_none());
+                if name.ends_with(".sh") {
+                    assert_eq!(send.content.lines().next(), Some("#!/bin/sh"));
+                }
+            }
+            let manifest_keys = manifest
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                manifest_keys,
+                BTreeSet::from([
+                    "$schema",
+                    "author",
+                    "description",
+                    "extensions",
+                    "homepage",
+                    "keywords",
+                    "name",
+                    "version",
+                ]),
+                "email names only the manifest fields it uses"
+            );
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["scripts"]["email/mail-read.sh"],
+                json!({"externalRead": true})
+            );
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["scripts"]["email/mail-read.ps1"],
+                json!({"externalRead": true})
+            );
+            let expected_send = json!({
+                "alwaysAsk": true,
+                "outgoingDraft": {
+                    "source": "email",
+                    "kind": "email",
+                    "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
+                }
+            });
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["scripts"]["email/mail-send.sh"],
+                expected_send
+            );
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["scripts"]["email/mail-send.ps1"],
+                expected_send
+            );
+            let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
+                .expect("the email icon is text");
+            assert_eq!(icon_text.lines().count(), 1, "the email icon is one line");
+            assert!(
+                icon_text.starts_with("<svg ")
+                    && icon_text.contains("viewBox=\"0 0 48 48\"")
+                    && icon_text.contains("width=\"48\" height=\"48\"")
+                    && icon_text.contains("rx=\"12\""),
+                "the email icon is a 48x48 rounded tile"
+            );
+            assert_eq!(
+                loaded.manifest.homepage.as_deref(),
+                Some("https://github.com/pimalaya/himalaya")
+            );
         } else {
             assert_eq!(
                 loaded.servers.len(),
@@ -289,6 +434,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             "coding",
             "context7",
             "drawio",
+            "email",
             "excalidraw",
             "fastmail",
             "gmail",

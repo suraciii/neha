@@ -839,6 +839,10 @@ async fn upsert_rows(
                      WHEN excluded.seq > runs.seq THEN NULL \
                      ELSE runs.thread_id END",
                 );
+            } else if table == ProjectionTable::Runs && *column == "finished_at" {
+                // Keep a backfilled or recorded completion timestamp if a later
+                // delivery/preload upsert carries NULL `finished_at`.
+                q.push("finished_at = COALESCE(excluded.finished_at, runs.finished_at)");
             } else {
                 q.push(column).push(" = excluded.").push(column);
             }

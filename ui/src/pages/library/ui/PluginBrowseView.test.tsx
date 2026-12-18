@@ -363,6 +363,7 @@ describe("PluginBrowseView", () => {
 
   it("orders official built-ins for a Chinese reader without reordering remote packages", () => {
     const packages = [
+      entry({ name: "email" }),
       entry({ name: "context7" }),
       entry({ name: "sentry" }),
       entry({ name: "fastmail" }),
@@ -381,6 +382,7 @@ describe("PluginBrowseView", () => {
       (row) => row.getAttribute("data-browse-name"),
     );
     expect(rendered).toEqual([
+      "email",
       "drawio",
       "excalidraw",
       "coding",

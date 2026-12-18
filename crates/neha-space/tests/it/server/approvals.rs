@@ -825,6 +825,7 @@ async fn only_the_acting_user_answers_once() {
             approval: approval_id,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await
@@ -843,6 +844,7 @@ async fn only_the_acting_user_answers_once() {
             approval: Id::new(),
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -862,6 +864,7 @@ async fn only_the_acting_user_answers_once() {
             approval: approval_id,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -1017,6 +1020,7 @@ async fn two_clients_cannot_answer_one_approval_twice() {
         approval,
         allow: true,
         lasting: false,
+        outgoing_draft: None,
     };
     let (first, second) = tokio::join!(
         try_command(&mut local.socket, Id::new(), decide.clone()),
@@ -1221,6 +1225,7 @@ async fn an_always_allowed_ask_rule_is_removed_with_its_decision() {
             approval: approval_id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await
@@ -2064,6 +2069,7 @@ async fn an_ambiguous_command_or_path_is_never_covered_by_a_rule() {
             approval: approval_id,
             allow: true,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;

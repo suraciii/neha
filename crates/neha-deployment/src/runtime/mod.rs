@@ -69,8 +69,10 @@ pub struct RunningHosting {
     /// The address the listener bound.
     pub addr: SocketAddr,
     pub(crate) hosting: Arc<DeploymentRuntime>,
-    task: JoinHandle<()>,
-    maintenance: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
+    maintenance: Option<JoinHandle<()>>,
+    channel_stop: tokio::sync::watch::Sender<bool>,
+    channel_task: Option<JoinHandle<()>>,
     /// The one-time setup URL, before the first Account exists.
     setup_url: Option<String>,
     #[cfg(feature = "postgres")]
@@ -654,6 +656,10 @@ pub(in crate::runtime) const SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(
 /// How long shutdown waits for outbound handoff wake requests to finish.
 /// Each wake request carries a 2-second HTTP timeout, so this caps the batch.
 const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long shutdown waits for the channel manager to stop active pollers and
+/// drop its offline SQLite handles before aborting it.
+const CHANNEL_TASK_GRACE: Duration = Duration::from_secs(4);
 
 /// How long shutdown lets the Cluster task finish a rejoin drain already in
 /// progress before aborting it, so a fresh identity is not left `draining =
@@ -1281,6 +1287,22 @@ impl RunningHosting {
             cluster_task,
             ..
         } = self;
+        let listener = async move {
+            match task.as_mut() {
+                Some(task) => {
+                    let _ = task.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let maint = async move {
+            match maintenance.as_mut() {
+                Some(maintenance) => {
+                    let _ = maintenance.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
         #[cfg(feature = "postgres")]
         let cluster = async move {
             match cluster_task.as_mut() {
@@ -1293,8 +1315,8 @@ impl RunningHosting {
         #[cfg(not(feature = "postgres"))]
         let cluster = std::future::pending::<()>();
         tokio::select! {
-            _ = task => "the HTTP listener task exited",
-            _ = maintenance => "the hosting maintenance task exited",
+            _ = listener => "the HTTP listener task exited",
+            _ = maint => "the hosting maintenance task exited",
             _ = cluster => "the Cluster task exited",
         }
     }
@@ -1389,12 +1411,14 @@ impl RunningHosting {
     }
 
     /// Stops the listener and every Space this deployment opened.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         // Readiness answers 503 from this instant and the scanners stop, before
         // the first database await can delay the marker. The listener keeps
         // serving the Spaces still held below until they are released.
         self.hosting.cp.begin_shutdown();
-        self.maintenance.abort();
+        if let Some(maintenance) = self.maintenance.take() {
+            maintenance.abort();
+        }
         self.hosting.abort_all_background_wakes().await;
         #[cfg(feature = "postgres")]
         if let Some(node) = self.hosting.placement.cluster_node()
@@ -1406,6 +1430,18 @@ impl RunningHosting {
                 error = %error,
                 "the Pod could not persist its draining marker"
             );
+        }
+        // Wake the channel manager so pollers stop, draining Cluster leases are
+        // released, and offline SQLite pools close before Spaces finish draining.
+        let _ = self.channel_stop.send(true);
+        if let Some(mut channel_task) = self.channel_task.take()
+            && !channel_task.is_finished()
+            && tokio::time::timeout(CHANNEL_TASK_GRACE, &mut channel_task)
+                .await
+                .is_err()
+        {
+            channel_task.abort();
+            let _ = channel_task.await;
         }
         let policy = match self.hosting.cp.proxy.deployment() {
             neha_space::config::DeploymentMode::Local => DrainPolicy::immediate(),
@@ -1468,8 +1504,8 @@ impl RunningHosting {
         // in-flight requests finish. The WebSocket handlers already flushed
         // their 1012 when each Space closed, so this wait is only HTTP's.
         self.hosting.cp.stop_listener();
-        let mut listener = self.task;
-        if !listener.is_finished()
+        if let Some(mut listener) = self.task.take()
+            && !listener.is_finished()
             && tokio::time::timeout(LISTENER_GRACE, &mut listener)
                 .await
                 .is_err()
@@ -1504,7 +1540,7 @@ impl RunningHosting {
         // rejoin drain already in flight gets a short grace to persist its
         // marker before the task is aborted.
         #[cfg(feature = "postgres")]
-        if let Some(mut task) = self.cluster_task {
+        if let Some(mut task) = self.cluster_task.take() {
             if !task.is_finished()
                 && tokio::time::timeout(CLUSTER_TASK_GRACE, &mut task)
                     .await
@@ -1523,6 +1559,27 @@ impl RunningHosting {
             {
                 let _ = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, node.drain()).await;
             }
+        }
+    }
+}
+
+impl Drop for RunningHosting {
+    fn drop(&mut self) {
+        self.hosting.cp.begin_shutdown();
+        let _ = self.channel_stop.send(true);
+        self.hosting.cp.stop_listener();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if let Some(maintenance) = self.maintenance.take() {
+            maintenance.abort();
+        }
+        if let Some(channel_task) = self.channel_task.take() {
+            channel_task.abort();
+        }
+        #[cfg(feature = "postgres")]
+        if let Some(cluster_task) = self.cluster_task.take() {
+            cluster_task.abort();
         }
     }
 }
@@ -2434,14 +2491,17 @@ impl DeploymentRuntime {
         };
 
         // The channel manager polls this deployment's Spaces from one process
-        // task. It holds only a Weak runtime and is deliberately detached.
-        drop(crate::channel::spawn(Arc::downgrade(&self)));
+        // task. It holds only a Weak runtime and wakes immediately on shutdown.
+        let (channel_stop, channel_stop_rx) = tokio::sync::watch::channel(false);
+        let channel_task = crate::channel::spawn(Arc::downgrade(&self), channel_stop_rx);
 
         Ok(RunningHosting {
             addr,
             hosting: Arc::clone(&self),
-            task,
-            maintenance,
+            task: Some(task),
+            maintenance: Some(maintenance),
+            channel_stop,
+            channel_task: Some(channel_task),
             setup_url,
             #[cfg(feature = "postgres")]
             cluster_task,

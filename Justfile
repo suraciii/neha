@@ -299,6 +299,7 @@ test:
     leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' -print)"
     if [ -n "$leaked" ]; then
         printf 'workspace tests leaked temporary paths:\n%s\n' "$leaked" >&2
+        find "$tmp" -mindepth 2 -maxdepth 3 -print >&2
         exit 1
     fi
 

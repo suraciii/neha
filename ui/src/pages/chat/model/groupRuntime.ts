@@ -9,6 +9,7 @@ import type {
   GroupApproval,
   GroupPrincipal,
   GroupRole,
+  OutgoingDraftValues,
   QuestionView,
   RunActivity,
   Usage,
@@ -53,7 +54,7 @@ export interface GroupRuntime {
   refreshGroupApprovals(group: string): Promise<void>;
   refreshGroupQuestions(group: string): Promise<void>;
   showGroupApproval(card: GroupApproval): void;
-  answerGroupApproval(approval: string, allow: boolean): void;
+  answerGroupApproval(approval: string, allow: boolean, outgoingDraft?: OutgoingDraftValues): void;
   expireGroupApproval(approval: string, conversation: string): void;
   createGroup(
     name: string,
@@ -164,11 +165,21 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     });
   }
 
-  function answerGroupApproval(approval: string, allow: boolean): void {
+  function answerGroupApproval(
+    approval: string,
+    allow: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ): void {
     deps.setChatState((draft) => {
       for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
         draft.groupApprovals[conversation] = cards.map((card) =>
-          card.approval === approval ? { ...card, decided: allow } : card,
+          card.approval === approval
+            ? {
+                ...card,
+                decided: allow,
+                ...(outgoingDraft !== undefined ? { decided_outgoing_draft: outgoingDraft } : {}),
+              }
+            : card,
         );
       }
     });
@@ -178,7 +189,16 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     deps.setChatState((draft) => {
       const cards = draft.groupApprovals[conversation] ?? [];
       if (!deps.isGroupConversation(conversation)) {
-        const remaining = cards.filter((card) => card.approval !== approval);
+        // A Board hides outer Cards once they expire, but an outgoing draft
+        // keeps its original text read-only as a record of what was not sent.
+        const keepsDraft = (card: GroupApproval) =>
+          "outgoing_draft" in card &&
+          card.outgoing_draft !== undefined &&
+          card.outgoing_draft !== null;
+        for (const card of cards) {
+          if (card.approval === approval && keepsDraft(card)) card.expired = true;
+        }
+        const remaining = cards.filter((card) => card.approval !== approval || keepsDraft(card));
         if (remaining.length === 0) delete draft.groupApprovals[conversation];
         else draft.groupApprovals[conversation] = remaining;
         return;

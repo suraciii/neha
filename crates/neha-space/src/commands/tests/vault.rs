@@ -7844,6 +7844,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
                     tool: "search".to_owned(),
                 }),
                 computer: None,
+                effective_arguments: None,
             },
             &[],
         )

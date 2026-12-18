@@ -63,10 +63,12 @@ const INBOUND_DELIVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Starts the deployment's channel manager.
 ///
-/// The returned handle is deliberately detached by the caller: the task holds
-/// only a `Weak` runtime, so it ends once the Deployment is released. Ending it
-/// any other way would let a stale manager poll for a dropped deployment.
-pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
+/// The task holds only a `Weak` runtime and stops cleanly once `stop` fires or
+/// the Deployment is released, closing every poller and offline SQLite pool.
+pub(crate) fn spawn(
+    hosting: Weak<DeploymentRuntime>,
+    mut stop: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     // A test binary with hundreds of Space fixtures must not open every
     // offline database on every five-second pass. The channel integration test
     // turns the manager on explicitly for its own deployment.
@@ -81,15 +83,16 @@ pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
             offline: HashMap::new(),
         };
         loop {
+            if *stop.borrow() {
+                break;
+            }
             let Some(hosting) = manager.hosting.upgrade() else {
-                manager.stop_all().await;
-                tracing::info!(
-                    target: "neha::channel",
-                    event = "channel.manager.stopped",
-                    "the channel manager stopped with its deployment"
-                );
-                return;
+                break;
             };
+            if hosting.cp.is_shutting_down() {
+                drop(hosting);
+                break;
+            }
             if let Err(error) = manager.reconcile(&hosting).await {
                 tracing::warn!(
                     target: "neha::channel",
@@ -99,8 +102,30 @@ pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
                 );
             }
             drop(hosting);
-            tokio::time::sleep(reconcile_interval()).await;
+            tokio::select! {
+                biased;
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(reconcile_interval()) => {}
+            }
         }
+        manager.stop_all().await;
+        if let Some(hosting) = manager.hosting.upgrade()
+            && pod_is_draining(&hosting)
+            && !hosting.placement.is_fenced()
+        {
+            let current_pod_id = pod_id(&hosting);
+            manager.release_poller_leases(&current_pod_id).await;
+        }
+        manager.offline.clear();
+        tracing::info!(
+            target: "neha::channel",
+            event = "channel.manager.stopped",
+            "the channel manager stopped with its deployment"
+        );
     })
 }
 

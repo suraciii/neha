@@ -21,6 +21,8 @@ describe("plugin text", () => {
 
   it("localizes a built-in description but keeps another package's own words", () => {
     expect(packageDescription("context7", "English manifest", "zh-CN")).toContain("库文档");
+    expect(packageDescription("email", "English manifest", "zh-CN")).toContain("草稿");
+    expect(packageDescription("email", "English manifest", "en-US")).toContain("mailbox");
     expect(packageDescription("fastmail", "English manifest", "zh-CN")).toContain("审阅");
     expect(packageDescription("gmail", "English manifest", "zh-CN")).toContain("收件箱");
     expect(packageDescription("coding", "English manifest", "zh-CN")).toContain("dsh");
@@ -35,10 +37,19 @@ describe("plugin text", () => {
 
   it("names built-in packages with their official casing and keeps every other name", () => {
     expect(
-      ["context7", "drawio", "excalidraw", "fastmail", "gmail", "linear", "notion", "sentry"].map(
-        (name) => packageName(name),
-      ),
+      [
+        "email",
+        "context7",
+        "drawio",
+        "excalidraw",
+        "fastmail",
+        "gmail",
+        "linear",
+        "notion",
+        "sentry",
+      ].map((name) => packageName(name)),
     ).toEqual([
+      "Email",
       "Context7",
       "draw.io",
       "Excalidraw",
@@ -50,6 +61,8 @@ describe("plugin text", () => {
     ]);
     expect(packageName("coding", "en-US")).toBe("Coding");
     expect(packageName("coding", "zh-CN")).toBe("编程");
+    expect(packageName("email", "en-US")).toBe("Email");
+    expect(packageName("email", "zh-CN")).toBe("邮箱");
     expect(packageName("private-index")).toBe("private-index");
     expect(packageName("Private-Index")).toBe("Private-Index");
     expect(packageName("")).toBe("");
@@ -74,6 +87,12 @@ describe("plugin text", () => {
     );
     expect(packageKeywords("gmail", "zh-CN")).toEqual(
       expect.arrayContaining(["邮箱", "邮件", "收件箱"]),
+    );
+    expect(packageKeywords("email", "zh-CN")).toEqual(
+      expect.arrayContaining(["邮箱", "邮件", "收件箱", "IMAP", "发信"]),
+    );
+    expect(packageKeywords("email", "en-US")).toEqual(
+      expect.arrayContaining(["email", "inbox", "imap", "smtp"]),
     );
     expect(packageKeywords("coding", "zh-CN")).toEqual(
       expect.arrayContaining(["编程", "代码助手"]),

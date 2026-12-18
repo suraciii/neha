@@ -568,6 +568,7 @@ fn run_row(run: &RunView) -> Result<RunRow, ProjectionMaterializeError> {
         // Both taint levels share the one historical integer column so the
         // change needs no schema migration; see the codec in `state::taint`.
         taint_code: crate::state::taint::encode_projection(run.tainted, run.external_taint),
+        finished_at: run.finished_at.map(|at| at.as_microseconds()),
     })
 }
 

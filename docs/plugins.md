@@ -14,14 +14,17 @@ and removing it leaves the record's history as it was.
 
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
-Coding, Context7, draw.io, Excalidraw, Fastmail, Gmail, Linear, Notion, and
-Sentry.
+Coding, Context7, draw.io, Email, Excalidraw, Fastmail, Gmail, Linear, Notion,
+and Sentry.
 
 Each entry is an official first-party package: a remote Streamable HTTP MCP
-server, or a pure Skill package with no server. Coding is a pure Skill package
-in the Development category; it adds the `coding` Skill for installing,
-configuring, and running local coding-agent CLIs. draw.io and Excalidraw are
-in the Design category. Built-in entries use the same validation, digest,
+server, or a pure Skill package with no server. Coding and Email are pure
+Skill packages. Coding is in the Development category and adds the `coding`
+Skill for installing, configuring, and running local coding-agent CLIs. Email
+is in the Communication category and adds the `email` Skill with `mail-read`
+and `mail-send` scripts for any IMAP/SMTP mailbox through `himalaya`; its
+`mail-send` calls always ask and use the editable outgoing draft card. draw.io
+and Excalidraw are in the Design category. Built-in entries use the same validation, digest,
 preview, and installation path as external entries. They need no network request, and external archive
 rules do not apply to them.
 
@@ -355,6 +358,49 @@ Each Skill in `skills/` is added for the Space. Its name, its description,
 its body, and its scripts are recorded; its scripts run only as a Bot's
 action, after the same approvals a Skill you add yourself gets.
 
+A Plugin can declare safety metadata for those scripts under
+`extensions["ai.neha"].scripts` in `plugin.json`. Keys name a script as
+`<skill-directory>/<file>`, such as `email/mail-send.sh`; each value is an
+object whose fields are optional:
+
+```json
+{
+  "extensions": {
+    "ai.neha": {
+      "scripts": {
+        "email/mail-read.sh": { "externalRead": true },
+        "email/mail-send.sh": {
+          "alwaysAsk": true,
+          "outgoingDraft": {
+            "source": "email",
+            "kind": "email",
+            "flags": { "to": "--to", "subject": "--subject", "body": "--body" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+- `externalRead: true` marks the Run as exposed to external content after the
+  script runs, as if it had read remote mail, so later writes cannot run on
+  that taint alone.
+- `alwaysAsk: true` makes every run wait for an Approval card, with no lasting
+  allow and no Auto review shortcut, on both Hosted and Local Computers.
+- `outgoingDraft` declares that the script sends an outgoing message and maps
+  the canonical fields (`to`, `subject`, `body`) to the script's `--flag`
+  names. Every call then waits on the editable outgoing draft card, where the
+  User edits those fields before choosing **Send**; a script with
+  `outgoingDraft` always asks. `kind` is `email`, `message`, or `post`.
+- A declaration that is malformed, names an unknown field, or carries an
+  unparseable `outgoingDraft` is reported in the install's skipped list and
+  forces an ordinary Approval card instead of silently allowing the script.
+- `extensions["ai.neha"].mcpOutgoingDrafts` maps an MCP server's tool name to
+  the same draft shape with `keys` naming its JSON argument fields, so an
+  editable draft card can cover an MCP tool whose call carries the mapped
+  fields.
+
 A Bot uses a Plugin's servers and Skills only when its owner enables them:
 
 ```bash
@@ -657,3 +703,96 @@ policy. It has no Plugin developer scaffolding.
 one transaction, leaving the immutable archive in the File store. A failed
 removal leaves both the Record and the stored credentials unchanged for retry,
 and a completed removal leaves no pending credential cleanup.
+
+## Feishu and Lark through the official MCP tool
+
+There is no built-in Feishu package. Feishu/Lark is served by its official
+[`@larksuiteoapi/lark-mcp`](https://github.com/larksuite/lark-openapi-mcp)
+OpenAPI MCP tool, which authenticates with your own Feishu/Lark application's
+App ID and App Secret (or a user access token). A public one-click OAuth entry
+would need a hosted app or credentials this repository does not ship, so use
+one of these paths instead:
+
+### On a Computer (recommended)
+
+1. Create a self-built application in the
+   [Feishu Open Platform](https://open.feishu.cn/) or
+   [Lark Open Platform](https://open.larksuite.com/), add permissions for the
+   APIs the Bot will call, and copy its App ID and App Secret. For user
+   identity, also add `http://localhost:3000/callback` as the OAuth 2.0
+   redirect URL.
+2. Make sure Node.js and `npx` are installed on the Computer. A Hosted Worker
+   already includes Node; a Local Computer needs Node installed.
+3. Configure a Computer-local MCP server on the machine's `mcp.json` (mode
+   `0600` on Unix, owned by the daemon's user). Keep the App Secret in `env`,
+   not in `args`, so it does not appear in a process list:
+
+   ```json
+   {
+     "servers": {
+       "lark-mcp": {
+         "command": "npx",
+         "args": ["-y", "@larksuiteoapi/lark-mcp@0.5.1", "mcp"],
+         "env": {
+           "APP_ID": "cli_xxxxxxxxx",
+           "APP_SECRET": "<app-secret>",
+           "LARK_TOOLS": "im.v1.message.create,calendar.v4.calendar.list",
+           "LARK_DOMAIN": "https://open.feishu.cn"
+         }
+       }
+     }
+   }
+   ```
+
+   Use `https://open.larksuite.com` as `LARK_DOMAIN` for Lark international,
+   and narrow `LARK_TOOLS` to the APIs the Bot needs (the tool supports
+   presets and `-t` tool lists in its documentation). `neha computer mcp add`
+   writes the command and args for you; add `env` entries by editing
+   `mcp.json` directly, because no CLI flag accepts environment values.
+   [Computers](computer.md#computer-local-mcp-servers) covers the file path,
+   CLI, and timeouts. Only the Computer's owner can see and call its
+   Computer-local servers, and they never receive a Space Vault credential.
+4. For user-identity access to personal documents, calendars, or messages,
+   run the tool's login on that Computer once, then add
+   `"--oauth", "--token-mode", "user_access_token"` to `args`:
+
+   ```bash
+   read -rsp 'Lark app secret: ' LARK_APP_SECRET; echo
+   npx -y @larksuiteoapi/lark-mcp login \
+     -a cli_xxxxxxxxx -s "$LARK_APP_SECRET"
+   unset LARK_APP_SECRET
+   ```
+
+   The official tool takes the secret as an argument, so while this one-time
+   login runs, another process owned by the same machine user can see it in
+   the command line. Run the login only on a trusted Local Computer (not a
+   shared machine), do not put the secret in shell history or scripts, and use
+   the self-hosted server below with `APP_SECRET` in the environment for shared
+   deployments. Without a user login, the server calls APIs with the
+   application identity.
+
+### Self-hosted HTTPS server
+
+To share one Feishu/Lark integration across a Space and its Bots, run the
+official tool on a host you control and point Neha at its Streamable HTTP
+endpoint:
+
+```bash
+APP_ID=cli_xxxxxxxxx APP_SECRET='<app-secret>' \
+  npx -y @larksuiteoapi/lark-mcp@0.5.1 mcp \
+  -m streamable --host 127.0.0.1 --port 3000
+```
+
+Put the endpoint behind HTTPS (for example Caddy or a reverse proxy), then
+add it in **Plugins → Manual add → Custom MCP** or with
+`neha plugin install-url https://lark-mcp.example.com/mcp --name lark-mcp`.
+Keep the App Secret in the server's environment (the command reads `APP_ID`
+and `APP_SECRET`), not in a plugin manifest, process arguments, or a Chat. If
+the endpoint requires Neha sign-in, configure the Deployment's OAuth client for
+it in **Console → Administration → Plugins** (the `host_mcp_oauth_clients`
+Deployment OAuth clients, or `[[mcp.oauth_clients]]` in a startup config) or with
+`neha operator oauth-client set <url> --client-id <id> --scopes "<scope>"`
+from [MCP servers](mcp.md#oauth-clients). The tool's own `--oauth` Streamable
+mode is alpha and, per its documentation, supports localhost only; use
+Computer-local MCP or an application-identity HTTPS server rather than
+exposing that mode to a shared Space.

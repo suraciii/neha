@@ -187,6 +187,7 @@ async fn decide(credential: &Credential, approval: Id, allow: bool, always: bool
             approval,
             allow,
             lasting: always,
+            outgoing_draft: None,
         },
     )
     .await?;
@@ -238,6 +239,18 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
             write_approval_details(&mut std::io::stdout().lock(), found)?;
         }
         ApprovalCommand::Allow { approval, always } => {
+            if always {
+                let list: Vec<CommandApprovalCard> =
+                    client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
+                        .await?;
+                if find_approval(&list, approval)
+                    .is_some_and(|card| approval_outgoing_draft(card).is_some())
+                {
+                    bail!(
+                        "an outgoing draft can only be sent once; omit --always and review the draft first"
+                    );
+                }
+            }
             decide(&credential, approval, true, always).await?;
         }
         ApprovalCommand::Deny { approval } => {
@@ -570,7 +583,7 @@ fn approval_rows(list: &[CommandApprovalCard]) -> Vec<String> {
 
 /// Formats one pending approval as a single line.
 pub(super) fn approval_row(approval: &CommandApprovalCard) -> String {
-    match approval {
+    let row = match approval {
         CommandApprovalCard::Audience(audience) => format!(
             "{}  {}  {}  {}  waiting for {}",
             audience.approval,
@@ -588,6 +601,14 @@ pub(super) fn approval_row(approval: &CommandApprovalCard) -> String {
             full.reason.as_str(),
             escape_text(&full.summary)
         ),
+    };
+    match approval_outgoing_draft(approval) {
+        Some((draft, _)) => format!(
+            "{row}  [{source} draft to {to}]",
+            source = escape_text(&draft.source),
+            to = escape_text(&draft.values.to),
+        ),
+        None => row,
     }
 }
 
@@ -616,6 +637,9 @@ fn write_audience_details(out: &mut impl Write, approval: &ApprovalAudienceView)
     writeln!(out, "  conversation {}", approval.conversation)?;
     writeln!(out, "  waiting for {}", approval.waiting_on)?;
     writeln!(out, "  can answer {}", approval.can_answer)?;
+    if let Some(draft) = approval.outgoing_draft.as_ref() {
+        write_outgoing_draft(out, "  ", draft, approval.decided_outgoing_draft.as_ref())?;
+    }
     Ok(())
 }
 
@@ -649,7 +673,58 @@ fn write_full_details(out: &mut impl Write, approval: &ApprovalCardFull) -> Resu
             serde_json::to_string(arguments).context("the approval arguments are not JSON")?;
         writeln!(out, "  arguments {}", escape_text(&arguments))?;
     }
+    if let Some(draft) = approval.outgoing_draft.as_ref() {
+        write_outgoing_draft(out, "  ", draft, approval.decided_outgoing_draft.as_ref())?;
+    }
 
+    Ok(())
+}
+
+/// Returns the outgoing draft a card asks about and its final sent values.
+fn approval_outgoing_draft(
+    card: &CommandApprovalCard,
+) -> Option<(
+    &neha::record::OutgoingDraft,
+    Option<&neha::record::OutgoingDraftValues>,
+)> {
+    match card {
+        CommandApprovalCard::Full(full) => full
+            .outgoing_draft
+            .as_ref()
+            .map(|draft| (draft, full.decided_outgoing_draft.as_ref())),
+        CommandApprovalCard::Audience(audience) => audience
+            .outgoing_draft
+            .as_ref()
+            .map(|draft| (draft, audience.decided_outgoing_draft.as_ref())),
+    }
+}
+
+/// Prints the source, recipient, subject, and body of an outgoing draft.
+///
+/// The CLI cannot edit a draft in place; it shows the whole text so a User
+/// answering `--allow` sends exactly the original draft, and it never offers a
+/// lasting answer for these cards.
+fn write_outgoing_draft(
+    out: &mut impl Write,
+    indent: &str,
+    draft: &neha::record::OutgoingDraft,
+    final_values: Option<&neha::record::OutgoingDraftValues>,
+) -> Result<()> {
+    writeln!(
+        out,
+        "{indent}outgoing draft {} ({})",
+        escape_text(&draft.source),
+        draft.kind.as_str()
+    )?;
+    let values = final_values.unwrap_or(&draft.values);
+    writeln!(out, "{indent}to {}", escape_text(&values.to))?;
+    if let Some(subject) = values.subject.as_deref() {
+        writeln!(out, "{indent}subject {}", escape_text(subject))?;
+    }
+    writeln!(out, "{indent}body {}", escape_text(&values.body))?;
+    if final_values.is_some() {
+        writeln!(out, "{indent}send approved; the Run reports the result")?;
+    }
     Ok(())
 }
 

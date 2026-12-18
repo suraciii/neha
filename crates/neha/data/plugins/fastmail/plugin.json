@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "fastmail",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Triage your Fastmail inbox, draft replies, and review them before sending.",
   "author": { "name": "Neha" },
   "homepage": "https://www.fastmail.help/hc/en-us/articles/15869557281295-Connecting-AI-tools-via-Fastmail-s-MCP-server",
@@ -9,7 +9,18 @@
   "extensions": {
     "ai.neha": {
       "icon": "assets/icon.svg",
-      "engines": { "neha": ">=2026.12.0" }
+      "engines": { "neha": ">=2026.12.0" },
+      "mcpOutgoingDrafts": {
+        "send_email": {
+          "source": "fastmail",
+          "kind": "email",
+          "keys": {
+            "to": "to",
+            "subject": "subject",
+            "body": "body"
+          }
+        }
+      }
     }
   }
 }

@@ -14,6 +14,7 @@ import type {
   McpServer,
   MemoryList,
   Message,
+  OutgoingDraftValues,
   Preview,
   QuestionView,
   Rule,
@@ -214,6 +215,7 @@ export interface QuestionDraft {
 export interface ApprovalDecision {
   decided: boolean;
   lasting?: boolean;
+  outgoingDraft?: OutgoingDraftValues;
 }
 
 export function emptyChatState(): ChatState {
@@ -511,6 +513,7 @@ export function answerApproval(
   allow: boolean,
   seq?: string,
   lasting?: boolean,
+  outgoingDraft?: OutgoingDraftValues,
 ) {
   setChat((draft) => {
     const known = draft.approvals.find((card) => card.approval === approval);
@@ -518,6 +521,14 @@ export function answerApproval(
       known.decided = allow;
       if (seq) known.seq = seq;
       if (lasting !== undefined) known.decidedLasting = lasting;
+      if (outgoingDraft !== undefined) known.decided_outgoing_draft = outgoingDraft;
+    }
+    const waiting = draft.pending[approval];
+    if (waiting) {
+      waiting.decided = allow;
+      if (seq) waiting.seq = seq;
+      if (lasting !== undefined) waiting.decidedLasting = lasting;
+      if (outgoingDraft !== undefined) waiting.decided_outgoing_draft = outgoingDraft;
     }
   });
 }

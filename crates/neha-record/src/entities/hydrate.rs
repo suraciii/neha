@@ -1743,8 +1743,29 @@ fn hydrate_hot_projections(
                 ));
             }
         }
-        let scripts = serde_json::from_str(&row.scripts_json)
+        let scripts_json: serde_json::Value = serde_json::from_str(&row.scripts_json)
             .map_err(|error| invalid("skills", &row.skill_id, format!("scripts_json: {error}")))?;
+        let (scripts, script_safety_history) = if scripts_json.is_array() {
+            (
+                serde_json::from_value(scripts_json).map_err(|error| {
+                    invalid("skills", &row.skill_id, format!("scripts_json: {error}"))
+                })?,
+                std::collections::BTreeMap::new(),
+            )
+        } else {
+            #[derive(serde::Deserialize)]
+            struct StoredSkillScripts {
+                scripts: Vec<neha::record::SkillScript>,
+                #[serde(default)]
+                script_safety_history:
+                    std::collections::BTreeMap<String, crate::state::ScriptSafetyRecord>,
+            }
+            let stored: StoredSkillScripts =
+                serde_json::from_value(scripts_json).map_err(|error| {
+                    invalid("skills", &row.skill_id, format!("scripts_json: {error}"))
+                })?;
+            (stored.scripts, stored.script_safety_history)
+        };
         let references = serde_json::from_str(&row.references_json).map_err(|error| {
             invalid("skills", &row.skill_id, format!("references_json: {error}"))
         })?;
@@ -1768,6 +1789,7 @@ fn hydrate_hot_projections(
                 description: row.description.clone(),
                 body: row.body.clone(),
                 scripts,
+                script_safety_history,
                 references,
                 assets,
                 by,
@@ -1877,9 +1899,39 @@ fn hydrate_hot_projections(
                 "duplicate plugin_id".to_owned(),
             ));
         }
-        let servers = serde_json::from_str(&row.servers_json).map_err(|error| {
-            invalid("plugins", &row.plugin_id, format!("servers_json: {error}"))
-        })?;
+        let servers_json: serde_json::Value =
+            serde_json::from_str(&row.servers_json).map_err(|error| {
+                invalid("plugins", &row.plugin_id, format!("servers_json: {error}"))
+            })?;
+        let (servers, mcp_outgoing_drafts, mcp_outgoing_drafts_forced) = if servers_json.is_array()
+        {
+            (
+                serde_json::from_value(servers_json).map_err(|error| {
+                    invalid("plugins", &row.plugin_id, format!("servers_json: {error}"))
+                })?,
+                std::collections::BTreeMap::new(),
+                false,
+            )
+        } else {
+            #[derive(serde::Deserialize)]
+            struct StoredPluginServers {
+                servers: Vec<Id>,
+                #[serde(default)]
+                mcp_outgoing_drafts:
+                    std::collections::BTreeMap<String, neha::record::OutgoingDraftSpec>,
+                #[serde(default)]
+                mcp_outgoing_drafts_forced: bool,
+            }
+            let stored: StoredPluginServers =
+                serde_json::from_value(servers_json).map_err(|error| {
+                    invalid("plugins", &row.plugin_id, format!("servers_json: {error}"))
+                })?;
+            (
+                stored.servers,
+                stored.mcp_outgoing_drafts,
+                stored.mcp_outgoing_drafts_forced,
+            )
+        };
         let skills = serde_json::from_str(&row.skills_json)
             .map_err(|error| invalid("plugins", &row.plugin_id, format!("skills_json: {error}")))?;
         let skipped = serde_json::from_str(&row.skipped_json).map_err(|error| {
@@ -1900,6 +1952,8 @@ fn hydrate_hot_projections(
                 enabled: parse_bool("plugins", &row.plugin_id, "enabled", row.enabled)?,
                 servers,
                 skills,
+                mcp_outgoing_drafts,
+                mcp_outgoing_drafts_forced,
                 skipped,
                 seq,
             },

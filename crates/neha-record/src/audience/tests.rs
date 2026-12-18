@@ -575,6 +575,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::MODEL_METADATA_FIELDS_CAPABILITY,
         neha::surface::MODEL_PRICING_CAPABILITY,
         neha::surface::NOTIFICATION_MUTE_CAPABILITY,
+        neha::surface::OUTGOING_DRAFT_CAPABILITY,
         neha::surface::PACKAGE_REPORT_CAPABILITY,
         neha::surface::PAGE_CAPABILITY,
         neha::surface::PLAN_CAPABILITY,
@@ -1472,6 +1473,101 @@ fn an_expired_group_approval_reaches_members_as_terminal_and_redacted() {
     assert_eq!(shown.data["expired"], json!(true));
     assert_eq!(shown.data["can_answer"], json!(false));
     assert!(shown.data.get("arguments").is_none());
+}
+
+#[test]
+fn an_outgoing_draft_reaches_only_a_client_that_declared_its_capability() {
+    let fixture = fixture();
+    let draft = json!({
+        "source": "email",
+        "kind": "email",
+        "values": {"to": "ada@example.com", "subject": "Hi", "body": "Hello"},
+        "binding": {"flags": {"to": "--to", "subject": "--subject", "body": "--body"}}
+    });
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({"approval": fixture.approval, "outgoing_draft": draft}),
+    );
+    requested.version = 2;
+    let baseline = HashSet::new();
+    let old = project_event(requested.clone(), &baseline);
+    assert!(old.data.get("outgoing_draft").is_none());
+    assert_eq!(old.version, 1);
+    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
+    let new = project_event(requested, &capable);
+    assert!(new.data.get("outgoing_draft").is_some());
+    assert_eq!(new.version, 2);
+
+    let mut decided = event(
+        EventKind::ApprovalDecided,
+        Author::User(fixture.owner),
+        json!({
+            "approval": fixture.approval,
+            "outgoing_draft": {"to": "new@example.com", "subject": "New", "body": "Edited"}
+        }),
+    );
+    decided.version = 2;
+    let old = project_event(decided.clone(), &baseline);
+    assert!(old.data.get("outgoing_draft").is_none());
+    assert_eq!(old.version, 1);
+    let new = project_event(decided, &capable);
+    assert_eq!(new.data["outgoing_draft"]["to"], json!("new@example.com"));
+    assert_eq!(new.version, 2);
+}
+
+#[test]
+fn a_group_audience_projection_keeps_the_draft_and_its_final_values() {
+    let fixture = fixture();
+    let draft = json!({
+        "source": "email",
+        "kind": "email",
+        "values": {"to": "ada@example.com", "subject": "Hi", "body": "Hello"},
+        "binding": {"flags": {"to": "--to", "subject": "--subject", "body": "--body"}}
+    });
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "action": Id::new(),
+            "tool": "run_skill_script",
+            "arguments": {},
+            "summary": "run_skill_script: email mail-send.sh",
+            "reason": "rule",
+            "cautions": [],
+            "acting": fixture.member,
+            "outgoing_draft": draft,
+        }),
+    );
+    requested.version = 2;
+    requested.acting = Some(fixture.member);
+    let capable = HashSet::from([neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned()]);
+    let shown = full_projection(&fixture.state, fixture.admin, requested.clone(), &capable)
+        .expect("a Group member reads the bounded Approval");
+    assert_eq!(shown.data["outgoing_draft"], draft);
+    let old = full_projection(&fixture.state, fixture.admin, requested, &HashSet::new())
+        .expect("a member without the capability still reads the Approval");
+    assert!(old.data.get("outgoing_draft").is_none());
+    assert_eq!(old.version, 1);
+
+    let mut decided = event(
+        EventKind::ApprovalDecided,
+        Author::User(fixture.owner),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "allow": true,
+            "user": fixture.owner,
+            "outgoing_draft": {"to": "new@example.com", "subject": "New", "body": "Edited"}
+        }),
+    );
+    decided.version = 2;
+    let shown = full_projection(&fixture.state, fixture.admin, decided, &capable)
+        .expect("a Group member reads the bounded decision");
+    assert_eq!(shown.data["outgoing_draft"]["to"], json!("new@example.com"));
 }
 
 #[test]

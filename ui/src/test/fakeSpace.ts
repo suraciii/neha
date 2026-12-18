@@ -58,6 +58,7 @@ import type {
   ModelView,
   NotificationList,
   NotificationScope,
+  OutgoingDraftValues,
   PackageBrowseView,
   PackageIndexView,
   PackageView,
@@ -2129,6 +2130,8 @@ export const space = {
   outdatedRelease: null as string | null,
   // Whether the Space advertises the multi-File Message capability.
   messageFilesSupported: true,
+  // Whether the Space accepts edited outgoing draft values (protocol 43).
+  outgoingDraftEditsSupported: true,
   // The seq of the last event the client read.
   seq: 100,
   // Puts the Space back where a test expects to find it.
@@ -2148,6 +2151,7 @@ export const space = {
     space.helloRelease = null;
     space.outdatedRelease = null;
     space.messageFilesSupported = true;
+    space.outgoingDraftEditsSupported = true;
     space.releaseSends();
     space.releaseCreates();
     space.releaseDecide();
@@ -2874,6 +2878,10 @@ export class FakeCommands {
 
   supportsMessageFiles(): boolean {
     return space.messageFilesSupported;
+  }
+
+  supportsOutgoingDraftEdits(): boolean {
+    return space.outgoingDraftEditsSupported;
   }
 
   /**
@@ -4748,7 +4756,12 @@ export class FakeCommands {
         }
       }
       case "approval_decide": {
-        const decided = args as { approval: string; allow: boolean; lasting: boolean };
+        const decided = args as {
+          approval: string;
+          allow: boolean;
+          lasting: boolean;
+          outgoing_draft?: OutgoingDraftValues;
+        };
         space.decisions.push(decided);
         try {
           if (decideGate) await decideGate;
@@ -4764,9 +4777,18 @@ export class FakeCommands {
           const groupCard = space.groupApprovals.find(
             (known) => known.approval === decided.approval,
           );
+          const finalDraft = decided.allow
+            ? (decided.outgoing_draft ?? waiting?.outgoing_draft?.values)
+            : undefined;
           if (groupCard && "run" in groupCard) {
             space.groupApprovals = space.groupApprovals.map((known) =>
-              known.approval === decided.approval ? { ...known, decided: decided.allow } : known,
+              known.approval === decided.approval
+                ? {
+                    ...known,
+                    decided: decided.allow,
+                    ...(finalDraft === undefined ? {} : { decided_outgoing_draft: finalDraft }),
+                  }
+                : known,
             );
           }
           // The Space writes the decision to the record, so the page hears
@@ -4778,6 +4800,7 @@ export class FakeCommands {
             lasting: decided.lasting,
             user: "u1",
             rule: null,
+            ...(finalDraft === undefined ? {} : { outgoing_draft: finalDraft }),
           });
           return {
             approval: decided.approval,

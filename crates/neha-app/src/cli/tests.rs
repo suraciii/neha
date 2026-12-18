@@ -263,6 +263,8 @@ fn approval_card(tool: &str, reason: ApprovalReason) -> ApprovalCard {
         cwd: None,
         arguments: json!({"command": "printf approved > proof.txt"}),
         group: false,
+        outgoing_draft: None,
+        decided_outgoing_draft: None,
     }
 }
 

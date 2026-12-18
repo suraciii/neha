@@ -21,9 +21,9 @@ type Handler = dyn Fn(&str, &Value) -> Result<Value, (String, String)> + Send + 
 /// One running fake helper accepting connections on a temp Unix socket.
 pub(crate) struct FakeHelper {
     path: PathBuf,
-    _dir: tempfile::TempDir,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     accept: JoinHandle<()>,
+    _dir: tempfile::TempDir,
 }
 
 impl FakeHelper {

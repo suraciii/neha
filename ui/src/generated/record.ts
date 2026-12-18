@@ -195,7 +195,11 @@ user: string,
  * A lasting answer to the first screen use adds one Allow rule for every
  * screen tool and names none of them here.
  */
-rule: string | null, };
+rule: string | null,
+/**
+ * The final edited values the User sent, when this answer carried one.
+ */
+outgoing_draft?: OutgoingDraftValues, };
 
 /**
  * The data of `neha.approval.expired`.
@@ -421,7 +425,11 @@ expires_at: string | null,
  * A card the reviewer did not judge has none. A record written before
  * Auto review existed reads as none.
  */
-review_reason?: string, };
+review_reason?: string,
+/**
+ * The editable outgoing draft, when this card asks to send externally.
+ */
+outgoing_draft?: OutgoingDraft, };
 
 /**
  * What an "Always allow" would cover.
@@ -2066,6 +2074,96 @@ export type NotificationScope = { "kind": "space" } | { "kind": "group", group: 
 export type OAuthTokenAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
 
 /**
+ * The concrete draft a card carries and the mapping that applies edits.
+ */
+export type OutgoingDraft = {
+/**
+ * The provider or tool the message belongs to.
+ */
+source: string,
+/**
+ * What kind of outgoing message this is.
+ */
+kind: OutgoingDraftKind,
+/**
+ * The values the User sees and may edit.
+ */
+values: OutgoingDraftValues,
+/**
+ * The declared canonical field mapping.
+ */
+binding: OutgoingDraftBinding,
+/**
+ * An optional HTTPS link to the provider's reply view.
+ */
+reply_link?: string, };
+
+/**
+ * How edited canonical fields reach the tool's original arguments.
+ */
+export type OutgoingDraftBinding = {
+/**
+ * Canonical field -> script `--flag` spelling.
+ */
+flags?: { [key in string]: string },
+/**
+ * Canonical field -> MCP JSON key spelling.
+ */
+keys?: { [key in string]: string }, };
+
+/**
+ * What kind of outgoing message a draft sends.
+ */
+export type OutgoingDraftKind = "email" | "message" | "post";
+
+/**
+ * The mapping from canonical draft fields to the tool's arguments.
+ *
+ * A skill script passes each canonical field as a `--flag value` pair; an
+ * MCP tool passes it as a JSON key. The map never names a field outside
+ * `to`, `subject`, and `body`, and the dispatch whitelist refuses the
+ * protected tool arguments (`computer`, `server`, `skill`, `script`).
+ */
+export type OutgoingDraftSpec = {
+/**
+ * The provider or tool the outgoing message belongs to.
+ */
+source: string,
+/**
+ * What kind of outgoing message this is.
+ */
+kind: OutgoingDraftKind,
+/**
+ * Canonical field -> script `--flag` spelling.
+ */
+flags?: { [key in string]: string },
+/**
+ * Canonical field -> MCP tool JSON key spelling.
+ */
+keys?: { [key in string]: string },
+/**
+ * An optional HTTPS link to the provider's reply view.
+ */
+reply_link?: string, };
+
+/**
+ * One concrete outgoing message a User may edit before sending.
+ */
+export type OutgoingDraftValues = {
+/**
+ * The recipient, address, or single-line target.
+ */
+to: string,
+/**
+ * The optional subject line.
+ */
+subject?: string,
+/**
+ * The message body.
+ */
+body: string, };
+
+/**
  * Who may read a Page, besides its owner.
  */
 export type PageAccess = { "kind": "owner_only" } | { "kind": "people",
@@ -2328,7 +2426,16 @@ servers: Array<string>,
 /**
  * The skills it brought into the Space's library.
  */
-skills: Array<string>, };
+skills: Array<string>,
+/**
+ * MCP tools whose calls become editable outgoing drafts.
+ */
+mcp_outgoing_drafts?: { [key in string]: OutgoingDraftSpec },
+/**
+ * The package declared MCP outgoing drafts that could not be trusted, so
+ * every MCP tool it brought keeps an ordinary forced approval.
+ */
+mcp_outgoing_drafts_forced?: boolean, };
 
 /**
  * The data of `neha.plugin.removed`.
@@ -2397,7 +2504,16 @@ servers: Array<string>,
 /**
  * The skills it brings now.
  */
-skills: Array<string>, };
+skills: Array<string>,
+/**
+ * MCP tools whose calls become editable outgoing drafts.
+ */
+mcp_outgoing_drafts?: { [key in string]: OutgoingDraftSpec },
+/**
+ * The package declared MCP outgoing drafts that could not be trusted, so
+ * every MCP tool it brought keeps an ordinary forced approval.
+ */
+mcp_outgoing_drafts_forced?: boolean, };
 
 /**
  * The data of `neha.provider.added`.
@@ -3449,7 +3565,20 @@ name: string,
 /**
  * The digest of its bytes in the File store.
  */
-sha256: string, };
+sha256: string,
+/**
+ * Whether running this script reads content from outside the Computer.
+ */
+external_read?: boolean,
+/**
+ * Whether every run of this script must ask the User, with no lasting
+ * allow rule.
+ */
+always_ask?: boolean,
+/**
+ * The editable outgoing draft this script sends, when it sends one.
+ */
+outgoing_draft?: OutgoingDraftSpec, };
 
 /**
  * The data of `neha.skill.updated`.

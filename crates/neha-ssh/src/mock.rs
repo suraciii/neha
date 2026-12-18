@@ -256,13 +256,13 @@ pub mod test_support {
         key_pem: String,
         password: String,
         root: PathBuf,
-        _root: tempfile::TempDir,
         join: tokio::task::JoinHandle<()>,
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
         commands: Arc<CommandRegistry>,
+        _root: tempfile::TempDir,
     }
 
     impl MockSshServer {

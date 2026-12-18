@@ -5853,14 +5853,70 @@ mod tests {
             "a live Space must refuse the guard: {refused:?}"
         );
 
-        // A migration-resume transaction scope is the offline path's proof.
+        // On fresh schema 57+, the legacy `neha.migration_resume` GUC bypass is
+        // removed: a non-draining Space must refuse the purge guard even when
+        // the runtime connection sets that GUC.
+        let guc_refused = {
+            let mut transaction = pool.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space.to_string())
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query("SELECT neha_purge_space_events($1::uuid)")
+                .bind(*space.as_uuid())
+                .execute(&mut *transaction)
+                .await
+        };
+        assert!(
+            guc_refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("not draining")),
+            "a non-draining Space must reject neha.migration_resume on schema 57+: {guc_refused:?}"
+        );
+
+        let guc_batch_refused = {
+            let mut transaction = pool.begin().await.unwrap();
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space.to_string())
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+            sqlx::query("SELECT neha_purge_space_events_batch($1::uuid, 100)")
+                .bind(*space.as_uuid())
+                .execute(&mut *transaction)
+                .await
+        };
+        assert!(
+            guc_batch_refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains("not draining")),
+            "a non-draining Space must reject neha.migration_resume on batch guard: {guc_batch_refused:?}"
+        );
+
+        // Marking the lease draining allows the SECURITY DEFINER purge guard.
+        {
+            let mut drain_tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
+            let updated =
+                sqlx::query("UPDATE space_leases SET draining = true WHERE space_id = $1")
+                    .bind(*space.as_uuid())
+                    .execute(drain_tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(updated.rows_affected(), 1);
+            drain_tx.commit().await.unwrap();
+        }
         let mut transaction = pool.begin().await.unwrap();
         sqlx::query("SELECT set_config('neha.space_id', $1, true)")
             .bind(space.to_string())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
             .execute(&mut *transaction)
             .await
             .unwrap();

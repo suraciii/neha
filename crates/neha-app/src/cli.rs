@@ -884,6 +884,10 @@ struct ApprovalCard {
     arguments: Value,
     /// The action belongs to a Group, where an Allow covers one action only.
     group: bool,
+    /// The editable outgoing draft this card asks to send, when it is one.
+    outgoing_draft: Option<neha::record::OutgoingDraft>,
+    /// The final draft values the User sent, once answered.
+    decided_outgoing_draft: Option<neha::record::OutgoingDraftValues>,
 }
 
 impl ApprovalCard {
@@ -913,6 +917,8 @@ impl ApprovalCard {
             arguments: approval.arguments.clone().unwrap_or(Value::Null),
             cwd: approval.cwd.clone(),
             group: false,
+            outgoing_draft: approval.outgoing_draft.clone(),
+            decided_outgoing_draft: approval.decided_outgoing_draft.clone(),
         }
     }
 
@@ -948,6 +954,9 @@ impl ApprovalCard {
     /// possible; the User never grants a lasting rule without seeing its
     /// reach.
     fn always_scope(&self) -> Option<String> {
+        if self.outgoing_draft.is_some() {
+            return None;
+        }
         // A Group Approval never makes a lasting rule, whatever the Space
         // says about the scope: the answer covers one action.
         if self.group {
@@ -1116,8 +1125,32 @@ impl ApprovalCard {
             .map(|reason| format!("\n  Auto review: {}", escape_text(reason)))
             .unwrap_or_default();
 
+        let draft = self
+            .outgoing_draft
+            .as_ref()
+            .map(|draft| {
+                let values = self
+                    .decided_outgoing_draft
+                    .as_ref()
+                    .unwrap_or(&draft.values);
+                let subject = values
+                    .subject
+                    .as_deref()
+                    .map(|subject| format!("\n  subject {}", escape_text(subject)))
+                    .unwrap_or_default();
+                format!(
+                    "\n  outgoing draft {} ({})\n  to {}{}\n  body {}\n  This card sends the original draft text; it cannot be edited here and cannot become a lasting rule.",
+                    escape_text(&draft.source),
+                    draft.kind.as_str(),
+                    escape_text(&values.to),
+                    subject,
+                    escape_text(&values.body),
+                )
+            })
+            .unwrap_or_default();
+
         format!(
-            "Approval {} for {}{}{}\n  reason: {}{}{}{}",
+            "Approval {} for {}{}{}\n  reason: {}{}{}{}{}",
             self.approval,
             escape_text(&self.tool),
             summary,
@@ -1125,7 +1158,8 @@ impl ApprovalCard {
             self.reason_text(),
             scope,
             cautions,
-            review
+            review,
+            draft
         )
     }
 }
@@ -1462,6 +1496,7 @@ async fn follow_run(
                 approval,
                 allow,
                 lasting,
+                outgoing_draft: None,
             },
         )
         .await?;

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "email",
+  "version": "1.0.0",
+  "description": "Read, search, and draft mail in any IMAP/SMTP mailbox, and send only after you approve the draft.",
+  "author": { "name": "Neha" },
+  "homepage": "https://github.com/pimalaya/himalaya",
+  "keywords": ["email", "mail", "inbox", "imap", "smtp"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.0" },
+      "scripts": {
+        "email/mail-read.sh": { "externalRead": true },
+        "email/mail-read.ps1": { "externalRead": true },
+        "email/mail-send.sh": {
+          "alwaysAsk": true,
+          "outgoingDraft": {
+            "source": "email",
+            "kind": "email",
+            "flags": { "to": "--to", "subject": "--subject", "body": "--body" }
+          }
+        },
+        "email/mail-send.ps1": {
+          "alwaysAsk": true,
+          "outgoingDraft": {
+            "source": "email",
+            "kind": "email",
+            "flags": { "to": "--to", "subject": "--subject", "body": "--body" }
+          }
+        }
+      }
+    }
+  }
+}

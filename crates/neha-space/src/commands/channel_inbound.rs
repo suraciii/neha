@@ -822,7 +822,7 @@ async fn approval_supports_lasting(server: &SpaceServer, approval: Id) -> bool {
         .await
         .ok()
         .flatten()
-        .is_some_and(|view| view.lasting_scope.is_some())
+        .is_some_and(|view| view.lasting_scope.is_some() && view.outgoing_draft.is_none())
 }
 
 /// Answers one Approval.
@@ -853,6 +853,7 @@ async fn decide_approval(
         approval,
         allow,
         lasting,
+        outgoing_draft: None,
     };
     finish(
         server,
@@ -1075,11 +1076,34 @@ async fn allow_all(
         .pending_approvals(Some(chat), false)
         .await
         .map_err(crate::commands::store_error)?;
-    waiting.retain(|view| view.chat == chat && view.decided.is_none() && !view.expired);
+    let drafts = waiting
+        .iter()
+        .filter(|view| {
+            view.chat == chat
+                && view.decided.is_none()
+                && !view.expired
+                && view.outgoing_draft.is_some()
+        })
+        .count();
+    waiting.retain(|view| {
+        view.chat == chat
+            && view.decided.is_none()
+            && !view.expired
+            && view.outgoing_draft.is_none()
+    });
     waiting.sort_by_key(|view| view.seq);
     let approvals: Vec<Id> = waiting.into_iter().map(|view| view.approval).collect();
     if approvals.is_empty() {
-        reply(server, connection, "当前没有待批操作。").await;
+        if drafts > 0 {
+            reply(
+                server,
+                connection,
+                "当前有待发送的外发草稿，请按卡片编号回复 1 发送原稿或 0 拒绝。",
+            )
+            .await;
+        } else {
+            reply(server, connection, "当前没有待批操作。").await;
+        }
         return Ok(());
     }
     let mut allowed = 0_usize;
@@ -1090,6 +1114,7 @@ async fn allow_all(
             approval: *approval,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         };
         match execute(server, account, session, inbound, action.as_bytes(), call).await {
             Ok(_) => allowed += 1,
@@ -1105,11 +1130,14 @@ async fn allow_all(
             }
         }
     }
-    let text = if failed == 0 {
+    let mut text = if failed == 0 {
         format!("已一次性允许 {allowed} 项待批操作。")
     } else {
         format!("已一次性允许 {allowed} 项待批操作，{failed} 项未能完成。")
     };
+    if drafts > 0 {
+        text.push_str(&format!("另有 {drafts} 份外发草稿需按编号逐条确认。"));
+    }
     reply(server, connection, &text).await;
     Ok(())
 }
@@ -2043,6 +2071,8 @@ mod tests {
             decided: decided.then_some(true),
             expires_at: None,
             review_reason: None,
+            outgoing_draft: None,
+            decided_outgoing_draft: None,
             expired,
             handoff: true,
             seq: neha::seq::Seq::from_i64(seq).unwrap(),

@@ -52,6 +52,7 @@ async fn a_denied_approval_cannot_last() {
             approval,
             allow: false,
             lasting: true,
+            outgoing_draft: None,
         },
     )
     .await;

@@ -1949,6 +1949,20 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
     let Some(data) = event.data.as_object_mut() else {
         return event;
     };
+    // A client that did not declare the outgoing-draft capability reads the
+    // approval event shape written before the draft field existed: the key is
+    // removed and the version falls back to 1 for that reader alone. The
+    // recorded event keeps the draft and version 2 either way.
+    if matches!(
+        kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided
+    ) && !capabilities.contains(neha::surface::OUTGOING_DRAFT_CAPABILITY)
+    {
+        data.remove("outgoing_draft");
+        if event.version > 1 {
+            event.version = 1;
+        }
+    }
     // A Run a background process woke is a value an older client's closed
     // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
     // unattended Run instead: the record and a capable client keep the real
@@ -2489,40 +2503,52 @@ fn approval_audience_data(
 ) -> Value {
     let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
     match kind {
-        EventKind::ApprovalRequested => serde_json::json!({
-            "approval": field("approval"),
-            "conversation": conversation,
-            "bot": field("bot"),
-            "computer": field("computer"),
-            // The Subagent whose Run asks, so a member who cannot read the
-            // acting User's private Card still names the source.
-            "subagent_title": subagent_title,
-            "thread": thread,
-            "action": field("action"),
-            "tool": field("tool"),
-            "server": field("server"),
-            "arguments": field("arguments"),
-            "summary": if hide_path { hidden_event_summary(data) } else { field("summary") },
-            "reason": field("reason"),
-            "review_reason": field("review_reason"),
-            "cautions": field("cautions"),
-            "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
-            "cwd": if hide_path { Value::Null } else { field("cwd") },
-            "path_style": field("path_style"),
-            "waiting_on": field("acting"),
-            "decided": Value::Null,
-            "expires_at": field("expires_at"),
-            "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
-            "can_answer": can_answer,
-        }),
-        EventKind::ApprovalDecided => serde_json::json!({
-            "approval": field("approval"),
-            "conversation": conversation,
-            "subagent_title": subagent_title,
-            "thread": thread,
-            "decided": field("allow"),
-            "can_answer": false,
-        }),
+        EventKind::ApprovalRequested => {
+            let mut value = serde_json::json!({
+                "approval": field("approval"),
+                "conversation": conversation,
+                "bot": field("bot"),
+                "computer": field("computer"),
+                // The Subagent whose Run asks, so a member who cannot read the
+                // acting User's private Card still names the source.
+                "subagent_title": subagent_title,
+                "thread": thread,
+                "action": field("action"),
+                "tool": field("tool"),
+                "server": field("server"),
+                "arguments": field("arguments"),
+                "summary": if hide_path { hidden_event_summary(data) } else { field("summary") },
+                "reason": field("reason"),
+                "review_reason": field("review_reason"),
+                "cautions": field("cautions"),
+                "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
+                "cwd": if hide_path { Value::Null } else { field("cwd") },
+                "path_style": field("path_style"),
+                "waiting_on": field("acting"),
+                "decided": Value::Null,
+                "expires_at": field("expires_at"),
+                "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
+                "can_answer": can_answer,
+            });
+            if let Some(draft) = data.get("outgoing_draft") {
+                value["outgoing_draft"] = draft.clone();
+            }
+            value
+        }
+        EventKind::ApprovalDecided => {
+            let mut value = serde_json::json!({
+                "approval": field("approval"),
+                "conversation": conversation,
+                "subagent_title": subagent_title,
+                "thread": thread,
+                "decided": field("allow"),
+                "can_answer": false,
+            });
+            if let Some(draft) = data.get("outgoing_draft") {
+                value["outgoing_draft"] = draft.clone();
+            }
+            value
+        }
         EventKind::ApprovalExpired => serde_json::json!({
             "approval": field("approval"),
             "conversation": conversation,

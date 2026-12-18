@@ -36,8 +36,8 @@ mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
-    _directory: TempDir,
     pub(super) store: Arc<Store>,
+    _directory: TempDir,
 }
 
 #[cfg(feature = "postgres")]
@@ -8156,6 +8156,171 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     );
 }
 
+async fn terminal_run_finished_at_survives_event_pruning<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let msg = Id::new();
+    let run = Id::new();
+    let run_cmd = Id::new();
+    let started_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let finished_at = Timestamp::from_microseconds(1_700_000_042_123_456).unwrap();
+    let later_at =
+        Timestamp::from_microseconds(1_700_000_042_123_456 + 20 * 86_400 * 1_000_000).unwrap();
+
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/ws"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Helper", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": msg, "chat": chat, "text": "hello"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run_cmd,
+                            "message": msg,
+                            "origin": "user",
+                            "quiet": false,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run_cmd, "message": msg}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(started_at),
+        )
+        .await
+        .unwrap();
+
+    let finish_receipt = fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:finish",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(finished_at),
+        )
+        .await
+        .unwrap();
+    let finish_seq = finish_receipt.last_seq;
+
+    // Append one much-newer event so retention pruning advances `floor_seq`
+    // strictly past `finish_seq` while retaining only this single tail event.
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "finished-at:tail",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "later"}),
+                )],
+            )
+            .with_at(later_at),
+        )
+        .await
+        .unwrap();
+
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+    let before = reader.run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(before.run.finished_at, Some(finished_at));
+
+    let pruned = fixture.store.prune_events(7, 1, later_at).await.unwrap();
+    assert!(
+        pruned.floor_seq >= finish_seq,
+        "expected floor_seq ({:?}) to advance past finish_seq ({:?})",
+        pruned.floor_seq,
+        finish_seq
+    );
+    assert!(
+        pruned.deleted_events > 0,
+        "pruning must delete RunFinished event"
+    );
+
+    // Even after `events` rows <= `finish_seq` are physically deleted,
+    // `runs.finished_at` keeps serving the exact terminal timestamp.
+    let after_one = reader.run_snapshot(run).await.unwrap().unwrap();
+    assert_eq!(
+        after_one.run.finished_at,
+        Some(finished_at),
+        "run_snapshot must preserve finished_at after events pruning"
+    );
+    let after_ids = reader.runs_by_ids(&[run]).await.unwrap();
+    assert_eq!(after_ids.runs.len(), 1);
+    assert_eq!(
+        after_ids.runs[0].run.finished_at,
+        Some(finished_at),
+        "runs_by_ids must preserve finished_at after events pruning"
+    );
+    let after_list = reader
+        .run_page(RunListQuery {
+            acting: owner,
+            chats: vec![chat],
+            bot: Some(bot),
+            chat: Some(chat),
+            thread: None,
+            before_seq: None,
+            terminal_limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_list.runs.len(), 1);
+    assert_eq!(
+        after_list.runs[0].run.finished_at,
+        Some(finished_at),
+        "run_page must preserve finished_at after events pruning"
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -8263,6 +8428,8 @@ macro_rules! contract_tests {
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 
             contract_case!(runs_subagents_tasks_notifications_and_prompt_source);
+
+            contract_case!(terminal_run_finished_at_survives_event_pruning);
 
             contract_case!(int4_projections_preload_metadata_and_aux_parity);
         }

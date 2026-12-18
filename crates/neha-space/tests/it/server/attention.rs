@@ -335,6 +335,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
             approval,
             allow: false,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;

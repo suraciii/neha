@@ -418,10 +418,10 @@ const ORIGIN: &str = "https://neha.test";
 const CLIENT_RELEASE: &str = "hosting-test";
 
 struct Fixture {
-    _directory: TempDir,
     _running: RunningHosting,
     base: String,
     client: reqwest::Client,
+    _directory: TempDir,
 }
 
 impl Fixture {
@@ -1210,6 +1210,7 @@ async fn authenticated_space_socket(fixture: &Fixture, host: &str, cookie: &str)
             capabilities: vec![
                 neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
                 neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
+                neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
             ],
             release: Some(CLIENT_RELEASE.to_owned()),
         }

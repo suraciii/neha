@@ -1276,6 +1276,7 @@ async fn execute_inner(
             approval,
             allow,
             lasting,
+            outgoing_draft,
         } => {
             approval_decide(
                 context,
@@ -1285,6 +1286,7 @@ async fn execute_inner(
                 approval,
                 allow,
                 lasting,
+                outgoing_draft,
             )
             .await
         }

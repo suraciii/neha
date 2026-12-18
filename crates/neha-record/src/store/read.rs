@@ -2770,9 +2770,7 @@ impl RunRow {
             seq: seq(self.seq)?,
             started: optional_seq(self.started_seq)?,
             started_at: optional_timestamp(self.started_at)?,
-            // RunRow has no physical end-time column. RunReadRow fills this
-            // from the RunFinished event at usage_seq; RunShow skips the field.
-            finished_at: None,
+            finished_at: optional_timestamp(self.finished_at)?,
             status: scalar(self.status)?,
             reply: optional_id(self.reply_id)?,
             usage: Some(usage),

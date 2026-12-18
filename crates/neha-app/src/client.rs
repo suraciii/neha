@@ -1769,6 +1769,7 @@ fn hello_capabilities() -> Vec<String> {
         BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
         MESSAGE_PAGINATION_CAPABILITY.to_owned(),
         MESSAGE_FILES_CAPABILITY.to_owned(),
+        neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
     ]
 }
 
