@@ -18,14 +18,13 @@ import {
 import { customProps, declValue, findRules, readAllSheets } from "@/test/cssAudit";
 import {
   type AstNode,
-  evaluate,
+  evaluateFragments,
   jsxElements,
   objectProperties,
   parseFile,
   readProduction,
   stringPieces,
   type TsxFile,
-  walk,
 } from "@/test/tsxAudit";
 
 const ui = process.cwd();
@@ -44,6 +43,7 @@ function readDesktop(...parts: string[]): string {
 }
 
 const allSheets = readAllSheets();
+const productionTsx = readProduction(".tsx");
 const TOKENS = "shared/styles/tokens.css";
 
 function tokenRule(selector: string) {
@@ -736,14 +736,12 @@ describe("the theme's palette", () => {
     expect(sheetColourFindings(TOKENS, palette)).toEqual([]);
   });
 
-  // Parsing all production TSX with the real parser can exceed Vitest's 5 s
-  // default on a loaded shared machine; the audit itself is a single scan.
-  it("names every colour in an inline TSX style or SVG attribute", { timeout: 20_000 }, () => {
+  it("names every colour in an inline TSX style or SVG attribute", () => {
     // No production component should hand a raw colour to a style prop, an SVG
     // paint attribute, or a canvas style; the exact optical-asset exceptions
     // above are the only literal values that survive in both themes.
     const findings: string[] = [];
-    for (const file of readProduction(".tsx")) findings.push(...tsxColourFindings(file));
+    for (const file of productionTsx) findings.push(...tsxColourFindings(file));
     expect(findings).toEqual([]);
 
     const probe = (source: string, path = "probe.tsx") =>
@@ -862,6 +860,21 @@ describe("the theme's palette", () => {
       'ctx.fillStyle = String(cond ? "var(--ink)" : "currentColor");',
     ].join("\n");
     expect(probe(nestedSafe)).toEqual([]);
+    // Call arguments and nested same-file constants stay visible to the colour
+    // guard without making the general evaluator treat calls as their args.
+    const callFragments = [
+      'const a = <path fill={fn("#ff0000")} />;',
+      'const b = <div style={fn("#ff0000")} />;',
+      'const C = "#ff0000";',
+      "const c = <path fill={fn(C)} />;",
+      'ctx.fillStyle = String(cond ? "red" : "blue");',
+    ].join("\n");
+    expect(probe(callFragments)).toHaveLength(5);
+    const callFragmentsSafe = [
+      'const a = <path fill={fn("var(--ink)")} />;',
+      'ctx.fillStyle = String(cond ? "var(--ink)" : "currentColor");',
+    ].join("\n");
+    expect(probe(callFragmentsSafe)).toEqual([]);
     const spreadPartial = `
       const a = <>
         <path {...{ fill: unknown ?? "red" }} />
@@ -870,6 +883,17 @@ describe("the theme's palette", () => {
       </>;
     `;
     expect(probe(spreadPartial)).toHaveLength(2);
+    expect(probe('const a = <div {...{ style: { "--x": dyn() ?? "#ff0000" } }} />;')).toEqual([
+      "probe.tsx: inline style carries a raw colour (#ff0000) (via spread)",
+    ]);
+    expect(probe('const a = <div {...{ style: { "--x": dyn() ?? "var(--ink)" } }} />;')).toEqual(
+      [],
+    );
+    expect(probe('const a = <div {...{ style: { "--x": fn("#ff0000") } }} />;')).toHaveLength(1);
+    expect(probe('const a = <path {...{ fill: fn("#ff0000") }} />;')).toHaveLength(1);
+    // An unresolved computed key makes the spread unknown, so a paint element
+    // cannot hide a colour behind `{ [k]: "red" }`.
+    expect(probe('const a = <path {...{ [k]: "red" }} />;')).toHaveLength(1);
     const nestedTemplate = `
       const a = <path fill={\`\${unknown ?? "red"}\`} />;
       ctx.fillStyle = \`prefix \${fn("blue")}\`;
@@ -1027,10 +1051,22 @@ function expressionText(file: TsxFile, node: AstNode): string {
     .trim();
 }
 
+function styleColourFindings(path: string, pieces: Iterable<string>, viaSpread: boolean): string[] {
+  const findings: string[] = [];
+  for (const colour of pieces) {
+    if (!rawPaintColour(colour)) continue;
+    findings.push(
+      `${path}: inline style carries a raw colour (${colour})${viaSpread ? " (via spread)" : ""}`,
+    );
+  }
+  return findings;
+}
+
 // Raw colour findings in one production TSX source: inline style values, SVG
 // paint attributes (literal, expression, and spread), and canvas style
-// assignments. Same-file constants resolve through the shared Oxc AST
-// evaluator; unknown spreads on SVG paint elements stay fail-closed.
+// assignments. Same-file constants and call arguments resolve through the
+// shared Oxc AST fragment evaluator; unknown spreads on SVG paint elements stay
+// fail-closed.
 function tsxColourFindings(file: TsxFile): string[] {
   const findings: string[] = [];
   const { path } = file;
@@ -1040,10 +1076,15 @@ function tsxColourFindings(file: TsxFile): string[] {
     );
     for (const attribute of element.attributes) {
       if ("spread" in attribute) {
-        const spread = objectProperties(evaluate(file, attribute.argument));
+        const spread = objectProperties(evaluateFragments(file, attribute.argument));
         for (const [key, value] of spread.props) {
-          if (!SVG_PAINT_ATTRIBUTES.has(key)) continue;
-          paintPieces(path, key, stringPieces(value), true, findings);
+          if (SVG_PAINT_ATTRIBUTES.has(key)) {
+            paintPieces(path, key, stringPieces(value), true, findings);
+            continue;
+          }
+          if (key === "style") {
+            findings.push(...styleColourFindings(path, stringPieces(value), true));
+          }
         }
         if (spread.unknown && (SVG_PAINT_ELEMENTS.has(element.tag) || hasPaintAttribute)) {
           findings.push(
@@ -1057,13 +1098,9 @@ function tsxColourFindings(file: TsxFile): string[] {
           attribute.value.kind === "string"
             ? [attribute.value.value]
             : attribute.value.kind === "expression"
-              ? stringPieces(evaluate(file, attribute.value.node))
+              ? stringPieces(evaluateFragments(file, attribute.value.node))
               : [];
-        for (const colour of pieces) {
-          if (rawPaintColour(colour)) {
-            findings.push(`${path}: inline style carries a raw colour (${colour})`);
-          }
-        }
+        findings.push(...styleColourFindings(path, pieces, false));
         continue;
       }
       if (!SVG_PAINT_ATTRIBUTES.has(attribute.name)) continue;
@@ -1074,7 +1111,7 @@ function tsxColourFindings(file: TsxFile): string[] {
         paintPieces(
           path,
           attribute.name,
-          stringPieces(evaluate(file, attribute.value.node)),
+          stringPieces(evaluateFragments(file, attribute.value.node)),
           false,
           findings,
         );
@@ -1083,20 +1120,19 @@ function tsxColourFindings(file: TsxFile): string[] {
   }
   // Canvas style assignments: resolve constants, ternaries, and nested
   // literals in the right-hand expression.
-  walk(file.program, (node) => {
-    if (node.type !== "AssignmentExpression") return;
+  for (const node of file.assignments) {
     const left = node.left as AstNode | undefined;
-    if (left?.type !== "MemberExpression" || left.computed === true) return;
+    if (left?.type !== "MemberExpression" || left.computed === true) continue;
     const property = left.property as AstNode | undefined;
-    if (property?.type !== "Identifier") return;
+    if (property?.type !== "Identifier") continue;
     const name = property.name as string;
-    if (name !== "fillStyle" && name !== "strokeStyle") return;
-    for (const colour of stringPieces(evaluate(file, node.right as AstNode | undefined))) {
+    if (name !== "fillStyle" && name !== "strokeStyle") continue;
+    for (const colour of stringPieces(evaluateFragments(file, node.right as AstNode | undefined))) {
       if (!rawPaintColour(colour)) continue;
       if (TSX_COLOR_ALLOWLIST.has(`${path}|${name}=${colour}`)) continue;
       findings.push(`${path}: ${name} = "${colour}" is a raw colour`);
     }
-  });
+  }
   return findings;
 }
 

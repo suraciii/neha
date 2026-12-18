@@ -114,8 +114,9 @@ export default function PersonalModelsSection(props: {
     queueMicrotask(() => {
       // The gear carries the Model's id, so the same selector finds it whatever
       // language the button's accessible name is in.
-      const escaped = model.id.replace(/["\\]/g, "\\$&");
-      document.querySelector<HTMLButtonElement>(`[data-model-configure="${escaped}"]`)?.focus();
+      Array.from(document.querySelectorAll<HTMLButtonElement>("[data-model-configure]"))
+        .find((element) => element.dataset.modelConfigure === model.id)
+        ?.focus();
     });
   }
   const head = createMemo<SettingsSectionHead | null>(() => {

@@ -10,7 +10,9 @@
     cursor: pointer;
   }
 
-  .radio input {
+  /* A row that hides the native radio keeps the shared .sr-only class on it;
+     the visual radio styles must not grow it back to its drawn size. */
+  .radio input:not(.sr-only) {
     appearance: none;
     display: grid;
     place-content: center;

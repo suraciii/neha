@@ -324,6 +324,27 @@ describe("BotModelPicker", () => {
     }
   });
 
+  it("hides every native radio with the shared .sr-only class", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      renderPicker({
+        model: "claude",
+        levels: ["off", "minimal", "low", "medium", "high", "max"],
+      });
+      const surface = open();
+      const radios = [...surface.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+      // Model rows and the compact effort column both keep the radio hook for
+      // their state selectors while .sr-only owns the hidden shape.
+      expect(radios.length).toBeGreaterThan(0);
+      for (const radio of radios) {
+        expect(radio.classList.contains("bot-model__radio")).toBe(true);
+        expect(radio.classList.contains("sr-only")).toBe(true);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("omits the effort row when the Model has no thinking levels", () => {
     renderPicker({ model: "local", levels: [] });
     const surface = open();

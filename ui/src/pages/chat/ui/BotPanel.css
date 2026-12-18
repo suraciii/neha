@@ -927,7 +927,9 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 2px 6px 8px;
+    /* The row's focus ring spreads 3.5px past its box; four pixels above the
+       first row keep the scrolling list from clipping it. */
+    padding: var(--sp-1) 6px 8px;
   }
 
   .bot-model__scope {
@@ -985,18 +987,6 @@
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
-  }
-
-  .bot-model__radio {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
   }
 
   .bot-model__row .icon {
@@ -1115,6 +1105,9 @@
     max-height: min(220px, 38vh);
     overflow-y: auto;
     overscroll-behavior: contain;
+    /* The scrolling row column clips the 3.5px focus ring; keep a four-pixel
+       inner gutter so the ring stays whole on every edge. */
+    padding: var(--sp-1);
   }
 
   .bot-model__level-row {

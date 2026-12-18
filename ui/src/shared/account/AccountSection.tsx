@@ -145,9 +145,12 @@ export default function AccountSection(props: {
   const [phoneOpen, setPhoneOpen] = createSignal(false);
   let accountRoot: HTMLElement | undefined;
   const inlinePhone = () => props.onHead !== undefined;
-  const phoneConnectAvailable = () => props.deployment?.connect_enabled === true;
-  const phonePaneOpen = () =>
-    inlinePhone() && props.shown && phoneOpen() && phoneConnectAvailable();
+  // Both are memoized so a deployment refresh that repeats the same answer
+  // does not re-run the auto-open, head, and shortcut-layer effects.
+  const phoneConnectAvailable = createMemo(() => props.deployment?.connect_enabled === true);
+  const phonePaneOpen = createMemo(
+    () => inlinePhone() && props.shown && phoneOpen() && phoneConnectAvailable(),
+  );
   function closePhone() {
     setPhoneOpen(false);
     queueMicrotask(() => {
@@ -155,17 +158,25 @@ export default function AccountSection(props: {
     });
   }
   // The shell's "Connect phone…" request opens the subview when the Account
-  // pane shows; the standalone modal keeps its own autoOpen.
+  // pane shows; the standalone modal keeps its own autoOpen. The request is
+  // consumed once, so closing the subview manually survives a deployment
+  // refresh, while a new request resets the one-shot.
+  let autoOpenPhoneHandled = false;
   createEffect(
-    () =>
-      [
-        props.autoOpenPhoneConnect === true,
-        props.shown,
-        inlinePhone(),
-        phoneConnectAvailable(),
-      ] as const,
-    ([wanted, shown, inline, available]) => {
-      if (wanted && shown && inline && available) setPhoneOpen(true);
+    () => {
+      const wanted = props.autoOpenPhoneConnect === true;
+      const ready = wanted && props.shown && inlinePhone() && phoneConnectAvailable();
+      return { wanted, ready };
+    },
+    ({ wanted, ready }) => {
+      if (!wanted) {
+        autoOpenPhoneHandled = false;
+        return;
+      }
+      if (autoOpenPhoneHandled) return;
+      if (!ready) return;
+      autoOpenPhoneHandled = true;
+      setPhoneOpen(true);
     },
   );
   // Leaving the Account pane, or losing the Connect phone entry, forgets the

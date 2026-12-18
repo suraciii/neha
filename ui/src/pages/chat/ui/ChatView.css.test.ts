@@ -70,4 +70,13 @@ describe("ChatView stylesheet", () => {
     expect(input.get("outline")).toBe("none");
     expect(input.get("box-shadow")).toBe("none");
   });
+
+  it("leaves the composer hint's hidden shape to the shared .sr-only class", () => {
+    const rules = rulesWhere((rule) =>
+      rule.selectors.some((selector) => selector.includes(".composer__hint")),
+    );
+    // The hint used to redeclare the visually hidden properties locally; the
+    // shared .sr-only class now owns them for every such element.
+    expect(rules.flatMap((rule) => [...declarationsOf(rule).keys()])).toEqual([]);
+  });
 });

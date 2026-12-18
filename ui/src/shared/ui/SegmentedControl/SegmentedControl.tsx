@@ -57,10 +57,10 @@ export default function SegmentedControl<T extends string>(props: {
   // A value the options no longer hold leaves no selected item; the first
   // usable item keeps the group reachable with one Tab stop.
   const tabStop = createMemo(() => {
-    if (props.items.some((item) => item.value === props.value)) return props.value;
-    return (
-      props.items.find((item) => !props.disabled && !item.disabled)?.value ?? props.items[0]?.value
-    );
+    if (props.items.some((item) => item.value === props.value && !item.disabled)) {
+      return props.value;
+    }
+    return props.items.find((item) => !props.disabled && !item.disabled)?.value;
   });
 
   function onKeyDown(event: KeyboardEvent) {

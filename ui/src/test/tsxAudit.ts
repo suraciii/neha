@@ -24,6 +24,8 @@ export type TsxFile = {
   source: string;
   program: AstNode;
   constants: Map<string, AstNode[]>;
+  jsxElements: JsxElement[];
+  assignments: AstNode[];
 };
 export type JsxValue =
   | { kind: "none" }
@@ -51,9 +53,9 @@ export function walk(root: unknown, visit: (node: AstNode, parent: AstNode | nul
     const node = value as AstNode;
     if (typeof node.type !== "string") return;
     visit(node, parent);
-    for (const [key, child] of Object.entries(node)) {
+    for (const key in node) {
       if (key !== "type" && key !== "start" && key !== "end" && key !== "loc" && key !== "range") {
-        step(child, node);
+        step(node[key], node);
       }
     }
   };
@@ -67,17 +69,24 @@ export function parseFile(path: string, source: string): TsxFile {
   }
   const program = parsed.program as unknown as AstNode;
   const constants = new Map<string, AstNode[]>();
+  const elements: JsxElement[] = [];
+  const assignments: AstNode[] = [];
   walk(program, (node) => {
-    if (node.type !== "VariableDeclaration" || node.kind !== "const") return;
-    for (const declaration of (node.declarations as AstNode[] | undefined) ?? []) {
-      const id = declaration.id as AstNode | undefined;
-      const init = declaration.init as AstNode | null | undefined;
-      if (id?.type !== "Identifier" || !init) continue;
-      const name = id.name as string;
-      constants.set(name, [...(constants.get(name) ?? []), init]);
+    if (node.type === "VariableDeclaration" && node.kind === "const") {
+      for (const declaration of (node.declarations as AstNode[] | undefined) ?? []) {
+        const id = declaration.id as AstNode | undefined;
+        const init = declaration.init as AstNode | null | undefined;
+        if (id?.type !== "Identifier" || !init) continue;
+        const name = id.name as string;
+        constants.set(name, [...(constants.get(name) ?? []), init]);
+      }
+    } else if (node.type === "JSXOpeningElement") {
+      elements.push(readJsxElement(node));
+    } else if (node.type === "AssignmentExpression") {
+      assignments.push(node);
     }
   });
-  return { path, source, program, constants };
+  return { path, source, program, constants, jsxElements: elements, assignments };
 }
 
 export function readProduction(
@@ -111,34 +120,33 @@ function jsxName(node: unknown): string {
   return "";
 }
 
-export function jsxElements(file: TsxFile): JsxElement[] {
-  const elements: JsxElement[] = [];
-  walk(file.program, (node) => {
-    if (node.type !== "JSXOpeningElement") return;
-    const attributes: (JsxAttribute | JsxSpread)[] = [];
-    for (const raw of (node.attributes as AstNode[] | undefined) ?? []) {
-      if (raw.type === "JSXSpreadAttribute") {
-        attributes.push({ spread: true, node: raw, argument: raw.argument as AstNode });
-        continue;
-      }
-      if (raw.type !== "JSXAttribute") continue;
-      const valueNode = raw.value as AstNode | null | undefined;
-      let value: JsxValue = { kind: "none" };
-      if (valueNode?.type === "Literal" && typeof valueNode.value === "string") {
-        value = { kind: "string", value: valueNode.value };
-      } else if (valueNode?.type === "JSXExpressionContainer") {
-        const expression = valueNode.expression as AstNode | null | undefined;
-        if (expression && expression.type !== "JSXEmptyExpression") {
-          value = { kind: "expression", node: expression };
-        }
-      } else if (valueNode) {
-        value = { kind: "expression", node: valueNode };
-      }
-      attributes.push({ name: jsxName(raw.name), node: raw, value });
+function readJsxElement(node: AstNode): JsxElement {
+  const attributes: (JsxAttribute | JsxSpread)[] = [];
+  for (const raw of (node.attributes as AstNode[] | undefined) ?? []) {
+    if (raw.type === "JSXSpreadAttribute") {
+      attributes.push({ spread: true, node: raw, argument: raw.argument as AstNode });
+      continue;
     }
-    elements.push({ node, tag: jsxName(node.name), attributes });
-  });
-  return elements;
+    if (raw.type !== "JSXAttribute") continue;
+    const valueNode = raw.value as AstNode | null | undefined;
+    let value: JsxValue = { kind: "none" };
+    if (valueNode?.type === "Literal" && typeof valueNode.value === "string") {
+      value = { kind: "string", value: valueNode.value };
+    } else if (valueNode?.type === "JSXExpressionContainer") {
+      const expression = valueNode.expression as AstNode | null | undefined;
+      if (expression && expression.type !== "JSXEmptyExpression") {
+        value = { kind: "expression", node: expression };
+      }
+    } else if (valueNode) {
+      value = { kind: "expression", node: valueNode };
+    }
+    attributes.push({ name: jsxName(raw.name), node: raw, value });
+  }
+  return { node, tag: jsxName(node.name), attributes };
+}
+
+export function jsxElements(file: TsxFile): JsxElement[] {
+  return file.jsxElements;
 }
 
 export function lineOf(file: TsxFile, node: AstNode): number {
@@ -293,9 +301,54 @@ export function evaluate(
   seen: Set<string> = new Set(),
   depth = 0,
 ): StaticValue {
+  return evaluateNode(file, node, seen, depth, false);
+}
+
+// A `.join()` receiver can include a side-effect-free `.filter(...)` step; the
+// filter keeps the same array items, so unwrap it before reading the array.
+function joinReceiver(node: AstNode | undefined): AstNode | undefined {
+  let current = node;
+  while (current?.type === "CallExpression") {
+    const callee = current.callee as AstNode | undefined;
+    if (
+      callee?.type === "MemberExpression" &&
+      callee.computed !== true &&
+      (callee.property as AstNode | undefined)?.type === "Identifier" &&
+      (callee.property as AstNode).name === "filter"
+    ) {
+      current = callee.object as AstNode | undefined;
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
+/**
+ * Conservative companion of evaluate() for the raw-colour guard: calls carry
+ * their arguments and receiver as fragments, so `fn("#ff0000")` and
+ * `String(flag ? "red" : "blue")` stay visible without teaching the generic
+ * evaluator that a call returns its arguments.
+ */
+export function evaluateFragments(
+  file: TsxFile,
+  node: AstNode | null | undefined,
+  seen: Set<string> = new Set(),
+  depth = 0,
+): StaticValue {
+  return evaluateNode(file, node, seen, depth, true);
+}
+
+function evaluateNode(
+  file: TsxFile,
+  node: AstNode | null | undefined,
+  seen: Set<string>,
+  depth: number,
+  fragments: boolean,
+): StaticValue {
   if (!node || depth > 16) return UNKNOWN;
   const sub = (child: unknown): StaticValue =>
-    evaluate(file, child as AstNode | undefined, seen, depth + 1);
+    evaluateNode(file, child as AstNode | undefined, seen, depth + 1, fragments);
   switch (node.type) {
     case "ParenthesizedExpression":
     case "TSAsExpression":
@@ -333,8 +386,17 @@ export function evaluate(
       const next = new Set(seen);
       next.add(name);
       return union(
-        ...initializers.map((initializer) => evaluate(file, initializer, next, depth + 1)),
+        ...initializers.map((initializer) =>
+          evaluateNode(file, initializer, next, depth + 1, fragments),
+        ),
       );
+    }
+    case "UnaryExpression": {
+      const argument = sub(node.argument);
+      if (argument.kind !== "number") return UNKNOWN;
+      if (node.operator === "-") return { kind: "number", value: -argument.value };
+      if (node.operator === "+") return argument;
+      return UNKNOWN;
     }
     case "BinaryExpression": {
       if (node.operator !== "+") return UNKNOWN;
@@ -405,6 +467,7 @@ export function evaluate(
           unknown = true;
           continue;
         }
+        if (keys.some((key) => key.includes(UNKNOWN_TEXT))) unknown = true;
         const value = sub(property.value);
         for (const key of keys) {
           const existing = props.get(key);
@@ -424,18 +487,31 @@ export function evaluate(
     }
     case "CallExpression": {
       const callee = node.callee as AstNode | undefined;
-      const args = ((node.arguments as AstNode[] | undefined) ?? []).map((argument) =>
-        sub(argument.type === "SpreadElement" ? argument.argument : argument),
-      );
-      if (
-        callee?.type === "MemberExpression" &&
-        callee.computed !== true &&
-        (callee.property as AstNode | undefined)?.type === "Identifier" &&
-        (callee.property as AstNode).name === "join"
-      ) {
-        const { arrays, unknown } = arrayOptions(sub(callee.object));
+      const member = callee?.type === "MemberExpression" ? callee : undefined;
+      let method: string | undefined;
+      if (member && member.computed !== true) {
+        const property = member.property as AstNode | undefined;
+        if (property?.type === "Identifier") method = property.name as string;
+      }
+      if (method === "join") {
+        const { arrays, unknown } = arrayOptions(
+          evaluateNode(
+            file,
+            joinReceiver(member?.object as AstNode | undefined),
+            seen,
+            depth + 1,
+            fragments,
+          ),
+        );
         if (arrays.length > 0) {
-          const separators = texts(args[0] ?? { kind: "string", value: "," });
+          const separatorNode = ((node.arguments as AstNode[] | undefined) ?? [])[0];
+          const separator =
+            separatorNode === undefined
+              ? { kind: "string" as const, value: "," }
+              : sub(
+                  separatorNode.type === "SpreadElement" ? separatorNode.argument : separatorNode,
+                );
+          const separators = texts(separator);
           const results = arrays.flatMap((items) =>
             combine(
               items.map((item) => texts(item)),
@@ -448,6 +524,10 @@ export function evaluate(
           );
         }
       }
+      if (!fragments) return UNKNOWN;
+      const args = ((node.arguments as AstNode[] | undefined) ?? []).map((argument) =>
+        sub(argument.type === "SpreadElement" ? argument.argument : argument),
+      );
       const parts: StaticValue[] = [UNKNOWN, ...args];
       if (callee?.type === "MemberExpression") {
         parts.push(sub(callee.object));
