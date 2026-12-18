@@ -373,7 +373,9 @@ describe("the composer's dropped folders", () => {
       { file: empty, entry: { isDirectory: false } },
     ]);
     controller.onDrop(event);
-    await waitFor(() => expect(controller.attachment()).toBe(empty));
+    await waitFor(() =>
+      expect(controller.attachments().map((attachment) => attachment.file)).toEqual([empty]),
+    );
     expect(controller.dropNotice()).toBeNull();
     expect(state.draft).toBe("");
     expect(preventDefault).toHaveBeenCalled();
@@ -386,7 +388,7 @@ describe("the composer's dropped folders", () => {
     const { event } = dropItemsEvent([{ file: folder, entry: { isDirectory: true } }]);
     controller.onDrop(event);
     await waitFor(() => expect(state.draft).toBe("`/Users/ada/Reports` "));
-    expect(controller.attachment()).toBeNull();
+    expect(controller.attachments()).toEqual([]);
   });
 
   it("replaces the selected text instead of inserting beside it", async () => {
@@ -470,7 +472,11 @@ describe("the composer's dropped folders", () => {
       currentTarget: { files: [pickedFile], value: "notes.txt" },
     } as unknown as Event);
     await waitFor(() => expect(picked.controller.dropNotice()).toBeNull());
-    await waitFor(() => expect(picked.controller.attachment()).toBe(pickedFile));
+    await waitFor(() =>
+      expect(picked.controller.attachments().map((attachment) => attachment.file)).toEqual([
+        pickedFile,
+      ]),
+    );
     cleanup();
 
     // Pasting a file.
@@ -483,7 +489,11 @@ describe("the composer's dropped folders", () => {
       preventDefault: vi.fn(),
     } as unknown as ClipboardEvent);
     await waitFor(() => expect(pasted.controller.dropNotice()).toBeNull());
-    await waitFor(() => expect(pasted.controller.attachment()).toBe(pastedFile));
+    await waitFor(() =>
+      expect(pasted.controller.attachments().map((attachment) => attachment.file)).toEqual([
+        pastedFile,
+      ]),
+    );
   });
 
   it("clears the drop hint when the reader sends", async () => {
