@@ -1,24 +1,31 @@
-// One Page over the Chat's main area: its current title and version, its HTML
-// in a sandboxed frame, and the owner's rename, share, and delete controls.
-// A wide viewport keeps the roster beside it; a phone keeps the full screen.
-// The Chat stays mounted behind it, so closing the viewer returns to the same
+// One Page over the Chat's main area, or beside it on a wide viewport: its
+// current title and version, its HTML in a sandboxed frame, and the owner's
+// export, share, rename, and delete controls. A wide viewport keeps the
+// roster beside it; a phone keeps the full screen. The Chat stays mounted
+// behind or beside the viewer, so closing the viewer returns to the same
 // scroll, draft, and panels.
 
 import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { downloadPageHtml } from "@/shared/lib/pageExport";
 import { pageContentUrl } from "@/shared/lib/pageUrl";
-import { openCoveredLayer } from "@/shared/lib/shortcuts";
+import { coverSiblingsOf, openShortcutLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import ActionMenu from "@/shared/ui/ActionMenu";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
+import PageExportMenu from "./PageExportMenu";
+import PagePrintLayer from "./PagePrintLayer";
+import { publicLinkCommand, publicLinkOf } from "./publicLink";
 import "./PageViewer.css";
 
 interface PageViewerProps {
@@ -34,9 +41,17 @@ interface PageViewerProps {
   // A one-person Local Deployment has nobody to share a Page with, so the
   // viewer drops its Share control and the access label in the meta line.
   soloLocal?: boolean;
+  // Whether the Space serves public Pages, so the owner may offer a public
+  // read-only link. A Space that does not, and a client that has not read
+  // its bootstrap yet, show no public link at all.
+  publicPagesEnabled?: boolean;
   // Moves when the record reports a Page change, so an open viewer reads the
   // Page again and closes when the reader may no longer read it.
   pageEvents: number;
+  // Stands beside the Chat as a pane instead of covering it. The Chat keeps
+  // its keyboard and scroll, and the viewer reads the Page again when the
+  // record reports a change, so the two stay in step.
+  docked?: boolean;
   onClose: () => void;
 }
 
@@ -53,6 +68,8 @@ export default function PageViewer(props: PageViewerProps) {
 
   let root: HTMLDivElement | undefined;
   let titleInput: HTMLInputElement | undefined;
+  let presentToggle: HTMLButtonElement | undefined;
+  let presentExit: HTMLButtonElement | undefined;
 
   const [renaming, setRenaming] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
@@ -76,6 +93,30 @@ export default function PageViewer(props: PageViewerProps) {
   const [confirmingDelete, setConfirmingDelete] = createSignal(false);
   const [deleteError, setDeleteError] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
+
+  const [downloading, setDownloading] = createSignal(false);
+  const [exportError, setExportError] = createSignal<string | null>(null);
+  // The Page a print layer shows, fixed when the reader asked so a refresh
+  // during printing never swaps the document under the print dialog.
+  const [printJob, setPrintJob] = createSignal<{
+    page: string;
+    version: number;
+    title: string;
+  } | null>(null);
+  const [linkBusy, setLinkBusy] = createSignal(false);
+  const [linkError, setLinkError] = createSignal<string | null>(null);
+
+  // Presentation covers the whole viewport with the Page alone. It is a
+  // surface of its own above the viewer, so Escape leaves it before Escape
+  // closes the viewer; the registration lives exactly as long as the mode.
+  const [presenting, setPresenting] = createSignal(false);
+  createEffect(
+    () => presenting(),
+    (shownNow) => {
+      if (!shownNow) return;
+      return openShortcutLayer({ id: "page-viewer-present", close: exitPresenting });
+    },
+  );
 
   createEffect(
     () => ({ page: props.page, events: props.pageEvents, commands: props.commands }),
@@ -115,23 +156,36 @@ export default function PageViewer(props: PageViewerProps) {
   );
 
   // The document's own controls take the keyboard while the viewer covers the
-  // Chat, and Escape closes it through the client's keyboard layer.
+  // Chat, and Escape closes it through the client's keyboard layer. The layer
+  // registers once, for as long as the viewer is open, so a dialog or menu
+  // that opens above it keeps its place there.
   const back = () =>
     root?.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn") ?? undefined;
+  const modal = createNarrowViewport();
+  // A phone viewer, and the presentation on any viewport, is modal; a wide
+  // overlay and a docked pane leave the Roster keyboard-reachable.
+  const holdsKeyboard = () => modal() || presenting();
   onSettled(() => {
     back()?.focus();
-    return openCoveredLayer({ id: "page-viewer", close: closeTop }, root);
+    return openShortcutLayer({ id: "page-viewer", close: closeTop });
   });
-  // Only a phone viewer is modal; on a wide screen the Roster beside `.main`
-  // must stay keyboard-reachable.
-  const modal = createNarrowViewport();
+  // Only a viewer that covers the Chat makes what it covers inert. A docked
+  // pane covers nothing: the Chat beside it stays usable.
   createEffect(
-    // A sharing or delete dialog is a modal of its own: while one is open the
-    // DialogShell holds the keyboard, and the viewer must not pull it back.
-    () => modal() && !sharing() && !confirmingDelete(),
+    () => props.docked === true,
+    (docked) => {
+      if (docked) return;
+      return coverSiblingsOf(root);
+    },
+  );
+  createEffect(
+    // A sharing, delete, or print dialog is a modal of its own: while one is
+    // open the DialogShell or the layer holds the keyboard, and the viewer
+    // must not pull it back.
+    () => holdsKeyboard() && !sharing() && !confirmingDelete(),
     (held) => {
       if (!held) return;
-      return holdFocusIn({ panel: () => root, fallback: back });
+      return holdFocusIn({ panel: () => root, fallback: presentExitOrBack });
     },
   );
 
@@ -184,6 +238,9 @@ export default function PageViewer(props: PageViewerProps) {
     return props.users.filter((known) => known.id !== current.owner);
   };
   const shareValid = () => shareKind() !== "people" || shareUsers().length > 0;
+  // The public link a Page carries, read through the shape the Space answers.
+  const publicLink = () => publicLinkOf(view());
+  const exportLabel = () => (props.soloLocal === true ? t("page.export") : t("page.shareExport"));
 
   function closeTop() {
     if (renaming()) {
@@ -191,8 +248,27 @@ export default function PageViewer(props: PageViewerProps) {
       return;
     }
     // An open Share or Delete dialog registers its own layer above this one,
-    // so this Escape only ever closes the viewer itself.
+    // and so does the presentation, so this Escape only ever closes the
+    // viewer itself.
     props.onClose();
+  }
+
+  function presentExitOrBack() {
+    return presenting() ? presentExit : back();
+  }
+
+  // Presentation hides the viewer's own head for the Page alone; its one
+  // floating control is where the keyboard starts and returns.
+  function enterPresenting() {
+    if (presenting()) return;
+    setPresenting(true);
+    queueMicrotask(() => presentExit?.focus());
+  }
+
+  function exitPresenting() {
+    if (!presenting()) return;
+    setPresenting(false);
+    queueMicrotask(() => presentToggle?.focus());
   }
 
   function beginRename() {
@@ -310,14 +386,73 @@ export default function PageViewer(props: PageViewerProps) {
     }
   }
 
+  // The Page's current HTML as a file. A reader who may open the Page may
+  // download it, whatever the Page's ownership history says; a refusal shows
+  // in the viewer's own banner once the popover has closed.
+  async function download() {
+    const current = view();
+    if (current === null || downloading()) return;
+    setDownloading(true);
+    setExportError(null);
+    try {
+      await downloadPageHtml(current.id, current.current_version, current.title);
+    } catch {
+      setExportError(t("page.export.download.failed"));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  function beginPrint() {
+    const current = view();
+    if (current === null || printJob() !== null) return;
+    setExportError(null);
+    setPrintJob({
+      page: current.id,
+      version: current.current_version,
+      title: current.title,
+    });
+  }
+
+  // Turns the Page's public link on or off, then reads the Page again. The
+  // write's own answer carries no link: the Space keeps the address out of
+  // every stored answer, and only the Page as it reads now names the link
+  // the Space made. A refusal of either step stays in the popover beside the
+  // control.
+  async function writePublicLink(name: "page_public_link_enable" | "page_public_link_revoke") {
+    const current = view();
+    if (current === null || linkBusy()) return;
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      const written = await publicLinkCommand(props.commands)(name, { page: current.id });
+      if (written.id !== current.id) return;
+      const next = await props.commands.command("page_show", { page: current.id });
+      if (next.id !== current.id) return;
+      shown = true;
+      setView(next);
+    } catch {
+      setLinkError(t("page.link.failed"));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  // The phone's focus trap accepts the popovers this viewer opens: the
+  // marker names the viewer as their owner.
   return (
     <div
-      class="page-viewer"
+      class={`page-viewer${props.docked === true ? " page-viewer--docked" : ""}${
+        presenting() ? " page-viewer--presenting" : ""
+      }`}
       ref={root}
+      // A docked pane is a dialog that is not modal: the Chat beside it stays
+      // in the keyboard's reach, and nothing under it is made inert.
       role="dialog"
-      aria-modal={modal() ? "true" : undefined}
+      aria-modal={holdsKeyboard() ? "true" : undefined}
       aria-label={title()}
       data-page-viewer={props.page}
+      data-focus-owner={modal() ? "page-viewer" : undefined}
     >
       <PageHeader
         class="page-viewer__head"
@@ -328,38 +463,40 @@ export default function PageViewer(props: PageViewerProps) {
         actions={
           <Show when={owner() && !renaming()}>
             <div class="page-viewer__actions">
-              <Button
-                variant="ghost"
-                size="sm"
+              <PageExportMenu
+                label={exportLabel()}
+                icon={props.soloLocal === true ? "download" : "share"}
+                soloLocal={props.soloLocal === true}
+                publicPagesEnabled={props.publicPagesEnabled === true}
+                accessLabel={accessLabel()}
+                link={publicLink()}
+                downloading={downloading()}
+                linkBusy={linkBusy()}
+                linkError={linkError()}
+                onDownload={() => void download()}
+                onPrint={beginPrint}
+                onShare={beginShare}
+                onEnableLink={() => void writePublicLink("page_public_link_enable")}
+                onRevokeLink={() => writePublicLink("page_public_link_revoke")}
+              />
+              <IconButton
+                ref={(element) => {
+                  presentToggle = element;
+                }}
+                icon="expand"
+                label={t("chat.card.fullscreen.enter")}
                 class="page-viewer__action"
-                ariaLabel={t("page.rename")}
-                onClick={beginRename}
-              >
-                <Icon name="edit" size="sm" />
-                <span class="page-viewer__action-label">{t("page.rename")}</span>
-              </Button>
-              <Show when={!props.soloLocal}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="page-viewer__action"
-                  ariaLabel={t("page.share")}
-                  onClick={beginShare}
-                >
-                  <Icon name="share" size="sm" />
-                  <span class="page-viewer__action-label">{t("page.share")}</span>
-                </Button>
-              </Show>
-              <Button
-                variant="ghost-danger"
-                size="sm"
-                class="page-viewer__action"
-                ariaLabel={t("page.delete")}
-                onClick={beginDelete}
-              >
-                <Icon name="trash" size="sm" />
-                <span class="page-viewer__action-label">{t("page.delete")}</span>
-              </Button>
+                onClick={enterPresenting}
+              />
+              <ActionMenu
+                label={t("page.more")}
+                actionSize="sm"
+                actionClass="page-viewer__action"
+                items={[
+                  { label: t("page.rename"), icon: "edit", onSelect: beginRename },
+                  { label: t("page.delete"), icon: "trash", danger: true, onSelect: beginDelete },
+                ]}
+              />
             </div>
           </Show>
         }
@@ -415,10 +552,12 @@ export default function PageViewer(props: PageViewerProps) {
         </Show>
       </PageHeader>
 
-      <Show when={renameError()}>
-        <Banner tone="error" class="page-viewer__error">
-          {renameError()}
-        </Banner>
+      <Show when={exportError() ?? renameError()}>
+        {(message) => (
+          <Banner tone="error" class="page-viewer__error">
+            {message()}
+          </Banner>
+        )}
       </Show>
 
       <div class="page-viewer__body">
@@ -440,6 +579,36 @@ export default function PageViewer(props: PageViewerProps) {
               sandbox="allow-scripts"
               referrerpolicy="no-referrer"
               title={shownView().title}
+            />
+          )}
+        </Show>
+
+        {/* Presentation keeps one floating way out over the Page. */}
+        <Show when={presenting()}>
+          <IconButton
+            ref={(element) => {
+              presentExit = element;
+            }}
+            icon="collapse"
+            label={t("chat.card.fullscreen.exit")}
+            variant="outline"
+            shape="circle"
+            class="page-viewer__present-exit"
+            onClick={exitPresenting}
+          />
+        </Show>
+
+        <Show when={printJob()}>
+          {(job) => (
+            <PagePrintLayer
+              page={job().page}
+              version={job().version}
+              title={job().title}
+              onClose={() => setPrintJob(null)}
+              onFailure={(message) => {
+                setPrintJob(null);
+                setExportError(message);
+              }}
             />
           )}
         </Show>

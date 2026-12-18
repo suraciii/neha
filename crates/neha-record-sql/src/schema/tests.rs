@@ -4308,7 +4308,16 @@ async fn upgrades_a_version_fifty_three_database_to_schema_fifty_four_matching_f
     migrate(&mut legacy).await.unwrap();
     migrate(&mut legacy).await.unwrap();
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    // The direct upgrade window is N-2: a source older than that keeps its
+    // reader gate so an old build cannot silently read the newer schema.
+    assert_eq!(
+        min_reader_version(&mut legacy).await,
+        if 53 >= SCHEMA_VERSION - 2 {
+            SCHEMA_VERSION
+        } else {
+            53
+        }
+    );
 
     // 4. Assert 100% table, column, and index parity with fresh v54!
     let upgraded_tables: BTreeSet<String> = sqlx::query_scalar(
@@ -4414,4 +4423,113 @@ async fn upgrades_a_version_fifty_four_database_to_schema_fifty_five_and_adds_me
         "upgrading from v54 must add messages.files_json"
     );
     migrate(&mut connection).await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_five_database_to_schema_fifty_six_and_adds_page_public_links() {
+    async fn link_shape(
+        connection: &mut SqliteConnection,
+    ) -> (Vec<(String, String, i64, i64)>, Vec<String>) {
+        let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT name, type, \"notnull\", pk FROM pragma_table_info('page_public_links') ORDER BY cid",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'page_public_links' \
+             AND sql IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        (columns, indexes)
+    }
+
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let (fresh_columns, fresh_indexes) = link_shape(&mut fresh).await;
+    assert_eq!(
+        fresh_columns,
+        vec![
+            ("page_id".to_owned(), "TEXT".to_owned(), 0, 1),
+            ("token_hash".to_owned(), "TEXT".to_owned(), 1, 0),
+            ("enabled_at".to_owned(), "BIGINT".to_owned(), 1, 0),
+            ("seq".to_owned(), "BIGINT".to_owned(), 1, 0),
+        ],
+        "a fresh schema carries the page_public_links projection"
+    );
+    assert_eq!(fresh_indexes.len(), 1, "{fresh_indexes:?}");
+    assert!(
+        fresh_indexes[0]
+            .to_ascii_uppercase()
+            .contains("CREATE UNIQUE INDEX"),
+        "the token digest is unique per Space: {:?}",
+        fresh_indexes
+    );
+
+    // Simulate a schema 55 database that predates the public-link projection.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pages (page_id, chat_id, owner_id, bot_id, title, access, \
+                 read_only, current_version, media_type, size, sha256, created, updated, seq) \
+                 VALUES ('p-1', 'c-1', 'u-1', 'b-1', 'Report', '\"owner_only\"', 0, 1, \
+                 'text/html', 1, 'aa', 1, 1, 1)",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    sqlx::query("DROP TABLE page_public_links")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    assert!(
+        !table_exists(&mut legacy, "page_public_links").await,
+        "a schema 55 database has no public-link table"
+    );
+    sqlx::query("PRAGMA user_version = 55")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '55' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        link_shape(&mut legacy).await,
+        (fresh_columns.clone(), fresh_indexes.clone()),
+        "the v55 -> v56 upgrade must produce the fresh table and index shape"
+    );
+    let pages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pages")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(pages, 1, "the upgrade keeps the Pages it had");
+    let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM page_public_links")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(
+        links, 0,
+        "no record written before schema 56 holds a public-link event"
+    );
+
+    // Re-running is idempotent, and a current-version database that lost the
+    // table is repaired in place without touching its version.
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query("DROP TABLE page_public_links")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        link_shape(&mut legacy).await,
+        (fresh_columns, fresh_indexes)
+    );
 }

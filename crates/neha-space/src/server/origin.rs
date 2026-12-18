@@ -22,6 +22,8 @@ pub(crate) enum OriginKind {
     ExternalHttps,
     /// The public origin a Hosted Space serves (Standalone or Cluster).
     HostedPublic,
+    /// The dedicated cookie-less origin public Page snapshots are served from.
+    PublicPages,
 }
 
 /// One request's resolved origin and the policy it implies.
@@ -58,6 +60,27 @@ impl ResolvedOrigin {
 /// its configured external origin, nor a loopback alias. Callers answer that
 /// with the uniform refusal.
 pub(crate) fn resolve(server: &SpaceServer, host: &str) -> Option<ResolvedOrigin> {
+    let public_pages = &server.plane.config.public_pages;
+    if public_pages.allow_public_page_links
+        && server.proxy.deployment() != crate::config::DeploymentMode::Local
+        && let Some(origin) = public_pages.origin.as_deref()
+    {
+        let scheme = if origin.starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
+        if same_authority(origin, host, scheme) {
+            return Some(ResolvedOrigin {
+                kind: OriginKind::PublicPages,
+                origin: origin.trim_end_matches('/').to_owned(),
+                scheme,
+                secure_cookie: false,
+                cookie_name: String::new(),
+                emit_hsts: scheme == "https",
+            });
+        }
+    }
     // The external origin is checked first: it is the one additional browser
     // authority a Local Space serves, and nothing else may shadow it.
     if let Some(external) = server.external_origin.as_deref()

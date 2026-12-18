@@ -2439,3 +2439,297 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
     );
     drop(reopened);
 }
+
+/// Incremental appends project `page_public_links` exactly as a seq0 rebuild
+/// does: an enable replaces the Page's link, a late revoke of a replaced token
+/// leaves the current link alone, events of one batch coalesce in record order,
+/// a deleted Page and a deleted Bot take their links with them, and a rebuild
+/// lands on the same rows.
+#[tokio::test]
+async fn page_public_links_follow_incremental_appends_cascades_and_a_rebuild() {
+    let (_directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let page = Id::new();
+    let other_page = Id::new();
+    let token = |digit: char| digit.to_string().repeat(64);
+    let enabled = |page: Id, token_hash: &str, author: Id| {
+        EventDraft::new(
+            EventKind::PagePublicLinkEnabled,
+            Author::User(author),
+            json!({"page": page, "token_hash": token_hash}),
+        )
+    };
+    let revoked = |page: Id, token_hash: &str, author: Id| {
+        EventDraft::new(
+            EventKind::PagePublicLinkRevoked,
+            Author::User(author),
+            json!({"page": page, "token_hash": token_hash}),
+        )
+    };
+    let append = |projected: &ProjectedStore,
+                  command: &str,
+                  drafts: Vec<EventDraft>,
+                  at: Option<Timestamp>| {
+        let mut request = AppendRequest::new(Id::new(), command, drafts);
+        if let Some(at) = at {
+            request = request.with_at(at);
+        }
+        projected.append(request)
+    };
+    append(
+        &projected,
+        "links:seed",
+        vec![
+            joined(owner, "Ada"),
+            joined(member, "Grace"),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Links"}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": group,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({
+                    "page": page,
+                    "owner": owner,
+                    "bot": bot,
+                    "source_chat": group,
+                    "title": "Report",
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({
+                    "page": other_page,
+                    "owner": member,
+                    "bot": bot,
+                    "source_chat": group,
+                    "title": "Draft",
+                }),
+            )
+            .acting(member),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let reader = projected.reader();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "a Page starts without a public link"
+    );
+    let expected = |token_hash: &str, enabled_at: Timestamp, seq: i64| {
+        Some(neha_record::store::PagePublicLinkRow {
+            page,
+            token_hash: token_hash.to_owned(),
+            enabled_at,
+            seq: Seq::from_i64(seq).unwrap(),
+        })
+    };
+
+    // 1. An enable writes the link with the event's time and cursor.
+    let first_at = Timestamp::from_microseconds(1_000_000_000).unwrap();
+    append(
+        &projected,
+        "links:enable",
+        vec![enabled(page, &token('1'), owner)],
+        Some(first_at),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reader.page_public_link(page).await.unwrap(),
+        expected(&token('1'), first_at, 8)
+    );
+
+    // 2. A second enable replaces the link, and a late revoke that names the
+    //    replaced token leaves the current link alone.
+    let second_at = Timestamp::from_microseconds(2_000_000_000).unwrap();
+    append(
+        &projected,
+        "links:replace",
+        vec![enabled(page, &token('2'), owner)],
+        Some(second_at),
+    )
+    .await
+    .unwrap();
+    append(
+        &projected,
+        "links:late-revoke",
+        vec![revoked(page, &token('1'), owner)],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reader.page_public_link(page).await.unwrap(),
+        expected(&token('2'), second_at, 9),
+        "a late revoke of a replaced token keeps the current link"
+    );
+
+    // 3. Inside one batch a revoke of the current token followed by an enable
+    //    leaves the enabled link, and an enable followed by a revoke of that
+    //    same token leaves nothing (the stored link goes with it).
+    append(
+        &projected,
+        "links:revoke-then-enable",
+        vec![
+            revoked(page, &token('2'), owner),
+            enabled(page, &token('3'), owner),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let third = reader
+        .page_public_link(page)
+        .await
+        .unwrap()
+        .expect("the re-enabled link");
+    assert_eq!(third.token_hash, token('3'));
+    append(
+        &projected,
+        "links:enable-then-revoke",
+        vec![
+            enabled(page, &token('4'), owner),
+            revoked(page, &token('4'), owner),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "an enable and its revoke in one batch leave no link"
+    );
+
+    // 4. A revoke of the current token removes the stored link, and a revoke
+    //    without any link is a harmless no-op.
+    append(
+        &projected,
+        "links:enable-again",
+        vec![enabled(page, &token('3'), owner)],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_some());
+    append(
+        &projected,
+        "links:revoke",
+        vec![revoked(page, &token('3'), owner)],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_none());
+    append(
+        &projected,
+        "links:revoke-none",
+        vec![revoked(page, &token('3'), owner)],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(reader.page_public_link(page).await.unwrap().is_none());
+
+    // 5. Both Pages hold a link, the listing names them, and deleting a Page
+    //    removes its link with it.
+    append(
+        &projected,
+        "links:two-pages",
+        vec![
+            enabled(page, &token('a'), owner),
+            enabled(other_page, &token('b'), member),
+        ],
+        None,
+    )
+    .await
+    .unwrap();
+    let mut listed = reader.page_public_links().await.unwrap();
+    listed.sort_by_key(|row| row.page);
+    let mut pages = vec![other_page, page];
+    pages.sort();
+    assert_eq!(listed.iter().map(|row| row.page).collect::<Vec<_>>(), pages);
+    append(
+        &projected,
+        "links:delete-page",
+        vec![EventDraft::new(
+            EventKind::PageDeleted,
+            Author::User(owner),
+            json!({"page": page, "access": {"kind": "group"}}),
+        )],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        reader.page_public_link(page).await.unwrap().is_none(),
+        "a deleted Page takes its public link with it"
+    );
+    assert_eq!(reader.page_public_links().await.unwrap().len(), 1);
+
+    // 6. Deleting the Bot cascades the Page it authored, and that Page's link
+    //    goes with it.
+    append(
+        &projected,
+        "links:delete-bot",
+        vec![EventDraft::new(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            json!({"bot": bot, "deleted_by": owner, "groups": []}),
+        )],
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        reader.page_by_id(other_page).await.unwrap().is_none(),
+        "the Bot's writable Page is deleted with it"
+    );
+    assert!(
+        reader.page_public_links().await.unwrap().is_empty(),
+        "a Page a Bot cascade deletes takes its public link with it"
+    );
+
+    // 7. A seq0 rebuild lands on the same rows: no Page, no link.
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    let rebuilt = ProjectedStore::open(record.clone()).await.unwrap();
+    assert!(
+        rebuilt
+            .reader()
+            .page_public_links()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

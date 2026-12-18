@@ -44,6 +44,23 @@ pub struct PageLibraryRows {
     pub files: Vec<FileView>,
 }
 
+/// One Page's active public link as the projection holds it.
+///
+/// The record keeps only the digest of the token the link carries, so this row
+/// never holds a usable link: the Space derives the URL from its configured
+/// public-pages origin and the secret it sealed beside the digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagePublicLinkRow {
+    /// The Page the link reads.
+    pub page: Id,
+    /// The lowercase hex SHA-256 of the token the link carries.
+    pub token_hash: String,
+    /// When the owner enabled the link.
+    pub enabled_at: Timestamp,
+    /// The cursor of the enabling event.
+    pub seq: Seq,
+}
+
 /// One Thread row and the Run status projected beside it.
 #[derive(Clone, Debug)]
 pub struct ThreadSnapshot {
@@ -1467,6 +1484,10 @@ pub enum ReadRequest {
         ids: Vec<Id>,
         limit: Option<usize>,
     },
+    PagePublicLink {
+        page: Id,
+    },
+    PagePublicLinks,
     PageLibrary {
         bot: Id,
     },
@@ -1671,6 +1692,8 @@ pub enum ReadResponse {
     ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
     Pages(Vec<PageView>),
+    PagePublicLink(Option<PagePublicLinkRow>),
+    PagePublicLinks(Vec<PagePublicLinkRow>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
@@ -1749,6 +1772,20 @@ impl ReadResponse {
         match self {
             Self::Pages(pages) => Ok(pages),
             _ => Err(Self::wrong_response("pages")),
+        }
+    }
+
+    pub fn page_public_link(self) -> Result<Option<PagePublicLinkRow>, StoreError> {
+        match self {
+            Self::PagePublicLink(link) => Ok(link),
+            _ => Err(Self::wrong_response("page public link")),
+        }
+    }
+
+    pub fn page_public_links(self) -> Result<Vec<PagePublicLinkRow>, StoreError> {
+        match self {
+            Self::PagePublicLinks(links) => Ok(links),
+            _ => Err(Self::wrong_response("page public links")),
         }
     }
 
@@ -2787,6 +2824,24 @@ impl PageRow {
             created: timestamp(self.created)?,
             updated: timestamp(self.updated)?,
             seq: seq(self.seq)?,
+            public_link: None,
+        })
+    }
+}
+
+impl PagePublicLinkRow {
+    /// Decodes one `page_public_links` projection row.
+    pub fn from_parts(
+        page_id: String,
+        token_hash: String,
+        enabled_at: i64,
+        seq_value: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            page: id(page_id)?,
+            token_hash,
+            enabled_at: timestamp(enabled_at)?,
+            seq: seq(seq_value)?,
         })
     }
 }

@@ -11,6 +11,7 @@ import type {
   DeploymentConfig,
   EventKind,
   RecordEvent,
+  SpaceBootstrap,
   SpaceInvitation,
 } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
@@ -80,7 +81,13 @@ export function anyPanelText(view: View, heading: string): string {
 // Renders the client, signed in to the fake Space. A test that needs the
 // deployment to answer differently from the harness's own passes the fields it
 // changes, such as the identity providers the Account page offers.
-export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = {}): View {
+export function renderApp(
+  options: {
+    deployment?: Partial<DeploymentConfig>;
+    // Fields the Space's own bootstrap answers beyond the harness's own.
+    bootstrap?: Partial<SpaceBootstrap>;
+  } = {},
+): View {
   const fake = new FakeCommands() as unknown as Commands;
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
   const hosted = space.hosted;
@@ -93,6 +100,7 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
     address_mode: subdomain ? "subdomain" : "single_origin",
     deployment_mode: "standalone",
     root_origin: rootOrigin,
+    ...options.bootstrap,
   });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue({
     initialized: true,
@@ -313,8 +321,10 @@ function hostAccountFor(account: Account) {
 }
 
 // Renders the client and waits until its first Chat is open, loaded, and followed.
-export async function openChat(options: { settled?: boolean } = {}): Promise<View> {
-  const view = renderApp();
+export async function openChat(
+  options: { settled?: boolean; bootstrap?: Partial<SpaceBootstrap> } = {},
+): Promise<View> {
+  const view = renderApp({ bootstrap: options.bootstrap });
   await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
   await waitFor(() => expect(space.handlers).not.toBeNull());
   // The header names the Bot only once the Chat's reads have landed.
@@ -481,6 +491,7 @@ const viewportListeners = new Map<string, Set<(event: MediaQueryListEvent) => vo
 function matchesViewport(query: string): boolean {
   if (query === THEME_MEDIA_QUERY) return systemTheme === "dark";
   if (query.includes("max-width: 900px")) return viewWidth <= 900;
+  if (query.includes("min-width: 1080px")) return viewWidth >= 1080;
   if (query.includes("min-width: 1280px")) return viewWidth >= 1280;
   return false;
 }

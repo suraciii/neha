@@ -166,7 +166,7 @@ pub(super) fn local_ticket_only(
         .is_some_and(|resolved| match resolved.kind {
             super::OriginKind::LocalLoopback | super::OriginKind::LocalAlias => true,
             super::OriginKind::HostedPublic => resolved.scheme == "http",
-            super::OriginKind::ExternalHttps => false,
+            super::OriginKind::ExternalHttps | super::OriginKind::PublicPages => false,
         });
     let direct = peer.ip().is_loopback() && local_authority && !has_forwarding_marker(headers);
     if direct {

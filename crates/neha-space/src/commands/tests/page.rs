@@ -440,3 +440,518 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
             .is_err()
     );
 }
+
+struct PublicPageFixture {
+    owner: Id,
+    member: Id,
+    page: Id,
+    token: crate::state::BotToken,
+}
+
+async fn public_page_fixture(space: &TestSpace) -> PublicPageFixture {
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                json!({"display_name": "Ada", "is_admin": true}),
+                1,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(member),
+                None,
+                json!({"display_name": "Bo", "is_admin": false}),
+                2,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+                3,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                5,
+            ))
+            .unwrap();
+    }
+    let run = space.queue_run_for_test(bot, chat, owner);
+    let token = crate::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+    };
+    space.issue_bot_token_for_test(token.clone());
+    let saved = super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &token,
+        super::super::PageSave {
+            page: None,
+            title: Some("Q3 report".to_owned()),
+            bytes: b"<h1>Q3</h1>".to_vec(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let page = saved.result["page"].as_str().unwrap().parse().unwrap();
+    PublicPageFixture {
+        owner,
+        member,
+        page,
+        token,
+    }
+}
+
+fn token_digest(token: &str) -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let raw = URL_SAFE_NO_PAD.decode(token).unwrap();
+    super::super::public_link_token_hash(&raw)
+}
+
+fn account(id: Id, role: neha::role::Role) -> crate::identity::Account {
+    crate::identity::Account {
+        id,
+        display_name: "Test".to_owned(),
+        is_admin: role == neha::role::Role::Owner || role == neha::role::Role::Admin,
+        role,
+    }
+}
+
+fn session() -> crate::identity::Session {
+    crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    }
+}
+
+#[tokio::test]
+async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
+    use neha::surface::CommandCall;
+
+    let mut space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    let owner = account(fixture.owner, neha::role::Role::Owner);
+    let member = account(fixture.member, neha::role::Role::Member);
+    let owner_session = session();
+    let member_session = session();
+    let secret_name = format!("page-public-link:{}", fixture.page);
+    space.update_config(|config| {
+        config.public_pages = crate::config::PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+    });
+
+    // A Local deployment never enables the feature even if configured.
+    {
+        let local = space.context_in_deployment(crate::config::DeploymentMode::Local);
+        let error = match super::super::execute(
+            &local,
+            &owner,
+            &owner_session,
+            Id::new(),
+            CommandCall::PagePublicLinkEnable { page: fixture.page },
+        )
+        .await
+        {
+            Ok(_) => panic!("a Local deployment must not enable a public link"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+    }
+
+    let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    let enable_command = Id::new();
+    let enabled = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        enable_command,
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(enabled.result.get("public_link").is_none());
+    assert!(
+        !serde_json::to_string(&enabled.result)
+            .unwrap()
+            .contains("/p/"),
+        "the command result never carries the bearer token"
+    );
+    let replay = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        enable_command,
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.result, enabled.result);
+
+    let shown = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let url = shown.result["public_link"]["url"].as_str().unwrap();
+    assert!(url.starts_with("https://pages.example.com/p/"), "{url}");
+    let token = url.rsplit('/').next().unwrap().to_owned();
+    assert_eq!(token.len(), 43);
+    let hash = token_digest(&token);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&secret_name)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(token.as_str())
+    );
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .unwrap(),
+        b"<h1>Q3</h1>"
+    );
+
+    // A Member never sees the public link, even after the Page is shared.
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageSharing {
+            page: fixture.page,
+            access: neha::record::PageAccess::Space,
+        },
+    )
+    .await
+    .unwrap();
+    let member_view = super::super::execute(
+        &context,
+        &member,
+        &member_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(member_view.result.get("public_link").is_none());
+    let denied = match super::super::execute(
+        &context,
+        &member,
+        &member_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    {
+        Ok(_) => panic!("only the Page owner may enable its public link"),
+        Err(error) => error,
+    };
+    assert_eq!(denied.code(), neha::error::ErrorCode::NotFound);
+
+    // A new version refreshes the same public snapshot in place.
+    let updated_html = b"<h1>Q3 revised</h1>";
+    super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: updated_html.to_vec(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .unwrap(),
+        updated_html
+    );
+
+    // Revocation removes the snapshot, sealed token, and owner-visible link.
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkRevoke { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&secret_name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let after_revoke = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(after_revoke.result.get("public_link").is_none());
+
+    // Re-enable with a fresh token, then delete the Page: both assets go.
+    let enabled_again = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(enabled_again.result.get("public_link").is_none());
+    let shown_again = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let fresh_token = shown_again.result["public_link"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(fresh_token, token, "a re-enabled link gets a new token");
+    let fresh_hash = token_digest(&fresh_token);
+    assert!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&fresh_hash)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageDelete { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&fresh_hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&secret_name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .page_public_link(fixture.page)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_bot_removes_the_public_snapshot_of_its_removed_pages() {
+    use neha::surface::CommandCall;
+
+    let mut space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    let owner = account(fixture.owner, neha::role::Role::Owner);
+    let owner_session = session();
+    space.update_config(|config| {
+        config.public_pages = crate::config::PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+    });
+    let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let shown = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let token = shown.result["public_link"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let hash = token_digest(&token);
+    assert!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The fixture's Bot is the page's Bot and its owner deletes it, which
+    // cascades the Page out of the projection.
+    let bot = space
+        .plane
+        .store
+        .reader()
+        .page_by_id(fixture.page)
+        .await
+        .unwrap()
+        .unwrap()
+        .bot;
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::BotDelete { bot },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .blobs
+            .get_public_page(&hash)
+            .await
+            .unwrap()
+            .is_none(),
+        "the removed Page's public snapshot is gone"
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&format!("page-public-link:{}", fixture.page))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        space
+            .plane
+            .store
+            .reader()
+            .page_by_id(fixture.page)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

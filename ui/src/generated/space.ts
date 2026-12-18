@@ -33,4 +33,9 @@ direct_invitations?: boolean,
  * Absent from a Space built before the field existed; a Hosted form then
  * keeps its neutral wording rather than guessing the policy.
  */
-allow_private_endpoints?: boolean, };
+allow_private_endpoints?: boolean,
+/**
+ * Whether this Deployment serves revocable public Page links on its
+ * dedicated public-pages origin. A Local deployment always reads false.
+ */
+public_pages_enabled?: boolean, };

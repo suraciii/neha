@@ -6,8 +6,8 @@ use neha::record::OAuthTokenAuthMethod;
 
 use super::{
     ApprovalsConfig, AuthConfig, Config, ConfigError, DeploymentPolicy, ExternalProvider,
-    ExternalProviderKind, MicrosoftTenantMode, OAuthClientConfig, PluginsConfig, S3Storage,
-    Storage, StorageSettings, deployment_storage_lookup, host_config_storage,
+    ExternalProviderKind, MicrosoftTenantMode, OAuthClientConfig, PluginsConfig, PublicPagesConfig,
+    S3Storage, Storage, StorageSettings, deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
 
@@ -71,11 +71,15 @@ fn a_storage_lookup_error_is_propagated() {
 }
 
 fn load_without_env(home: &Home) -> Result<Config, ConfigError> {
-    Config::load_with_storage_lookup(home, None, || Ok(None))
+    Config::load_with_storage_lookup(home, None, || Ok(None), |_| None)
 }
 
 fn load_with_env(home: &Home, values: &[(&str, &str)]) -> Result<Config, ConfigError> {
-    Config::load_with_storage_lookup(home, None, || storage_from_values(values))
+    Config::load_with_storage_lookup(home, None, || storage_from_values(values), |_| None)
+}
+
+fn load_with_public_pages(home: &Home, values: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    Config::load_with_storage_lookup(home, None, || Ok(None), os_env_lookup(values))
 }
 
 fn deployment_with_env(root: &Path, values: &[(&str, &str)]) -> Result<Storage, ConfigError> {
@@ -275,6 +279,12 @@ fn absent_config_uses_defaults() {
     assert_eq!(config.plugins.public_directory_kind, None);
     assert_eq!(config.plugins.public_directory_url, None);
     assert!(config.plugins.allow_custom_mcp_urls);
+    assert_eq!(config.public_pages, PublicPagesConfig::default());
+    assert!(
+        !config
+            .runtime(DeploymentPolicy::default())
+            .public_pages_enabled(super::DeploymentMode::Standalone)
+    );
 
     let root = auth_root("# the deployment root\n");
     let auth = auth_with(root.path(), &[]).unwrap();
@@ -2760,4 +2770,177 @@ fn event_retention_policy_validates_env_and_defaults_to_seven_days() {
             "{invalid}: {error}"
         );
     }
+}
+
+#[test]
+fn public_pages_stay_off_until_a_hosted_deployment_names_an_origin() {
+    use super::{DeploymentMode, SpaceConfig};
+
+    assert_eq!(
+        SpaceConfig::default().public_pages,
+        PublicPagesConfig::default(),
+        "a running Space without configuration serves no public Pages"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+
+    // An origin alone turns linking on, the environment names it, and only a
+    // hosted deployment serves it.
+    let config = load_with_public_pages(
+        &home,
+        &[("NEHA_PUBLIC_PAGES_ORIGIN", " https://pages.example.com/ ")],
+    )
+    .unwrap();
+    assert_eq!(
+        config.public_pages,
+        PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        }
+    );
+    let runtime = config.runtime(DeploymentPolicy::default());
+    assert_eq!(runtime.public_pages, config.public_pages);
+    assert!(
+        !runtime.public_pages_enabled(DeploymentMode::Local),
+        "a Local deployment serves nothing publicly"
+    );
+    assert!(runtime.public_pages_enabled(DeploymentMode::Standalone));
+    assert!(runtime.public_pages_enabled(DeploymentMode::Cluster));
+
+    // The link switch turns linking off, and the file's origin still loads.
+    let config = load_with_public_pages(
+        &home,
+        &[
+            ("NEHA_PUBLIC_PAGES_ORIGIN", "https://pages.example.com"),
+            ("NEHA_ALLOW_PUBLIC_PAGE_LINKS", "0"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        config.public_pages,
+        PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: false,
+        }
+    );
+    assert!(
+        !config
+            .runtime(DeploymentPolicy::default())
+            .public_pages_enabled(DeploymentMode::Cluster)
+    );
+
+    // A switch without an origin has nothing to link to.
+    let config =
+        load_with_public_pages(&home, &[("NEHA_ALLOW_PUBLIC_PAGE_LINKS", "true")]).unwrap();
+    assert_eq!(config.public_pages, PublicPagesConfig::default());
+
+    // A loopback origin serves a local test of a hosted deployment.
+    let config = load_with_public_pages(
+        &home,
+        &[("NEHA_PUBLIC_PAGES_ORIGIN", "http://localhost:8090")],
+    )
+    .unwrap();
+    assert_eq!(
+        config.public_pages.origin.as_deref(),
+        Some("http://localhost:8090")
+    );
+    assert!(
+        config
+            .runtime(DeploymentPolicy::default())
+            .public_pages_enabled(DeploymentMode::Standalone)
+    );
+}
+
+#[test]
+fn public_pages_configuration_names_its_variable_when_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+
+    for bad in [
+        "pages.example.com",
+        "http://pages.example.com",
+        "https://pages.example.com/pages",
+        "https://pages.example.com/?q=1",
+        "https://user:secret@pages.example.com",
+    ] {
+        let error =
+            load_with_public_pages(&home, &[("NEHA_PUBLIC_PAGES_ORIGIN", bad)]).unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Invalid(message) if message.contains("NEHA_PUBLIC_PAGES_ORIGIN")),
+            "{bad:?}: {error}"
+        );
+        assert!(
+            !error.to_string().contains("secret"),
+            "{bad:?}: the refused value is not echoed: {error}"
+        );
+    }
+    for bad in ["yes", "on", "2", "maybe"] {
+        let error =
+            load_with_public_pages(&home, &[("NEHA_ALLOW_PUBLIC_PAGE_LINKS", bad)]).unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Invalid(message) if message.contains("NEHA_ALLOW_PUBLIC_PAGE_LINKS")),
+            "{bad:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn the_public_pages_section_reads_the_file_and_the_environment_wins() {
+    let (_dir, home) = home_with("[public_pages]\norigin = \"https://pages.example.com/\"\n");
+    let config = load_without_env(&home).unwrap();
+    assert_eq!(
+        config.public_pages,
+        PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        },
+        "an origin without a switch allows linking"
+    );
+    let config =
+        load_with_public_pages(&home, &[("NEHA_ALLOW_PUBLIC_PAGE_LINKS", "false")]).unwrap();
+    assert!(
+        !config.public_pages.allow_public_page_links,
+        "the environment wins over the file"
+    );
+    assert_eq!(
+        config.public_pages.origin.as_deref(),
+        Some("https://pages.example.com")
+    );
+    let config = load_with_public_pages(
+        &home,
+        &[("NEHA_PUBLIC_PAGES_ORIGIN", "https://other.example.com")],
+    )
+    .unwrap();
+    assert_eq!(
+        config.public_pages,
+        PublicPagesConfig {
+            origin: Some("https://other.example.com".to_owned()),
+            allow_public_page_links: true,
+        },
+        "an origin from the environment replaces the file's"
+    );
+
+    // A file switch without an origin has nothing to link to.
+    let (_dir, home) = home_with("[public_pages]\nallow_public_page_links = true\n");
+    let config = load_without_env(&home).unwrap();
+    assert_eq!(config.public_pages, PublicPagesConfig::default());
+
+    // The section is strict: an unknown key or a value of the wrong type is a
+    // parse failure, and a refused origin names its key.
+    let (_dir, home) = home_with("[public_pages]\norigi = \"https://pages.example.com\"\n");
+    assert!(matches!(
+        load_without_env(&home),
+        Err(ConfigError::Parse { .. })
+    ));
+    let (_dir, home) = home_with("[public_pages]\nallow_public_page_links = \"yes\"\n");
+    assert!(matches!(
+        load_without_env(&home),
+        Err(ConfigError::Parse { .. })
+    ));
+    let (_dir, home) = home_with("[public_pages]\norigin = \"http://pages.example.com\"\n");
+    let error = load_without_env(&home).unwrap_err();
+    assert!(
+        matches!(&error, ConfigError::Invalid(message) if message.contains("public_pages.origin")),
+        "{error}"
+    );
 }

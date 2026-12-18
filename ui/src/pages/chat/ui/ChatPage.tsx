@@ -550,6 +550,7 @@ export default function ChatPage(props: ChatPageProps) {
               <ChatView
                 conversationId={pane.id}
                 soloLocal={soloLocal()}
+                publicPagesEnabled={props.shell.publicPagesEnabled()}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
                 loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
@@ -768,6 +769,7 @@ export default function ChatPage(props: ChatPageProps) {
           <ChatSidebar
             bot={bot()}
             soloLocal={soloLocal()}
+            publicPagesEnabled={props.shell.publicPagesEnabled()}
             account={account()}
             users={users()}
             boards={boards()}

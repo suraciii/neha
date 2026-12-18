@@ -651,7 +651,9 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::PageSaved
         | EventKind::PageRenamed
         | EventKind::PageArchived => Kind::PageContent,
-        EventKind::PageAccessChanged => Kind::PageSharing,
+        EventKind::PageAccessChanged
+        | EventKind::PagePublicLinkEnabled
+        | EventKind::PagePublicLinkRevoked => Kind::PageSharing,
         EventKind::PageDeleted => Kind::PageDeletion,
         EventKind::PageTransferred => Kind::PageTransfer,
         EventKind::RunQueued
@@ -725,7 +727,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 124);
+    assert_eq!(EventKind::ALL.len(), 126);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1687,6 +1689,50 @@ fn a_page_access_change_reaches_the_source_board_reader() {
         visible_to(reader, &shared, &view),
         "the Board reader learns the Page joined the Board"
     );
+}
+
+#[test]
+fn a_public_link_event_reaches_only_the_page_owner() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let reader = Id::new();
+    let page = Id::new();
+    state.page_acls.insert(
+        page,
+        PageAcl {
+            owner,
+            access: PageAccess::Space,
+            source_chat: Id::new(),
+            bot: Id::new(),
+            read_only: false,
+        },
+    );
+    let context = AudienceContext::FullState(&state);
+    let digest = "ab".repeat(32);
+    for kind in [
+        EventKind::PagePublicLinkEnabled,
+        EventKind::PagePublicLinkRevoked,
+    ] {
+        let link = event(
+            kind,
+            Author::User(owner),
+            json!({"page": page, "token_hash": digest}),
+        );
+        let owner_view = Visibility::for_events(&context, owner, std::slice::from_ref(&link));
+        assert!(
+            visible_to(owner, &link, &owner_view),
+            "the owner learns about its own link"
+        );
+        let reader_view = Visibility::for_events(&context, reader, std::slice::from_ref(&link));
+        assert!(
+            !visible_to(reader, &link, &reader_view),
+            "a reader of the Space-wide Page never sees its link"
+        );
+        assert!(
+            !changes_audience(kind),
+            "a public link changes no event reader"
+        );
+    }
 }
 
 #[test]

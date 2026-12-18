@@ -1,19 +1,20 @@
 // A Page in the Chat: the Page Card reads the Page's metadata without its
 // content, the viewer loads the current version sandboxed, and the owner's
 // rename, sharing, and deletion reach every surface that shows it.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Card, Message } from "@/shared/api";
+import type { Card, Group, Message, SpaceBootstrap } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
-  button,
+  desktop,
   element,
   maybeButton,
   mobile,
   openChat,
   openComputerPanel,
   record,
+  rosterRow,
   setViewWidth,
   useView,
   type View,
@@ -34,17 +35,26 @@ function showPage(page = pageOf(), cardVersion = page.current_version) {
   space.showPageCard({ page: page.id, version: cardVersion }, page);
 }
 
-// The open Chat with its Page Card ready.
-async function openPageCard(page = pageOf(), cardVersion = page.current_version): Promise<View> {
+// The open Chat with its Page Card ready. The bootstrap names the fields the
+// Space's own bootstrap answers beyond the harness's own.
+async function openPageCard(
+  page = pageOf(),
+  cardVersion = page.current_version,
+  bootstrap?: Partial<SpaceBootstrap>,
+): Promise<View> {
   showPage(page, cardVersion);
-  const view = await openChat();
+  const view = await openChat({ bootstrap });
   await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
   return view;
 }
 
 // The open Chat with the Page viewer over it.
-async function openPageViewer(page = pageOf(), cardVersion = page.current_version): Promise<View> {
-  const view = await openPageCard(page, cardVersion);
+async function openPageViewer(
+  page = pageOf(),
+  cardVersion = page.current_version,
+  bootstrap?: Partial<SpaceBootstrap>,
+): Promise<View> {
+  const view = await openPageCard(page, cardVersion, bootstrap);
   flush(() => fireEvent.click(element(view, "button.page-card")));
   await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
   return view;
@@ -180,6 +190,10 @@ describe("the Page viewer", () => {
     space.bot.computer = space.hostedComputer.id;
     const view = await openPageCard();
     openComputerPanel(view);
+    // The Computer panel takes the third column's room, so a Page over this
+    // Chat covers it instead of docking beside it: the viewer reads the room
+    // the Chat has left, and the harness answers from the viewport alone.
+    flush(() => setViewWidth(1024));
     flush(() => fireEvent.click(element(view, "button.page-card")));
     await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
     const screen = view.container.querySelector<HTMLElement>(".computer__screen--button");
@@ -235,21 +249,50 @@ describe("the Page viewer", () => {
     expect(view.container.querySelector("iframe")).toBeNull();
   });
 
-  it("offers Rename, Share, and Delete only to the Page's owner", async () => {
+  it("offers the owner's controls only to the Page's owner", async () => {
     const view = await openPageViewer(pageOf({ owner: "u2", access: { kind: "space" } }));
     expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
     expect(element(view, ".page-viewer__meta").textContent).toContain("Shared");
+    // The reader keeps Back and the title alone: no export or share popover,
+    // no presentation toggle, and no menu with Rename or Delete behind it.
+    expect(view.container.querySelector(".page-viewer__actions")).toBeNull();
     expect(maybeButton(view, "Rename")).toBeNull();
-    expect(maybeButton(view, "Share")).toBeNull();
     expect(maybeButton(view, "Delete")).toBeNull();
+    expect(view.container.querySelector('[aria-label="Share & export"]')).toBeNull();
+    expect(view.container.querySelector('[aria-label="More actions"]')).toBeNull();
     expect(view.container.querySelector(".page-share")).toBeNull();
+  });
+
+  it("presents the Page over everything, and Escape steps out before closing", async () => {
+    const view = await openPageViewer();
+    const viewer = element(view, ".page-viewer");
+    flush(() => fireEvent.click(element(view, '[aria-label="Fullscreen"]')));
+    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(true));
+    expect(viewer.getAttribute("aria-modal")).toBe("true");
+    // The head is gone and the floating exit is the keyboard's landing place.
+    expect(element(view, ".page-viewer__present-exit")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Exit fullscreen"),
+    );
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(false));
+    expect(view.container.querySelector(".page-viewer")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Fullscreen"),
+    );
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
   });
 });
 
 describe("the owner's Page controls", () => {
   it("renames the Page and updates the viewer's title", async () => {
     const view = await openPageViewer(pageOf({ current_version: 2 }));
-    flush(() => fireEvent.click(button(view, "Rename")));
+    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
+    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(portalButton("Rename")));
     const input = element<HTMLInputElement>(view, 'input[name="page_title"]');
     expect(input.value).toBe("Q3 report");
     flush(() => fireEvent.input(input, { target: { value: "Q4 report" } }));
@@ -263,8 +306,11 @@ describe("the owner's Page controls", () => {
 
   it("shares the Page with Private, People, or the whole Space", async () => {
     const view = await openPageViewer();
+    // Sharing lives in the Share & export popover, behind its one way in.
     const sharePanel = async (): Promise<HTMLElement> => {
-      flush(() => fireEvent.click(button(view, "Share")));
+      flush(() => fireEvent.click(element(view, '[aria-label="Share & export"]')));
+      await waitFor(() => expect(portal(".page-export")).toBeTruthy());
+      flush(() => fireEvent.click(portalButton("Change")));
       await waitFor(() => expect(portal(".page-share")).toBeTruthy());
       return portal(".page-share");
     };
@@ -316,7 +362,9 @@ describe("the owner's Page controls", () => {
 
   it("deletes the Page after confirmation, and its Card turns generic", async () => {
     const view = await openPageViewer();
-    flush(() => fireEvent.click(button(view, "Delete")));
+    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
+    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(portalButton("Delete")));
     await waitFor(() => expect(portal(".page-viewer__confirm")).toBeTruthy());
     expect(portal(".page-viewer__confirm").textContent).toContain("Delete this page?");
     flush(() => fireEvent.click(portalButton("Delete page")));
@@ -330,11 +378,37 @@ describe("the owner's Page controls", () => {
     expect(view.container.textContent).not.toContain("Q3 report");
   });
 
+  it("offers the public link only where the Space's bootstrap serves public Pages", async () => {
+    const view = await openPageViewer();
+    flush(() => fireEvent.click(element(view, '[aria-label="Share & export"]')));
+    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
+    // The default Space answers no public Pages: the popover stops at the
+    // exports and the way into sharing.
+    expect(document.querySelector(".page-link")).toBeNull();
+    cleanup();
+
+    const serving = await openPageViewer(pageOf(), 1, {
+      public_pages_enabled: true,
+    } as Partial<SpaceBootstrap>);
+    flush(() => fireEvent.click(element(serving, '[aria-label="Share & export"]')));
+    await waitFor(() => expect(portal(".page-link")).toBeTruthy());
+    expect(portal(".page-link").textContent).toContain("Enable public link");
+  });
+
   it("opens Share and Delete as the standard dialog, Cancel before the action", async () => {
     const view = await openPageViewer();
-    const shareButton = button(view, "Share");
+    const shareButton = element<HTMLButtonElement>(view, '[aria-label="Share & export"]');
     shareButton.focus();
     flush(() => fireEvent.click(shareButton));
+    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
+    // The popover is not a modal: Escape hands the keyboard back to the
+    // trigger without touching the viewer.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.querySelector(".page-export")).toBeNull());
+    expect(document.activeElement).toBe(shareButton);
+    flush(() => fireEvent.click(shareButton));
+    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
+    flush(() => fireEvent.click(portalButton("Change")));
     await waitFor(() => expect(portal(".dialog.page-share")).toBeTruthy());
     const share = portal(".dialog.page-share");
     // Opening the dialog puts the keyboard inside it.
@@ -352,7 +426,9 @@ describe("the owner's Page controls", () => {
     await waitFor(() => expect(document.querySelector(".page-share")).toBeNull());
     expect(document.activeElement).toBe(shareButton);
 
-    flush(() => fireEvent.click(button(view, "Delete")));
+    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
+    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(portalButton("Delete")));
     await waitFor(() => expect(portal(".dialog.page-viewer__confirm")).toBeTruthy());
     const confirm = portal(".page-viewer__confirm");
     expect(confirm.getAttribute("aria-describedby")).toBe(portal(".page-viewer__confirm-text").id);
@@ -361,6 +437,128 @@ describe("the owner's Page controls", () => {
         known.textContent?.trim(),
       ),
     ).toEqual(["Cancel", "Delete page"]);
+  });
+});
+
+describe("the Page beside the Chat", () => {
+  // A Group whose stream carries the Page Card, so a Page opens from a Chat
+  // that also has a Members sheet and Threads.
+  function groupOf(id: string): Group {
+    return {
+      id,
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u3" }, role: "read" },
+        {
+          member: { kind: "bot", id: "b1" },
+          added_by: "u1",
+          role: "post",
+          subscription: "mentions",
+        },
+      ],
+      status: "idle",
+      active_runs: [],
+    };
+  }
+
+  it("docks beside the Chat on a wide viewport and refreshes from the record without touching the draft", async () => {
+    desktop();
+    const page = pageOf({ current_version: 1 });
+    const view = await openPageViewer(page, 1);
+
+    // The viewer is a pane, not a cover: the conversation keeps its keyboard
+    // and the composer is the same control it was.
+    expect(element(view, ".chat").classList.contains("chat--page")).toBe(true);
+    expect(element(view, ".page-viewer").classList.contains("page-viewer--docked")).toBe(true);
+    expect(element(view, ".page-viewer").getAttribute("aria-modal")).toBeNull();
+    expect(element(view, ".chat__conversation").hasAttribute("inert")).toBe(false);
+    const form = element(view, "form.composer");
+    const draft = form.querySelector<HTMLTextAreaElement>("textarea");
+    if (!draft) throw new Error("no composer field in the view");
+    flush(() => fireEvent.input(draft, { target: { value: "keep this draft" } }));
+    expect(draft.value).toBe("keep this draft");
+
+    // A save the record reports moves the docked Page on: the viewer reads it
+    // again and reloads its frame, and the Chat never remounts.
+    space.pages = [{ ...page, current_version: 2 }];
+    record("neha.page.saved", {
+      page: page.id,
+      version: 2,
+      sha256: "aa".repeat(32),
+      size: 200,
+      media_type: "text/html",
+    });
+    await waitFor(() =>
+      expect(element(view, ".page-viewer__meta").textContent).toContain("Version 2"),
+    );
+    await waitFor(() =>
+      expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").getAttribute("src")).toBe(
+        "/api/pages/pg1/content?v=2",
+      ),
+    );
+    expect(element(view, "form.composer")).toBe(form);
+    expect(form.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("keep this draft");
+
+    // Escape leaves the viewer and nothing else; the draft is where it was.
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(element(view, ".chat").classList.contains("chat--page")).toBe(false);
+    expect(element<HTMLTextAreaElement>(view, "form.composer textarea").value).toBe(
+      "keep this draft",
+    );
+  });
+
+  it("lets a Group sheet open over the docked Page, and gives a Thread the pane's place", async () => {
+    desktop();
+    space.groups = [groupOf("g1")];
+    space.pages = [pageOf()];
+    const card: Message = {
+      id: "gm-page",
+      chat: "g1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      file: null,
+      card: { kind: "page", input: { page: "pg1", version: 1 } } as Card,
+    };
+    space.groupMessages = [card];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "button.page-card")));
+    await waitFor(() => expect(element(view, ".page-viewer--docked")).toBeTruthy());
+
+    // The Chat beside the Page still answers its own header: the Members
+    // sheet opens over the Page and closes back onto it.
+    flush(() => fireEvent.click(element(view, ".chat__name--group")));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+    expect(element(view, ".page-viewer--docked")).toBeTruthy();
+
+    // A Thread needs the pane's place: the Page gives way to it, and closing
+    // the Thread returns to the Chat with no Page left open.
+    flush(() => fireEvent.click(element(view, '[data-message="gm-page"] .chat__reply')));
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(element(view, ".thread-view")).toBeTruthy());
+    // Closing the Thread returns to the Chat with no Page left open.
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeNull());
+    expect(view.container.querySelector(".page-viewer")).toBeNull();
+    expect(element(view, ".chat").classList.contains("chat--page")).toBe(false);
   });
 });
 

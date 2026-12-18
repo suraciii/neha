@@ -415,6 +415,8 @@ impl PreloadRequest {
                 EventData::PageDeleted(deleted) => request.page(deleted.page, true),
                 EventData::PageTransferred(transferred) => request.page(transferred.page, true),
                 EventData::PageArchived(archived) => request.page(archived.page, true),
+                EventData::PagePublicLinkEnabled(enabled) => request.page(enabled.page, true),
+                EventData::PagePublicLinkRevoked(revoked) => request.page(revoked.page, true),
                 EventData::RunQueued(queued) => {
                     request.message(queued.chat, queued.message, &batch_messages);
                     request.run(base, &batch_runs, queued.run);

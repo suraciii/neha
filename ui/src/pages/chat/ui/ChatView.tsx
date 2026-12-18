@@ -138,6 +138,11 @@ type LocalComputerLink = { phase: string; message: string | null };
 const LOCAL_CONNECTING_PHASES = new Set(["starting", "connecting", "pairing"]);
 const LOCAL_CONNECTED_PHASES = new Set(["connected", "online"]);
 
+// The viewport from which a Page opens beside the Chat rather than over it.
+// It is the shell's compact boundary: below it the roster takes a wider share
+// and the conversation has no room for a second pane.
+const PAGE_DOCK_MEDIA = "(min-width: 1080px)";
+
 function linkMessage(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
@@ -266,8 +271,9 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   // The Page the viewer shows, and the control that opened it so closing the
-  // viewer gives the keyboard back. The viewer is an overlay: the Chat stays
-  // mounted underneath with its draft and scroll.
+  // viewer gives the keyboard back. On a wide viewport the viewer is a pane
+  // beside the Chat, which stays usable; otherwise it is an overlay: the Chat
+  // stays mounted underneath with its draft and scroll.
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   let pageTrigger: HTMLElement | null = null;
   let threadTrigger: HTMLElement | null = null;
@@ -278,6 +284,16 @@ export default function ChatView(props: ChatViewProps) {
   const overlayStack: ChatOverlay[] = [];
   let overlayClosing = false;
   let currentOverlay: ChatOverlay | null = null;
+  // Whether the open Page stands beside the Chat: the viewport is wide, and
+  // the workspace left for this Chat has room for two panes. A Thread or a
+  // Canvas already takes that place, so a Page opened over either covers it.
+  const pageDockWide = createMediaQuery(PAGE_DOCK_MEDIA);
+  const pageDocked = () =>
+    openPage() !== null &&
+    pageDockWide() &&
+    !compactThread() &&
+    threadId() === null &&
+    groupView() !== "canvas";
 
   function showOverlay(overlay: ChatOverlay) {
     currentOverlay = overlay;
@@ -300,12 +316,25 @@ export default function ChatView(props: ChatViewProps) {
   function openOverlay(overlay: ChatOverlay) {
     // A reader opened from the Thread returns to that same Thread.
     if (currentOverlay && !(isReader(overlay) && currentOverlay.kind === "thread")) {
-      return;
+      // A Page beside the Chat leaves the Chat usable, so a sheet may open
+      // over it; a Thread takes the pane's place instead.
+      if (!(currentOverlay.kind === "page" && pageDocked())) return;
+      if (overlay.kind === "thread") replaceDockedPage();
     }
     if (compactThread()) {
       history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
     }
     showOverlay(overlay);
+  }
+
+  // The docked Page layer leaves without giving the keyboard back: the Thread
+  // that takes its place is about to take the keyboard itself.
+  function replaceDockedPage() {
+    const at = overlayClosers.lastIndexOf(closePageLayer);
+    if (at !== -1) overlayClosers.splice(at, 1);
+    overlayStack.splice(overlayStack.length - 1, 1);
+    setOpenPage(null);
+    currentOverlay = overlayStack.at(-1) ?? null;
   }
 
   const closePageLayer = () => {
@@ -930,6 +959,12 @@ export default function ChatView(props: ChatViewProps) {
   // A Page Card opens the Page's current version. The Card itself names only the
   // version its Message showed, and never asks for content.
   function showPage(page: string) {
+    // Another Page chosen while a Page stands beside the Chat swaps the
+    // pane's Page: one viewer, one layer, and the same way back.
+    if (currentOverlay?.kind === "page" && pageDocked()) {
+      setOpenPage(page);
+      return;
+    }
     pageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const thread = currentOverlay?.kind === "thread" ? currentOverlay.thread : null;
     openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
@@ -952,7 +987,15 @@ export default function ChatView(props: ChatViewProps) {
       if (focus) setThreadFocusRequest(++threadFocusSerial);
       return;
     }
-    if (currentOverlay !== null && currentOverlay.kind !== "thread") return;
+    // A Page beside the Chat gives way to the Thread; any other overlay keeps
+    // its place and refuses the Thread.
+    if (
+      currentOverlay !== null &&
+      currentOverlay.kind !== "thread" &&
+      !(currentOverlay.kind === "page" && pageDocked())
+    ) {
+      return;
+    }
     // A Canvas occupies the wide right panel and the narrow whole surface; a
     // Thread opened from the conversation takes that place instead.
     if (groupView() === "canvas") chooseGroupView(mainGroupView());
@@ -1360,7 +1403,9 @@ export default function ChatView(props: ChatViewProps) {
         threadId() !== null && compactThread() ? " chat--thread-compact" : ""
       }${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
-      }${props.group && groupView() === "canvas" ? " chat--canvas" : ""}`}
+      }${props.group && groupView() === "canvas" ? " chat--canvas" : ""}${
+        pageDocked() ? " chat--page" : ""
+      }`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
@@ -1662,7 +1707,9 @@ export default function ChatView(props: ChatViewProps) {
       </Show>
 
       {/* The Page viewer covers the Chat without unmounting it: closing returns
-          to the same scroll, draft, and panels. */}
+          to the same scroll, draft, and panels. On a wide viewport it stands
+          beside the Chat instead, which keeps its keyboard, so the reader may
+          keep writing while the Page refreshes from the record. */}
       <Show when={openPage()}>
         {(page) => (
           <PageViewer
@@ -1672,7 +1719,9 @@ export default function ChatView(props: ChatViewProps) {
             users={props.users}
             boards={props.boards ?? []}
             soloLocal={props.soloLocal}
+            publicPagesEnabled={props.publicPagesEnabled}
             pageEvents={props.pageEvents}
+            docked={pageDocked()}
             onClose={closePage}
           />
         )}

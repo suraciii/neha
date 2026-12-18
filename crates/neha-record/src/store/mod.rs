@@ -33,7 +33,7 @@ pub mod read;
 pub mod rows;
 
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
-pub use read::{FileSearchMatch, PageLibraryRows, ThreadSnapshot};
+pub use read::{FileSearchMatch, PageLibraryRows, PagePublicLinkRow, ThreadSnapshot};
 
 pub use crate::state::Projection;
 pub use crate::store_error::StoreError;
@@ -1988,6 +1988,28 @@ impl StoreReader {
             .projection_read(read::ReadRequest::Page { page })
             .await?
             .page()
+    }
+
+    /// Reads one Page's active public link, or `None` when it has none.
+    ///
+    /// The caller checks the Page's ownership before using the digest: the
+    /// row itself names no reader.
+    pub async fn page_public_link(
+        &self,
+        page: Id,
+    ) -> Result<Option<read::PagePublicLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PagePublicLink { page })
+            .await?
+            .page_public_link()
+    }
+
+    /// Reads every active public link of the Space, by Page identifier.
+    pub async fn page_public_links(&self) -> Result<Vec<read::PagePublicLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PagePublicLinks)
+            .await?
+            .page_public_links()
     }
 
     /// Reads a Bot's Pages and delivered Files in their established order.

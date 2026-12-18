@@ -230,7 +230,10 @@ use chats::{
     chat_list, chat_open, chat_read, conversation_list, conversation_read, file_list, group_delete,
     group_leave, group_list, group_show, group_threads_list,
 };
-pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
+pub(crate) use chats::{
+    check_file_upload_fields, prepare_file, prepare_file_stream, prepare_staged_file,
+    record_prepared_file,
+};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
     computer_delete, computer_execution_policy_set, computer_permission_request, computer_rename,
@@ -284,7 +287,11 @@ pub(crate) use oauth_sign_in::{
     exchange_and_commit, sweep_sign_ins,
 };
 use oauth_sign_in::{mcp_sign_in_finish, mcp_sign_in_start, mcp_sign_in_status};
-use page::{page_delete, page_library, page_rename, page_sharing, page_show};
+pub(crate) use page::public_link_token_hash;
+use page::{
+    page_delete, page_library, page_public_link_enable, page_public_link_revoke, page_rename,
+    page_sharing, page_show,
+};
 pub(crate) use plugins::migrate_installed_packages;
 #[cfg(test)]
 use plugins::{
@@ -1103,6 +1110,12 @@ async fn execute_inner(
         }
         CommandCall::PageDelete { page } => {
             page_delete(context, account, command_id, fingerprint, page).await
+        }
+        CommandCall::PagePublicLinkEnable { page } => {
+            page_public_link_enable(context, account, command_id, fingerprint, page).await
+        }
+        CommandCall::PagePublicLinkRevoke { page } => {
+            page_public_link_revoke(context, account, command_id, fingerprint, page).await
         }
         CommandCall::ChatRead {
             chat,
@@ -2148,9 +2161,29 @@ pub(crate) async fn bot_page_save(
         None,
     )
     .await?;
-    if appended.existing {
-        let outcome = recorded_outcome(store, save.command).await?;
+    let replay = if appended.existing {
+        Some(recorded_outcome(store, save.command).await?)
+    } else {
+        None
+    };
+    if let Some(outcome) = &replay {
         check_page_replay(&outcome.result, token)?;
+    }
+    // Refresh (or heal after a crash) the snapshot of an already-published
+    // Page. A failed write removes the snapshot instead of leaving older HTML.
+    if let Some(link) = store
+        .reader()
+        .page_public_link(page)
+        .await
+        .map_err(store_error)?
+        && blobs
+            .put_public_page(&link.token_hash, bytes::Bytes::from(save.bytes))
+            .await
+            .is_err()
+    {
+        let _ = blobs.delete_public_page(&link.token_hash).await;
+    }
+    if let Some(outcome) = replay {
         return Ok(outcome);
     }
 

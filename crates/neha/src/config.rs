@@ -604,6 +604,69 @@ impl Default for AddressMode {
     }
 }
 
+/// Public Page snapshots and the links channel deliveries may send to them.
+///
+/// Both values are deployment settings read from the environment:
+/// `NEHA_PUBLIC_PAGES_ORIGIN` names the public origin that serves published
+/// snapshots, and `NEHA_ALLOW_PUBLIC_PAGE_LINKS` says whether a channel
+/// delivery may link to one. A deployment that names no origin keeps public
+/// Pages off.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicPagesConfig {
+    /// The public origin that serves published Page snapshots, such as
+    /// `https://pages.example.com`, without a trailing slash.
+    pub origin: Option<String>,
+    /// Whether a channel delivery may link to a Page's public snapshot.
+    pub allow_public_page_links: bool,
+}
+
+/// What one public-pages origin may be.
+const PUBLIC_PAGES_ORIGIN_RULE: &str = "must be an http:// or https:// origin without a path, query, fragment, or credentials; plain http is allowed only on a loopback address";
+
+impl PublicPagesConfig {
+    /// Validates and normalizes one public-pages origin, or returns the rule
+    /// it broke.
+    ///
+    /// The origin names a host and nothing else: no path, query, fragment,
+    /// user name, or password. `https` is required everywhere except on a
+    /// loopback address (`localhost`, `127.0.0.1`, `::1`), where `http`
+    /// serves a local test of a hosted deployment. A trailing slash is
+    /// trimmed and the host is lowercased, so one origin has one spelling.
+    pub fn parse_origin(raw: &str) -> Result<String, String> {
+        let refused = || Err(PUBLIC_PAGES_ORIGIN_RULE.to_owned());
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return refused();
+        }
+        let origin = url::Url::parse(trimmed).map_err(|_| PUBLIC_PAGES_ORIGIN_RULE.to_owned())?;
+        let transport = match origin.scheme() {
+            "https" => origin.has_host(),
+            "http" => origin.has_host() && url_is_loopback(&origin),
+            _ => false,
+        };
+        if !transport
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+        {
+            return refused();
+        }
+
+        Ok(origin.to_string().trim_end_matches('/').to_owned())
+    }
+
+    /// Whether public Pages are served in `mode`.
+    ///
+    /// A Local deployment serves nothing publicly, whatever the configuration
+    /// says; a hosted one needs both an origin and the link switch.
+    #[must_use]
+    pub fn enabled(&self, mode: DeploymentMode) -> bool {
+        mode != DeploymentMode::Local && self.origin.is_some() && self.allow_public_page_links
+    }
+}
+
 /// One Operator-configured exception in `NEHA_OUTBOUND_ALLOWLIST`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutboundAllowEntry {
@@ -952,4 +1015,78 @@ fn ipv6_in_cidr(ip: Ipv6Addr, network: Ipv6Addr, prefix_len: u8) -> bool {
         return false;
     }
     prefix_len == 0 || ((u128::from(ip) ^ u128::from(network)) >> (128 - prefix_len)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeploymentMode, PublicPagesConfig};
+
+    #[test]
+    fn a_public_pages_origin_is_one_host_and_nothing_else() {
+        for (raw, normalized) in [
+            ("https://pages.example.com", "https://pages.example.com"),
+            (" https://pages.example.com/ ", "https://pages.example.com"),
+            (
+                "https://PAGES.Example.com:443/",
+                "https://pages.example.com",
+            ),
+            ("http://localhost:8090", "http://localhost:8090"),
+            ("http://127.0.0.1:8090/", "http://127.0.0.1:8090"),
+            ("http://[::1]:8090", "http://[::1]:8090"),
+        ] {
+            assert_eq!(
+                PublicPagesConfig::parse_origin(raw).unwrap(),
+                normalized,
+                "{raw:?}"
+            );
+        }
+        for bad in [
+            "",
+            "   ",
+            "pages.example.com",
+            "ftp://pages.example.com",
+            "http://pages.example.com",
+            "https://",
+            "https://pages.example.com/pages",
+            "https://pages.example.com?p=1",
+            "https://pages.example.com/#top",
+            "https://user:pw@pages.example.com",
+            "https://pages.example.com\n.evil.example.com",
+        ] {
+            assert!(
+                PublicPagesConfig::parse_origin(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn public_pages_need_a_hosted_deployment_an_origin_and_the_link_switch() {
+        let off = PublicPagesConfig::default();
+        assert_eq!(off.origin, None);
+        assert!(!off.allow_public_page_links);
+        for mode in [
+            DeploymentMode::Local,
+            DeploymentMode::Standalone,
+            DeploymentMode::Cluster,
+        ] {
+            assert!(!off.enabled(mode));
+        }
+
+        let on = PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+        assert!(!on.enabled(DeploymentMode::Local));
+        assert!(on.enabled(DeploymentMode::Standalone));
+        assert!(on.enabled(DeploymentMode::Cluster));
+        assert!(
+            !PublicPagesConfig {
+                allow_public_page_links: false,
+                ..on.clone()
+            }
+            .enabled(DeploymentMode::Cluster)
+        );
+        assert!(!PublicPagesConfig { origin: None, ..on }.enabled(DeploymentMode::Cluster));
+    }
 }

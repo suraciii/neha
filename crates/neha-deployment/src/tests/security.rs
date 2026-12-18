@@ -419,6 +419,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "root_origin": ORIGIN,
             "direct_invitations": false,
             "allow_private_endpoints": false,
+            "public_pages_enabled": false,
         })
     );
     let login = fixture

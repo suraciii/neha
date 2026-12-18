@@ -163,7 +163,7 @@ export function cardSandboxUrl(csp: string): string {
 // and no bearer token is ever handed to the frame.
 export async function loadCardHtml(file: string, size: number | null): Promise<string> {
   if (size !== null && size > MAX_CARD_BYTES) throw new Error("card-too-large");
-  const response = await fetch(`/api/files/${encodeURIComponent(file)}`, {
+  const response = await fetch(`/api/files/${encodeURIComponent(file)}?stream=1`, {
     credentials: "same-origin",
   });
   if (!response.ok) throw new Error("card-unavailable");

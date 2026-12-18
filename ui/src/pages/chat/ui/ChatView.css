@@ -120,6 +120,13 @@
     flex-direction: row;
   }
 
+  /* A Page beside the Chat is a second pane like the Thread: the conversation
+    keeps its column and the viewer takes the one beside it. The viewer's own
+    sheet sizes the pane. */
+  .chat--page {
+    flex-direction: row;
+  }
+
   /* A Canvas with something written in it marks its tab with one quiet dot.
      The mark is decoration: the tab's own name still says what it opens. */
   .chat__group-view-dot {

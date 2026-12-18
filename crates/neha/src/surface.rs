@@ -204,6 +204,9 @@ pub const COMPUTER_CHANGES_CAPABILITY: &str = "computer_changes";
 
 /// The capability a caller names to receive the Page event kinds.
 pub const PAGE_CAPABILITY: &str = "page";
+/// Advertised when the File store can sign short-lived direct S3 uploads and
+/// downloads; a Local (`Fs`) store answers every File through the Space.
+pub const FILE_STAGING_CAPABILITY: &str = "file_staging_v1";
 
 /// The capability a caller names to receive Question event kinds.
 pub const QUESTION_CAPABILITY: &str = "question";
@@ -349,7 +352,9 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::PageSaved
         | crate::record::EventKind::PageRenamed
         | crate::record::EventKind::PageAccessChanged
-        | crate::record::EventKind::PageDeleted => Some(PAGE_CAPABILITY),
+        | crate::record::EventKind::PageDeleted
+        | crate::record::EventKind::PagePublicLinkEnabled
+        | crate::record::EventKind::PagePublicLinkRevoked => Some(PAGE_CAPABILITY),
         crate::record::EventKind::QuestionRequested
         | crate::record::EventKind::QuestionDecided
         | crate::record::EventKind::QuestionExpired => Some(QUESTION_CAPABILITY),
@@ -1059,6 +1064,19 @@ pub enum CommandCall {
     },
     /// Deletes a Page. Only its owner may call this.
     PageDelete {
+        /// The Page.
+        page: Id,
+    },
+    /// Enables one revocable public read-only link for a Page. Only its owner
+    /// may call this, and only when the deployment configures a public-pages
+    /// origin and allows public Page links.
+    PagePublicLinkEnable {
+        /// The Page.
+        page: Id,
+    },
+    /// Revokes a Page's active public read-only link. Only its owner may call
+    /// this.
+    PagePublicLinkRevoke {
         /// The Page.
         page: Id,
     },
@@ -4522,6 +4540,23 @@ pub struct PageView {
     pub updated: Timestamp,
     /// The cursor of the latest event that changed it.
     pub seq: Seq,
+    /// The owner's active public read-only link, when one exists.
+    ///
+    /// Only the owner's `page_show` fills this; every other reader sees it
+    /// omitted. The URL is derived from the origin the deployment configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_link: Option<PagePublicLinkView>,
+}
+
+/// One Page's active public read-only link as its owner reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PagePublicLinkView {
+    /// The complete public URL the owner can copy or encode as a QR code.
+    pub url: String,
+    /// When the link was enabled.
+    pub enabled_at: Timestamp,
 }
 
 /// One Page as a Library row reads it.

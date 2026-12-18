@@ -82,6 +82,7 @@ pub enum ProjectionTable {
     FileScopes,
     Pages,
     PageVersions,
+    PagePublicLinks,
     Runs,
     Actions,
     Approvals,
@@ -124,12 +125,13 @@ pub enum ProjectionTable {
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
         Self::Pages,
         Self::PageVersions,
+        Self::PagePublicLinks,
         Self::Runs,
         Self::Actions,
         Self::Approvals,
@@ -183,6 +185,7 @@ impl ProjectionTable {
             Self::Questions => "questions",
             Self::Pages => "pages",
             Self::PageVersions => "page_versions",
+            Self::PagePublicLinks => "page_public_links",
             Self::Compactions => "compactions",
             Self::Tasks => "tasks",
             Self::StandingFirings => "standing_firings",
@@ -266,6 +269,7 @@ impl ProjectionTable {
             Self::Questions => &["question_id"],
             Self::Pages => &["page_id"],
             Self::PageVersions => &["page_id", "version"],
+            Self::PagePublicLinks => &["page_id"],
             Self::Compactions => &["chat_id", "thread_key", "bot_id"],
             Self::Tasks => &["task_id"],
             Self::StandingFirings => &["work_id", "scheduled_at"],
@@ -359,6 +363,7 @@ impl ProjectionTable {
                 "read_only" | "current_version" | "size" | "created" | "updated" | "seq"
             ),
             Self::PageVersions => matches!(column, "version" | "size" | "at" | "seq"),
+            Self::PagePublicLinks => matches!(column, "enabled_at" | "seq"),
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
             Self::Tasks => matches!(column, "created" | "changed_seq"),
             Self::StandingFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
@@ -1097,6 +1102,25 @@ projection_row!(
     PageVersions,
     PageVersionUpsert,
     [page_id, version, media_type, size, sha256, at, seq]
+);
+
+/// One Page's active public link: the digest of the token it carries and the
+/// event that enabled it.
+///
+/// The row is projected from `neha.page.public_link_enabled` and
+/// `neha.page.public_link_revoked` alone; the State keeps nothing for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PagePublicLinkProjectionRow {
+    pub page_id: String,
+    pub token_hash: String,
+    pub enabled_at: i64,
+    pub seq: i64,
+}
+projection_row!(
+    PagePublicLinkProjectionRow,
+    PagePublicLinks,
+    PagePublicLinkUpsert,
+    [page_id, token_hash, enabled_at, seq]
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -2842,6 +2866,18 @@ pub enum ProjectionMutation {
     /// Deletes old immutable versions while retaining a recreated Page row.
     PageVersionsDelete(Id),
     PageVersionUpsert(Box<PageVersionRow>),
+    /// Writes a Page's public link, replacing any link the Page held before.
+    PagePublicLinkUpsert(Box<PagePublicLinkProjectionRow>),
+    /// Deletes a Page's public link, whatever token it holds (a Page delete
+    /// cascade; the `PageDelete` statement deletes it too).
+    PagePublicLinkDelete(Id),
+    /// Revokes a Page's public link only while it still holds `token_hash`: a
+    /// revoke that names a token an earlier enable already replaced leaves
+    /// the current link alone.
+    PagePublicLinkRevoke {
+        page: Id,
+        token_hash: String,
+    },
     CompactionUpsert(Box<CompactionRow>),
     CompactionDelete {
         chat_id: Id,
@@ -2997,6 +3033,8 @@ impl ProjectionMutation {
                 | Self::QuestionDelete(_)
                 | Self::PageDelete(_)
                 | Self::PageBotDelete { .. }
+                | Self::PagePublicLinkDelete(_)
+                | Self::PagePublicLinkRevoke { .. }
                 | Self::CompactionDelete { .. }
                 | Self::TaskDelete(_)
                 | Self::TaskScopeDelete { .. }
@@ -3128,6 +3166,14 @@ impl ProjectionMutation {
                 parts: vec![ProjectionKey::Text(id.to_string())],
             },
             Self::PageVersionUpsert(row) => row.key(),
+            Self::PagePublicLinkUpsert(row) => row.key(),
+            Self::PagePublicLinkDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::PagePublicLinks, *id)
+            }
+            Self::PagePublicLinkRevoke { page, .. } => ProjectionRowKey {
+                table: ProjectionTable::PagePublicLinks,
+                parts: vec![ProjectionKey::Text(page.to_string())],
+            },
             Self::CompactionUpsert(row) => row.key(),
             Self::CompactionDelete {
                 chat_id,
@@ -3333,6 +3379,7 @@ impl ProjectionMutation {
             Self::QuestionUpsert(row) => Some(row.as_ref()),
             Self::PageUpsert(row) => Some(row.as_ref()),
             Self::PageVersionUpsert(row) => Some(row.as_ref()),
+            Self::PagePublicLinkUpsert(row) => Some(row.as_ref()),
             Self::CompactionUpsert(row) => Some(row.as_ref()),
             Self::TaskUpsert(row) => Some(row.as_ref()),
             Self::StandingFiringUpsert(row) => Some(row.as_ref()),

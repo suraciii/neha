@@ -215,6 +215,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "page_rename",
   "page_sharing",
   "page_delete",
+  "page_public_link_enable",
+  "page_public_link_revoke",
   "chat_read",
   "conversation_read",
   "search",
@@ -523,6 +525,15 @@ export class Commands {
    */
   supportsMessageFiles(): boolean {
     return this.connected && this.serverCapabilities.has("message_files_v1");
+  }
+
+  /**
+   * Whether this Space can sign direct S3 uploads through its staging routes.
+   * Before the greeting the answer is false: a client keeps the streamed
+   * upload route, which works with every Space.
+   */
+  supportsFileStaging(): boolean {
+    return this.connected && this.serverCapabilities.has("file_staging_v1");
   }
 
   /**
