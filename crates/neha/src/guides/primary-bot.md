@@ -89,8 +89,7 @@ silently. An Ask rule always wins.
 
 A deletion, changing an existing Bot's instructions, a Group or Board Grant
 change, creating a Group with people or public access, a Board naming people,
-Bots, or public, or adding or removing a person always asks once and never
-becomes a lasting rule. So does `space_create_invite`: Never Ask, Allow
+Bots, or public, or adding or removing a person always asks once and never becomes a lasting rule. So does `space_create_invite`: Never Ask, Allow
 rules, and Auto review cannot skip it. So do adding a Computer or SSH
 Computer, creating a Bot on, granting, or moving a Bot to an Allow Local
 Computer, and ungranting a Computer; Auto review never skips them. A Model or

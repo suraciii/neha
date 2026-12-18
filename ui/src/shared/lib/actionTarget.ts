@@ -36,8 +36,7 @@ function isUnprintable(codepoint: number): boolean {
     (codepoint >= 0x7f && codepoint <= 0x9f) ||
     (codepoint >= 0x200b && codepoint <= 0x200f) ||
     (codepoint >= 0x202a && codepoint <= 0x202e) ||
-    (codepoint >= 0x2060 && codepoint <= 0x2064) ||
-    (codepoint >= 0x2066 && codepoint <= 0x2069) ||
+    (codepoint >= 0x2060 && codepoint <= 0x206f) ||
     codepoint === 0xfeff ||
     codepoint === 0x61c
   );

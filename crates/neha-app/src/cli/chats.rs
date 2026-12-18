@@ -1966,7 +1966,10 @@ fn is_one_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
-/// Reads the text of the Message a finished run replied with.
+/// Reads the text of the Message a finished run replied with, followed by the
+/// Cards the Run staged: an invitation or a handed-back step is its own
+/// Message under the same Run, written before the reply, and the app shows it
+/// in the stream, so a terminal lists it under the reply text.
 async fn reply_text(
     credential: &Credential,
     chat: Id,
@@ -2006,9 +2009,13 @@ async fn reply_text(
         .iter()
         .find(|message| message.id == reply)
         .with_context(|| format!("the reply Message {reply} is not in the Chat"))?;
-    // The app draws an action or invitation Card under the reply; a terminal
-    // gets the same step or invitation as its own line.
-    let cards = card_rows(message, false);
+    // The reply itself carries no Card in practice; its rows come last so a
+    // Card that ever sits there is still shown once, after the staged ones.
+    let mut cards = Vec::new();
+    for staged in run_card_messages(credential, chat, run, group).await? {
+        cards.extend(card_rows(&staged, false));
+    }
+    cards.extend(card_rows(message, false));
     if cards.is_empty() {
         return Ok(message.text.clone());
     }
@@ -2018,6 +2025,52 @@ async fn reply_text(
     } else {
         format!("{text}\n{}", cards.join("\n"))
     })
+}
+
+/// The Messages carrying a Card that one Run wrote before its reply, in
+/// order: read from the Run's start cursor within one page, so a Run whose
+/// own Messages fall outside that page lists no Card.
+async fn run_card_messages(
+    credential: &Credential,
+    chat: Id,
+    run: &RunShowResult,
+    group: bool,
+) -> Result<Vec<MessageView>> {
+    let limit = Some(neha::surface::MAX_MESSAGE_PAGE_LIMIT);
+    let page: MessagePage = if group {
+        client::command_typed(
+            credential,
+            CommandCall::ConversationRead {
+                conversation: chat,
+                from: Some(run.seq),
+                thread: run.thread_id,
+                before_seq: None,
+                limit,
+                roots_only: false,
+                message: None,
+            },
+        )
+        .await?
+    } else {
+        client::command_typed(
+            credential,
+            CommandCall::ChatRead {
+                chat,
+                from: Some(run.seq),
+                before_seq: None,
+                limit,
+                message: None,
+            },
+        )
+        .await?
+    };
+    Ok(page
+        .messages
+        .into_iter()
+        .filter(|message| {
+            message.run == Some(run.id) && Some(message.id) != run.reply && message.card.is_some()
+        })
+        .collect())
 }
 
 /// Prints a run's progress while the CLI waits for it to end.

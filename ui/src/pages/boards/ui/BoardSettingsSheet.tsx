@@ -71,7 +71,10 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   // for a Board that caller also manages. A Member's container Grant alone is
   // not enough authority for the Host's invitation write.
   const canShareOutside = () =>
-    !props.soloLocal && props.account.is_admin && canManageBoard(props.board(), props.account);
+    !props.soloLocal &&
+    !props.board().archived &&
+    props.account.is_admin &&
+    canManageBoard(props.board(), props.account);
 
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;

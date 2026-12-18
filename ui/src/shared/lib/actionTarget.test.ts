@@ -68,7 +68,9 @@ describe("parseActionTarget", () => {
     expect(parseActionTarget({ kind: "plugins", plugin: "😀".repeat(81) })).toBeNull();
     expect(parseActionTarget({ kind: "plugins", plugin: "has\u0000space" })).toBeNull();
     expect(parseActionTarget({ kind: "plugins", plugin: "has\u061cspace" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", plugin: "has\u2065space" })).toBeNull();
     expect(parseActionTarget({ kind: "plugins", plugin: "has\u2066space" })).toBeNull();
+    expect(parseActionTarget({ kind: "plugins", plugin: "has\u206fspace" })).toBeNull();
     expect(parseActionTarget({ kind: "plugins", plugin: "has\u200bspace" })).toBeNull();
     expect(parseActionTarget({ kind: "plugins", plugin: "   " })).toBeNull();
     expect(parseActionTarget({ kind: "board", board_id: "not-a-uuid" })).toBeNull();
@@ -137,6 +139,7 @@ describe("parseActionDsl", () => {
     expect(parseActionDsl("plugin:")).toBeNull();
     expect(parseActionDsl("plugin:bad\u0000name")).toBeNull();
     expect(parseActionDsl("plugin:bad\u061cname")).toBeNull();
+    expect(parseActionDsl("plugin:bad\u2065name")).toBeNull();
     expect(parseActionDsl(`board:${boardId.replace("-7000-", "-4000-")}`)).toBeNull();
     expect(parseActionDsl(`board:${boardId.toUpperCase()}`)).toBeNull();
     expect(parseActionDsl(`board:${boardId}:view`)).toBeNull();

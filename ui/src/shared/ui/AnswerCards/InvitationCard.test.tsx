@@ -260,32 +260,121 @@ describe("InvitationCard", () => {
     expect(view.getByRole("button", { name: "Revoke" })).toBeTruthy();
   });
 
-  it("dedupes in-flight status reads and reads again after a later event", async () => {
-    let resolveFirst!: (value: SpaceInvitation) => void;
+  it("coalesces events during an in-flight read into one follow-up", async () => {
+    let resolveInitial!: (value: SpaceInvitation) => void;
+    let resolveFollowUp!: (value: SpaceInvitation) => void;
     const status = vi
       .spyOn(api, "spaceInvitationStatus")
+      .mockImplementationOnce(() => Promise.resolve(invitation()))
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            resolveFirst = resolve;
+            resolveInitial = resolve;
           }),
       )
-      .mockResolvedValueOnce(invitation({ status: "used", can_manage: false }));
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFollowUp = resolve;
+          }),
+      );
     const [events, setEvents] = createSignal(0);
     const view = render(() => <InvitationCard card={card()} peopleEvents={events()} />);
-    await waitFor(() => expect(status).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.container.textContent).toContain("Pending"));
+    expect(status).toHaveBeenCalledTimes(1);
+
     flush(() => setEvents(1));
-    await Promise.resolve();
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
     flush(() => setEvents(2));
     await Promise.resolve();
-    expect(status).toHaveBeenCalledTimes(1);
-    resolveFirst(invitation());
-    await waitFor(() => expect(view.container.textContent).toContain("Pending"));
     flush(() => setEvents(3));
-    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(status).toHaveBeenCalledTimes(2);
+
+    resolveInitial(invitation());
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(3));
+    resolveFollowUp(invitation({ status: "used", can_manage: false }));
     await waitFor(() =>
       expect(view.container.querySelector(".invitation-card__status")?.textContent).toBe("Used"),
     );
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+  });
+
+  it("keeps revoked after a stale pending read and converges on the follow-up", async () => {
+    let resolveStale!: (value: SpaceInvitation) => void;
+    let resolveFollowUp!: (value: SpaceInvitation) => void;
+    const status = vi
+      .spyOn(api, "spaceInvitationStatus")
+      .mockResolvedValueOnce(invitation())
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFollowUp = resolve;
+          }),
+      );
+    const revoke = vi.spyOn(api, "revokeSpaceInvitation").mockResolvedValue(undefined);
+    const [events, setEvents] = createSignal(0);
+    const view = render(() => <InvitationCard card={card()} peopleEvents={events()} />);
+    await waitFor(() => expect(view.getByRole("button", { name: "Revoke" })).toBeTruthy());
+    expect(status).toHaveBeenCalledTimes(1);
+
+    // An event starts a status read that is still pending when revoke lands.
+    flush(() => setEvents(1));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke" })));
+    await waitFor(() => expect(view.container.querySelector(".inline-confirm")).toBeTruthy());
+    const confirm = view.container.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger");
+    if (confirm === null) throw new Error("no confirm revoke control");
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith(invitationId));
+    await waitFor(() =>
+      expect(view.container.querySelector(".invitation-card__status")?.textContent).toBe("Revoked"),
+    );
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+
+    // The older pending answer arrives first and must not restore pending/actions.
+    resolveStale(invitation({ status: "pending", can_manage: true }));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(3));
+    expect(view.container.querySelector(".invitation-card__status")?.textContent).toBe("Revoked");
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+
+    resolveFollowUp(invitation({ status: "revoked", can_manage: false }));
+    await Promise.resolve();
+    flush();
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(view.container.querySelector(".invitation-card__status")?.textContent).toBe("Revoked");
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+  });
+
+  it("drops a queued follow-up when the Card unmounts in flight", async () => {
+    let resolveFirst!: (value: SpaceInvitation) => void;
+    let calls = 0;
+    const status = vi.spyOn(api, "spaceInvitationStatus").mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve(invitation());
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+    const [events, setEvents] = createSignal(0);
+    const view = render(() => <InvitationCard card={card()} peopleEvents={events()} />);
+    await waitFor(() => expect(view.container.textContent).toContain("Pending"));
+    flush(() => setEvents(1));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(2));
+    flush(() => setEvents(2));
+    view.unmount();
+    resolveFirst(invitation({ status: "pending" }));
+    await Promise.resolve();
+    flush();
+    await Promise.resolve();
+    expect(status).toHaveBeenCalledTimes(2);
   });
 
   it("ignores a stale status answer after the Card names another invitation", async () => {

@@ -186,6 +186,13 @@ describe("BoardSettingsSheet", () => {
     const outsiderSheet = renderSheet(boardOf(), { account: nonManager });
     expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
     outsiderSheet.view.unmount();
+    document.body.replaceChildren();
+
+    // An archived Board still opens its management sheet for an Admin manager,
+    // but the Host refuses an invitation landing on it.
+    const archivedSheet = renderSheet(boardOf({ archived: true }));
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    archivedSheet.view.unmount();
   });
 
   it("reports a quiet server refusal when creating the invitation fails", async () => {

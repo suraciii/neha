@@ -52,16 +52,23 @@ export default function InvitationCard(props: InvitationCardProps) {
   let latest: SpaceInvitation | null = null;
   let activeId: string | null = null;
   let inFlightId: string | null = null;
+  // A refresh asked for while one read is in flight coalesces into exactly one
+  // follow-up after that read settles, so repeated events cannot drop a change
+  // or cause a request storm.
+  let followUpRefresh = false;
 
   function adopt(next: SpaceInvitation | null): void {
     latest = next;
     setInvitation(next);
   }
 
-  async function refresh(invitationId: string): Promise<void> {
-    if (disposed || invitationId !== activeId || inFlightId === invitationId) return;
-    inFlightId = invitationId;
-    const current = ++generation;
+  // Drop the answer of a read that was already in flight when a local write
+  // changed the state, so an older pending status cannot overwrite it.
+  function invalidateRead(): void {
+    generation += 1;
+  }
+
+  async function loadStatus(invitationId: string, current: number): Promise<void> {
     try {
       const answer: unknown = await api.spaceInvitationStatus(invitationId);
       if (disposed || current !== generation || activeId !== invitationId) return;
@@ -80,8 +87,25 @@ export default function InvitationCard(props: InvitationCardProps) {
         setUnavailable(true);
       }
     } finally {
-      if (inFlightId === invitationId) inFlightId = null;
+      if (inFlightId === invitationId) {
+        inFlightId = null;
+        if (followUpRefresh) {
+          followUpRefresh = false;
+          if (!disposed && activeId !== null) refresh(activeId);
+        }
+      }
     }
+  }
+
+  function refresh(invitationId: string): void {
+    if (disposed || invitationId !== activeId) return;
+    if (inFlightId === invitationId) {
+      followUpRefresh = true;
+      return;
+    }
+    inFlightId = invitationId;
+    const current = ++generation;
+    void loadStatus(invitationId, current);
   }
 
   createEffect(
@@ -91,6 +115,7 @@ export default function InvitationCard(props: InvitationCardProps) {
         activeId = id;
         generation += 1;
         inFlightId = null;
+        followUpRefresh = false;
         latest = null;
         setInvitation(null);
         setUnavailable(false);
@@ -101,7 +126,7 @@ export default function InvitationCard(props: InvitationCardProps) {
         copyFeedback.reset();
       }
       if (id === null) return;
-      void refresh(id);
+      refresh(id);
     },
   );
 
@@ -109,6 +134,7 @@ export default function InvitationCard(props: InvitationCardProps) {
     disposed = true;
     generation += 1;
     inFlightId = null;
+    followUpRefresh = false;
   });
 
   const status = () => invitation()?.status ?? null;
@@ -181,7 +207,7 @@ export default function InvitationCard(props: InvitationCardProps) {
     } catch {
       if (!disposed && activeId === id) {
         setActionError(t("chat.invitation.copyFailed"));
-        void refresh(id);
+        refresh(id);
       }
     } finally {
       if (!disposed && activeId === id) setCopying(false);
@@ -199,13 +225,14 @@ export default function InvitationCard(props: InvitationCardProps) {
       if (!disposed && activeId === id) {
         setArmed(false);
         adopt(latest === null ? null : { ...latest, status: "revoked", can_manage: false });
-        void refresh(id);
+        invalidateRead();
+        refresh(id);
       }
     } catch {
       if (!disposed && activeId === id) {
         setArmed(false);
         setActionError(t("chat.invitation.revokeFailed"));
-        void refresh(id);
+        refresh(id);
       }
     } finally {
       if (!disposed && activeId === id) setRevoking(false);
