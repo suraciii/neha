@@ -29,6 +29,10 @@
     transform: translateY(-50%);
   }
 
+  .file-lightbox__nav:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
   .file-lightbox__nav--prev {
     left: var(--sp-3);
   }
