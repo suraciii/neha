@@ -1287,8 +1287,7 @@ async fn build_space_plans(
     include_v45: bool,
     include_v56: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
-    let mut plans = Vec::new();
-    for table in SPACE_SOURCE_TABLES
+    let tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
         .chain(V37_TABLES)
@@ -1302,9 +1301,14 @@ async fn build_space_plans(
         .chain(V51_TABLES)
         .chain(V52_TABLES)
         .chain(V56_TABLES)
-    {
+        .collect();
+    let mut columns_by_table = target_columns_map(connection, &tables).await?;
+    let mut plans = Vec::with_capacity(tables.len());
+    for table in tables {
         let source_name = source_table_name(table, source_schema_version);
-        let columns = target_columns(connection, table).await?;
+        let columns = columns_by_table.remove(table).ok_or_else(|| {
+            MigrationError::Invalid(format!("PostgreSQL table {table} is missing"))
+        })?;
         require(
             columns
                 .first()
@@ -1359,38 +1363,51 @@ async fn build_space_plans(
     Ok(plans)
 }
 
-pub async fn target_columns(
+pub async fn target_columns_map(
     connection: &mut PgConnection,
-    table: &str,
-) -> Result<Vec<TargetColumn>, MigrationError> {
+    tables: &[&str],
+) -> Result<BTreeMap<String, Vec<TargetColumn>>, MigrationError> {
+    if tables.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let rows = sqlx::query(
-        "SELECT a.attname::text AS column_name, \
+        "SELECT c.relname::text AS table_name, \
+                a.attname::text AS column_name, \
                 pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type \
          FROM pg_catalog.pg_attribute a \
          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_schema() \
-           AND c.relname = $1 \
+           AND c.relname = ANY($1) \
            AND c.relkind IN ('r', 'p', 'v', 'f') \
            AND a.attnum > 0 \
            AND NOT a.attisdropped \
            AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                 OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
-         ORDER BY a.attnum",
+         ORDER BY c.relname, a.attnum",
     )
-    .bind(table)
+    .bind(tables)
     .fetch_all(&mut *connection)
     .await?;
-    require(!rows.is_empty(), || {
-        format!("PostgreSQL table {table} is missing")
-    })?;
-    Ok(rows
-        .into_iter()
-        .map(|row| TargetColumn {
+    let mut map: BTreeMap<String, Vec<TargetColumn>> = BTreeMap::new();
+    for row in rows {
+        let table_name: String = row.get("table_name");
+        map.entry(table_name).or_default().push(TargetColumn {
             name: row.get("column_name"),
             data_type: row.get("data_type"),
-        })
-        .collect())
+        });
+    }
+    Ok(map)
+}
+
+pub async fn target_columns(
+    connection: &mut PgConnection,
+    table: &str,
+) -> Result<Vec<TargetColumn>, MigrationError> {
+    target_columns_map(connection, &[table])
+        .await?
+        .remove(table)
+        .ok_or_else(|| MigrationError::Invalid(format!("PostgreSQL table {table} is missing")))
 }
 
 pub fn validate_source_plan(
@@ -1610,36 +1627,80 @@ pub async fn table_exists(
     .await?)
 }
 
+/// Returns the subset of `tables` that exist in `current_schema()` and are
+/// visible to `current_user` under the same privilege filter as [`table_exists`].
+pub async fn existing_tables(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<BTreeSet<String>, MigrationError> {
+    if tables.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(tables)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Returns whether any Space table in PostgreSQL already has rows for any of `space_ids`.
 pub async fn target_spaces_have_data(
     connection: &mut PgConnection,
     space_ids: &BTreeSet<Id>,
 ) -> Result<bool, MigrationError> {
+    if space_ids.is_empty() {
+        return Ok(false);
+    }
+    let all_tables: Vec<&str> = SPACE_SOURCE_TABLES
+        .into_iter()
+        .chain(SPACE_TARGET_ONLY_TABLES)
+        .chain(V37_TABLES)
+        .chain(V38_TABLES)
+        .chain(V38_PROJECTION_TABLES)
+        .chain(V40_TABLES)
+        .chain(V42_TABLES)
+        .chain(V44_TABLES)
+        .chain(V45_TABLES)
+        .chain(V50_TABLES)
+        .chain(V51_TABLES)
+        .chain(V52_TABLES)
+        .chain(V56_TABLES)
+        .chain(SPACE_SKIPPED_TABLES)
+        .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
+        .collect();
+    let present = existing_tables(connection, &all_tables).await?;
+    let checks: Vec<String> = all_tables
+        .into_iter()
+        .filter(|table| present.contains(*table))
+        .map(|table| {
+            format!(
+                "EXISTS(SELECT 1 FROM {} WHERE space_id = $1)",
+                quote_ident(table)
+            )
+        })
+        .collect();
+    if checks.is_empty() {
+        return Ok(false);
+    }
+    let sql = format!("SELECT {}", checks.join(" OR "));
     for space in space_ids {
         set_space_scope(connection, *space).await?;
-        for table in SPACE_SOURCE_TABLES
-            .into_iter()
-            .chain(SPACE_TARGET_ONLY_TABLES)
-            .chain(V37_TABLES)
-            .chain(V38_TABLES)
-            .chain(V38_PROJECTION_TABLES)
-            .chain(V40_TABLES)
-            .chain(V42_TABLES)
-            .chain(V44_TABLES)
-            .chain(V45_TABLES)
-            .chain(V50_TABLES)
-            .chain(V51_TABLES)
-            .chain(V52_TABLES)
-            .chain(V56_TABLES)
-            .chain(SPACE_SKIPPED_TABLES)
-            .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
-        {
-            if table_exists(connection, table).await? {
-                let count = count_target_space(connection, table, *space).await?;
-                if count > 0 {
-                    return Ok(true);
-                }
-            }
+        let has_data: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+        if has_data {
+            return Ok(true);
         }
     }
     Ok(false)

@@ -24,13 +24,13 @@ use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{
     SourceSpace, SpaceKeyConfig, SpaceMigrationOptions, TablePlan, copy_table, count_sqlite,
-    count_target_host, ensure_target_spaces_not_running, invalid, list_tables, lock_space_roots,
-    migrate_space, open_sqlite, parse_id, path_present, quote_ident, read_target_version,
-    regular_file, require, table_columns, table_exists, target_columns, target_space_catalog_ids,
-    target_spaces_have_data, validate_source_plan, validate_spaces_resume,
-    verify_archive_source_target_gate, verify_catalog_identity, verify_runtime_identity,
-    verify_space_read_only, verify_target_space_objects, verify_target_space_version,
-    version_label,
+    count_target_host, ensure_target_spaces_not_running, existing_tables, invalid, list_tables,
+    lock_space_roots, migrate_space, open_sqlite, parse_id, path_present, quote_ident,
+    read_target_version, regular_file, require, table_columns, table_exists, target_columns_map,
+    target_space_catalog_ids, target_spaces_have_data, validate_source_plan,
+    validate_spaces_resume, verify_archive_source_target_gate, verify_catalog_identity,
+    verify_runtime_identity, verify_space_read_only, verify_target_space_objects,
+    verify_target_space_version, version_label,
 };
 use neha_space::postgres;
 use neha_space::schema::SCHEMA_VERSION;
@@ -654,15 +654,17 @@ async fn build_host_plans(
     connection: &mut PgConnection,
     source_columns: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<Vec<TablePlan>, MigrationError> {
-    let mut plans = Vec::new();
-    for table in HOST_SHARED_TABLES {
-        let Some(source_table_columns) = source_columns.get(table) else {
-            // A stopped older source predates this optional table; the
-            // target starts it empty and nothing is copied.
-            continue;
-        };
-        let columns = target_columns(connection, table)
-            .await?
+    let tables: Vec<&str> = HOST_SHARED_TABLES
+        .into_iter()
+        .filter(|table| source_columns.contains_key(*table))
+        .collect();
+    let mut columns_by_table = target_columns_map(connection, &tables).await?;
+    let mut plans = Vec::with_capacity(tables.len());
+    for table in tables {
+        let source_table_columns = &source_columns[table];
+        let columns = columns_by_table
+            .remove(table)
+            .ok_or_else(|| MigrationError::Invalid(format!("PostgreSQL table {table} is missing")))?
             .into_iter()
             .filter(|column| {
                 let present = source_table_columns.contains(column.name.as_str());
@@ -750,20 +752,19 @@ async fn target_has_data(
 }
 
 async fn target_host_has_data(connection: &mut PgConnection) -> Result<bool, MigrationError> {
-    for table in HOST_SHARED_TABLES {
-        if table_exists(connection, table).await? {
-            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM {}",
-                quote_ident(table)
-            )))
-            .fetch_one(&mut *connection)
-            .await?;
-            if count > 0 {
-                return Ok(true);
-            }
-        }
+    let present = existing_tables(connection, &HOST_SHARED_TABLES).await?;
+    let checks: Vec<String> = HOST_SHARED_TABLES
+        .into_iter()
+        .filter(|table| present.contains(*table))
+        .map(|table| format!("EXISTS(SELECT 1 FROM {})", quote_ident(table)))
+        .collect();
+    if checks.is_empty() {
+        return Ok(false);
     }
-    Ok(false)
+    let sql = format!("SELECT {}", checks.join(" OR "));
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(&mut *connection)
+        .await?)
 }
 
 async fn validate_resume_target(
@@ -3113,18 +3114,12 @@ mod tests {
             return;
         };
         let target = TestTarget::fresh(&url).await;
-        for (index, case) in ["missing", "stale", "ahead", "bad_manifest"]
-            .iter()
-            .enumerate()
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let sentinel = Id::new();
+        let run = Id::new();
         {
-            if index > 0 {
-                target.reset().await;
-            }
-            let directory = tempfile::tempdir().unwrap();
-            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-            let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-            let sentinel = Id::new();
-            let run = Id::new();
             let mut source = open_sqlite_rw(&database).await;
             sqlx::query(
                 "INSERT INTO run_reasoning \
@@ -3151,6 +3146,23 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES \
+                 ('hot_state_manifest_version', '1'), ('max_authority_kind_version', '36') \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        for (index, case) in ["missing", "stale", "ahead", "bad_manifest"]
+            .iter()
+            .enumerate()
+        {
+            if index > 0 {
+                target.reset().await;
+            }
             let marker = match *case {
                 "missing" => None,
                 "stale" => Some("0"),
@@ -3158,6 +3170,7 @@ mod tests {
                 "bad_manifest" => Some("1"),
                 _ => unreachable!(),
             };
+            let mut source = open_sqlite_rw(&database).await;
             if let Some(marker) = marker {
                 sqlx::query(
                     "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
@@ -3167,15 +3180,12 @@ mod tests {
                 .execute(&mut source)
                 .await
                 .unwrap();
+            } else {
+                sqlx::query("DELETE FROM meta WHERE key = 'projection_seq'")
+                    .execute(&mut source)
+                    .await
+                    .unwrap();
             }
-            sqlx::query(
-                "INSERT INTO meta (key, value) VALUES \
-                 ('hot_state_manifest_version', '1'), ('max_authority_kind_version', '36') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
-            .execute(&mut source)
-            .await
-            .unwrap();
             source.close().await.unwrap();
 
             run_migration(&seed.root, &target, false, false)
@@ -3447,6 +3457,7 @@ mod tests {
         let mut source = open_sqlite_rw(&database).await;
         // Seed 600 rows (> COPY_BATCH_ROWS = 500) so copy_table_chunked commits
         // across at least two separate PostgreSQL transactions.
+        let mut tx = source.begin().await.unwrap();
         for step in 1..=600_i64 {
             sqlx::query(
                 "INSERT INTO run_reasoning \
@@ -3454,14 +3465,15 @@ mod tests {
                  VALUES ('chunked-run', ?, 'reasoning', 'reasoning', 9, 0, 0)",
             )
             .bind(step)
-            .execute(&mut source)
+            .execute(&mut *tx)
             .await
             .unwrap();
         }
+        tx.commit().await.unwrap();
         source.close().await.unwrap();
 
-        let ok_target = TestTarget::initialized(&url).await;
-        let summary = run_migration(&seed.root, &ok_target, false, false)
+        let target = TestTarget::initialized(&url).await;
+        let summary = run_migration(&seed.root, &target, false, false)
             .await
             .unwrap()
             .to_string();
@@ -3470,30 +3482,29 @@ mod tests {
             "SELECT COUNT(*) FROM run_reasoning WHERE space_id = $1 AND run = 'chunked-run'",
         )
         .bind(*seed.space.as_uuid())
-        .fetch_one(&ok_target.admin)
+        .fetch_one(&target.admin)
         .await
         .unwrap();
         assert_eq!(copied, 600);
-        ok_target.cleanup().await;
 
         // Fail during the second chunk (step 550) after chunk 1 (500 rows) has
         // already committed; error cleanup must purge every committed Space row.
-        let fail_target = TestTarget::initialized(&url).await;
+        target.reset().await;
         sqlx::query(
             "CREATE FUNCTION fail_second_chunk() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN IF NEW.step = 550 THEN RAISE EXCEPTION 'injected chunk 2 failure'; END IF; RETURN NEW; END $$",
         )
-        .execute(&fail_target.admin)
+        .execute(&target.admin)
         .await
         .unwrap();
         sqlx::query(
             "CREATE TRIGGER fail_second_chunk BEFORE INSERT ON run_reasoning \
              FOR EACH ROW EXECUTE FUNCTION fail_second_chunk()",
         )
-        .execute(&fail_target.admin)
+        .execute(&target.admin)
         .await
         .unwrap();
-        let err = run_migration(&seed.root, &fail_target, false, false)
+        let err = run_migration(&seed.root, &target, false, false)
             .await
             .err()
             .expect("second-chunk failure must return an error");
@@ -3510,12 +3521,12 @@ mod tests {
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(&fail_target.admin)
+                    .fetch_one(&target.admin)
                     .await
                     .unwrap();
             assert_eq!(count, 0, "chunked cleanup left leaked rows in {table}");
         }
-        fail_target.cleanup().await;
+        target.cleanup().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3983,31 +3994,41 @@ mod tests {
         let day = 86_400_000_000_i64;
         let expanded_space = SCHEMA_VERSION - 1;
         let target = TestTarget::initialized(&url).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let computer = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        let last_awake_at = now - 8 * day;
+        {
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO computer_workspace_archives \
+                 (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+                  object_key, sha256, bytes, updated_at) \
+                 VALUES (?, 'active', ?, NULL, 1, ?, NULL, NULL, ?)",
+            )
+            .bind(computer.to_string())
+            .bind(last_awake_at)
+            .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
+            .bind(now)
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
 
         for (index, state) in ["active", "archiving", "restoring"].iter().enumerate() {
             if index > 0 {
                 target.reset().await;
-            }
-            let directory = tempfile::tempdir().unwrap();
-            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-            let computer = Id::new();
-            let now = Timestamp::now().as_microseconds();
-            let last_awake_at = now - 8 * day;
-            {
                 let mut source =
                     open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE))
                         .await;
                 sqlx::query(
-                    "INSERT INTO computer_workspace_archives \
-                     (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
-                      object_key, sha256, bytes, updated_at) \
-                     VALUES (?, ?, ?, NULL, 1, ?, NULL, NULL, ?)",
+                    "UPDATE computer_workspace_archives SET state = ? WHERE computer_id = ?",
                 )
-                .bind(computer.to_string())
                 .bind(*state)
-                .bind(last_awake_at)
-                .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
-                .bind(now)
+                .bind(computer.to_string())
                 .execute(&mut source)
                 .await
                 .unwrap();
@@ -4125,13 +4146,12 @@ mod tests {
             .await
             .unwrap();
         assert!(run_count > 0, "v55 runs must copy into v56 runs");
-        target.cleanup().await;
 
         // 2. Direct copy + `--resume` onto an expanded 55/55 PostgreSQL target
         //    (schema 56 objects present while the physical version and reader
         //    gate stay at 55).
-        let expanded_target = TestTarget::initialized(&url).await;
-        let mut admin_conn = expanded_target.admin.acquire().await.unwrap();
+        target.reset().await;
+        let mut admin_conn = target.admin.acquire().await.unwrap();
         sqlx::query("UPDATE neha_schema SET version = 55, min_reader_version = 55")
             .execute(&mut *admin_conn)
             .await
@@ -4149,26 +4169,26 @@ mod tests {
         .unwrap();
         drop(admin_conn);
 
-        run_migration(&seed.root, &expanded_target, false, false)
+        run_migration(&seed.root, &target, false, false)
             .await
             .unwrap();
         let expanded_msgs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE space_id = $1")
                 .bind(*seed.space.as_uuid())
-                .fetch_one(&expanded_target.admin)
+                .fetch_one(&target.admin)
                 .await
                 .unwrap();
         assert_eq!(expanded_msgs, msg_count);
-        run_migration(&seed.root, &expanded_target, false, true)
+        run_migration(&seed.root, &target, false, true)
             .await
             .unwrap();
         let resumed_msgs: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE space_id = $1")
                 .bind(*seed.space.as_uuid())
-                .fetch_one(&expanded_target.admin)
+                .fetch_one(&target.admin)
                 .await
                 .unwrap();
         assert_eq!(resumed_msgs, msg_count);
-        expanded_target.cleanup().await;
+        target.cleanup().await;
     }
 }

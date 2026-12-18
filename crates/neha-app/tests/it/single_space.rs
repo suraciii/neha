@@ -27,11 +27,11 @@ fn pairing_workspace() -> String {
 
 /// A real Local `neha serve` with no Hosted backend, already joined as Owner.
 struct NoHostedLocalSpace {
-    _directory: tempfile::TempDir,
     child: tokio::process::Child,
     address: String,
     origin: String,
     session_token: String,
+    _directory: tempfile::TempDir,
 }
 
 /// Starts a Local Space that cannot provide a Hosted Computer, then joins its

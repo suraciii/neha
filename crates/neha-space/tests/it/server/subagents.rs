@@ -218,25 +218,6 @@ async fn subagent_of(running: &Running, child: Id) -> Id {
         .expect("the child Run names its Subagent")
 }
 
-/// Waits until a main Run has consumed the finished child.
-async fn wait_delivered(running: &Running, child: Id) {
-    for _ in 0..500 {
-        let delivered = running
-            .test_fields()
-            .store
-            .reader()
-            .run_by_id(child)
-            .await
-            .unwrap()
-            .is_some_and(|run| run.delivered);
-        if delivered {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("the finished child was never delivered");
-}
-
 /// A tainted Run's Standing Work creation under Standard, as the data a card
 /// carries when the taint is the reason it asks.
 fn draft_automation() -> Value {
@@ -251,26 +232,31 @@ fn draft_automation() -> Value {
 async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    // Index 4 is rewritten with the Subagent id once the child exists; the
-    // other entries keep their order in the shared script.
-    let (base, provider_task, _gates, _recorded, script) = gated_provider_with_script(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent acknowledged"),
-        // The child reads external text, so its detail read taints the parent.
-        tool("shell", json!({"command": "printf untrusted"})),
-        text("the child found 42"),
-        text("the delivery was noted"),
-        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
-        tool("automation_create", draft_automation()),
-        text("done"),
-        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
-        tool("automation_create", draft_automation()),
-        text("done"),
-    ])
-    .await;
+    // Index 3 of parent_script is rewritten with the Subagent id once the child
+    // exists; keeping parent and child on separate queues prevents races.
+    let (base, provider_task, _parent_gates, child_gates, _recorded, script) =
+        subagent_gated_provider_with_script(
+            vec![
+                tool(
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "Research", "prompt": "Find X"}),
+                ),
+                text("the parent acknowledged"),
+                text("the delivery was noted"),
+                tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+                tool("automation_create", draft_automation()),
+                text("done"),
+                tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+                tool("automation_create", draft_automation()),
+                text("done"),
+            ],
+            vec![
+                // The child reads external text, so its detail read taints the parent.
+                hold_tool("shell", json!({"command": "printf untrusted"})),
+                text("the child found 42"),
+            ],
+        )
+        .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
     command(
@@ -282,15 +268,17 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     )
     .await;
 
-    // Run A spawns the child and ends; the delivery Run then reads its answer
-    // through the shared script before the test drives the next Runs.
+    // Run A spawns the child and ends; the child then finishes and the delivery
+    // Run reads its answer before the test drives the next Runs.
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let child = wait_for_child(&running, chat).await;
     let subagent = subagent_of(&running, child).await;
-    wait_status(&mut socket, child, "succeeded").await;
     assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
-    wait_delivered(&running, child).await;
-    script.lock().unwrap()[5] = tool(
+    child_gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+    let delivery = wait_for_delivery_run(&running, chat, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+    script.lock().unwrap()[3] = tool(
         neha_loop::tools::SUBAGENT_LIST,
         json!({"subagent": subagent}),
     );
@@ -356,13 +344,13 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
 /// What one crash test needs after the Space stops in the window where a
 /// `subagent_list` reply is recorded but its answer is not.
 struct PausedList {
-    directory: tempfile::TempDir,
     running: Running,
     socket: Socket,
     token: String,
     run: Id,
     provider_task: tokio::task::JoinHandle<()>,
     release: std::sync::Arc<tokio::sync::Notify>,
+    directory: tempfile::TempDir,
 }
 
 /// Spawns the child, waits for its delivery, and starts a Run paused just
@@ -370,21 +358,26 @@ struct PausedList {
 async fn pause_before_subagent_list(detail: bool) -> PausedList {
     let (directory, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded, script) = gated_provider_with_script(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        text("the parent acknowledged"),
-        // The child reads external text, so its detail read taints the parent.
-        tool("shell", json!({"command": "printf untrusted"})),
-        text("the child found 42"),
-        text("the delivery was noted"),
-        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
-        tool("automation_create", draft_automation()),
-        text("done"),
-    ])
-    .await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded, script) =
+        subagent_gated_provider_with_script(
+            vec![
+                tool(
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "Research", "prompt": "Find X"}),
+                ),
+                text("the parent acknowledged"),
+                text("the delivery was noted"),
+                tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+                tool("automation_create", draft_automation()),
+                text("done"),
+            ],
+            vec![
+                // The child reads external text, so its detail read taints the parent.
+                hold_tool("shell", json!({"command": "printf untrusted"})),
+                text("the child found 42"),
+            ],
+        )
+        .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     command(
@@ -399,15 +392,17 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let child = wait_for_child(&running, chat).await;
     let subagent = subagent_of(&running, child).await;
-    wait_status(&mut socket, child, "succeeded").await;
     assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
-    wait_delivered(&running, child).await;
+    child_gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+    let delivery = wait_for_delivery_run(&running, chat, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
     let arguments = if detail {
         json!({"subagent": subagent})
     } else {
         json!({})
     };
-    script.lock().unwrap()[5] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
+    script.lock().unwrap()[3] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
 
     // The Model reply is recorded before the list runs; the pause is the
     // crash window the answer and its taint must survive.
@@ -424,13 +419,13 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
     reached.notified().await;
 
     PausedList {
-        directory,
         running,
         socket,
         token,
         run,
         provider_task,
         release,
+        directory,
     }
 }
 
@@ -492,8 +487,8 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
 
     socket.close(None).await.unwrap();
     provider_task.abort();
-    drop(directory);
     restarted.shutdown().await;
+    drop(directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -525,8 +520,8 @@ async fn a_restart_before_a_plain_subagent_list_answer_keeps_the_parent_clean() 
 
     socket.close(None).await.unwrap();
     provider_task.abort();
-    drop(directory);
     restarted.shutdown().await;
+    drop(directory);
 }
 
 /// Waits for the nth delivery Run one finished child queues in a Chat.
@@ -710,13 +705,13 @@ async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
 /// that did (or did not) read external text. The continuation has not ended, so
 /// its own durable flag is still `None`.
 struct WaitingContinuation {
-    _directory: tempfile::TempDir,
     running: Running,
     socket: Socket,
     provider_task: tokio::task::JoinHandle<()>,
     server_task: tokio::task::JoinHandle<()>,
     first: Id,
     continuation: Id,
+    _directory: tempfile::TempDir,
 }
 
 async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation {
@@ -729,26 +724,29 @@ async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation
     )
     .await;
     let mcp_tool = "mcp__docs__create_issue";
-    let mut script = vec![
+    let parent_script = vec![
         tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent acknowledged"),
+        text("the first delivery was noted"),
+        text("send placeholder"),
+        text("sent"),
     ];
-    if tainted_prior {
-        script.push(tool("shell", json!({"command": "printf untrusted"})));
-    }
-    script.push(text("the child read the value"));
-    script.push(text("the first delivery was noted"));
-    let send_index = script.len();
-    script.push(text("send placeholder"));
-    // Either the sending Run or the continuation turn receives these two
-    // replies; both are the same first MCP write, so the order cannot change
-    // what the test observes.
-    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
-    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
-    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(script).await;
+    let send_index = 3;
+    let mut child_script = if tainted_prior {
+        vec![
+            hold_tool("shell", json!({"command": "printf untrusted"})),
+            text("the child read the value"),
+        ]
+    } else {
+        vec![hold("the child read the value")]
+    };
+    child_script.push(tool(mcp_tool, json!({"title": "follow up"})));
+    child_script.push(text("done"));
+    let (base, provider_task, _parent_gates, child_gates, _recorded, script) =
+        subagent_gated_provider_with_script(parent_script, child_script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
@@ -770,8 +768,9 @@ async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let first = wait_for_child(&running, chat).await;
     let subagent = subagent_of(&running, first).await;
-    wait_status(&mut socket, first, "succeeded").await;
     assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    child_gates[0].open();
+    wait_status(&mut socket, first, "succeeded").await;
     let delivery = wait_for_delivery_run(&running, chat, 1).await;
     assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
 
@@ -779,17 +778,8 @@ async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation
         neha_loop::tools::SUBAGENT_SEND,
         json!({"subagent": subagent, "message": "Now explain it."}),
     );
-    let _sender = run_of(&submit(&mut socket, chat, "Ask the child to explain.", None).await);
-    let expected = script.lock().unwrap().len(); // requests through the two holds
-    for _ in 0..500 {
-        if recorded.lock().unwrap().len() >= expected {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    for gate in &gates {
-        gate.open();
-    }
+    let sender = run_of(&submit(&mut socket, chat, "Ask the child to explain.", None).await);
+    assert_eq!(wait_run(&mut socket, sender).await["status"], "succeeded");
     // The continuation turn is waiting on its first MCP write card.
     let mut continuation = None;
     for _ in 0..500 {
@@ -814,13 +804,13 @@ async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation
     let continuation = continuation.expect("the continuation asks before its first MCP write");
 
     WaitingContinuation {
-        _directory: directory,
         running,
         socket,
         provider_task,
         server_task,
         first,
         continuation,
+        _directory: directory,
     }
 }
 
@@ -981,20 +971,21 @@ async fn one_wake_up_per_user_message(group: bool) {
     let (_dir, running, invite) =
         running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "First", "prompt": "Find first"}),
-        ),
-        text("spawned the first"),
-        text("the first found 1"),
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Second", "prompt": "Find second"}),
-        ),
-        text(neha_loop::silent::NO_REPLY),
-        text(neha_loop::silent::NO_REPLY),
-    ])
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "First", "prompt": "Find first"}),
+            ),
+            text("spawned the first"),
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Second", "prompt": "Find second"}),
+            ),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the first found 1"), hold(neha_loop::silent::NO_REPLY)],
+    )
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
@@ -1034,9 +1025,13 @@ async fn one_wake_up_per_user_message(group: bool) {
     )
     .await;
     let parent = run_of(&sent);
+    wait_status(&mut socket, parent, "succeeded").await;
+    child_gates[0].open();
+    let delivery = wait_for_delivery_run(&running, conversation, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+    child_gates[1].open();
     let children = wait_for_children(&running, conversation, 2).await;
     wait_status(&mut socket, children[1], "succeeded").await;
-    wait_status(&mut socket, parent, "succeeded").await;
     wait_for_lanes_to_retire(&running).await;
     reconcile_after_wake(&running, bot).await;
 

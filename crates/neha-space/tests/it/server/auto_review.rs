@@ -1556,22 +1556,25 @@ async fn wait_for_subagent(running: &Running, chat: Id) -> Id {
 async fn a_subagent_delivery_taints_the_run_that_reads_it() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    // The parent blocks on its second step until the child has finished. The
-    // test then stops the parent and releases the Provider: the child's answer
-    // can only be read by the delivery Run, whose first step asks for Standing
-    // Work. A clean Run would run that write without a card.
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        hold("the parent acknowledged"),
-        // The child reads external text, so its durable end is tainted.
-        tool("shell", json!({"command": "printf untrusted"})),
-        text("the child found 42"),
-        tool("automation_create", draft_automation()),
-        text("done"),
-    ])
+    // The parent finishes its spawn turn before the child is released, so the
+    // child's answer can only be read by the delivery Run, whose first step
+    // asks for Standing Work. A clean Run would run that write without a card.
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent acknowledged"),
+            tool("automation_create", draft_automation()),
+            text("done"),
+        ],
+        vec![
+            // The child reads external text, so its durable end is tainted.
+            hold_tool("shell", json!({"command": "printf untrusted"})),
+            text("the child found 42"),
+        ],
+    )
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
@@ -1579,26 +1582,17 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
 
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let child = wait_for_subagent(&running, chat).await;
-    // Stop the parent while its step waits, then let the child answer. The
-    // delivery Run is the only Run left to read the answer.
-    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
-    gates[0].open();
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    child_gates[0].open();
     wait_status(&mut socket, child, "succeeded").await;
 
-    let mut asked = None;
-    for _ in 0..500 {
-        if let Some(found) = approvals_in(&mut socket, None)
-            .await
-            .into_iter()
-            .find(|view| view["tool"] == json!("automation_create"))
-        {
-            asked = Some(found);
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let approval =
-        asked.expect("the Run that read the delivery asks before it creates Standing Work");
+    let delivery = wait_for_delivery(&running, chat).await;
+    wait_status(&mut socket, delivery, "waiting").await;
+    let approval = approvals_in(&mut socket, None)
+        .await
+        .into_iter()
+        .find(|view| view["tool"] == json!("automation_create"))
+        .expect("the Run that read the delivery asks before it creates Standing Work");
     assert_eq!(
         approval["reason"], "review",
         "a tainted Run's Standing Work write is a Review card under Standard"
@@ -1786,16 +1780,18 @@ async fn wait_for_delivery(running: &Running, chat: Id) -> Id {
 async fn a_clean_subagent_delivery_leaves_the_reading_run_clean() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) = gated_provider(vec![
-        tool(
-            neha_loop::tools::SUBAGENT_SPAWN,
-            json!({"title": "Research", "prompt": "Find X"}),
-        ),
-        hold("the parent acknowledged"),
-        text("the child found 42"),
-        tool("automation_create", draft_automation()),
-        text("done"),
-    ])
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent acknowledged"),
+            tool("automation_create", draft_automation()),
+            text("done"),
+        ],
+        vec![hold("the child found 42")],
+    )
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
@@ -1810,8 +1806,8 @@ async fn a_clean_subagent_delivery_leaves_the_reading_run_clean() {
 
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let child = wait_for_subagent(&running, chat).await;
-    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
-    gates[0].open();
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    child_gates[0].open();
     wait_status(&mut socket, child, "succeeded").await;
 
     let delivery = wait_for_delivery(&running, chat).await;
@@ -1899,39 +1895,41 @@ async fn a_tainted_minimal_run_keeps_the_reviewed_management_card() {
 /// management card. The child left Hot when it ended; the delivery Run has not
 /// ended, so its own durable flag is still `None`.
 struct WaitingDelivery {
-    _directory: tempfile::TempDir,
     running: Running,
     socket: Socket,
     provider_task: tokio::task::JoinHandle<()>,
     child: Id,
     delivery: Id,
+    _directory: tempfile::TempDir,
 }
 
 async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery {
     let (directory, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let mut script = vec![
+    let parent_script = vec![
         tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
         ),
-        hold("the parent acknowledged"),
+        text("the parent acknowledged"),
+        // The delivery Run is a fresh Run: it loads the tool it needs on demand.
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        text("done"),
     ];
-    if tainted_child {
-        script.push(tool("shell", json!({"command": "printf untrusted"})));
-    }
-    script.push(text("the child found 42"));
-    // The delivery Run is a fresh Run: it loads the tool it needs on demand.
-    script.push(tools(&[(
-        "load_tools",
-        json!({"tools": ["space_create_bot"]}),
-    )]));
-    script.push(tool(
-        neha_loop::tools::SPACE_CREATE_BOT,
-        json!({"name": "Direct"}),
-    ));
-    script.push(text("done"));
-    let (base, provider_task, gates, _recorded) = gated_provider(script).await;
+    let child_script = if tainted_child {
+        vec![
+            hold_tool("shell", json!({"command": "printf untrusted"})),
+            text("the child found 42"),
+        ]
+    } else {
+        vec![hold("the child found 42")]
+    };
+    let (base, provider_task, _parent_gates, child_gates, _recorded) =
+        subagent_gated_provider(parent_script, child_script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
     make_primary(&mut socket, bot).await;
@@ -1946,26 +1944,12 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
 
     let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
     let child = wait_for_subagent(&running, chat).await;
-    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
-    gates[0].open();
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    child_gates[0].open();
     wait_status(&mut socket, child, "succeeded").await;
 
     let delivery = wait_for_delivery(&running, chat).await;
-    for _ in 0..500 {
-        let waiting = running
-            .test_fields()
-            .store
-            .reader()
-            .approvals_for_run(delivery)
-            .await
-            .unwrap()
-            .iter()
-            .any(|approval| approval.run == delivery);
-        if waiting {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_status(&mut socket, delivery, "waiting").await;
     assert!(
         running
             .test_fields()
@@ -1980,12 +1964,12 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
     );
 
     WaitingDelivery {
-        _directory: directory,
         running,
         socket,
         provider_task,
         child,
         delivery,
+        _directory: directory,
     }
 }
 

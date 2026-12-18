@@ -11,15 +11,20 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use super::*;
 
 pub(super) struct SingleFixture {
-    pub(super) _directory: TempDir,
     pub(super) _running: RunningHosting,
     pub(super) base: String,
     pub(super) authority: String,
     pub(super) origin: String,
     pub(super) client: reqwest::Client,
+    pub(super) _directory: TempDir,
 }
 
 impl SingleFixture {
+    pub(super) async fn shutdown(self) {
+        self._running.shutdown().await;
+        drop(self._directory);
+    }
+
     pub(super) async fn start(
         deployment: neha_space::config::DeploymentMode,
         hosted: bool,

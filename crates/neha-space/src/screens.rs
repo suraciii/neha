@@ -1056,6 +1056,7 @@ mod departure_tests {
             .await
             .expect("cleanup completes")
             .expect("the recorded release settles");
+        running.shutdown().await;
     }
 }
 

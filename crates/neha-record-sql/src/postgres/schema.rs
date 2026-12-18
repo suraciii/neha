@@ -1432,48 +1432,48 @@ async fn all_concurrent_space_indexes_valid(
     Ok(valid_count == CONCURRENT_SPACE_INDEX_NAMES.len() as i64)
 }
 
-async fn ensure_concurrent_index(
-    connection: &mut PgConnection,
-    quoted_schema: &str,
-    index_name: &str,
-    table: &str,
-    required_columns: &[&str],
-    create_sql: &str,
-) -> Result<(), SchemaError> {
-    if !table_exists(connection, table).await? {
-        return Ok(());
-    }
-    if existing_column_count(connection, table, required_columns).await? != required_columns.len() {
-        return Ok(());
-    }
-    let valid: Option<bool> = sqlx::query_scalar(
-        "SELECT i.indisvalid \
-         FROM pg_catalog.pg_index i \
-         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() AND c.relname = $1",
-    )
-    .bind(index_name)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    match valid {
-        Some(true) => return Ok(()),
-        Some(false) => {
-            let quoted = quote_pg_identifier(index_name);
-            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.{quoted}");
-            sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
+struct ConcurrentIndexCatalog {
+    quoted_schema: String,
+    table_columns: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    index_validity: std::collections::HashMap<String, bool>,
+}
+
+impl ConcurrentIndexCatalog {
+    async fn ensure(
+        &self,
+        connection: &mut PgConnection,
+        index_name: &str,
+        table: &str,
+        required_columns: &[&str],
+        create_sql: &str,
+    ) -> Result<(), SchemaError> {
+        let Some(columns) = self.table_columns.get(table) else {
+            return Ok(());
+        };
+        if !required_columns.iter().all(|col| columns.contains(*col)) {
+            return Ok(());
         }
-        None => {}
+        match self.index_validity.get(index_name).copied() {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                let quoted = quote_pg_identifier(index_name);
+                let drop_sql = format!(
+                    "DROP INDEX CONCURRENTLY IF EXISTS {}.{quoted}",
+                    self.quoted_schema
+                );
+                sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            }
+            None => {}
+        }
+        sqlx::query(sqlx::AssertSqlSafe(create_sql.to_owned()))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        Ok(())
     }
-    sqlx::query(sqlx::AssertSqlSafe(create_sql.to_owned()))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    Ok(())
 }
 
 /// Ensures all 55 concurrent Space indexes (all 50 B-tree + 3 `pg_trgm` GIN
@@ -1484,40 +1484,63 @@ async fn ensure_concurrent_index(
 pub async fn ensure_concurrent_space_indexes(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
+    if all_concurrent_space_indexes_valid(connection).await? {
+        return Ok(());
+    }
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
-    let ext = match read_search_extensions(connection).await? {
-        (Some(pg_trgm), Some(btree_gin)) => SearchExtensionSchemas { pg_trgm, btree_gin },
-        _ => {
-            let mut tx = connection
-                .begin()
-                .await
-                .map_err(crate::schema::schema_database)?;
-            let resolved = match ensure_search_extensions_in_tx(&mut tx).await {
-                Ok(resolved) => resolved,
-                Err(err) => {
-                    let _ = tx.rollback().await;
-                    return Err(err);
-                }
-            };
-            tx.commit().await.map_err(crate::schema::schema_database)?;
-            resolved
-        }
+    // Bulk-fetch table columns and existing index validity in two catalog
+    // queries instead of three round-trips per index across all 55 specs.
+    let column_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, a.attname::text \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relkind IN ('r', 'p') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let mut table_columns: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for (table, column) in column_rows {
+        table_columns.entry(table).or_default().insert(column);
+    }
+    let index_rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, i.indisvalid \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1)",
+    )
+    .bind(&CONCURRENT_SPACE_INDEX_NAMES[..])
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let catalog = ConcurrentIndexCatalog {
+        quoted_schema,
+        table_columns,
+        index_validity: index_rows.into_iter().collect(),
     };
+
     for spec in CLEAN_TABLE_BTREE_INDEXES {
         let concurrent_sql = spec.ddl.replace(
             "CREATE INDEX IF NOT EXISTS ",
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
         );
-        ensure_concurrent_index(
-            connection,
-            &quoted_schema,
-            spec.name,
-            spec.table,
-            spec.required_columns,
-            &concurrent_sql,
-        )
-        .await?;
+        catalog
+            .ensure(
+                connection,
+                spec.name,
+                spec.table,
+                spec.required_columns,
+                &concurrent_sql,
+            )
+            .await?;
     }
     let events_at_sql = V47_EVENTS_AT_INDEX.replace(
         "CREATE INDEX IF NOT EXISTS ",
@@ -1527,35 +1550,58 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
-    ensure_concurrent_index(
-        connection,
-        &quoted_schema,
-        "events_at",
-        "events",
-        &["space_id", "at"],
-        &events_at_sql,
-    )
-    .await?;
-    ensure_concurrent_index(
-        connection,
-        &quoted_schema,
-        "commands_created_at",
-        "commands",
-        &["space_id", "created_at"],
-        &commands_created_at_sql,
-    )
-    .await?;
-    for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
-        let ddl = trgm_index_ddl(true, index_name, table, col, &ext);
-        ensure_concurrent_index(
+    catalog
+        .ensure(
             connection,
-            &quoted_schema,
-            index_name,
-            table,
-            &["space_id", col],
-            &ddl,
+            "events_at",
+            "events",
+            &["space_id", "at"],
+            &events_at_sql,
         )
         .await?;
+    catalog
+        .ensure(
+            connection,
+            "commands_created_at",
+            "commands",
+            &["space_id", "created_at"],
+            &commands_created_at_sql,
+        )
+        .await?;
+    let needs_trgm = CLEAN_TABLE_TRGM_INDEXES
+        .iter()
+        .any(|(index_name, table, col)| {
+            catalog
+                .table_columns
+                .get(*table)
+                .is_some_and(|cols| cols.contains("space_id") && cols.contains(*col))
+                && catalog.index_validity.get(*index_name).copied() != Some(true)
+        });
+    if needs_trgm {
+        let ext = match read_search_extensions(connection).await? {
+            (Some(pg_trgm), Some(btree_gin)) => SearchExtensionSchemas { pg_trgm, btree_gin },
+            _ => {
+                let mut tx = connection
+                    .begin()
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+                let resolved = match ensure_search_extensions_in_tx(&mut tx).await {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                resolved
+            }
+        };
+        for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
+            let ddl = trgm_index_ddl(true, index_name, table, col, &ext);
+            catalog
+                .ensure(connection, index_name, table, &["space_id", col], &ddl)
+                .await?;
+        }
     }
     Ok(())
 }

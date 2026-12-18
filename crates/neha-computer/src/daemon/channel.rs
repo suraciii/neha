@@ -4218,9 +4218,13 @@ mod background_channel_tests {
             &script,
             r#"import json, os, sys, time
 pid_file = os.environ.get("FAKE_PID_FILE")
+def write_atomic(path, text):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
 if pid_file:
-    with open(pid_file, "w") as handle:
-        handle.write(str(os.getpid()))
+    write_atomic(pid_file, str(os.getpid()))
 marker = os.environ.get("FAKE_MARKER_FILE")
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -4237,8 +4241,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "slow", "description": "Wait.", "inputSchema": {"type": "object"}}]}})
     elif method == "tools/call":
         if marker:
-            with open(marker, "w") as handle:
-                handle.write(str(os.getpid()))
+            write_atomic(marker, str(os.getpid()))
         time.sleep(30)
         send({"jsonrpc": "2.0", "id": mid, "result": {"content": [], "isError": False}})
 "#,
@@ -4303,15 +4306,18 @@ for line in sys.stdin:
             .unwrap();
         let marker = directory.path().join("marker");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        let pid: i32 = loop {
+            if let Ok(raw) = std::fs::read_to_string(&marker)
+                && let Ok(pid) = raw.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the MCP call reached its server and wrote a valid pid"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(marker.exists(), "the MCP call reached its server");
-        let pid: i32 = std::fs::read_to_string(&marker)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        };
         drop(client);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server)
             .await

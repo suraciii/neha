@@ -3013,6 +3013,7 @@ mod tests {
         forwarder.abort();
         let _ = forwarder.await;
         running.server.fanout.unregister(connection);
+        running.shutdown().await;
     }
 
     #[cfg(feature = "test-support")]

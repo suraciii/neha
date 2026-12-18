@@ -1188,18 +1188,23 @@ mod tests {
         const CHILD_ENV: &str = "NEHA_TEST_SCHEMA_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             // Process-local environment avoids racing the other PostgreSQL
-            // tests while exercising the configured runtime-role grant.
+            // tests while exercising the configured runtime-role grant, and an
+            // isolated database eliminates cross-test VirtualXactLock waits.
+            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+                .await
+                .unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_TEST_DATABASE_URL", isolated.url())
                 .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
                 .env_remove("NEHA_PG_GATEWAY_ROLE")
                 .output()
                 .unwrap();
+            isolated.drop_database().await.unwrap();
             assert!(
                 output.status.success(),
                 "schema rollout child failed:\n{}\n{}",
@@ -2222,16 +2227,20 @@ mod tests {
         };
         const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_CONCURRENT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
+            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+                .await
+                .unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "postgres_migrate_schema_builds_concurrent_indexes_recovers_invalid_and_drops_retired",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_TEST_DATABASE_URL", isolated.url())
                 .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
                 .output()
                 .unwrap();
+            isolated.drop_database().await.unwrap();
             assert!(
                 output.status.success(),
                 "concurrent-index migrate-schema child failed:\n{}\n{}",
@@ -2723,60 +2732,57 @@ mod tests {
     /// baseline exercises the same bridge a schema 53 reader once rolled
     /// through.
     async fn rewind_schema_to_v53(conn: &mut sqlx::PgConnection) {
+        use std::fmt::Write as _;
+
         use neha_space::schema::V54_TABLE_RENAMES;
 
+        let clean_tables: Vec<&str> = V54_TABLE_RENAMES.iter().map(|(_, clean)| *clean).collect();
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text \
+             FROM pg_catalog.pg_index i \
+             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+             JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND t.relname = ANY($1) \
+               AND NOT i.indisprimary",
+        )
+        .bind(&clean_tables[..])
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+
+        let mut sql = String::new();
         for (legacy, clean) in V54_TABLE_RENAMES {
-            let indexes: Vec<String> = sqlx::query_scalar(
-                "SELECT c.relname::text \
-                 FROM pg_catalog.pg_index i \
-                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
-                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
-                 WHERE n.nspname = current_schema() \
-                   AND t.relname = $1 \
-                   AND NOT i.indisprimary",
+            writeln!(sql, "ALTER TABLE {clean} RENAME TO {legacy};").unwrap();
+            writeln!(
+                sql,
+                "ALTER TABLE {legacy} RENAME CONSTRAINT {clean}_pkey TO {legacy}_pkey;"
             )
-            .bind(clean)
-            .fetch_all(&mut *conn)
-            .await
             .unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {clean} RENAME TO {legacy}"
-            )))
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "ALTER TABLE {legacy} RENAME CONSTRAINT {clean}_pkey TO {legacy}_pkey"
-            )))
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-            for idx in indexes {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "ALTER INDEX {idx} RENAME TO proj_{idx}"
-                )))
-                .execute(&mut *conn)
-                .await
-                .unwrap();
-            }
         }
-        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
-            .execute(&mut *conn)
+        for idx in indexes {
+            writeln!(sql, "ALTER INDEX {idx} RENAME TO proj_{idx};").unwrap();
+        }
+        sql.push_str("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]';\n");
+        writeln!(
+            sql,
+            "UPDATE neha_schema SET version = {OLDEST_SUPPORTED_SPACE_VERSION}, min_reader_version = {OLDEST_SUPPORTED_SPACE_VERSION};"
+        )
+        .unwrap();
+
+        let mut tx = conn.begin().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(OLDEST_SUPPORTED_SPACE_VERSION)
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
     async fn v54_expand_backfill_bidirectional_mirror_and_contract_drops_proj_tables() {
         use neha::id::Id;
         use neha_space::schema::V54_TABLE_RENAMES;
-        use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
 
         assert_eq!(
             PRE_V54_RETIRED_TABLES.len() + V54_TABLE_RENAMES.len(),
@@ -2789,17 +2795,21 @@ mod tests {
         };
         const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V54_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
+            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+                .await
+                .unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "v54_expand_backfill_bidirectional_mirror_and_contract_drops_proj_tables",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
-                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_TEST_DATABASE_URL", isolated.url())
                 .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
                 .env_remove("NEHA_PG_GATEWAY_ROLE")
                 .output()
                 .unwrap();
+            isolated.drop_database().await.unwrap();
             assert!(
                 output.status.success(),
                 "v54 migrate-schema child failed:\n{}\n{}",
@@ -3302,9 +3312,46 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+    }
 
-        // 7. Repeat the full v53 -> v54 expand + backfill + mirror + contract pass
-        //    as a non-superuser `NOSUPERUSER NOBYPASSRLS` table owner!
+    /// Repeats the full v53 -> v54 expand + backfill + mirror + contract pass
+    /// as a non-superuser `NOSUPERUSER NOBYPASSRLS` table owner, running in its
+    /// own isolated database so it overlaps with the superuser pass instead of
+    /// stacking 100+ `CREATE INDEX CONCURRENTLY` calls serially.
+    #[tokio::test]
+    async fn v54_expand_backfill_and_contract_as_non_superuser_nobypassrls_owner() {
+        use neha::id::Id;
+        use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions};
+
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_MIGRATE_V54_OWNER_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
+                .await
+                .unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "v54_expand_backfill_and_contract_as_non_superuser_nobypassrls_owner",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", isolated.url())
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            isolated.drop_database().await.unwrap();
+            assert!(
+                output.status.success(),
+                "v54 non-superuser migrate-schema child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
         let mut superuser = PgConnection::connect(&url).await.unwrap();
         let (is_super, can_create): (bool, bool) = sqlx::query_as(
             "SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user",
@@ -3313,6 +3360,9 @@ mod tests {
         .await
         .unwrap();
         if is_super && can_create {
+            neha_sql::postgres::ensure_test_runtime_role(&url, &mut superuser)
+                .await
+                .unwrap();
             let suffix = uuid::Uuid::new_v4().simple().to_string();
             let role = format!("neha_v54_owner_{suffix}");
             let owner_schema = format!("neha_v54_owner_{suffix}");
