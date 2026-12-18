@@ -2,6 +2,7 @@ import { flush } from "solid-js";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Bot, Computer, Rule, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { LEGACY_SCREEN_TOOLS } from "@/shared/lib/computerTool";
 import { groupRulesForDisplay, presentRuleItem, type RulePresentationContext } from "./index";
 
 const bot = (overrides: Partial<Bot> = {}): Bot =>
@@ -69,6 +70,30 @@ describe("groupRulesForDisplay screen family", () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.kind).toBe("screen_family");
     expect(items[0]?.ruleIds).toEqual(["r1", "r2"]);
+  });
+
+  it("folds every retired screen tool into one Screen control family", () => {
+    const tools = [...LEGACY_SCREEN_TOOLS];
+    const items = groupRulesForDisplay(
+      tools.map((tool, index) => rule({ rule: `r${index + 1}`, tool })),
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe("screen_family");
+    expect(items[0]?.rules.map((known) => known.tool).sort()).toEqual(tools.sort());
+  });
+
+  it("folds an unbound screen rule with the Bot's Home-bound screen rules", () => {
+    const rules = [
+      rule({ rule: "r1", tool: "left_click", computer: null }),
+      rule({ rule: "r2", tool: "screenshot", screen: true, computer: "c1" }),
+    ];
+    const apart = groupRulesForDisplay(rules);
+    expect(apart.map((item) => item.kind)).toEqual(["single", "screen_family"]);
+
+    const merged = groupRulesForDisplay(rules, [bot()]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.kind).toBe("screen_family");
+    expect(merged[0]?.ruleIds).toEqual(["r1", "r2"]);
   });
 
   it("leaves one legacy screen tool single and never folds scoped tools", () => {
@@ -209,6 +234,9 @@ describe("presentRuleItem", () => {
     expect(present([rule({ tool: "shell", computer: "c1" })]).label).toBe("Shell command");
     expect(present([rule({ tool: "shell", computer: "c2" })]).label).toBe(
       "Shell command · My MacBook",
+    );
+    expect(present([rule({ tool: "left_click", computer: "c2" })]).label).toBe(
+      "Left click · My MacBook",
     );
     expect(present([rule({ tool: "shell", computer: "c2" })], { computers: [] }).label).toBe(
       "Shell command",

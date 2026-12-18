@@ -58,7 +58,7 @@ run unasked: creating a Bot, solo Group, or solo Board; updating a Bot's name,
 description, Model, or thinking level; renaming a Group; subscribing a Group
 Bot; moving your Bot between Groups; archiving a Board; or routing a note or
 Task. Creating a Bot on, granting, or moving your
-own Bot to your own Local Computer also runs unasked when that Computer still
+own Bot to your own Computer also runs unasked when that Computer still
 asks before running. A new Bot's first instructions are initial whether
 `space_create_bot` carries them or `space_update_bot` sets them in that Run. In a Group, Board, or unattended Run, every write asks (a
 lasting Allow rule can still answer a routine card). A tainted Run never runs

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "@/shared/i18n";
+import { LEGACY_SCREEN_TOOLS } from "@/shared/lib/computerTool";
 import { actionDetail, actionSummary, isBuiltInTool, toolDisplayName } from "./toolNames";
 
 beforeEach(() => flush(() => setLocale("en-US")));
@@ -141,32 +142,35 @@ describe("built-in tool names", () => {
       "en-US": {
         left_click: "Left click",
         right_click: "Right click",
-        middle_click: "Middle click",
         double_click: "Double click",
         triple_click: "Triple click",
         left_click_drag: "Drag",
         mouse_move: "Move pointer",
         scroll: "Scroll",
-        type_text: "Type text",
-        press_key: "Press key",
-        key_combo: "Key combination",
-        hold_key: "Hold key",
+        left_mouse_down: "Press left mouse button",
+        left_mouse_up: "Release left mouse button",
+        type: "Type text",
+        key: "Press key",
+        cursor_position: "Read cursor position",
+        wait: "Wait on screen",
       },
       "zh-CN": {
         left_click: "左键点击",
         right_click: "右键点击",
-        middle_click: "中键点击",
         double_click: "双击",
         triple_click: "三击",
         left_click_drag: "拖拽",
         mouse_move: "移动光标",
         scroll: "滚动",
-        type_text: "输入文字",
-        press_key: "按键",
-        key_combo: "组合键",
-        hold_key: "按住按键",
+        left_mouse_down: "按下鼠标左键",
+        left_mouse_up: "松开鼠标左键",
+        type: "输入文字",
+        key: "按键",
+        cursor_position: "读取光标位置",
+        wait: "等待画面",
       },
     } as const;
+    expect([...LEGACY_SCREEN_TOOLS].sort()).toEqual(Object.keys(expected["en-US"]).sort());
     for (const locale of ["en-US", "zh-CN"] as const) {
       flush(() => setLocale(locale));
       if (locale === "zh-CN") {
@@ -184,6 +188,14 @@ describe("built-in tool names", () => {
           /^[a-z0-9]+(?:_[a-z0-9]+)+$/,
         );
       }
+    }
+  });
+
+  it("leaves the screen tool names Neha never defined out of the built-in vocabulary", () => {
+    for (const tool of ["middle_click", "type_text", "press_key", "key_combo", "hold_key"]) {
+      expect(isBuiltInTool(tool), tool).toBe(false);
+      expect(LEGACY_SCREEN_TOOLS.has(tool), tool).toBe(false);
+      expect(toolDisplayName(tool), tool).toBe(tool);
     }
   });
 

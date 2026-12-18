@@ -1773,6 +1773,12 @@
     }
   }
 
+  @media (forced-colors: active) and (max-width: 900px) {
+    .chat__identity {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   .composer__input {
     display: block;
     flex: 1;
@@ -2107,9 +2113,10 @@
       min-width: 0;
       height: var(--h-ctl-lg);
       padding: 0;
-      border: 1px solid var(--line);
+      border: 0;
       border-radius: var(--r-pill);
       background: var(--raised);
+      box-shadow: var(--elev-composer);
     }
 
     .chat__head:not(.chat__head--quiet) .chat__identity + * {
