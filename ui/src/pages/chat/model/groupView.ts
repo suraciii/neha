@@ -13,6 +13,12 @@ export interface GroupViewRequest {
   view: GroupView;
 }
 
+/** A request from another surface to open one Group's Members sheet. */
+export interface GroupMembersRequest {
+  group: string;
+  request: number;
+}
+
 // The pending request a surface outside the Chat made for a Group. It carries
 // the Group and view themselves, so opening the Canvas does not depend on the
 // preference reaching localStorage. An open Chat applies it in place; a Chat

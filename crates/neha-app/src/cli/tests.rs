@@ -174,8 +174,8 @@ use super::channel::{
     status_label, target_label,
 };
 use super::chats::{
-    canvas_read_text, chat_list_row, chat_read_rows, group_read_rows, group_thread_row,
-    space_file_name,
+    action_hint, canvas_read_text, chat_list_row, chat_read_rows, group_read_rows,
+    group_thread_row, space_file_name,
 };
 
 use super::approvals::{
@@ -1121,6 +1121,240 @@ fn group_read_rows_name_a_page_deliverable() {
         "a Page-only reply names its deliverable"
     );
     assert_eq!(rows[2], "[2] User:");
+}
+
+/// One Bot Message whose reply text is followed by a Card.
+fn carded_fixture(seq: &str, text: &str, card: Value) -> MessageView {
+    message_fixture(seq, "bot", text, json!({"card": card}))
+}
+
+#[test]
+fn read_rows_name_an_action_card_with_its_cli_equivalent() {
+    let models = json!({
+        "kind": "action",
+        "input": {
+            "target": {"kind": "settings", "section": "models"},
+            "label": "Path C:\\keys",
+            "description": "then I continue",
+        },
+    });
+    let rows = group_read_rows(&[carded_fixture("1", "Pick a Model", models.clone())]);
+    assert_eq!(rows[0], "[1] Bot: Pick a Model");
+    assert_eq!(
+        rows[1],
+        "  Action: Path C:\\\\keys (then I continue) — open Settings → Models in Neha, or run: neha provider list / neha model list",
+        "a Group read escapes the Bot's label like its text"
+    );
+    let rows = chat_read_rows(&[carded_fixture("1", "Pick a Model", models)]);
+    assert_eq!(
+        rows[1],
+        "  Action: Path C:\\keys (then I continue) — open Settings → Models in Neha, or run: neha provider list / neha model list",
+        "a Chat read keeps the Bot's own label as it keeps its text"
+    );
+
+    // A Card whose input does not validate is left out rather than failing the read.
+    let broken = json!({"kind": "action", "input": {"target": {"kind": "settings", "section": "models"}, "label": "x\u{7}y"}});
+    let rows = group_read_rows(&[carded_fixture("2", "", broken)]);
+    assert_eq!(rows, ["[2] Bot:"]);
+}
+
+#[test]
+fn every_action_target_names_the_app_and_only_real_commands() {
+    use neha::record::{
+        ActionCardInput, ActionTarget, BoardOpen, GroupOpen, PluginsTab, SettingsSection,
+    };
+
+    let board = Id::new();
+    let group = Id::new();
+    let settings = |section: SettingsSection, add: bool| ActionTarget::Settings { section, add };
+    let targets = [
+        (
+            settings(SettingsSection::Preferences, false),
+            "neha preference show".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Models, false),
+            "neha provider list".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Computers, false),
+            "neha computer pair".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Computers, true),
+            "neha computer add".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Channels, false),
+            "neha channel connect".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Approvals, false),
+            "neha rule list".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Usage, false),
+            "neha usage me".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Vault, false),
+            "neha vault list".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Account, false),
+            "neha whoami".to_owned(),
+        ),
+        (
+            settings(SettingsSection::General, false),
+            "neha space info".to_owned(),
+        ),
+        (
+            settings(SettingsSection::Members, false),
+            "neha invitation list".to_owned(),
+        ),
+        (ActionTarget::RemoteAccess, String::new()),
+        (
+            ActionTarget::PluginsTab {
+                tab: PluginsTab::Discover,
+            },
+            "neha plugin browse".to_owned(),
+        ),
+        (
+            ActionTarget::PluginsTab {
+                tab: PluginsTab::Added,
+            },
+            "neha plugin list".to_owned(),
+        ),
+        (
+            ActionTarget::Plugin {
+                plugin: "gmail".to_owned(),
+            },
+            "neha plugin show gmail".to_owned(),
+        ),
+        (
+            ActionTarget::Automations,
+            "neha standing-work list".to_owned(),
+        ),
+        (
+            ActionTarget::Board {
+                board_id: board,
+                open: BoardOpen::View,
+            },
+            format!("neha board show {board}"),
+        ),
+        (
+            ActionTarget::Board {
+                board_id: board,
+                open: BoardOpen::Share,
+            },
+            format!("neha board grant list {board}"),
+        ),
+        (
+            ActionTarget::Group {
+                group_id: group,
+                open: GroupOpen::View,
+            },
+            format!("neha group read {group}"),
+        ),
+        (
+            ActionTarget::Group {
+                group_id: group,
+                open: GroupOpen::Members,
+            },
+            format!("neha group show {group}"),
+        ),
+    ];
+    for (target, command) in targets {
+        let action = ActionCardInput {
+            target,
+            label: "Go".to_owned(),
+            description: None,
+        };
+        let hint = action_hint(&action, &|text| text.to_owned());
+        assert!(hint.starts_with("Go — "), "{hint}");
+        if command.is_empty() {
+            assert!(hint.ends_with("; the CLI cannot."), "{hint}");
+            continue;
+        }
+        assert!(
+            hint.contains(" in Neha") && hint.contains(&command),
+            "{hint}"
+        );
+        // Every command the line names is a real `neha` command path, which
+        // `--help` proves without the command's arguments.
+        let run = hint
+            .rsplit_once("or run: ")
+            .map(|(_, run)| run)
+            .unwrap_or_default();
+        for named in run.split(" / ") {
+            let path: Vec<&str> = named
+                .split_whitespace()
+                .take_while(|word| !word.starts_with(['<', '(']))
+                .collect();
+            let error = match Cli::try_parse_from(path.into_iter().chain(["--help"])) {
+                Err(error) => error,
+                Ok(_) => panic!("{named:?} must take arguments, not parse as a command"),
+            };
+            assert!(
+                matches!(error.kind(), clap::error::ErrorKind::DisplayHelp),
+                "{named:?} must be a real command: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn read_rows_name_an_invitation_card_without_its_link() {
+    let invitation = Id::new();
+    let board = Id::new();
+    let card = json!({
+        "kind": "invitation",
+        "input": {
+            "invitation_id": invitation,
+            "created_by": Id::new(),
+            "max_uses": 2,
+            "expires_at": 0,
+            "landing_kind": "board",
+            "landing_id": board,
+            "landing_title": "Launch\\plan",
+            "label": "For Li",
+        },
+    });
+    let rows = group_read_rows(&[carded_fixture("3", "", card.clone())]);
+    assert_eq!(
+        rows,
+        [
+            "[3] Bot:".to_owned(),
+            format!(
+                "  Invitation {invitation} for Board \"Launch\\\\plan\", label \"For Li\", expires 1970-01-01T00:00:00Z — manage with: neha invitation list / neha invitation link {invitation} / neha invitation revoke {invitation}"
+            ),
+        ],
+        "the Card names its target and the commands that manage it, never a link"
+    );
+    let rows = chat_read_rows(&[carded_fixture("3", "", card)]);
+    assert!(
+        rows[1].contains("for Board \"Launch\\plan\""),
+        "{:?}",
+        rows[1]
+    );
+
+    // An invitation to the Space alone names no container.
+    let plain = json!({
+        "kind": "invitation",
+        "input": {"invitation_id": invitation, "created_by": Id::new(), "max_uses": 1, "expires_at": 0},
+    });
+    let rows = group_read_rows(&[carded_fixture("4", "", plain)]);
+    assert!(
+        rows[1].starts_with(&format!(
+            "  Invitation {invitation} to join this Space, expires "
+        )),
+        "{:?}",
+        rows[1]
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("space-invite#")),
+        "{rows:?}"
+    );
 }
 
 #[test]

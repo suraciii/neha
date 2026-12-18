@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 57 baseline, which already writes Host schema 16 (matching this build).
+// 57 baseline, which writes Host schema 17 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\

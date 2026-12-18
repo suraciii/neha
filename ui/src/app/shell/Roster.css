@@ -861,6 +861,21 @@
     padding: 0 0 var(--sp-1);
   }
 
+  .group-members__invite {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 0 var(--sp-1);
+  }
+
+  .group-members__invite-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
   .group-members__name {
     display: flex;
     flex: 1;

@@ -1895,9 +1895,47 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         .await
         .unwrap();
     assert_eq!(opened.status(), HttpStatus::OK, "{opened:?}");
+    let owner_server = owner
+        .running
+        .space_server_for_test(space_id)
+        .await
+        .expect("the open Owner Space");
+    let owner_local = server_test::identity(&owner_server)
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the local Owner");
+    let board: Id = server_test::execute_command(
+        &owner_server,
+        &owner_local,
+        CommandCall::BoardCreate {
+            name: "Cluster Roadmap".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await
+    .expect("the Cluster Board")["board"]
+        .as_str()
+        .expect("a Board id")
+        .parse()
+        .expect("a Board identifier");
+    // The test must not hold the old runtime across the lease-release retry:
+    // its home lock would keep the reopened Owner Pod from claiming it.
+    drop(owner_server);
     let invitation = host
         .running
-        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Lease race"))
+        .create_space_invitation_with_landing_for_test(
+            &root_cookie,
+            &space_id,
+            Some("Lease race"),
+            Some("board"),
+            Some(board),
+        )
         .await
         .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
@@ -2001,6 +2039,167 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     assert_eq!(
         me.json::<Value>().await.unwrap()["display_name"],
         json!("Chosen")
+    );
+    let owner_server = owner
+        .running
+        .space_server_for_test(space_id)
+        .await
+        .expect("the reopened Owner Space");
+    let member_local = server_test::identity(&owner_server)
+        .test_account_by_name("Chosen")
+        .await
+        .unwrap()
+        .expect("the provisioned Member");
+    let board_member_roles = |state: &neha_space::state::State| -> Vec<neha::record::GroupRole> {
+        state.boards[&board]
+            .members
+            .iter()
+            .filter_map(|member| match member.member {
+                neha::record::GroupMemberRef::User { id } if id == member_local.id => {
+                    Some(member.role)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        board_member_roles(&server_test::state(&owner_server).read().unwrap()),
+        vec![neha::record::GroupRole::Post],
+        "the Owner Pod applies the accepted invitation's Board landing exactly once"
+    );
+    // Retrying the consumed acceptance is safe and remains idempotent.
+    let retried_again = host
+        .root_post(
+            "/api/host/space-invitations/accept",
+            Some(&member_cookie),
+            json!({"token": invitation_token, "display_name": "Chosen"}),
+        )
+        .await;
+    assert_eq!(
+        retried_again.status(),
+        HttpStatus::OK,
+        "a consumed invitation retry still answers OK"
+    );
+    assert_eq!(
+        board_member_roles(&server_test::state(&owner_server).read().unwrap()),
+        vec![neha::record::GroupRole::Post],
+        "a retried acceptance neither duplicates nor downgrades the Board Grant"
+    );
+    let owner_local = server_test::identity(&owner_server)
+        .owner_account()
+        .await
+        .unwrap()
+        .unwrap();
+    // A Member who already holds Board Manage keeps it when a landing
+    // invitation is accepted (and retried).
+    server_test::execute_command(
+        &owner_server,
+        &owner_local,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: neha::record::GroupPrincipal::User {
+                id: member_local.id,
+            },
+            role: neha::record::GroupRole::Manage,
+        },
+    )
+    .await
+    .expect("grant Board Manage");
+    let no_downgrade = host
+        .running
+        .create_space_invitation_with_landing_for_test(
+            &root_cookie,
+            &space_id,
+            Some("No downgrade"),
+            Some("board"),
+            Some(board),
+        )
+        .await
+        .expect("the no-downgrade invitation");
+    let no_downgrade_token = token(no_downgrade["url"].as_str().unwrap());
+    for _ in 0..2 {
+        let accepted = host
+            .root_post(
+                "/api/host/space-invitations/accept",
+                Some(&member_cookie),
+                json!({"token": no_downgrade_token}),
+            )
+            .await;
+        assert_eq!(accepted.status(), HttpStatus::OK, "{accepted:?}");
+        assert_eq!(
+            board_member_roles(&server_test::state(&owner_server).read().unwrap()),
+            vec![neha::record::GroupRole::Manage],
+            "an existing higher Board Grant is never downgraded by a landing"
+        );
+    }
+    // A deleted landing target skips its Grant without blocking the invitee's
+    // entry through the Owner Pod.
+    let deleted_board: Id = server_test::execute_command(
+        &owner_server,
+        &owner_local,
+        CommandCall::BoardCreate {
+            name: "Deleted target".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await
+    .expect("the deleted Board")["board"]
+        .as_str()
+        .expect("a Board id")
+        .parse()
+        .expect("a Board identifier");
+    let deleted_invitation = host
+        .running
+        .create_space_invitation_with_landing_for_test(
+            &root_cookie,
+            &space_id,
+            Some("Deleted target"),
+            Some("board"),
+            Some(deleted_board),
+        )
+        .await
+        .expect("the deleted-target invitation");
+    server_test::execute_command(
+        &owner_server,
+        &owner_local,
+        CommandCall::BoardDelete {
+            board: deleted_board,
+        },
+    )
+    .await
+    .expect("delete the landing Board");
+    let registered = host
+        .root_post(
+            "/api/host/space-invitations/register",
+            None,
+            json!({
+                "token": token(deleted_invitation["url"].as_str().unwrap()),
+                "email": "second@example.com",
+                "display_name": "Second Member",
+                "local_name": "Second",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
+    let second_cookie = cookie(&registered, "__Host-neha_host");
+    let second_me = owner
+        .client
+        .get(format!("{}/api/me", owner.base))
+        .header("host", DOMAIN)
+        .header("cookie", &second_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second_me.status(), HttpStatus::OK, "{second_me:?}");
+    assert_eq!(
+        second_me.json::<Value>().await.unwrap()["display_name"],
+        json!("Second")
     );
     gateway.shutdown().await;
     owner.running.shutdown().await;

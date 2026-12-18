@@ -1735,6 +1735,14 @@ impl SpaceServer {
                     get(directory::received_invitation_count),
                 )
                 .route(
+                    "/api/space/invitations/{invitation_id}",
+                    get(directory::invitation_status),
+                )
+                .route(
+                    "/api/space/invitations/{invitation_id}/url",
+                    get(directory::invitation_url),
+                )
+                .route(
                     "/api/space/invitations/{invitation_id}/revoke",
                     post(directory::revoke_invitation),
                 );

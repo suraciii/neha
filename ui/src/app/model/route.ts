@@ -8,7 +8,12 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal, createTrackedEffect, onCleanup, onSettled } from "solid-js";
 import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
-import { COMPUTER_PANEL_MEDIA, requestGroupView, requestPageOpen } from "@/pages/chat";
+import {
+  COMPUTER_PANEL_MEDIA,
+  type GroupMembersRequest,
+  requestGroupView,
+  requestPageOpen,
+} from "@/pages/chat";
 import type { PluginsTab } from "@/pages/library";
 import {
   effectiveSettingsSection,
@@ -150,6 +155,17 @@ export function createRoute(deps: RouteDeps) {
   // third column beside the roster and the conversation. Below it the panel is
   // absent and the conversation keeps the whole main area.
   const [isWide, setIsWide] = createSignal(false);
+  // Advances on every route, surface, dialog, or search navigation so an
+  // async target can tell that the reader has already moved elsewhere. A plain
+  // counter rather than a signal so a read right after a write in the same
+  // synchronous step sees the new value before any render batch flushes.
+  let navigationRevisionCount = 0;
+  function noteNavigation(): void {
+    navigationRevisionCount += 1;
+  }
+  function navigationRevision(): number {
+    return navigationRevisionCount;
+  }
   // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
   // or the task boards.
   const [view, setView] = createSignal<ShellView>("chats");
@@ -199,6 +215,12 @@ export function createRoute(deps: RouteDeps) {
     request: number;
   } | null>(null);
   let threadRequests = 0;
+  // A request from another surface to open one Group's Members sheet, even
+  // when that Group is already the active chat.
+  const [groupMembersRequest, setGroupMembersRequest] = createSignal<GroupMembersRequest | null>(
+    null,
+  );
+  let groupMembersRequests = 0;
   // The shell raises these when the record says the Space's people, a
   // provider's Models, or a Computer changed, so the settings page reads what
   // it shows.
@@ -216,6 +238,7 @@ export function createRoute(deps: RouteDeps) {
   let stopTheme: (() => void) | null = null;
 
   function selectView(next: ShellView) {
+    noteNavigation();
     if (next === "chats" && view() === "plugins" && isMobile() && onPhoneStep()) {
       history.back();
       return;
@@ -249,6 +272,7 @@ export function createRoute(deps: RouteDeps) {
       focus?: BoardFocus | null;
     } = {},
   ) {
+    noteNavigation();
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setBoard(id);
     setBoardTask(options.focus?.task ?? null);
@@ -279,6 +303,7 @@ export function createRoute(deps: RouteDeps) {
   // Leaves the Board for the Boards surface, which owns creation and the
   // archived list.
   function closeBoard() {
+    noteNavigation();
     setBoard(null);
     setBoardTask(null);
     setBoardFocus(null);
@@ -287,7 +312,14 @@ export function createRoute(deps: RouteDeps) {
 
   // Opens a Task's Thread inside the Board as its own phone history step, so
   // the system Back returns to the Board rather than to the roster.
+  // BoardView consumes a focus request it has applied, so a later remount
+  // never reopens the sheet the request asked for.
+  function clearBoardFocus() {
+    setBoardFocus(null);
+  }
+
   function openBoardTask(task: string, options: { replace?: boolean } = {}) {
+    noteNavigation();
     setBoardTask(task);
     if (isMobile()) {
       const next = { ...screen(), boardTask: task };
@@ -297,6 +329,7 @@ export function createRoute(deps: RouteDeps) {
   }
 
   function closeBoardTask() {
+    noteNavigation();
     if (boardTask() === null) return;
     if (isMobile() && onPhoneStep()) {
       history.back();
@@ -308,6 +341,7 @@ export function createRoute(deps: RouteDeps) {
   // The Bot panel's quiet management link lands on Added, not the directory's
   // default Discover tab.
   function openPluginsTab(next: PluginsTab) {
+    noteNavigation();
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setPluginsTab(next);
     remember({
@@ -325,6 +359,7 @@ export function createRoute(deps: RouteDeps) {
   // Puts one view on screen. A library view reads what it lists through the
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
+    noteNavigation();
     setView(next);
     if (next === "plugins") {
       setLibraryOpenings((count) => count + 1);
@@ -477,6 +512,7 @@ export function createRoute(deps: RouteDeps) {
   // replaces the entry rather than stacking one per Chat, because the Chats are
   // one surface. A screen the entry already names writes nothing either.
   function remember(next: Screen, force = false, replace = false) {
+    noteNavigation();
     if (!force && !isMobile()) return;
     const entry = screenOf(history.state);
     if (!replace && sameScreen(entry, next)) return;
@@ -501,6 +537,7 @@ export function createRoute(deps: RouteDeps) {
   // User's own Back and Forward would, so a phone's system Back lands on the
   // screen it left rather than on an empty shell.
   async function showScreen(shown: Screen) {
+    noteNavigation();
     if (shown.bot === null) {
       if (chat().pageBotId() !== null) {
         chat().closeBotPage();
@@ -543,6 +580,7 @@ export function createRoute(deps: RouteDeps) {
 
   // The shell's reset after a session ends: the Chats view and nothing over it.
   function reset(): void {
+    noteNavigation();
     returnFocus = null;
     returnToOverview = false;
     setView("chats");
@@ -551,10 +589,12 @@ export function createRoute(deps: RouteDeps) {
     setPluginsTab("discover");
     setSettingsOpen(false);
     setSettingsSection(null);
+    setGroupMembersRequest(null);
     chat().setPageBotId(null);
   }
 
   function openSettings() {
+    noteNavigation();
     if (isMobile()) setSettingsSection(null);
     setSettingsOpen(true);
     // The phone's history gets the dialog, so its system Back closes it the way
@@ -578,6 +618,7 @@ export function createRoute(deps: RouteDeps) {
   // entry. `remember()` writes steps only on a phone, and a wide window needs
   // the step too for its Back to return to the root.
   function openSettingsLink(section: SettingsSection): void {
+    noteNavigation();
     const effective = effectiveSettingsSection(section, soloLocal()) ?? section;
     history.replaceState(rootScreen(), "", "/");
     openSettings();
@@ -634,12 +675,22 @@ export function createRoute(deps: RouteDeps) {
   // A Task chosen outside its Group first opens the Group, then asks the
   // mounted ChatView to open the same ThreadView every other surface uses.
   function openGroupThread(group: string, thread: string) {
+    noteNavigation();
     setThreadRequest({ group, thread, request: ++threadRequests });
+  }
+
+  function openGroupMembersRequest(group: string) {
+    setGroupMembersRequest({ group, request: ++groupMembersRequests });
+  }
+
+  function clearGroupMembersRequest() {
+    setGroupMembersRequest(null);
   }
 
   // Closes the Settings dialog and gives focus back to the account menu that
   // opened it.
   function closeSettings() {
+    noteNavigation();
     accountWanted = true;
     // A phone's system Back closes the dialog the same way its Close button
     // does, so the Close button asks the history for the step back rather than
@@ -657,6 +708,7 @@ export function createRoute(deps: RouteDeps) {
   // Leaves Settings for a screen without leaving a step the phone's pending
   // Back would undo: the Settings entry becomes the target entry.
   function leaveSettingsTo(next: Screen): void {
+    noteNavigation();
     accountWanted = true;
     const onStep = isMobile() && onPhoneStep();
     // A dialog opened from a Settings address leaves that address for the
@@ -675,6 +727,7 @@ export function createRoute(deps: RouteDeps) {
   // Opens the search surface over the client. The control that opened it takes
   // the focus back when the surface closes.
   function openSearch() {
+    noteNavigation();
     if (searchOpen()) return;
     searchReturnFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -687,6 +740,7 @@ export function createRoute(deps: RouteDeps) {
   // Closes the search surface, giving the focus back to the control that
   // opened it.
   function closeSearch() {
+    noteNavigation();
     if (!searchOpen()) return;
     if (isMobile() && onPhoneStep()) {
       history.back();
@@ -697,6 +751,7 @@ export function createRoute(deps: RouteDeps) {
 
   // The result takes Search's history step so Back never reopens a blank search.
   function leaveSearchForChat(chat: string) {
+    noteNavigation();
     searchReturnFocus = null;
     if (view() === "bots") deps.chat().closeBotPage();
     setView("chats");
@@ -718,6 +773,7 @@ export function createRoute(deps: RouteDeps) {
 
   // The Board result takes Search's history step, then opens the Board itself.
   function leaveSearchForBoard(board: string, focus?: BoardFocus | null) {
+    noteNavigation();
     searchReturnFocus = null;
     if (view() === "bots") deps.chat().closeBotPage();
     setSearchOpen(false);
@@ -865,6 +921,7 @@ export function createRoute(deps: RouteDeps) {
   // its own: choosing one rewrites the step, and the phone's Back closes the
   // sheet from any pane exactly as its Close control does.
   function chooseSettingsSection(next: SettingsSection | null) {
+    noteNavigation();
     setSettingsSection(next);
     // The step names the pane this choice shows rather than reading the
     // signal back: a signal write inside the press lands with the render, and
@@ -887,6 +944,7 @@ export function createRoute(deps: RouteDeps) {
   }
 
   function selectPluginsTab(next: PluginsTab): void {
+    noteNavigation();
     setPluginsTab(next);
     if (isMobile()) {
       history.replaceState({ ...screen(), pluginsTab: next }, "");
@@ -896,12 +954,14 @@ export function createRoute(deps: RouteDeps) {
   // On a compact screen the overview covers its Chat. It never selects a
   // settings Bot or asks for a settings snapshot.
   function openBotOverview() {
+    noteNavigation();
     if (!chatState.activeChat || chatState.activeGroup) return;
     remember({ ...screen(), view: "bot-overview", bot: null });
     setView("bot-overview");
   }
 
   function closeBotOverview(focus: "title" | "composer" = "title") {
+    noteNavigation();
     if (view() !== "bot-overview") return;
     returnFocus = focus;
     if (isMobile() && onPhoneStep()) history.back();
@@ -914,6 +974,7 @@ export function createRoute(deps: RouteDeps) {
   }
 
   function closeBotPanel() {
+    noteNavigation();
     // The panel is closing, so a read it asked for belongs to a panel that is
     // gone: the count moves on, and the answer is dropped when it lands.
     returnFocus = "settings";
@@ -1108,7 +1169,11 @@ export function createRoute(deps: RouteDeps) {
     isWide,
     view,
     pluginsTab,
-    setView,
+    setView: (next: ShellView) => {
+      setView(next);
+      noteNavigation();
+    },
+    navigationRevision,
     board,
     setBoard,
     boardTask,
@@ -1141,6 +1206,11 @@ export function createRoute(deps: RouteDeps) {
     threadRequest,
     setThreadRequest,
     openGroupThread,
+    clearBoardFocus,
+    groupMembersRequest,
+    setGroupMembersRequest,
+    openGroupMembersRequest,
+    clearGroupMembersRequest,
     peopleEvents,
     setPeopleEvents,
     providerEvents,

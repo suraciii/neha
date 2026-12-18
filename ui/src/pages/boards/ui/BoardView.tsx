@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import {
   attentionId,
   type BoardFocusRequest,
@@ -98,6 +99,12 @@ interface BoardViewProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   refreshBoards: () => Promise<boolean>;
   onBack: () => void;
+  // Moves when the record reports an invitation or member change.
+  peopleEvents?: number;
+  // Opens an action Card's target.
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // Consumes a Board focus request once this open Board applied it.
+  onClearBoardFocus?: () => void;
 }
 
 // One standalone Board: its Tasks, Canvas, and Library. The Board is a
@@ -483,6 +490,22 @@ export default function BoardView(props: BoardViewProps) {
       }
       void loadBoard(id, commands);
       void loadTasks(id, commands);
+    },
+  );
+
+  // A share request opens Board settings once the Board is readable. The
+  // request marker is consumed so closing the sheet never reopens it, and an
+  // already-open Board still responds to a new share target.
+  let appliedShare = 0;
+  createEffect(
+    () => [props.focus, board() !== null, manage()] as const,
+    ([focus, readable, canManage]) => {
+      if (focus?.openShare !== true) return;
+      if (focus.request === appliedShare) return;
+      if (!readable) return;
+      appliedShare = focus.request;
+      props.onClearBoardFocus?.();
+      if (canManage) setSettingsOpen(true);
     },
   );
 
@@ -1067,6 +1090,8 @@ export default function BoardView(props: BoardViewProps) {
                         }
                       : undefined
                   }
+                  peopleEvents={props.peopleEvents}
+                  onOpenAction={props.onOpenAction}
                 />
               </div>
             )}

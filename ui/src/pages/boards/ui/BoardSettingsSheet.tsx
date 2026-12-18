@@ -9,9 +9,12 @@ import type {
   GroupRole,
   User,
 } from "@/shared/api";
+import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
-import { taskTags } from "@/shared/lib/domain";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import { canManageBoard, taskTags } from "@/shared/lib/domain";
+import { freshRequestId } from "@/shared/lib/uuid";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -59,6 +62,19 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   // One Grant row asks for confirmation at a time; Cancel or a successful
   // revoke closes it.
   const [revokeArmed, setRevokeArmed] = createSignal<string | null>(null);
+  // The invite link is fetched and copied in one gesture; its URL never enters
+  // the sheet's text.
+  const [inviting, setInviting] = createSignal(false);
+  const [inviteError, setInviteError] = createSignal<string | null>(null);
+  const inviteCopy = createCopyFeedback();
+  // Outside-Space invitations are created by a Space Owner or Admin, and only
+  // for a Board that caller also manages. A Member's container Grant alone is
+  // not enough authority for the Host's invitation write.
+  const canShareOutside = () =>
+    !props.soloLocal &&
+    !props.board().archived &&
+    props.account.is_admin &&
+    canManageBoard(props.board(), props.account);
 
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
@@ -157,6 +173,31 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function copyInvite(): Promise<void> {
+    const board = props.board();
+    if (inviting() || !canShareOutside()) return;
+    setInviting(true);
+    setInviteError(null);
+    try {
+      const label = Array.from(board.name.trim()).slice(0, 64).join("");
+      const answer = await api.createSpaceInvitation(label, freshRequestId(), 1, undefined, {
+        kind: "board",
+        id: board.board,
+      });
+      const url = typeof answer?.url === "string" ? answer.url.trim() : "";
+      if (url === "") {
+        setInviteError(t("settings.invite.createFailed"));
+        return;
+      }
+      const outcome = await inviteCopy.copy(url);
+      if (outcome === "failed") setInviteError(t("settings.invite.copyFailed"));
+    } catch {
+      setInviteError(t("settings.invite.createFailed"));
+    } finally {
+      setInviting(false);
     }
   }
 
@@ -322,6 +363,32 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           </Button>
         </div>
       </form>
+
+      <Show when={canShareOutside()}>
+        <div class="board-settings__invite">
+          <Button
+            variant="quiet"
+            icon={inviteCopy.state() === "copied" ? "check" : "copy"}
+            loading={inviting()}
+            disabled={busy() || inviting()}
+            onClick={() => void copyInvite()}
+          >
+            {inviteCopy.state() === "copied"
+              ? t("settings.people.copied")
+              : t("settings.invite.copy")}
+          </Button>
+          <Show when={inviteError()}>
+            {(message) => (
+              <p class="board-settings__invite-note" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
+          <span class="sr-only" role="status" aria-live="polite">
+            {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
+          </span>
+        </div>
+      </Show>
 
       <section
         class="board-settings__grants"

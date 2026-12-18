@@ -498,6 +498,12 @@ target/debug/neha computer policy <computer-id> ask-every
 - The built-in file tools refuse Neha's configuration directories. The shell itself runs with your own rights, so treat a Bot like a program you run yourself.
 - Only the machine's owner pairs it, chooses its policy, or revokes it. In a shared Group or Board, another member never runs commands on your machine silently. When you add a Bot on a Local Computer to a Group or Board with other people, or share it with them, the interface shows one note that other members' requests do not run on your machine automatically and recommends a Hosted Computer for collaboration.
 
+### Managed office runtime
+
+The desktop app prepares a small isolated document runtime in the background so a Local Computer's Bot can create Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`), PDF, and chart files, edit Word/PowerPoint/Excel files, and read PDFs without a Python installation on the machine. Everything lives under `~/.neha/runtime/` (`%USERPROFILE%\.neha\runtime` on Windows): `bin/uv` with `bin/SHA256SUMS`, `python/` for the managed interpreter, `cache/uv/` for downloads, and `office/` for the isolated environment and its `runtime-receipt.json`. It never falls back to Neha's hidden configuration folders and never adds the environment's `office/bin` or `office/Scripts` to `PATH`; only `~/.neha/runtime/bin` is appended after your inherited `PATH`, so your own `uv` and Python installations keep priority. Only the machine owner's own Runs are told the verified interpreter path; every other User acting through a shared Bot gets no path and no managed-Python hint.
+
+Set `NEHA_OFFICE_RUNTIME=0` before starting the desktop app to skip the background installation. Set `NEHA_UV_MIRROR` to download `uv` through a mirror of your choice; the installer may also retry with a public mirror when the default source is unreachable. The runtime is optional: without it, a Bot falls back to the tools the machine already has.
+
 ### A run's directory
 
 A run can start its actions in another directory with `neha chat send --cwd`:

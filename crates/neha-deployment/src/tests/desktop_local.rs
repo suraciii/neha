@@ -255,7 +255,7 @@ async fn join_second_member(fixture: &SingleFixture, space_id: Id, owner: Id) ->
         .expect("the Owner lookup")
         .expect("the Owner Account");
     let (url, _invitation) = cp
-        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None, None, None)
         .await
         .expect("a Space invitation");
     let token = reqwest::Url::parse(url.as_deref().expect("an invitation URL"))
@@ -950,7 +950,7 @@ async fn registering_through_a_space_invitation_withdraws_the_desktop_session_ti
         .expect("the Owner lookup")
         .expect("the Owner Account");
     let (url, _invitation) = cp
-        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None, None, None)
         .await
         .expect("a Space invitation");
     let token = reqwest::Url::parse(url.as_deref().expect("an invitation URL"))

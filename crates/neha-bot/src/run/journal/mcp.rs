@@ -372,6 +372,7 @@ impl McpCatalog {
     /// never gets this group, even when its parent Bot is the Primary Bot.
     pub fn with_neha_group(mut self) -> Self {
         self.builtin = neha_loop::tools::space_management_specs();
+        self.builtin.push(neha_loop::tools::present_action_spec());
         self
     }
 
@@ -1469,7 +1470,7 @@ mod tests {
     fn neha_line() -> String {
         format!(
             "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
-            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
         )
     }
 
@@ -1480,7 +1481,7 @@ mod tests {
         assert!(!catalog.is_on_demand(), "no MCP server is on demand");
         assert_eq!(
             catalog.len(),
-            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
         );
         assert!(catalog.specs().is_empty(), "no MCP schema is direct");
         let prompt = catalog.prompt_catalog();
@@ -1581,7 +1582,7 @@ mod tests {
             query: Some("neha".to_owned()),
         });
         let answer: serde_json::Value = serde_json::from_str(&loaded.text).expect("JSON answer");
-        let total = neha_loop::tools::SPACE_MANAGEMENT_NAMES.len();
+        let total = neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1;
         assert_eq!(answer["loaded"], json!([]), "a query loads nothing");
         assert_eq!(answer["matches"].as_array().unwrap().len(), SEARCH_MAX_HITS);
         assert_eq!(answer["total"], json!(total), "{answer}");
@@ -1702,9 +1703,10 @@ mod tests {
         assert_eq!(matches.len(), SEARCH_MAX_HITS);
         assert!(
             matches.iter().all(|hit| {
-                hit["name"]
-                    .as_str()
-                    .is_some_and(|name| neha_loop::tools::SPACE_MANAGEMENT_NAMES.contains(&name))
+                hit["name"].as_str().is_some_and(|name| {
+                    neha_loop::tools::SPACE_MANAGEMENT_NAMES.contains(&name)
+                        || name == neha_loop::tools::PRESENT_ACTION
+                })
             }),
             "the group name matches only built-in tools: {answer}"
         );

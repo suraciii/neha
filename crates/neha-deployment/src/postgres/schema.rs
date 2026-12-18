@@ -28,7 +28,7 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, subject TEXT, PRIMARY KEY(space_id, account_id))",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
-    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at BIGINT)",
+    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at BIGINT, landing_kind TEXT, landing_id TEXT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
     "CREATE INDEX IF NOT EXISTS space_invitations_recipient ON space_invitations(recipient_identifier, expires_at) WHERE recipient_identifier IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
@@ -162,6 +162,13 @@ pub(crate) const HOST_V16_SCHEMA: [&str; 2] = [
     "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
 ];
 
+/// Additive Host schema 17 invitation landing target columns applied to an
+/// expanded v16 baseline.
+pub(crate) const HOST_V17_SCHEMA: [&str; 2] = [
+    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS landing_kind TEXT",
+    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS landing_id TEXT",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V11_SCHEMA
@@ -171,6 +178,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V14_SCHEMA.iter())
         .chain(HOST_V15_SCHEMA.iter())
         .chain(HOST_V16_SCHEMA.iter())
+        .chain(HOST_V17_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -196,7 +204,7 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 11/12/13/14/15/16 columns, constraints, tables, and indexes in place.
+/// Adds the Host schema 11/12/13/14/15/16/17 columns, constraints, tables, and indexes in place.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let rate_marker_present = space_schema::column_exists(
         connection,
@@ -426,6 +434,29 @@ pub(crate) async fn host_v16_schema_present(
     .map_err(schema_database)
 }
 
+/// Returns whether a Host baseline already has every schema 17 object.
+pub(crate) async fn host_v17_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) = 2 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'space_invitations' \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attname IN ('landing_kind', 'landing_id') \
+           AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
+           AND a.attnum > 0 AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| SchemaError::Database(error.to_string()))
+}
+
 /// Returns whether a Host baseline already has every schema 11 object.
 pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
@@ -537,10 +568,11 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                         || !host_v14_schema_present(&mut transaction).await?
                         || !host_v15_schema_present(&mut transaction).await?
                         || !host_v16_schema_present(&mut transaction).await?
+                        || !host_v17_schema_present(&mut transaction).await?
                     {
                         return Err(SchemaError::Database(sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14/15/16 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14/15/16/17 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         ).to_string()));
@@ -596,8 +628,9 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_SCHEMA, ensure_host_schema, host_v12_schema_present, host_v14_schema_present,
-        host_v15_schema_present, host_v16_schema_present, initialize, initialize_convergence,
+        HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v12_schema_present,
+        host_v14_schema_present, host_v15_schema_present, host_v16_schema_present,
+        host_v17_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_space::postgres::drop_test_schema;
@@ -634,13 +667,19 @@ mod tests {
             "DROP TABLE IF EXISTS host_plugin_settings",
             "DROP TABLE IF EXISTS host_mcp_oauth_clients",
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
-            "UPDATE host_schema SET version = 14, min_reader_version = 14",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_kind",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS landing_id",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
                 .await
                 .unwrap();
         }
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 2)
+            .execute(&admin)
+            .await
+            .unwrap();
         let error = initialize(&admin).await.unwrap_err();
         assert!(
             error.to_string().contains("run migrate-schema --expand"),
@@ -784,6 +823,52 @@ mod tests {
         assert!(
             !host_v16_schema_present(&mut connection).await.unwrap(),
             "a Host without a schema 16 column must fail the v16 probe"
+        );
+        drop(connection);
+        admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v17_probe_requires_both_landing_columns() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            host_v17_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 17 landing columns"
+        );
+        for column in ["landing_kind", "landing_id"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE space_invitations DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            assert!(
+                !host_v17_schema_present(&mut connection).await.unwrap(),
+                "a Host without {column} must fail the v17 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v17_schema_present(&mut connection).await.unwrap(),
+                "the in-place upgrade restores {column} the probe requires"
+            );
+        }
+        sqlx::query(
+            "ALTER TABLE space_invitations ALTER COLUMN landing_kind TYPE BIGINT USING NULL",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            !host_v17_schema_present(&mut connection).await.unwrap(),
+            "a non-text landing column must fail the v17 probe"
         );
         drop(connection);
         admin.close().await;

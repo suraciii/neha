@@ -1,8 +1,11 @@
 import { createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
+import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { canManageGroup } from "@/shared/lib/domain";
+import { freshRequestId } from "@/shared/lib/uuid";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -37,6 +40,9 @@ export default function GroupMembers(props: GroupMembersProps) {
   const [bot, setBot] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [inviting, setInviting] = createSignal(false);
+  const [inviteError, setInviteError] = createSignal<string | null>(null);
+  const inviteCopy = createCopyFeedback();
 
   const userName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
@@ -84,6 +90,9 @@ export default function GroupMembers(props: GroupMembersProps) {
       (known) => known.member.kind === "user" && known.member.id !== props.account.id,
     );
   const canManage = () => canManageGroup(props.group, props.account);
+  // Outside-Space invitations need a Space Owner or Admin who also manages the
+  // Group, matching the Host's invitation write authority.
+  const canInviteOutside = () => !props.soloLocal && props.account.is_admin && canManage();
   const roleOf = (known: Group["members"][number]): GroupRole | null => {
     if (known.member.kind === "user" && known.member.id === props.group.owner) return "manage";
     return known.role ?? (known.member.kind === "bot" ? "post" : null);
@@ -102,6 +111,30 @@ export default function GroupMembers(props: GroupMembersProps) {
         known.added_by === props.account.id,
     );
   };
+
+  async function copyInvite(): Promise<void> {
+    if (inviting() || !canInviteOutside()) return;
+    setInviting(true);
+    setInviteError(null);
+    try {
+      const label = Array.from(props.group.name.trim()).slice(0, 64).join("");
+      const answer = await api.createSpaceInvitation(label, freshRequestId(), 1, undefined, {
+        kind: "group",
+        id: props.group.id,
+      });
+      const url = typeof answer?.url === "string" ? answer.url.trim() : "";
+      if (url === "") {
+        setInviteError(t("settings.invite.createFailed"));
+        return;
+      }
+      const outcome = await inviteCopy.copy(url);
+      if (outcome === "failed") setInviteError(t("settings.invite.copyFailed"));
+    } catch {
+      setInviteError(t("settings.invite.createFailed"));
+    } finally {
+      setInviting(false);
+    }
+  }
 
   async function change(
     member: Group["members"][number]["member"],
@@ -160,6 +193,31 @@ export default function GroupMembers(props: GroupMembersProps) {
             {t("group.threads.label")}
           </Button>
         </div>
+        <Show when={canInviteOutside()}>
+          <div class="group-members__invite">
+            <Button
+              variant="quiet"
+              icon={inviteCopy.state() === "copied" ? "check" : "copy"}
+              loading={inviting()}
+              disabled={busy() || inviting()}
+              onClick={() => void copyInvite()}
+            >
+              {inviteCopy.state() === "copied"
+                ? t("settings.people.copied")
+                : t("settings.invite.copy")}
+            </Button>
+            <Show when={inviteError()}>
+              {(message) => (
+                <p class="group-members__invite-note" role="status">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <span class="sr-only" role="status" aria-live="polite">
+              {inviteCopy.state() === "copied" ? t("settings.people.copied") : ""}
+            </span>
+          </div>
+        </Show>
         <Show when={!props.soloLocal}>
           <section class="group-members__section" aria-labelledby="group-members-users">
             <h3 class="group-sheet__legend" id="group-members-users">

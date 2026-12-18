@@ -57,6 +57,22 @@ pub struct SpaceDirectoryInvitation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recipient: Option<String>,
+    /// The kind of container a link invitation lands its recipient in
+    /// (`board` or `group`), when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_kind: Option<String>,
+    /// The container a link invitation lands its recipient in, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_id: Option<Id>,
+    /// The readable title of the landing target, when it still exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_title: Option<String>,
+    /// Whether the caller may copy or revoke this invitation.
+    #[serde(default)]
+    pub can_manage: bool,
 }
 
 /// The one-time answer that creates a Space invitation.
@@ -69,6 +85,14 @@ pub struct SpaceDirectoryInvitationCreated {
     pub url: Option<String>,
     /// The invitation's secret-free metadata.
     pub invitation: SpaceDirectoryInvitation,
+}
+
+/// The root-origin invitation link, including its fragment, for one invitation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceDirectoryInvitationUrl {
+    /// The shareable invitation link, including its one-time fragment.
+    pub url: String,
 }
 
 /// How many pending Space invitations address the signed-in Account.

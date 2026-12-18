@@ -126,6 +126,10 @@ function loadMain(t, options = {}) {
             if (typeof driverTask !== "undefined" && driverTask) {
               waits.push(driverTask);
             }
+            if (typeof cancelOfficeRuntime === "function") cancelOfficeRuntime();
+            if (typeof officeTask !== "undefined" && officeTask) {
+              waits.push(officeTask);
+            }
             return waits;
           })()`,
           context,
@@ -416,6 +420,10 @@ function loadMain(t, options = {}) {
         // New Workspaces live under the test profile, never the developer's
         // own `~/.neha`.
         NEHA_WORKSPACE_BASE: path.join(home, "workspaces"),
+        // Unit tests stay off live uv/Python downloads unless a test opts into
+        // the office runtime installer with a local fixture.
+        NEHA_OFFICE_RUNTIME: "0",
+        NEHA_OFFICE_RUNTIME_ROOT: path.join(home, "office-runtime"),
         XDG_CONFIG_HOME: configHome,
         LOCALAPPDATA: configHome,
         APPDATA: configHome,

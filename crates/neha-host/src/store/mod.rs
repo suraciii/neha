@@ -79,7 +79,7 @@ pub(crate) fn device_code_hash(code: &str) -> [u8; 32] {
 /// Derives the bearer token for one invitation from its immutable id and the
 /// Deployment key. Retrying the same live label and creator can therefore
 /// return the same link without storing plaintext or making tokens guessable.
-pub(crate) fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<String, HostError> {
+pub fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<String, HostError> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key)
         .map_err(|_| HostError::Invalid("the invitation key is unavailable".to_owned()))?;
     mac.update(b"neha-space-invitation-v1\0");

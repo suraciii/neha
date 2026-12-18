@@ -536,7 +536,7 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
         ._running
         .hosting
         .cp
-        .create_space_invitation_idempotent(&member, space_key, None, 1, None)
+        .create_space_invitation_idempotent(&member, space_key, None, 1, None, None, None)
         .await;
     assert!(matches!(
         forbidden,
@@ -573,7 +573,16 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
         .hosting
         .cp
         .store()
-        .create_space_invitation(owner_key, space_key, Duration::ZERO, None, 1)
+        .create_space_invitation(
+            owner_key,
+            space_key,
+            Duration::ZERO,
+            None,
+            1,
+            None,
+            None,
+            &[0; 32],
+        )
         .await
         .expect("an expired invitation");
     assert_eq!(
@@ -693,7 +702,16 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
         .hosting
         .cp
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
+        .create_space_invitation(
+            owner_id,
+            space_key,
+            Duration::ZERO,
+            None,
+            1,
+            None,
+            None,
+            &[0; 32],
+        )
         .await
         .expect("an expired invitation");
     let used = fixture
@@ -893,7 +911,16 @@ async fn space_invitation_revoke_enforces_pending_state_ownership_and_origin() {
         .hosting
         .cp
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
+        .create_space_invitation(
+            owner_id,
+            space_key,
+            Duration::ZERO,
+            None,
+            1,
+            None,
+            None,
+            &[0; 32],
+        )
         .await
         .expect("an expired invitation");
     assert_eq!(
@@ -1141,7 +1168,16 @@ async fn self_test_space_invitation_registration_creates_an_account_without_a_co
         .hosting
         .cp
         .store()
-        .create_space_invitation(owner_id, space_key, Duration::ZERO, None, 1)
+        .create_space_invitation(
+            owner_id,
+            space_key,
+            Duration::ZERO,
+            None,
+            1,
+            None,
+            None,
+            &[0; 32],
+        )
         .await
         .expect("an expired invitation");
     assert_eq!(

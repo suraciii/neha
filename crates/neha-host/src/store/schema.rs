@@ -103,7 +103,8 @@ const SQLITE_HOST_SCHEMA: [&str; 42] = [
         id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
         revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
-        use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER)",
+        use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER, \
+        landing_kind TEXT, landing_id TEXT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space \
      ON space_invitations(space_id, used_at, expires_at)",
     "CREATE INDEX IF NOT EXISTS space_invitations_recipient \
@@ -314,9 +315,13 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
     Ok(())
 }
 
-/// The nullable `space_invitations` columns added by Host schema 14.
-const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 2] =
-    [("recipient_identifier", "TEXT"), ("declined_at", "INTEGER")];
+/// The nullable `space_invitations` columns added by later Host schemas.
+const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 4] = [
+    ("recipient_identifier", "TEXT"),
+    ("declined_at", "INTEGER"),
+    ("landing_kind", "TEXT"),
+    ("landing_id", "TEXT"),
+];
 
 /// Adds any missing [`ADDITIVE_SPACE_INVITATION_COLUMNS`] to an existing
 /// `space_invitations` table. A fresh database has no table yet and receives
@@ -781,6 +786,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_unified_v16_host_database_adds_landing_columns_in_place() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let database = host.join(DATABASE_FILE);
+        let options = SqliteConnectOptions::new()
+            .filename(&database)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the previous baseline");
+        // The v16 build wrote every current table except the two landing
+        // columns on `space_invitations`.
+        for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS space_invitations (\
+                     id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
+                     created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
+                     revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
+                     use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the previous space_invitations shape");
+                continue;
+            }
+            sqlx::query(statement)
+                .execute(&pool)
+                .await
+                .expect("the previous baseline schema");
+        }
+        sqlx::query(
+            "INSERT INTO space_invitations \
+             (id, token_hash, space_id, created_by, created_at, expires_at, label) \
+             VALUES ('invitation-1', X'01', 'space-1', 'account-1', 1, 2, 'kept')",
+        )
+        .execute(&pool)
+        .await
+        .expect("a kept invitation");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION - 1
+        )))
+        .execute(&pool)
+        .await
+        .expect("the previous version");
+        pool.close().await;
+
+        for _ in 0..2 {
+            let upgraded = open_sqlite(directory.path())
+                .await
+                .expect("the upgraded database");
+            let columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the space_invitations columns");
+            assert!(columns.iter().any(|name| name == "landing_kind"));
+            assert!(columns.iter().any(|name| name == "landing_id"));
+            let kept: (String, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT label, landing_kind, landing_id FROM space_invitations \
+                 WHERE id = 'invitation-1'",
+            )
+            .fetch_one(&upgraded)
+            .await
+            .expect("the kept invitation");
+            assert_eq!(
+                kept,
+                ("kept".to_owned(), None, None),
+                "existing invitations keep their rows with no landing target"
+            );
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                .fetch_one(&upgraded)
+                .await
+                .expect("the upgraded version");
+            assert_eq!(version, SCHEMA_VERSION);
+            upgraded.close().await;
+        }
+    }
+
+    #[tokio::test]
     async fn a_unified_v15_host_database_adds_plugin_tables_in_place() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
@@ -852,6 +941,8 @@ mod tests {
                 .expect("the space_invitations columns");
         assert!(columns.iter().any(|name| name == "recipient_identifier"));
         assert!(columns.iter().any(|name| name == "declined_at"));
+        assert!(columns.iter().any(|name| name == "landing_kind"));
+        assert!(columns.iter().any(|name| name == "landing_id"));
         let space_columns: Vec<String> =
             sqlx::query_scalar("SELECT name FROM pragma_table_info('host_spaces')")
                 .fetch_all(&pool)

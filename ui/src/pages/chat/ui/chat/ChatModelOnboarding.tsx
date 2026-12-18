@@ -162,6 +162,13 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                 (props.canSwitchModel && props.onSwitchModel) ||
                 (props.account.is_admin && props.onOpenModelsSettings)
               }
+              fallback={
+                <Show when={!props.account.is_admin}>
+                  <p class="chat-onboarding__note" role="status">
+                    {t("chat.onboarding.contactAdmin")}
+                  </p>
+                </Show>
+              }
             >
               <div class="chat-onboarding__actions">
                 <Show when={props.canSwitchModel && props.onSwitchModel}>

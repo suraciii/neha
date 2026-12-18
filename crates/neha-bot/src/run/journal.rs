@@ -2733,6 +2733,13 @@ impl Recorder for RunRecorder<'_> {
                 .approve_space_management(step, call, action, skipped, handoff)
                 .await;
         }
+        // Presenting a navigation-only action bar changes nothing and asks
+        // nobody; the Space still validates its target when the call runs.
+        if neha_loop::tools::is_present_action(&call.tool) {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         // Loading a skill reads what the Space holds; it touches no Computer
         // and asks nobody.
         if call.tool == neha_loop::tools::SKILL {

@@ -22,6 +22,7 @@ import type {
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import {
   isAudienceApproval,
   mergeApprovals,
@@ -44,9 +45,13 @@ import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
+  ACTION_CARD_KIND,
+  ActionBarCard,
   ApprovalCard,
   CredentialCard,
   GroupApprovalCard,
+  INVITATION_CARD_KIND,
+  InvitationCard,
   QuestionCard,
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
@@ -111,6 +116,10 @@ interface BoardThreadProps {
   onNextRequest?: () => void;
   // The Task's own state changed while the Thread was open.
   onTaskChanged: () => void;
+  // Moves when the record reports an invitation or member change.
+  peopleEvents?: number;
+  // Opens an action Card's target.
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
 }
 
 // One Task's Thread: its work log, read from the Board's Record. A Board
@@ -1207,6 +1216,15 @@ export default function BoardThread(props: BoardThreadProps) {
                       {(card) => (
                         <Switch fallback={<CardPlaceholder kind={card().kind} />}>
                           <Match when={card().kind === "task"}>{null}</Match>
+                          <Match when={card().kind === INVITATION_CARD_KIND}>
+                            <InvitationCard card={card()} peopleEvents={props.peopleEvents ?? 0} />
+                          </Match>
+                          <Match when={card().kind === ACTION_CARD_KIND}>
+                            <ActionBarCard
+                              card={card()}
+                              onOpen={(target) => props.onOpenAction?.(target) ?? null}
+                            />
+                          </Match>
                           <Match when={card().kind === "page"}>
                             <PageCard
                               card={card()}

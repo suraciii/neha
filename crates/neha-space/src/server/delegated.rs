@@ -604,12 +604,25 @@ pub(super) struct HostAuthQuery {
     /// absent value from a URL a Space Pod predates, lands at the root.
     #[serde(default)]
     to: Option<String>,
+    /// An optional `<kind>:<uuid>` landing target to hand to the Space page.
+    #[serde(default)]
+    landing: Option<String>,
 }
 
 /// The one handoff destination this Space understands.
 const SETTINGS_DESTINATION: &str = "settings";
 /// Where a settings handoff lands once the Space signs the browser in.
 const SETTINGS_AUTH_OK: &str = "/settings/general?auth=ok";
+
+/// Validates one landing query value and returns its normalized redirect form.
+fn landing_query(value: Option<&str>) -> Option<String> {
+    let (kind, id) = value?.split_once(':')?;
+    if !matches!(kind, "board" | "group") {
+        return None;
+    }
+    let id: Id = id.parse().ok()?;
+    Some(format!("{kind}%3A{id}"))
+}
 
 /// Exchanges a hosting handoff for this Space's session cookie.
 ///
@@ -631,11 +644,13 @@ pub(super) async fn host_auth(
     match server.exchange_handoff(&query.code, client).await {
         Ok(sign_in) => {
             let destination = if query.to.as_deref() == Some(SETTINGS_DESTINATION) {
-                SETTINGS_AUTH_OK
+                SETTINGS_AUTH_OK.to_owned()
+            } else if let Some(landing) = landing_query(query.landing.as_deref()) {
+                format!("/?auth=ok&landing={landing}")
             } else {
-                "/?auth=ok"
+                "/?auth=ok".to_owned()
             };
-            let mut response = Redirect::to(destination).into_response();
+            let mut response = Redirect::to(&destination).into_response();
             if let Some(origin) = resolve_headers(&server, &headers) {
                 for (name, value) in server.session_headers(&origin, &sign_in.token) {
                     if let Some(name) = name {

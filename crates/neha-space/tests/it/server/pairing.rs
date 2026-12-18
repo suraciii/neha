@@ -122,6 +122,7 @@ async fn a_greeting_workspace_is_normalized_before_it_is_reported() {
         },
         None,
         None,
+        None,
     )
     .await;
     let link = wait_link(computer).await;
@@ -165,6 +166,7 @@ async fn a_greeting_workspace_is_normalized_before_it_is_reported() {
                 path_style: style,
                 sandboxed: false,
             },
+            None,
             None,
             None,
         )

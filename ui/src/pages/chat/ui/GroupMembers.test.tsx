@@ -1,15 +1,16 @@
 // The Group members sheet takes the keyboard when it opens, holds a stray
 // focus, and gives the keyboard back to the control that opened it.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Computer, Group, User } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import GroupMembers from "./GroupMembers";
 
-const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
+const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 
 const group: Group = {
   id: "g1",
@@ -77,9 +78,144 @@ function botOf(id: string, name: string): Bot {
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, "clipboard");
 });
 
+function renderMembers(viewer: Account = account, soloLocal = false) {
+  return render(() => (
+    <GroupMembers
+      account={viewer}
+      group={group}
+      users={users}
+      bots={bots}
+      computers={[]}
+      soloLocal={soloLocal}
+      onChange={async () => null}
+      onChangeGrant={async () => null}
+      onChangeSubscription={async () => null}
+      onOpenThreads={() => undefined}
+      onClose={() => {}}
+    />
+  ));
+}
+
 describe("GroupMembers", () => {
+  it("creates a one-use group invitation, copies its link, and hides it without manage", async () => {
+    const url = "https://neha.test/space-invite#group-secret";
+    const create = vi.spyOn(api, "createSpaceInvitation").mockResolvedValue({
+      url,
+      invitation: {
+        id: "inv2",
+        created_at: 1,
+        expires_at: 2,
+        status: "pending",
+        label: "Design",
+        max_uses: 1,
+        use_count: 0,
+        kind: "link",
+      },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = renderMembers();
+    const copy = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("settings.invite.copy"),
+      }),
+    );
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith("Design", expect.any(String), 1, undefined, {
+        kind: "group",
+        id: "g1",
+      }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url));
+    await waitFor(() => expect(document.body.textContent).toContain(t("settings.people.copied")));
+    expect(document.querySelector(".group-members__invite [role='status']")?.textContent).toBe(
+      t("settings.people.copied"),
+    );
+    expect(document.body.textContent).not.toContain("group-secret");
+    view.unmount();
+    document.body.replaceChildren();
+
+    // A one-person Local Deployment hides the entry.
+    const solo = renderMembers(account, true);
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    solo.unmount();
+    document.body.replaceChildren();
+
+    // A Member who cannot manage the Group never sees the entry.
+    const outsider: Account = { id: "u9", display_name: "Guest", is_admin: false, role: "member" };
+    const readOnly = renderMembers(outsider);
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    readOnly.unmount();
+    document.body.replaceChildren();
+
+    // A Member who manages the Group still lacks the Space Owner/Admin
+    // authority the Host invitation write needs.
+    const memberManager: Account = {
+      id: "u1",
+      display_name: "Ada",
+      is_admin: false,
+      role: "member",
+    };
+    const memberView = renderMembers(memberManager);
+    expect(document.body.textContent).not.toContain(t("settings.invite.copy"));
+    memberView.unmount();
+  });
+
+  it("reports creation and clipboard refusals without leaking the link", async () => {
+    const create = vi
+      .spyOn(api, "createSpaceInvitation")
+      .mockRejectedValueOnce(
+        new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User"),
+      );
+    const view = renderMembers();
+    const copy = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("settings.invite.copy"),
+      }),
+    );
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("settings.invite.createFailed")),
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(copy.disabled).toBe(false));
+
+    const url = "https://neha.test/space-invite#group-secret";
+    create.mockResolvedValueOnce({
+      url,
+      invitation: {
+        id: "inv2",
+        created_at: 1,
+        expires_at: 2,
+        status: "pending",
+        label: "Design",
+        max_uses: 1,
+        use_count: 0,
+        kind: "link",
+      },
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error("clipboard refused")) },
+    });
+    flush(() => fireEvent.click(copy));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("settings.invite.copyFailed")),
+    );
+    expect(document.body.textContent).not.toContain("group-secret");
+    expect(document.body.textContent).not.toContain(url);
+    await waitFor(() => expect(copy.disabled).toBe(false));
+    view.unmount();
+  });
+
   it("focuses inside the sheet, holds a stray focus, and restores the opener", async () => {
     const opener = document.createElement("button");
     opener.textContent = "Members";

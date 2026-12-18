@@ -91,6 +91,17 @@ pub trait SpaceBackend: Send + Sync {
         space_id: Id,
     ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>;
 
+    /// Reads the readable title of one Board or Group landing target, or
+    /// `None` when the target was deleted or its table is unavailable.
+    fn landing_title(
+        &self,
+        _space_id: Id,
+        _kind: &str,
+        _landing_id: Id,
+    ) -> BoxFuture<'static, Result<Option<String>, SpaceBackendError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Returns the Space's latest roster sequence when its entity projection
     /// is current and trusted, or `None` when a full directory read is needed.
     fn roster_watermark(

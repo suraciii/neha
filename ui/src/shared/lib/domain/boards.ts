@@ -12,6 +12,8 @@ export interface BoardFocus {
   requests?: boolean;
   requestId?: string | null;
   tab?: "tasks" | "canvas" | "library";
+  // Open the Board's settings/share sheet once the Board is readable.
+  openShare?: boolean;
 }
 
 // One focus request. The counter lets the same result be opened again after

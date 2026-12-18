@@ -3008,6 +3008,90 @@ async fn paired_computer_online(socket: &mut Socket, running: &Running) -> (Id, 
     (computer, device)
 }
 
+#[tokio::test]
+async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_without_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let office_python = "/home/ada/.neha/runtime/office/bin/python";
+
+    let mut device = raw_computer(&running, &machine).await;
+    send_hello_with_report(
+        &mut device,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        Some(office_python.to_owned()),
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    assert_eq!(
+        command_context(&running)
+            .links
+            .local_office_python(computer),
+        Some(office_python.to_owned()),
+        "a Local Computer greeting publishes its verified managed Python"
+    );
+    device.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+    assert_eq!(
+        command_context(&running)
+            .links
+            .local_office_python(computer),
+        None,
+        "disconnecting clears the managed Python"
+    );
+
+    // A path outside the Host's bounds is dropped.
+    let mut invalid = raw_computer(&running, &machine).await;
+    send_hello_with_report(
+        &mut invalid,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        Some("/home/ada/.neha/runtime/office/bin/python\ninjected".to_owned()),
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    assert_eq!(
+        command_context(&running)
+            .links
+            .local_office_python(computer),
+        None,
+        "a greeting path with a control character is refused"
+    );
+    invalid.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
+
+    // A greeting written before the field existed reports no managed Python.
+    let mut older = raw_computer(&running, &machine).await;
+    send_hello_with_report(
+        &mut older,
+        CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        None,
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    assert_eq!(
+        command_context(&running)
+            .links
+            .local_office_python(computer),
+        None,
+        "an older greeting without office_python reports none"
+    );
+}
+
 /// Connects a fake machine with a Computer token, before sending Hello.
 async fn raw_computer(running: &Running, token: &str) -> Socket {
     try_raw_computer(running, token).await.unwrap()
@@ -3060,10 +3144,15 @@ async fn send_hello_with_origin(
     access: AccessCapabilities,
     origin: Option<String>,
 ) {
-    send_hello_with_report(socket, version, computer, sandbox, access, origin, None).await;
+    send_hello_with_report(
+        socket, version, computer, sandbox, access, origin, None, None,
+    )
+    .await;
 }
 
-/// Sends a Hello that also reports the machine's read allowlist.
+/// Sends a Hello that also reports the machine's read allowlist and, when
+/// present, its managed office Python interpreter.
+#[allow(clippy::too_many_arguments)]
 async fn send_hello_with_report(
     socket: &mut Socket,
     version: u32,
@@ -3072,6 +3161,7 @@ async fn send_hello_with_report(
     access: AccessCapabilities,
     origin: Option<String>,
     read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+    office_python: Option<String>,
 ) {
     send_hello_with_report_workspace(
         socket,
@@ -3082,6 +3172,7 @@ async fn send_hello_with_report(
         access,
         origin,
         read_isolation,
+        office_python,
     )
     .await;
 }
@@ -3097,6 +3188,7 @@ async fn send_hello_with_report_workspace(
     access: AccessCapabilities,
     origin: Option<String>,
     read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+    office_python: Option<String>,
 ) {
     let frame = DeviceFrame::Hello {
         app_control_driver: Default::default(),
@@ -3125,6 +3217,7 @@ async fn send_hello_with_report_workspace(
         connection: Some(neha::id::Id::new().to_string()),
         mcp_servers: vec![],
         mcp_error: None,
+        office_python,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -3176,6 +3269,7 @@ async fn connect_computer_with_report(
         access,
         origin,
         read_isolation,
+        None,
     )
     .await;
 
@@ -4659,6 +4753,7 @@ async fn connect_worker_version(
             connection: Some(neha::id::Id::new().to_string()),
             mcp_servers: vec![],
             mcp_error: None,
+            office_python: None,
         },
     )
     .await;

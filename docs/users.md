@@ -44,8 +44,12 @@ target/debug/neha invitation create --to alice@example.com --for "Alice"
 
 ```bash
 target/debug/neha invitation list
+target/debug/neha invitation link <invitation-id>
 target/debug/neha invitation revoke <invitation-id>
 ```
+
+A link invitation's link prints again with `invitation link` while it stays
+pending; only its creator, a Space Owner, or an Admin may print it.
 
 The invited Account on a Hosted Deployment lists and answers its received direct invitations from its own sign-in:
 

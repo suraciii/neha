@@ -1493,6 +1493,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         connection: None,
         mcp_servers: vec![],
         mcp_error: None,
+        office_python: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1666,6 +1667,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         connection: None,
         mcp_servers: vec![],
         mcp_error: None,
+        office_python: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

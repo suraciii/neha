@@ -333,12 +333,15 @@ impl ControlPlane {
     }
 
     /// Creates an invitation for a Settings request id. A replay returns no URL.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_space_invitation_idempotent(
         &self,
         account: &HostAccount,
         space_id: Id,
         label: Option<&str>,
         max_uses: u32,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
         request_id: Option<&str>,
     ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
         let requested_id = request_id.map(|request_id| {
@@ -356,7 +359,8 @@ impl ControlPlane {
             space_id,
             label,
             max_uses,
-            Some(&self.key),
+            landing_kind,
+            landing_id,
             requested_id,
         )
         .await
@@ -448,13 +452,15 @@ impl ControlPlane {
         Ok(invitation)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_space_invitation_with(
         &self,
         account: &HostAccount,
         space_id: Id,
         label: Option<&str>,
         max_uses: u32,
-        token_key: Option<&[u8; 32]>,
+        landing_kind: Option<&str>,
+        landing_id: Option<Id>,
         requested_id: Option<Id>,
     ) -> Result<(Option<String>, HostSpaceInvitation), HostingError> {
         let space = self
@@ -473,32 +479,20 @@ impl ControlPlane {
         {
             return Err(HostingError::NotFound("no such Space"));
         }
-        let (token, invitation) = match token_key {
-            Some(token_key) => {
-                self.store
-                    .create_space_invitation_idempotent(
-                        account.id,
-                        space_id,
-                        SPACE_INVITATION_TTL,
-                        label,
-                        max_uses,
-                        requested_id,
-                        token_key,
-                    )
-                    .await?
-            }
-            None => self
-                .store
-                .create_space_invitation(
-                    account.id,
-                    space_id,
-                    SPACE_INVITATION_TTL,
-                    label,
-                    max_uses,
-                )
-                .await
-                .map(|(token, invitation)| (Some(token), invitation))?,
-        };
+        let (token, invitation) = self
+            .store
+            .create_space_invitation_idempotent(
+                account.id,
+                space_id,
+                SPACE_INVITATION_TTL,
+                label,
+                max_uses,
+                landing_kind,
+                landing_id,
+                requested_id,
+                &self.key,
+            )
+            .await?;
         self.space_control()?
             .record_invitation_changed(
                 space_id,
@@ -649,6 +643,7 @@ impl ControlPlane {
                 space.id,
                 &space.address,
                 local_name,
+                &invitation,
             )
             .await?;
         let role = self.store.space_role(space.id, account.id).await?;
@@ -682,20 +677,57 @@ impl ControlPlane {
         Ok(())
     }
 
-    /// Revokes one unused Space invitation for its Owner.
+    /// Records the secret-free invitation-changed notice after one acceptance
+    /// or registration commits. A notice failure never reverses the committed
+    /// Membership, and a retry is safe to record again.
+    pub(crate) async fn record_invitation_accepted(
+        &self,
+        space_id: Id,
+        caller: Id,
+        invitation_id: Id,
+    ) {
+        let command = format!("space-invitation-accept:{invitation_id}");
+        match self.space_control() {
+            Ok(control) => {
+                control
+                    .record_invitation_changed(space_id, caller, &command)
+                    .await
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.invitation_accept_notice_failed",
+                    space = %space_id,
+                    invitation = %invitation_id,
+                    error = %error,
+                    "the accepted invitation notice could not be recorded"
+                );
+            }
+        }
+    }
+
+    /// Revokes one unused Space invitation for its creator or a current
+    /// Owner/Admin of the Space.
+    ///
+    /// An invitation from another Space or an absent row is reported as not
+    /// found before any role check, so no cross-Space existence leaks.
     pub async fn revoke_space_invitation(
         &self,
         account: &HostAccount,
         space_id: Id,
         invitation_id: Id,
     ) -> Result<(), HostingError> {
-        if !matches!(
-            self.store
-                .space_role(space_id, account.id)
-                .await?
-                .as_deref(),
-            Some("owner" | "admin")
-        ) {
+        let invitation = self
+            .store
+            .space_invitation_by_id(invitation_id)
+            .await?
+            .filter(|invitation| invitation.space_id == space_id)
+            .ok_or(HostingError::NotFound("no such invitation"))?;
+        let role = self.store.space_role(space_id, account.id).await?;
+        let can_manage = invitation.created_by == account.id
+            || matches!(role.as_deref(), Some("owner" | "admin"));
+        if !can_manage {
+            // Keep the pre-existing hidden refusal for unrelated Members.
             return Err(HostingError::NotFound("no such Space"));
         }
         if self
@@ -727,14 +759,16 @@ impl ControlPlane {
                 "the invitation is not valid or has expired",
             ));
         }
-        let (space_id, created_by, expires_at, used) = self
+        let invitation = self
             .store
-            .space_invitation_info(token)
+            .space_invitation(token)
             .await?
+            .filter(|invitation| invitation.revoked_at.is_none())
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
-        if expires_at <= Timestamp::now().as_microseconds()
+        let used = invitation.used_at.is_some();
+        if invitation.expires_at <= Timestamp::now().as_microseconds()
             || (used && viewer != self.store.space_invitation_used_by(token).await?)
         {
             return Err(HostingError::NotFound(
@@ -743,24 +777,46 @@ impl ControlPlane {
         }
         let space = self
             .store
-            .space(space_id)
+            .space(invitation.space_id)
             .await?
-            .filter(|space| space.status == "active")
+            .filter(|space| {
+                space.id == invitation.space_id
+                    && space.status == "active"
+                    && space.deleted_at.is_none()
+            })
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
-        let inviter = self
-            .store
-            .account(created_by)
-            .await?
-            .ok_or(HostingError::NotFound(
-                "the invitation is not valid or has expired",
-            ))?;
+        let inviter =
+            self.store
+                .account(invitation.created_by)
+                .await?
+                .ok_or(HostingError::NotFound(
+                    "the invitation is not valid or has expired",
+                ))?;
+        let (landing_kind, landing_id, landing_title) =
+            match (invitation.landing_kind, invitation.landing_id) {
+                (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group") => {
+                    match self.space_control() {
+                        Ok(control) => {
+                            match control.invitation_landing_title(space.id, &kind, id).await {
+                                Some(title) => (Some(kind), Some(id), Some(title)),
+                                None => (None, None, None),
+                            }
+                        }
+                        Err(_) => (None, None, None),
+                    }
+                }
+                _ => (None, None, None),
+            };
         Ok(SpaceInvitationInfo {
             space_name: space.name,
             space_address: space.address,
             inviter: inviter.display_name,
             role: "member".to_owned(),
+            landing_kind,
+            landing_id,
+            landing_title,
         })
     }
 
@@ -812,6 +868,7 @@ impl ControlPlane {
             invitation.space_id,
             &space.address,
             local_name,
+            &invitation,
         )
         .await
     }
@@ -853,12 +910,14 @@ impl ControlPlane {
             invitation.space_id,
             &space.address,
             None,
+            &invitation,
         )
         .await
     }
 
     /// Opens the Space and enters it as the accepting Account after Membership
     /// and invitation consumption committed.
+    #[allow(clippy::too_many_arguments)]
     async fn finish_space_invitation_acceptance(
         &self,
         account: &HostAccount,
@@ -866,16 +925,31 @@ impl ControlPlane {
         space_id: Id,
         address: &str,
         local_name: Option<&str>,
+        invitation: &HostSpaceInvitation,
     ) -> Result<String, HostingError> {
+        let inviter_subject = self.subject(space_id, invitation.created_by);
         self.withdraw_desktop_session_tickets().await?;
         let result = async {
             let control = self.space_control()?;
             control.ensure_space_open(address).await?;
             control
-                .enter_space_named(account, session, space_id, local_name)
+                .enter_space_from_invitation(
+                    account,
+                    session,
+                    space_id,
+                    local_name,
+                    Some(invitation.id),
+                    invitation.landing_kind.as_deref(),
+                    invitation.landing_id,
+                    Some(&inviter_subject),
+                )
                 .await
         }
         .await;
+        if result.is_ok() {
+            self.record_invitation_accepted(space_id, account.id, invitation.id)
+                .await;
+        }
         if let Err(error) = &result {
             tracing::warn!(
                 target: "neha::hosting",
@@ -1041,11 +1115,21 @@ impl ControlPlane {
                 "the Desktop session ticket could not be withdrawn after a member joined"
             );
         }
+        let inviter_subject = self.subject(space_id, invitation.created_by);
         let result = async {
             let control = self.space_control()?;
             control.ensure_space_open(&space.address).await?;
             control
-                .enter_space_named(&account, &session, space_id, membership_name)
+                .enter_space_from_invitation(
+                    &account,
+                    &session,
+                    space_id,
+                    membership_name,
+                    Some(invitation.id),
+                    invitation.landing_kind.as_deref(),
+                    invitation.landing_id,
+                    Some(&inviter_subject),
+                )
                 .await
         }
         .await;
@@ -1060,11 +1144,15 @@ impl ControlPlane {
             );
         }
         match result {
-            Ok(url) => Ok(SpaceInvitationRegistration::Complete {
-                account,
-                url,
-                session_token,
-            }),
+            Ok(url) => {
+                self.record_invitation_accepted(space_id, account.id, invitation.id)
+                    .await;
+                Ok(SpaceInvitationRegistration::Complete {
+                    account,
+                    url,
+                    session_token,
+                })
+            }
             Err(HostingError::SpaceNameTaken) => Ok(SpaceInvitationRegistration::NameTaken {
                 account,
                 session_token,

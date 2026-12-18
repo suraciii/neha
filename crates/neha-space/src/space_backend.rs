@@ -519,6 +519,35 @@ impl SpaceBackend for SqliteSpaceBackend {
         })
     }
 
+    fn landing_title(
+        &self,
+        space_id: Id,
+        kind: &str,
+        landing_id: Id,
+    ) -> BoxFuture<'static, Result<Option<String>, SpaceBackendError>> {
+        let path = self.space_path(space_id);
+        let kind = kind.to_owned();
+        Box::pin(async move {
+            let sql = match kind.as_str() {
+                "board" => "SELECT name FROM boards WHERE board_id = ? AND archived = 0",
+                "group" => "SELECT name FROM groups WHERE group_id = ?",
+                _ => return Ok(None),
+            };
+            let mut connection = match Self::open_read_only_db(&path).await {
+                Ok(Some(connection)) => connection,
+                Ok(None) | Err(SpaceBackendError::DirectoryUnavailable) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let name: Option<String> = sqlx::query_scalar(sql)
+                .bind(landing_id.to_string())
+                .fetch_optional(&mut connection)
+                .await
+                .ok()
+                .flatten();
+            Ok(name)
+        })
+    }
+
     fn roster_watermark(
         &self,
         space_id: Id,
@@ -993,6 +1022,121 @@ mod tests {
             .unwrap()
             .expect("a projection marker");
         assert_eq!(metadata.used_bot_workspace_dirs, vec!["scout".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn sqlite_landing_title_reads_canonical_board_and_group_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let space_id = Id::new();
+        let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
+        let store = std::sync::Arc::new(
+            Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(store.clone())
+            .await
+            .unwrap();
+        let owner = Id::new();
+        let board = Id::new();
+        let archived_board = Id::new();
+        let group = Id::new();
+        projected
+            .append(crate::store::AppendRequest::new(
+                Id::new(),
+                "landing-title".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(owner),
+                        json!({
+                            "board": board,
+                            "owner": owner,
+                            "name": "Roadmap",
+                            "standalone": true,
+                            "claimants": [],
+                            "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardCreated,
+                        Author::User(owner),
+                        json!({
+                            "board": archived_board,
+                            "owner": owner,
+                            "name": "Archive",
+                            "standalone": true,
+                            "claimants": [],
+                            "tags": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardArchived,
+                        Author::User(owner),
+                        json!({"board": archived_board, "archived": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Research"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        drop(projected);
+        drop(store);
+
+        let backend = SqliteSpaceBackend::new(directory.path().to_path_buf());
+        assert_eq!(
+            backend
+                .landing_title(space_id, "board", board)
+                .await
+                .unwrap(),
+            Some("Roadmap".to_owned())
+        );
+        assert_eq!(
+            backend
+                .landing_title(space_id, "board", archived_board)
+                .await
+                .unwrap(),
+            None,
+            "an archived Board is not a readable landing target"
+        );
+        assert_eq!(
+            backend
+                .landing_title(space_id, "group", group)
+                .await
+                .unwrap(),
+            Some("Research".to_owned())
+        );
+        assert_eq!(
+            backend
+                .landing_title(space_id, "board", Id::new())
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            backend
+                .landing_title(space_id, "chat", group)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            backend
+                .landing_title(Id::new(), "board", board)
+                .await
+                .unwrap(),
+            None,
+            "a missing Space is not an error"
+        );
     }
 
     #[tokio::test]

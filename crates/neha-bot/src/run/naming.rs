@@ -5,9 +5,9 @@
 
 use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupPrincipal};
-use neha_loop::tools::{SpaceManagementCall, UpdateBoardArguments};
+use neha_loop::tools::{CreateInviteArguments, SpaceManagementCall, UpdateBoardArguments};
 
-use neha_record::state::State;
+use neha_record::state::{HasGrants, State};
 
 /// Returns a member's stable display name for an Approval summary.
 fn member_name(state: &State, acting: Id, member: GroupMemberRef) -> String {
@@ -122,6 +122,10 @@ pub fn summary_names(
         SpaceManagementCall::AddComputer(_) | SpaceManagementCall::AddSshComputer(_) => {
             (None, None)
         }
+        SpaceManagementCall::CreateInvite(arguments) => {
+            invite_summary_name(state, acting, arguments)
+        }
+        SpaceManagementCall::ListMembers => (None, None),
         SpaceManagementCall::CreateBoard(_) | SpaceManagementCall::CreateBot(_) => (None, None),
         SpaceManagementCall::ListBots
         | SpaceManagementCall::ListComputers
@@ -133,6 +137,29 @@ pub fn summary_names(
         | SpaceManagementCall::Info
         | SpaceManagementCall::AttentionSummary
         | SpaceManagementCall::CreateGroup(_) => (None, None),
+    }
+}
+
+/// Returns the landing container name an invitation names, when the acting
+/// User manages it.
+fn invite_summary_name(
+    state: &State,
+    acting: Id,
+    arguments: &CreateInviteArguments,
+) -> (Option<String>, Option<String>) {
+    match (arguments.landing_kind.as_deref(), arguments.landing_id) {
+        (Some("board"), Some(board)) => (
+            state
+                .reads_board(board, acting)
+                .filter(|view| view.grants().can_manage(acting))
+                .map(|view| view.name.clone()),
+            None,
+        ),
+        (Some("group"), Some(group)) => (
+            managed_group(state, group, acting).map(|view| view.name.clone()),
+            None,
+        ),
+        _ => (None, None),
     }
 }
 

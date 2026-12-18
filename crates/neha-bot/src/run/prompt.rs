@@ -788,6 +788,19 @@ fn local_computer_prompt(
          subject to this Computer's execution policy. Prefer the directory the User names; do \
          not scan the whole home directory or an entire drive unless the User asks.",
     );
+    // Only the owner's own Run learns the managed runtime path; a shared Bot's
+    // other Users already returned the restricted prompt above. The path is a
+    // live fact from the machine's latest greeting, so a missing runtime
+    // injects nothing rather than promising tools the machine does not have.
+    if let Some(python) = links.and_then(|links| links.local_office_python(home)) {
+        text.push_str(&format!(
+            " Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
+             is ready at `{}`, and `uv` is on PATH. Use it to create, inspect, or edit \
+             Office/PDF/chart files, verify generated .docx/.pptx/.xlsx by reopening them, \
+             and deliver finished files with `neha chat send --file <path>`.",
+            prompt_line(&python)
+        ));
+    }
     Some(text)
 }
 
@@ -2686,7 +2699,11 @@ mod tests {
             Some(fixture.chat),
             None,
         );
-        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES
+            .iter()
+            .copied()
+            .chain(std::iter::once(neha_loop::tools::PRESENT_ACTION))
+        {
             assert!(
                 !tools.iter().any(|tool| tool.name == name),
                 "the Primary Bot loads {name} on demand: {:?}",
@@ -2785,14 +2802,18 @@ mod tests {
         );
         let group_line = format!(
             "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
-            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
         );
         assert_eq!(
             prompt.matches(&group_line).count(),
             1,
             "the group is one summary line: {prompt}"
         );
-        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES
+            .iter()
+            .copied()
+            .chain(std::iter::once(neha_loop::tools::PRESENT_ACTION))
+        {
             assert!(
                 !prompt.contains(&format!("- {name}")),
                 "the opening dumps no {name} line: {prompt}"
@@ -2914,6 +2935,13 @@ mod tests {
             "computer",
             "ephemeral_only",
             "manage_bots",
+            // Invitation arguments and action targets used by the Primary
+            // Bot guide.
+            "landing_kind",
+            "landing_id",
+            "label",
+            "max_uses",
+            "remote_access",
             // Application-control action kinds and argument names used by
             // `app_observe` and `app_act` in the computer-use guide.
             "app",
@@ -4043,6 +4071,7 @@ mod tests {
             reported: HashMap::new(),
             pinned: HashMap::new(),
             hosted_workers,
+            office_python: HashMap::new(),
         }
     }
 
@@ -4207,6 +4236,7 @@ mod tests {
                 reported: HashMap::new(),
                 pinned: HashMap::new(),
                 hosted_workers: false,
+                office_python: HashMap::new(),
             };
             prompt_for_with_previews(
                 &state,
@@ -4266,6 +4296,7 @@ mod tests {
                 reported,
                 pinned,
                 hosted_workers: false,
+                office_python: HashMap::new(),
             };
             prompt_for_with_previews(
                 &state,
@@ -4338,6 +4369,7 @@ mod tests {
                 reported: HashMap::new(),
                 pinned: HashMap::new(),
                 hosted_workers: false,
+                office_python: HashMap::new(),
             };
             prompt_for_with_previews(
                 &state,
@@ -4401,6 +4433,169 @@ mod tests {
             !text.contains(&local.bot.to_string()),
             "the Bot's default directory is a host path too: {text}"
         );
+    }
+
+    fn links_with_office_python(computer: Id, python: &str) -> DeclaredPathLinks {
+        DeclaredPathLinks {
+            styles: HashMap::new(),
+            versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
+            hosted_workers: false,
+            office_python: HashMap::from([(computer, python.to_owned())]),
+        }
+    }
+
+    #[test]
+    fn a_local_owners_prompt_names_the_managed_office_python_when_reported() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let python = "/home/ada/.neha/runtime/office/bin/python";
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let links = links_with_office_python(local.computer, python);
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        let expected = format!(
+            "Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
+             is ready at `{python}`, and `uv` is on PATH. Use it to create, inspect, or edit \
+             Office/PDF/chart files, verify generated .docx/.pptx/.xlsx by reopening them, \
+             and deliver finished files with `neha chat send --file <path>`."
+        );
+        assert!(
+            prompt.contains(&expected),
+            "the owner's Local prompt states the verified managed Python: {prompt}"
+        );
+        assert_eq!(
+            prompt.matches("Managed office Python").count(),
+            1,
+            "the managed Python note enters once: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_local_prompt_without_a_verified_managed_office_python_does_not_promise_it() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let links = DeclaredPathLinks {
+            styles: HashMap::new(),
+            versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
+            hosted_workers: false,
+            office_python: HashMap::new(),
+        };
+        for (label, links) in [
+            ("without a reported path", Some(&links as &dyn BotLinksPort)),
+            ("without links", None),
+        ] {
+            let prompt = prompt_for_with_previews(
+                &state,
+                "Scout",
+                local.bot,
+                local.chat,
+                local.run,
+                local.owner,
+                "",
+                "",
+                &[],
+                links,
+            );
+            assert!(
+                !prompt.contains("Managed office Python") && !prompt.contains(".neha/runtime"),
+                "{label} injects no managed Python note: {prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_local_run_and_a_non_local_computer_never_see_the_managed_office_python() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let python = "/home/ada/.neha/runtime/office/bin/python";
+        let links = links_with_office_python(local.computer, python);
+        let other = Id::new();
+
+        // A shared Bot acting for another User takes the restricted branch,
+        // which names no owner path.
+        let mut shared = local.state.clone();
+        shared.runs.get_mut(&local.run).unwrap().acting = other;
+        let shared = neha_record::state::SharedState::from_state(shared);
+        let prompt = prompt_for_with_previews(
+            &shared,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            other,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        assert!(prompt.contains("restricted Local Computer"), "{prompt}");
+        assert!(
+            !prompt.contains(python)
+                && !prompt.contains("Managed office Python")
+                && !prompt.contains(".neha/runtime"),
+            "another User's prompt must never leak the owner's managed Python path: {prompt}"
+        );
+
+        // The owner also gets no managed Python note on a non-Local Computer.
+        let mut hosted_state = local.state.clone();
+        hosted_state
+            .computers
+            .get_mut(&local.computer)
+            .unwrap()
+            .kind = "hosted".to_owned();
+        assert!(
+            super::local_computer_prompt(&hosted_state, local.run, local.bot, Some(&links))
+                .is_none(),
+            "only a Local Computer produces the Local prompt"
+        );
+        for kind in ["hosted", "ssh"] {
+            let mut state = local.state.clone();
+            state.computers.get_mut(&local.computer).unwrap().kind = kind.to_owned();
+            let state = neha_record::state::SharedState::from_state(state);
+            let prompt = prompt_for_with_previews(
+                &state,
+                "Scout",
+                local.bot,
+                local.chat,
+                local.run,
+                local.owner,
+                "",
+                "",
+                &[],
+                Some(&links),
+            );
+            assert!(
+                !prompt.contains(python) && !prompt.contains("Managed office Python"),
+                "a {kind} Computer gets no Local managed Python note: {prompt}"
+            );
+        }
     }
 
     #[test]
@@ -5007,6 +5202,7 @@ mod tests {
         reported: HashMap<Id, String>,
         pinned: HashMap<(Id, Id), String>,
         hosted_workers: bool,
+        office_python: HashMap<Id, String>,
     }
 
     impl BotLinksPort for DeclaredPathLinks {
@@ -5024,6 +5220,9 @@ mod tests {
         }
         fn reported_workspace(&self, computer: Id) -> Option<String> {
             self.reported.get(&computer).cloned()
+        }
+        fn local_office_python(&self, computer: Id) -> Option<String> {
+            self.office_python.get(&computer).cloned()
         }
         fn hosted_workers(&self) -> bool {
             self.hosted_workers
@@ -5088,6 +5287,7 @@ mod tests {
             reported: HashMap::new(),
             pinned: HashMap::new(),
             hosted_workers: false,
+            office_python: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -5203,6 +5403,7 @@ mod tests {
             reported: HashMap::new(),
             pinned: HashMap::new(),
             hosted_workers: false,
+            office_python: HashMap::new(),
         };
 
         let (tools, _skills) = run_tools_and_skills(
@@ -5265,6 +5466,7 @@ mod tests {
             reported: HashMap::new(),
             pinned: HashMap::new(),
             hosted_workers: false,
+            office_python: HashMap::new(),
         };
         let (tools, _skills) = run_tools_and_skills(
             &state,

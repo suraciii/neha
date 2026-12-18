@@ -33,12 +33,14 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { ActionTarget } from "@/shared/lib/actionTarget";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import type {
   CustomProviderInput,
   ProviderConnectFormProps,
   ProviderConnectInput,
 } from "@/shared/ui/ProviderConnectForm";
+import type { GroupMembersRequest } from "../../model/groupView";
 import type { DigestCardState } from "../../model/store";
 import type { GroupAction } from "../GroupActionDialog";
 
@@ -143,6 +145,14 @@ export interface ChatViewProps {
   canStop: boolean;
   // The followed Run's stop is on its way to the Space.
   stopping: boolean;
+  // Moves when the record reports an invitation or member change, so an
+  // Invitation Card rereads its live status.
+  peopleEvents?: number;
+  // Opens an action Card's target. Absent leaves the bar without a handler.
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  // A Group's Members sheet opened from outside the Chat.
+  groupMembersRequest?: GroupMembersRequest | null;
+  onClearGroupMembersRequest?: () => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
   // Saves the Model and thinking level of this Chat's Bot in place, from the

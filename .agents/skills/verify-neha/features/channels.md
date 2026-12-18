@@ -19,6 +19,7 @@
 - In WeChat, answer a card with `1 #A2`, `0 #A2`, `2 #A2`, `<answer> #Q<tag>`, or `/skip #Q<tag>`. A bare reply settles the one item in the target Bot's Chat; when that Chat has nothing waiting, it settles the one item waiting in a Board or Group (another Bot's private Chat is never bare-answerable, and Credential/Control requests only in the target Chat). `全部允许` applies only to pending Approvals in the target Bot's Chat. A burst lists the first eight cards and points at `/status`.
 - A Board Task result arrives as one buffered report per connection, flushing after 60 quiet seconds or 90 seconds from the first result. Canceled Tasks send nothing.
 - Page delivery (`crates/neha-space/src/page_preview.rs`): a Hosted Space or a Local Space with a public HTTPS origin sends `页面：<title>` plus `/api/pages/<page>/content?v=<version>`; a Local Space without one asks the running Desktop app to render a PNG preview and sends the image, or `已生成页面：<title>（<摘要>），请打开 Neha 客户端查看。` when the preview fails.
+- A navigation-only `present_action` Card adds a Hosted action link (`<origin>/?action=<target>`) or, on a pure Local Space, an honest Chinese path hint to the result text; clicking it only opens the matching page or dialog. When a finished Run contains an invitation Card, the Space resolves the invitation link for the acting admin and sends it once to that WeChat chat, without putting the link in the Model context or the Record.
 
 ## Driving it with control-neha
 

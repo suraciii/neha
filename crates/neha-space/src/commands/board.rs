@@ -1356,6 +1356,36 @@ pub(crate) async fn board_grant(
     principal: GroupPrincipal,
     role: Option<GroupRole>,
 ) -> Result<Outcome, ApiError> {
+    board_grant_inner(command, board, principal, role, None).await
+}
+
+/// Grants Post to one User as an accepted invitation's landing.
+///
+/// The archived-Board and existing-Grant guards run under the same Board and
+/// Group locks as the write, so a concurrent archive or role change cannot
+/// land a Post Grant on an archived Board or replace a higher role.
+pub(crate) async fn board_grant_landing(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    invitee: Id,
+) -> Result<Outcome, ApiError> {
+    board_grant_inner(
+        command,
+        board,
+        GroupPrincipal::User { id: invitee },
+        Some(GroupRole::Post),
+        Some(invitee),
+    )
+    .await
+}
+
+async fn board_grant_inner(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    principal: GroupPrincipal,
+    role: Option<GroupRole>,
+    landing_invitee: Option<Id>,
+) -> Result<Outcome, ApiError> {
     let context = command.context;
     let actor = command.account.id;
     // A management tool already holds this lock while it calls the handler.
@@ -1394,6 +1424,16 @@ pub(crate) async fn board_grant(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_board(&state, board, actor)?;
+        if let Some(invitee) = landing_invitee {
+            if view.archived {
+                return Err(ApiError::conflict("the Board is archived"));
+            }
+            if view.owner == invitee || view.grants().can_post(invitee) {
+                return Err(ApiError::conflict(
+                    "the invitee already holds this Board's Post role or higher",
+                ));
+            }
+        }
         if principal == (GroupPrincipal::User { id: view.owner }) {
             return Err(ApiError::invalid_argument(
                 "the Board Owner's role is implicit",

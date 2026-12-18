@@ -38,6 +38,7 @@ mod email_change;
 mod external;
 mod identity;
 mod invitations;
+mod landing;
 mod mail_smtp;
 mod mail_test;
 mod membership;
@@ -891,7 +892,7 @@ impl Fixture {
             self._running
                 .hosting
                 .cp
-                .create_space_invitation_idempotent(&account, space_id, None, 1, None),
+                .create_space_invitation_idempotent(&account, space_id, None, 1, None, None, None),
         )
         .await
         .expect("a Space invitation");

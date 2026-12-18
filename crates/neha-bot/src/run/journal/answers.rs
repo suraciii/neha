@@ -1137,6 +1137,23 @@ pub fn space_management_summary(
                 to
             )
         }
+        Management::CreateInvite(arguments) => {
+            let target = match (arguments.landing_kind.as_deref(), arguments.landing_id) {
+                (Some(kind), Some(_)) => match named {
+                    Some(name) => {
+                        let kind = if kind == "board" { "Board" } else { "Group" };
+                        format!(" into {kind} {name:?}")
+                    }
+                    None => format!(" with a {kind} landing"),
+                },
+                _ => String::new(),
+            };
+            let max_uses = arguments.max_uses.unwrap_or(1);
+            format!(
+                "Create a Space invitation{target} (up to {max_uses} use{}, valid for 7 days)",
+                if max_uses == 1 { "" } else { "s" }
+            )
+        }
         _ => format!("Manage Space with {}", call.name()),
     };
     clip_summary(&sanitize_text(&text))

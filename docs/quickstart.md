@@ -309,8 +309,12 @@ List the pending Space invitations and when each expires, or revoke one before i
 
 ```bash
 target/debug/neha invitation list
+target/debug/neha invitation link <invitation-id>
 target/debug/neha invitation revoke <invitation-id>
 ```
+
+`invitation link` prints a pending link invitation's link again for its
+creator, a Space Owner, or an Admin.
 
 The invited person opens the link in an app or a browser, chooses a username and password, and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 

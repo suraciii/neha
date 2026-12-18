@@ -42,6 +42,20 @@ pub(crate) fn bounded_mcp_error(error: Option<String>) -> Option<String> {
     error.map(|error| truncate_utf8_bytes(&error, MAX_MCP_ERROR_BYTES).to_owned())
 }
 
+/// The longest managed office Python path a greeting may report.
+pub const MAX_OFFICE_PYTHON_BYTES: usize = 512;
+
+/// Returns whether a greeting's managed office Python path may be shown.
+///
+/// The path enters a Bot's prompt and may be handed to a shell, so it must be
+/// non-empty, carry no control characters, and stay within
+/// [`MAX_OFFICE_PYTHON_BYTES`].
+pub(crate) fn valid_office_python(path: &str) -> bool {
+    !path.trim().is_empty()
+        && path.len() <= MAX_OFFICE_PYTHON_BYTES
+        && !path.chars().any(char::is_control)
+}
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
@@ -384,6 +398,11 @@ pub struct ComputerLink {
     /// Why the Computer's local `mcp.json` was refused, when the greeting
     /// reported the configuration unusable.
     mcp_error: Mutex<Option<String>>,
+    /// The managed office Python interpreter the latest greeting reported.
+    ///
+    /// Only a Local Computer's greeting sets one; a non-Local greeting, an
+    /// older greeting without the field, and disconnecting clear it.
+    office_python: Mutex<Option<String>>,
     /// Tools last listed for each configured Computer MCP server. A cached
     /// list serves discovery without starting a cold server; an explicit
     /// on-demand load still asks the Computer when no list is cached.
@@ -503,6 +522,7 @@ impl ComputerLink {
             writer_abort: Mutex::new(None),
             mcp_servers: Mutex::new(Vec::new()),
             mcp_error: Mutex::new(None),
+            office_python: Mutex::new(None),
             mcp_tools: Mutex::new(HashMap::new()),
             mcp_failed_at: Mutex::new(HashMap::new()),
             mcp_warming: Mutex::new(HashSet::new()),
@@ -580,6 +600,28 @@ impl ComputerLink {
             .lock()
             .expect("computer mcp error lock")
             .clone()
+    }
+
+    /// Records the managed office Python interpreter one greeting reported.
+    ///
+    /// A path outside the Host's bounds is dropped, and `None` clears any
+    /// value an earlier greeting on this channel recorded.
+    pub fn set_office_python(&self, path: Option<String>) {
+        *self
+            .office_python
+            .lock()
+            .expect("computer office python lock") = path.filter(|path| valid_office_python(path));
+    }
+
+    /// The managed office Python interpreter this channel's Computer reported.
+    #[must_use]
+    pub fn office_python(&self) -> Option<String> {
+        self.office_python
+            .lock()
+            .expect("computer office python lock")
+            .as_deref()
+            .filter(|path| valid_office_python(path))
+            .map(ToOwned::to_owned)
     }
 
     /// Returns the tools last listed for one configured server.
@@ -1995,6 +2037,17 @@ impl ComputerLinks {
             .cloned()
     }
 
+    /// Returns the managed office Python interpreter a live Local Computer's
+    /// greeting reported, when the Host accepts the path.
+    ///
+    /// Only a Local Computer's handshake stores one; a non-Local Computer, an
+    /// older greeting without the field, and a disconnected or removed channel
+    /// all return `None`.
+    #[must_use]
+    pub fn local_office_python(&self, computer: Id) -> Option<String> {
+        self.link(computer).and_then(|link| link.office_python())
+    }
+
     /// Registers a Computer's new channel, replacing one that still lingers.
     pub fn connect(
         &self,
@@ -2124,6 +2177,7 @@ impl ComputerLinks {
             current
         };
         link.close();
+        link.set_office_python(None);
         if current {
             self.notify_channel_change(link.computer);
         }
@@ -2156,6 +2210,10 @@ impl ComputerLinks {
             .lock()
             .expect("computer read isolation lock")
             .remove(&computer);
+        // A removed Computer must not keep offering its managed interpreter.
+        if let Some(link) = self.link(computer) {
+            link.set_office_python(None);
+        }
     }
 
     /// Removes every channel and capability the Computer had.
@@ -2250,8 +2308,8 @@ mod tests {
 
     use super::{
         AccessCapabilities, Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, MAX_MCP_ERROR_BYTES,
-        OFFLINE, RequestAttempt, ScreenDeclaration, answer, bounded_mcp_error,
-        workspace_path_style,
+        MAX_OFFICE_PYTHON_BYTES, OFFLINE, RequestAttempt, ScreenDeclaration, answer,
+        bounded_mcp_error, workspace_path_style,
     };
 
     fn connected() -> (
@@ -3110,5 +3168,82 @@ mod tests {
         assert!(bounded.len() >= MAX_MCP_ERROR_BYTES - 1);
         assert!(long.starts_with(&bounded));
         assert_eq!(bounded_mcp_error(None), None);
+    }
+
+    #[test]
+    fn a_local_computers_managed_office_python_is_kept_until_cleared_disconnected_or_removed() {
+        let (links, computer, link, _outgoing) = connected();
+        assert_eq!(
+            links.local_office_python(computer),
+            None,
+            "a channel that never reported a path has none"
+        );
+
+        let path = "/home/ada/.neha/runtime/office/bin/python";
+        link.set_office_python(Some(path.to_owned()));
+        assert_eq!(
+            links.local_office_python(computer),
+            Some(path.to_owned()),
+            "a live channel reports the verified managed Python"
+        );
+
+        // A later greeting without the field clears the old value.
+        link.set_office_python(None);
+        assert_eq!(links.local_office_python(computer), None);
+
+        // Reconnecting with an old greeting replaces the link and clears it.
+        link.set_office_python(Some(path.to_owned()));
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let replacement = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+        assert_eq!(
+            links.local_office_python(computer),
+            None,
+            "a replacement greeting without the field clears the old path"
+        );
+
+        replacement.set_office_python(Some(path.to_owned()));
+        assert!(links.disconnect(&replacement));
+        assert_eq!(
+            links.local_office_python(computer),
+            None,
+            "disconnecting clears the managed Python"
+        );
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let removed = links.connect(computer, frames, AccessCapabilities::SUPPORTED);
+        removed.set_office_python(Some(path.to_owned()));
+        links.clear_metadata(computer);
+        assert_eq!(
+            links.local_office_python(computer),
+            None,
+            "removing a Computer clears its managed Python"
+        );
+    }
+
+    #[test]
+    fn a_reported_managed_office_python_must_be_bounded_and_free_of_control_characters() {
+        let (links, computer, link, _outgoing) = connected();
+        let overlong = format!("/{}", "a".repeat(MAX_OFFICE_PYTHON_BYTES));
+        for rejected in [
+            String::new(),
+            "   ".to_owned(),
+            "/home/ada/.neha/runtime/office/bin/python\ninjected".to_owned(),
+            "/home/ada/.neha/runtime/office/bin/python\0".to_owned(),
+            "/home/ada/.neha/runtime/office/bin/python\t".to_owned(),
+            "/home/ada/office/\u{7}/python".to_owned(),
+            overlong,
+        ] {
+            link.set_office_python(Some(rejected.clone()));
+            assert_eq!(
+                links.local_office_python(computer),
+                None,
+                "a path outside the Host bounds is dropped: {rejected:?}"
+            );
+        }
+
+        let max = format!("/{}", "a".repeat(MAX_OFFICE_PYTHON_BYTES - 1));
+        assert_eq!(max.len(), MAX_OFFICE_PYTHON_BYTES);
+        link.set_office_python(Some(max.clone()));
+        assert_eq!(links.local_office_python(computer), Some(max));
     }
 }

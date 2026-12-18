@@ -510,8 +510,59 @@ pub trait SpaceDirectory: Send + Sync {
         label: Option<&'a str>,
         max_uses: u32,
         recipient: Option<&'a str>,
+        landing_kind: Option<&'a str>,
+        landing_id: Option<Id>,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>>;
+
+    /// Returns one invitation's secret-free metadata and whether the caller may
+    /// manage it, for any active Member of its Space.
+    fn invitation_status<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _invitation_id: Id,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitation, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    /// Re-derives one pending link invitation's shareable URL for its creator
+    /// or a Space Owner/Admin.
+    fn invitation_url<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+        _invitation_id: Id,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    /// Creates one link invitation on behalf of a delegated subject and returns
+    /// only its secret-free metadata.
+    #[allow(clippy::too_many_arguments)]
+    fn create_invitation_for_subject<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_subject: &'a str,
+        _label: Option<&'a str>,
+        _max_uses: u32,
+        _landing_kind: Option<&'a str>,
+        _landing_id: Option<Id>,
+        _request_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitation, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    /// Re-derives one pending link invitation's URL on behalf of a delegated
+    /// subject.
+    fn invitation_url_for_subject<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_subject: &'a str,
+        _invitation_id: Id,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
 
     /// Revokes one pending invitation in this Space.
     fn revoke_invitation<'a>(
@@ -638,6 +689,7 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_invitation<'a>(
         &'a self,
         _space_id: &'a str,
@@ -645,6 +697,8 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         _label: Option<&'a str>,
         _max_uses: u32,
         _recipient: Option<&'a str>,
+        _landing_kind: Option<&'a str>,
+        _landing_id: Option<Id>,
         _request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })

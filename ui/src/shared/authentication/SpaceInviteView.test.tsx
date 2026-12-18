@@ -53,6 +53,45 @@ afterEach(() => {
 });
 
 describe("Space invitation", () => {
+  it("names the Board an invitation lands the new Member on", async () => {
+    const boardId = "0190a5b0-0000-7000-8000-000000000001";
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({
+        ...lookup,
+        landing_kind: "board",
+        landing_id: boardId,
+        landing_title: "Launch Board",
+      }),
+    );
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() => expect(view.getByText("Board “Launch Board”")).toBeTruthy());
+    expect(view.getByText("Collaboration target")).toBeTruthy();
+  });
+
+  it("names the Group an invitation lands the new Member in", async () => {
+    const groupId = "0190a5b0-0000-7000-8000-000000000002";
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({
+        ...lookup,
+        landing_kind: "group",
+        landing_id: groupId,
+        landing_title: "Design",
+      }),
+    );
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() => expect(view.getByText("Group “Design”")).toBeTruthy());
+  });
+
+  it("keeps the landing row off an invitation with no landing target", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() => expect(view.getByLabelText("Username")).toBeTruthy());
+    expect(view.queryByText("Collaboration target")).toBeNull();
+  });
+
   it("registers a Local User with token, username, and password only", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

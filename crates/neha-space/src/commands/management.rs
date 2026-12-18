@@ -1,20 +1,26 @@
 //! Space management Bot tools backed by the real command handlers.
 
 use neha::id::Id;
-use neha::record::{ApprovalReason, GroupPrincipal, McpScope, RunStatus, SkillLibrary, TaskState};
+use neha::record::{
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, BoardOpen, CardData,
+    GroupPrincipal, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
+    SettingsSection, SkillLibrary, TaskState,
+};
 use neha::surface::{
     BotCreate, BotUpdate, ComputerSshCreate, ComputerSshProbe, GroupCreate, GroupUpdate,
 };
 use neha_loop::tools::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
-    CreateBoardArguments, ReadBoardArguments, ReadContextArguments, SPACE_ADD_SSH_COMPUTER,
-    SpaceManagementCall, is_space_management_read,
+    CreateBoardArguments, CreateInviteArguments, ReadBoardArguments, ReadContextArguments,
+    SPACE_ADD_SSH_COMPUTER, SpaceManagementCall, is_space_management_read,
 };
 use serde_json::{Value, json};
 
 use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
+use crate::config::DeploymentMode;
+use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::state::{HasGrants, State, StateAccess, TaskView};
 use neha_bot::run::RunLog;
@@ -313,6 +319,11 @@ async fn serve(
                     .await?;
             (Ok(outcome.result), outcome.queued)
         }
+        SpaceManagementCall::CreateInvite(arguments) => {
+            let result =
+                serve_create_invite(plane, log, action, command, &fingerprint, arguments).await?;
+            (Ok(result), Vec::new())
+        }
         SpaceManagementCall::ListBots
         | SpaceManagementCall::ListComputers
         | SpaceManagementCall::ListGroups
@@ -322,6 +333,11 @@ async fn serve(
         | SpaceManagementCall::ListCapabilities
         | SpaceManagementCall::Info
         | SpaceManagementCall::AttentionSummary => {
+            return Err(ApiError::internal(
+                "a read call reached the write dispatcher",
+            ));
+        }
+        SpaceManagementCall::ListMembers => {
             return Err(ApiError::internal(
                 "a read call reached the write dispatcher",
             ));
@@ -1525,6 +1541,380 @@ fn sanitise_management_error(error: ApiError) -> ApiError {
     }
 }
 
+/// The most Members one `space_list_members` answer carries.
+const MAX_LISTED_MEMBERS: usize = 200;
+
+/// The most action Cards one Run may present.
+const MAX_ACTION_CARDS_PER_RUN: usize = 2;
+
+/// Returns the active Members of the Space without contact details.
+fn list_members(state: &State) -> Value {
+    let mut members: Vec<_> = state.users.values().collect();
+    members.sort_by(|left, right| {
+        left.display_name
+            .cmp(&right.display_name)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    members.truncate(MAX_LISTED_MEMBERS);
+    let members: Vec<Value> = members
+        .into_iter()
+        .map(|user| {
+            json!({
+                "id": user.id,
+                "display_name": user.display_name,
+                "role": user.role.as_str(),
+            })
+        })
+        .collect();
+    json!({"members": members})
+}
+
+/// Creates one restricted Space invitation and stages its Card.
+///
+/// Only a Hosted Space offers invitations; the Host directory enforces that
+/// the acting subject is the Space Owner or an Admin. The tool never returns
+/// or records a token or URL.
+async fn serve_create_invite(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    command: Id,
+    fingerprint: &str,
+    arguments: CreateInviteArguments,
+) -> Result<Value, ApiError> {
+    if plane.deployment == DeploymentMode::Local || plane.solo_local() {
+        return Err(ApiError::invalid_argument(
+            "invitations require a Hosted Space; a Local Space cannot create invitation links",
+        ));
+    }
+    let landing_title = match (&arguments.landing_kind, arguments.landing_id) {
+        (None, None) => None,
+        (Some(kind), Some(landing_id)) => {
+            if !matches!(kind.as_str(), "board" | "group") {
+                return Err(ApiError::invalid_argument(
+                    "an invitation landing kind is board or group",
+                ));
+            }
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            Some(crate::commands::landing::validate_landing_target(
+                &state, log.acting, kind, landing_id,
+            )?)
+        }
+        _ => {
+            return Err(ApiError::invalid_argument(
+                "landing_kind and landing_id are named together or not at all",
+            ));
+        }
+    };
+    let label = arguments
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty());
+    if let Some(label) = label
+        && (label.chars().count() > neha::record::MAX_INVITATION_LABEL_CHARS
+            || label.chars().any(char::is_control))
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "an invitation label is 1 to {} characters without control characters",
+            neha::record::MAX_INVITATION_LABEL_CHARS
+        )));
+    }
+    let max_uses = arguments.max_uses.unwrap_or(1);
+    if !(1..=10).contains(&max_uses) {
+        return Err(ApiError::invalid_argument(
+            "an invitation admits between 1 and 10 uses",
+        ));
+    }
+    let subject = plane
+        .identity
+        .delegated_subject(log.acting)
+        .await
+        .map_err(crate::error::identity_error)?
+        .ok_or_else(|| {
+            ApiError::forbidden("this Space has no Hosted identity for the acting User")
+        })?;
+    let request_id = format!("tool:{action}");
+    let invitation = plane
+        .directory
+        .create_invitation_for_subject(
+            &plane.space_id,
+            &subject,
+            label,
+            max_uses,
+            arguments.landing_kind.as_deref(),
+            arguments.landing_id,
+            Some(request_id.as_str()),
+        )
+        .await
+        .map_err(ApiError::from)?;
+    let reference = InvitationCardReference {
+        invitation_id: invitation.id,
+        created_by: log.acting,
+        max_uses: invitation.max_uses,
+        expires_at: invitation.expires_at,
+        landing_kind: invitation
+            .landing_kind
+            .clone()
+            .or_else(|| arguments.landing_kind.clone()),
+        landing_id: invitation.landing_id.or(arguments.landing_id),
+        landing_title: invitation.landing_title.clone().or(landing_title),
+        label: invitation
+            .label
+            .clone()
+            .or_else(|| label.map(str::to_owned)),
+    };
+    reference
+        .validate()
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let card = CardData {
+        kind: INVITATION_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(serde_json::to_value(&reference).map_err(crate::commands::json_error)?),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: None,
+    };
+    card.validate()
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let result = json!({
+        "invitation_id": reference.invitation_id,
+        "status": invitation.status,
+        "landing_kind": reference.landing_kind,
+        "landing_title": reference.landing_title,
+        "expires_at": reference.expires_at,
+        "max_uses": reference.max_uses,
+    });
+    plane
+        .store
+        .record_command_result(command, fingerprint, result.clone())
+        .await
+        .map_err(crate::commands::store_error)?;
+    log.stage_card(
+        action,
+        vec![
+            MessageDraft::bot_card(
+                log.bot,
+                log.acting,
+                log.chat,
+                Id::new(),
+                String::new(),
+                Some(log.run),
+                card,
+            )
+            .into_draft(),
+        ],
+    );
+    Ok(result)
+}
+
+/// Presents one navigation-only action bar in the acting Run's reply.
+///
+/// The target is validated against the Space's current state and each Run may
+/// present at most two action Cards. The Card is staged so it commits in the
+/// same append as the action's result.
+pub(crate) async fn present_action(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    arguments: ActionCardInput,
+) -> Result<Value, ApiError> {
+    check_authority(log)?;
+    let input = arguments.normalized();
+    input
+        .validate()
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    validate_action_target(plane, log.acting, &input.target)?;
+    let card = CardData {
+        kind: ACTION_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(serde_json::to_value(&input).map_err(crate::commands::json_error)?),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+        task: None,
+    };
+    card.validate()
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let draft = MessageDraft::bot_card(
+        log.bot,
+        log.acting,
+        log.chat,
+        Id::new(),
+        String::new(),
+        Some(log.run),
+        card,
+    )
+    .into_draft();
+    // Count the action Cards this Run already committed; the projection may
+    // preload only part of the history, so the record is the authority.
+    let recorded = recorded_action_cards(plane, log).await?;
+    let mut cards = log
+        .cards
+        .lock()
+        .map_err(|_| ApiError::internal("card lock"))?;
+    let staged = cards
+        .values()
+        .flatten()
+        .filter(|draft| {
+            draft.kind == neha::record::EventKind::MessageAdded
+                && draft
+                    .data
+                    .get("card")
+                    .and_then(|card| card.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some(ACTION_CARD_KIND)
+        })
+        .count();
+    if recorded.saturating_add(staged) >= MAX_ACTION_CARDS_PER_RUN {
+        return Err(ApiError::invalid_argument(
+            "at most two action cards may be presented in one Run",
+        ));
+    }
+    cards.insert(action, vec![draft]);
+    Ok(json!({"presented": true}))
+}
+
+/// Counts the action Cards a Run's committed Messages already carry.
+async fn recorded_action_cards(plane: &CommandPlane, log: &RunLog<'_>) -> Result<usize, ApiError> {
+    let run_seq = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&log.run)
+            .map(|run| run.seq)
+            .ok_or_else(|| ApiError::internal("the run is gone"))?
+    };
+    let reader = plane.store.reader();
+    let mut recorded = 0usize;
+    let mut cursor = run_seq;
+    loop {
+        let Ok(page) = reader
+            .message_page(crate::store::read::MessagePageQuery {
+                chat: log.chat,
+                thread: None,
+                roots_only: false,
+                after: Some(cursor),
+                before: None,
+                message: None,
+                limit: 256,
+            })
+            .await
+        else {
+            return Err(ApiError::internal("the record could not be read"));
+        };
+        if page.messages.is_empty() {
+            break;
+        }
+        let mut last = cursor;
+        for message in &page.messages {
+            last = message.seq;
+            if message.run == Some(log.run)
+                && message
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card.kind == ACTION_CARD_KIND)
+            {
+                recorded += 1;
+            }
+        }
+        if !page.has_more || last <= cursor {
+            break;
+        }
+        cursor = last;
+    }
+    Ok(recorded)
+}
+
+/// Checks that a presentation target exists and the acting User may open it.
+fn validate_action_target(
+    plane: &CommandPlane,
+    acting: Id,
+    target: &ActionTarget,
+) -> Result<(), ApiError> {
+    let solo_local = plane.solo_local();
+    match target {
+        ActionTarget::Settings {
+            section: SettingsSection::General | SettingsSection::Members,
+            ..
+        } if solo_local => {
+            return Err(ApiError::forbidden(
+                "a personal Local Space does not offer that Settings section",
+            ));
+        }
+        ActionTarget::Board {
+            open: BoardOpen::Share,
+            ..
+        } if solo_local => {
+            return Err(ApiError::forbidden(
+                "a personal Local Space does not share Boards",
+            ));
+        }
+        ActionTarget::RemoteAccess if plane.deployment != DeploymentMode::Local => {
+            return Err(ApiError::forbidden(
+                "remote access is available only in the Local desktop app",
+            ));
+        }
+        _ => {}
+    }
+    match target {
+        ActionTarget::Plugin { plugin } => {
+            let installed = {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .plugins
+                    .iter()
+                    .any(|view| view.name == *plugin || view.plugin.to_string() == *plugin)
+            };
+            if !installed && crate::builtin_plugins::find(plugin).is_none() {
+                return Err(ApiError::not_found("no such plugin"));
+            }
+        }
+        ActionTarget::Board { board_id, open } => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let Some(board) = state.reads_board(*board_id, acting) else {
+                return Err(ApiError::not_found("no such Board"));
+            };
+            if *open == BoardOpen::Share && !board.grants().can_manage(acting) {
+                return Err(ApiError::forbidden(
+                    "only a Board manager may share the Board",
+                ));
+            }
+        }
+        ActionTarget::Group { group_id, .. } => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            if state.reads_group(*group_id, acting).is_none() {
+                return Err(ApiError::not_found("no such Group"));
+            }
+        }
+        ActionTarget::Settings { .. }
+        | ActionTarget::RemoteAccess
+        | ActionTarget::PluginsTab { .. }
+        | ActionTarget::Automations => {}
+    }
+    Ok(())
+}
+
 async fn read(
     plane: &CommandPlane,
     log: &RunLog<'_>,
@@ -1604,6 +1994,14 @@ async fn read(
                 .map_err(|_| ApiError::internal("state lock"))?;
             check_authority_state(&state, log)?;
             Ok(list_capabilities(&state, log))
+        }
+        SpaceManagementCall::ListMembers => {
+            let state = plane
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            check_authority_state(&state, log)?;
+            Ok(list_members(&state))
         }
         SpaceManagementCall::Info => {
             {

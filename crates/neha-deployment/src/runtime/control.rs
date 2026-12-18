@@ -73,6 +73,10 @@ pub(crate) enum ControlRequest {
         space_id: Id,
         account_id: Id,
         display_name: String,
+        invitation_id: Option<Id>,
+        landing_kind: Option<String>,
+        landing_id: Option<Id>,
+        inviter_subject: Option<String>,
     },
     /// Close a disabled Account's sockets, Runs, and owned Workers.
     AccountFreeze { space_id: Id, account_id: Id },
@@ -127,8 +131,19 @@ impl ControlRequest {
             Self::MemberProvision {
                 account_id,
                 display_name,
+                invitation_id,
+                landing_kind,
+                landing_id,
+                inviter_subject,
                 ..
-            } => json!({"account_id": account_id, "display_name": display_name}),
+            } => json!({
+                "account_id": account_id,
+                "display_name": display_name,
+                "invitation_id": invitation_id,
+                "landing_kind": landing_kind,
+                "landing_id": landing_id,
+                "inviter_subject": inviter_subject,
+            }),
             Self::AccountFreeze { account_id, .. } => json!({"account_id": account_id}),
             Self::SessionRevoke {
                 account_id,
@@ -218,6 +233,7 @@ impl Hosting {
         space_id: Id,
         account_id: Id,
         display_name: &str,
+        invitation: Option<super::membership::InvitationEntry<'_>>,
     ) -> Result<ControlDelivery, HostingError> {
         #[cfg(feature = "postgres")]
         {
@@ -228,6 +244,14 @@ impl Hosting {
                         space_id,
                         account_id,
                         display_name: display_name.to_owned(),
+                        invitation_id: invitation.and_then(|entry| entry.invitation_id),
+                        landing_kind: invitation
+                            .and_then(|entry| entry.landing_kind)
+                            .map(str::to_owned),
+                        landing_id: invitation.and_then(|entry| entry.landing_id),
+                        inviter_subject: invitation
+                            .and_then(|entry| entry.inviter_subject)
+                            .map(str::to_owned),
                     },
                     owner,
                     false,
@@ -237,7 +261,7 @@ impl Hosting {
         }
         #[cfg(not(feature = "postgres"))]
         {
-            let _ = (space_id, account_id, display_name);
+            let _ = (space_id, account_id, display_name, invitation);
             Err(HostingError::Unavailable(
                 "Cluster Member provisioning needs PostgreSQL".to_owned(),
             ))
@@ -715,11 +739,43 @@ impl Hosting {
             ControlRequest::MemberProvision {
                 account_id,
                 display_name,
+                invitation_id,
+                landing_kind,
+                landing_id,
+                inviter_subject,
                 ..
             } => {
-                self.local_runtime(space_id).await?;
+                let runtime = self.local_runtime(space_id).await?;
                 self.ensure_cluster_identity(space_id, *account_id, display_name)
                     .await?;
+                if let (
+                    Some(invitation_id),
+                    Some(landing_kind),
+                    Some(landing_id),
+                    Some(inviter_subject),
+                ) = (
+                    invitation_id,
+                    landing_kind.as_deref(),
+                    landing_id,
+                    inviter_subject.as_deref(),
+                ) {
+                    let invitee_subject = self.cp.subject(space_id, *account_id);
+                    runtime
+                        .server
+                        .apply_invitation_landing(
+                            *invitation_id,
+                            inviter_subject,
+                            &invitee_subject,
+                            landing_kind,
+                            *landing_id,
+                        )
+                        .await
+                        .map_err(|error| {
+                            HostingError::Unavailable(format!(
+                                "the invitation landing could not be applied: {error}"
+                            ))
+                        })?;
+                }
                 Ok(StatusCode::NO_CONTENT)
             }
             ControlRequest::AccountFreeze { account_id, .. } => {
@@ -1093,6 +1149,10 @@ impl Hosting {
                     space_id,
                     account_id: body.account_id,
                     display_name: body.display_name,
+                    invitation_id: body.invitation_id,
+                    landing_kind: body.landing_kind,
+                    landing_id: body.landing_id,
+                    inviter_subject: body.inviter_subject,
                 }
             }
             "account-freeze" => {
@@ -1198,6 +1258,14 @@ struct MemberCleanupBody {
 struct MemberProvisionBody {
     account_id: Id,
     display_name: String,
+    #[serde(default)]
+    invitation_id: Option<Id>,
+    #[serde(default)]
+    landing_kind: Option<String>,
+    #[serde(default)]
+    landing_id: Option<Id>,
+    #[serde(default)]
+    inviter_subject: Option<String>,
 }
 
 #[derive(Deserialize)]

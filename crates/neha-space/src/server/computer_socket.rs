@@ -928,6 +928,7 @@ async fn handle_computer_socket(
                             app_control_driver,
                             mcp_servers,
                             mcp_error,
+                            office_python,
                         }) => Some((
                             version,
                             named,
@@ -958,6 +959,7 @@ async fn handle_computer_socket(
                             workspace,
                             mcp_servers,
                             mcp_error,
+                            office_python,
                         )),
                         _ => None,
                     }
@@ -981,6 +983,7 @@ async fn handle_computer_socket(
         workspace,
         mcp_servers,
         mcp_error,
+        office_python,
     )) = hello
     else {
         return;
@@ -990,17 +993,13 @@ async fn handle_computer_socket(
     // runs natively as the machine's own user by design, so its greeting
     // states `sandbox: false` and the owner's execution policy, not a fence,
     // is what governs it.
-    let hosted = server
+    let kind = server
         .state
         .read()
         .ok()
-        .and_then(|state| {
-            state
-                .computers
-                .get(&computer)
-                .map(|view| view.kind == "hosted")
-        })
-        .unwrap_or(true);
+        .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
+    let hosted = kind.as_deref().is_none_or(|kind| kind == "hosted");
+    let local = kind.as_deref() == Some("local");
     if !supported_channel_version(version) || named != computer.to_string() || (hosted && !sandbox)
     {
         let reason = if !supported_channel_version(version) {
@@ -1165,6 +1164,10 @@ async fn handle_computer_socket(
     );
     link.set_mcp_servers(mcp_servers);
     link.set_mcp_error(crate::computer_link::bounded_mcp_error(mcp_error));
+    // Only a Local Computer serves its owner's machine; a Hosted Worker or
+    // any other kind reports no managed office Python. A greeting without the
+    // field clears any value an earlier link carried.
+    link.set_office_python(if local { office_python } else { None });
     link.set_reported_workspace(reported_workspace);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous

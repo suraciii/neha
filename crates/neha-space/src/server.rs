@@ -70,7 +70,8 @@ pub(crate) use computer_socket::{
 };
 pub use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 pub use directory::{
-    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
+    SpaceDirectoryMember,
 };
 pub(crate) use fanout::FanoutRouter;
 use files::{
@@ -384,6 +385,29 @@ impl Startup {
 pub type RosterSnapshot = (Vec<(Id, neha::role::Role)>, neha::seq::Seq);
 
 impl SpaceServer {
+    /// Grants an accepted invitation's landing authority once its Member's
+    /// Space-local identity exists. A deleted target or a lost inviter grant is
+    /// a safe no-op; a storage failure is returned so a Cluster provision can
+    /// retry.
+    pub async fn apply_invitation_landing(
+        &self,
+        invitation_id: Id,
+        inviter_subject: &str,
+        invitee_subject: &str,
+        landing_kind: &str,
+        landing_id: Id,
+    ) -> Result<(), ApiError> {
+        crate::commands::landing::apply_invitation_landing(
+            &self.plane,
+            invitation_id,
+            inviter_subject,
+            invitee_subject,
+            landing_kind,
+            landing_id,
+        )
+        .await
+    }
+
     /// Writes the Local Computer ticket for a delegated Space Owner.
     ///
     /// Hosting opens delegated Spaces directly rather than through the standalone

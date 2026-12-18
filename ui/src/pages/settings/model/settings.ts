@@ -4,7 +4,7 @@
 // dialog's route, its phone history and the session's sign-out; the page owns
 // everything the dialog does.
 import type { Accessor, StoreSetter } from "solid-js";
-import { createEffect, onCleanup, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type {
   Account,
   ApprovalMode,
@@ -61,6 +61,32 @@ import type { SettingsState } from "./store";
 // Space policy fields the Space-origin bootstrap may carry while an older
 // Control Plane config answer omits them.
 type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+
+// A one-shot request from a navigation target to open the Computers section's
+// add flow. The counter stays pending until the section consumes it, so the
+// request survives the dialog opening and a repeated open never replays it.
+const [computerAddRequestSignal, setComputerAddRequest] = createSignal(0);
+let computerAddConsumed = 0;
+
+export function requestComputerAdd(): void {
+  setComputerAddRequest((count) => count + 1);
+}
+
+export function computerAddRequest(): number {
+  return computerAddRequestSignal();
+}
+
+export function consumeComputerAdd(requested: number): boolean {
+  if (requested === computerAddConsumed) return false;
+  computerAddConsumed = requested;
+  return true;
+}
+
+/** Drops a pending add-flow request when the signed-in session leaves. */
+export function clearComputerAddRequest(): void {
+  setComputerAddRequest(0);
+  computerAddConsumed = 0;
+}
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the

@@ -2123,7 +2123,7 @@ async fn a_primary_bot_loads_space_tools_on_demand_without_reordering() {
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     let group_line = format!(
         "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
-        neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+        neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1
     );
     assert_eq!(
         system.matches(&group_line).count(),

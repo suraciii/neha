@@ -179,9 +179,11 @@ export function botModelReadiness(
   models: readonly Model[],
   providers: readonly Provider[],
 ): BotModelReadiness {
+  // A default-following Bot follows the Space's shared default, never a
+  // Personal Model that happens to carry the flag.
   const resolved =
     bot.model === null
-      ? models.find((known) => known.is_default)
+      ? models.find((known) => known.is_default && (known.scope ?? "space") !== "personal")
       : models.find((known) => known.id === bot.model);
   if (resolved !== undefined && modelUsable(resolved, providers)) {
     return "ready";

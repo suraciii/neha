@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
+use neha::time::Timestamp;
 
+use neha_host::store;
 use neha_space::identity::Account;
 use neha_space::server::{
     BoxFuture, SpaceDirectory, SpaceDirectoryError, SpaceDirectoryInvitation,
@@ -12,7 +14,7 @@ use neha_space::server::{
 };
 use neha_space::space_backend::DepartureImpact;
 
-use super::{HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError};
+use super::{HostAccount, HostSpace, HostSpaceInvitation, Hosting, HostingError};
 
 /// Owns the Hosting handle behind a Space's scoped directory seam.
 pub(super) struct HostingDirectory(Arc<Hosting>);
@@ -27,7 +29,7 @@ impl std::ops::Deref for HostingDirectory {
 
 impl Hosting {
     /// Returns this deployment's Space-scoped Settings directory seam.
-    pub(super) fn directory(self: &Arc<Self>) -> Arc<dyn SpaceDirectory> {
+    pub(crate) fn directory(self: &Arc<Self>) -> Arc<dyn SpaceDirectory> {
         Arc::new(HostingDirectory(Arc::clone(self)))
     }
 
@@ -105,6 +107,211 @@ impl Hosting {
             return Err(SpaceDirectoryError::not_found("no such Member"));
         }
         Ok((space, account))
+    }
+
+    /// Resolves a delegated subject to its active Host Account in this active
+    /// Space, after the same directory reconciliation `directory_caller` runs.
+    async fn directory_subject_caller(
+        &self,
+        space_id: &str,
+        subject: &str,
+    ) -> Result<(HostSpace, HostAccount), SpaceDirectoryError> {
+        let space_id = parse_space(space_id)?;
+        let space = self
+            .cp
+            .store
+            .space(space_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|space| space.status == "active" && space.deleted_at.is_none())
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?;
+        let synced = self.sync_space_checked(&space).await.map_err(|error| {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.settings_sync_failed",
+                space = %space_id,
+                error = %error,
+                "an invitation request was refused before directory authorization"
+            );
+            SpaceDirectoryError::unavailable(
+                "the Space directory is unavailable; retry the request",
+            )
+        })?;
+        let space = if synced {
+            self.cp
+                .store
+                .space(space_id)
+                .await
+                .map_err(directory_error)?
+                .filter(|space| space.status == "active" && space.deleted_at.is_none())
+                .ok_or_else(|| SpaceDirectoryError::not_found("no such Space"))?
+        } else {
+            space
+        };
+        let account_id = self
+            .cp
+            .resolve_active_member_account(space.id, subject)
+            .await
+            .map_err(directory_error)?
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
+        let account = self
+            .cp
+            .store
+            .account(account_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|account| account.status == "active")
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such Member"))?;
+        if self
+            .cp
+            .store
+            .space_membership(space.id, account.id)
+            .await
+            .map_err(directory_error)?
+            .is_none()
+        {
+            return Err(SpaceDirectoryError::not_found("no such Member"));
+        }
+        Ok((space, account))
+    }
+
+    /// Reads the readable title of one Board or Group landing target.
+    pub(super) async fn landing_title(
+        &self,
+        space_id: Id,
+        kind: &str,
+        landing_id: Id,
+    ) -> Option<String> {
+        if !matches!(kind, "board" | "group") {
+            return None;
+        }
+        self.cp
+            .space_backend
+            .landing_title(space_id, kind, landing_id)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Resolves the landing fields an invitation response may reveal, omitting
+    /// every one of them when the target was deleted or is unreadable.
+    async fn landing_fields(
+        &self,
+        space_id: Id,
+        landing_kind: Option<String>,
+        landing_id: Option<Id>,
+    ) -> (Option<String>, Option<Id>, Option<String>) {
+        match (landing_kind, landing_id) {
+            (Some(kind), Some(id)) if matches!(kind.as_str(), "board" | "group") => {
+                match self.landing_title(space_id, &kind, id).await {
+                    Some(title) => (Some(kind), Some(id), Some(title)),
+                    None => (None, None, None),
+                }
+            }
+            _ => (None, None, None),
+        }
+    }
+
+    /// Builds the secret-free invitation shape one response returns.
+    async fn directory_invitation(
+        &self,
+        space_id: Id,
+        invitation: HostSpaceInvitation,
+        can_manage: bool,
+    ) -> SpaceDirectoryInvitation {
+        let now = Timestamp::now().as_microseconds();
+        let status = invitation_status(invitation.status(now)).to_owned();
+        let (landing_kind, landing_id, landing_title) = self
+            .landing_fields(space_id, invitation.landing_kind, invitation.landing_id)
+            .await;
+        SpaceDirectoryInvitation {
+            id: invitation.id,
+            created_at: invitation.created_at,
+            expires_at: invitation.expires_at,
+            status,
+            label: invitation.label,
+            max_uses: invitation.max_uses,
+            use_count: invitation.use_count,
+            kind: invitation_kind(invitation.kind).to_owned(),
+            recipient: can_manage.then_some(invitation.recipient).flatten(),
+            landing_kind,
+            landing_id,
+            landing_title,
+            can_manage,
+        }
+    }
+
+    /// Re-derives one pending link invitation's URL for its creator or a Space
+    /// Owner/Admin.
+    async fn invitation_url_for_caller(
+        &self,
+        space: &HostSpace,
+        caller: &HostAccount,
+        invitation_id: Id,
+    ) -> Result<String, SpaceDirectoryError> {
+        let invitation = self
+            .cp
+            .store
+            .space_invitation_by_id(invitation_id)
+            .await
+            .map_err(directory_error)?
+            .filter(|invitation| invitation.space_id == space.id)
+            .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
+        let role = self
+            .cp
+            .store
+            .space_role(space.id, caller.id)
+            .await
+            .map_err(directory_error)?;
+        let can_manage = invitation.created_by == caller.id
+            || matches!(role.as_deref(), Some("owner" | "admin"));
+        if !can_manage {
+            return Err(SpaceDirectoryError::forbidden(
+                "only the invitation creator or a Space Owner or Admin can copy this link",
+            ));
+        }
+        if invitation.status(Timestamp::now().as_microseconds())
+            != super::SpaceInvitationStatus::Pending
+        {
+            return Err(SpaceDirectoryError::new(
+                axum::http::StatusCode::CONFLICT,
+                "invitation_not_pending",
+                "the invitation is no longer pending",
+            ));
+        }
+        if invitation.kind != super::SpaceInvitationKind::Link {
+            return Err(SpaceDirectoryError::new(
+                axum::http::StatusCode::CONFLICT,
+                "invitation_not_link",
+                "a direct invitation has no shareable link",
+            ));
+        }
+        let Some(stored_hash) = self
+            .cp
+            .store
+            .space_invitation_token_hash(invitation.id)
+            .await
+            .map_err(directory_error)?
+        else {
+            return Err(SpaceDirectoryError::new(
+                axum::http::StatusCode::CONFLICT,
+                "invitation_not_link",
+                "the invitation has no shareable link",
+            ));
+        };
+        let derived =
+            store::space_invitation_token(&self.cp.key, invitation.id).map_err(directory_error)?;
+        if store::hash_token(&derived) != stored_hash {
+            return Err(SpaceDirectoryError::new(
+                axum::http::StatusCode::CONFLICT,
+                "invitation_url_unavailable",
+                "the invitation link cannot be reissued",
+            ));
+        }
+        Ok(format!(
+            "{}/space-invite#{derived}",
+            self.cp.sharing_origin()
+        ))
     }
 
     /// Translates one local User id to a Host Account in this Space only.
@@ -413,14 +620,33 @@ impl SpaceDirectory for HostingDirectory {
     ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryInvitation>, SpaceDirectoryError>> {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
-            Ok(self
+            let summaries = self
                 .cp
                 .list_space_invitations(&caller, space.id)
                 .await
-                .map_err(directory_error)?
-                .into_iter()
-                .map(invitation_summary)
-                .collect())
+                .map_err(directory_error)?;
+            let mut invitations = Vec::with_capacity(summaries.len());
+            for summary in summaries {
+                let (landing_kind, landing_id, landing_title) = self
+                    .landing_fields(space.id, summary.landing_kind, summary.landing_id)
+                    .await;
+                invitations.push(SpaceDirectoryInvitation {
+                    id: summary.id,
+                    created_at: summary.created_at,
+                    expires_at: summary.expires_at,
+                    status: invitation_status(summary.status).to_owned(),
+                    label: summary.label,
+                    max_uses: summary.max_uses,
+                    use_count: summary.use_count,
+                    kind: invitation_kind(summary.kind).to_owned(),
+                    recipient: summary.recipient,
+                    landing_kind,
+                    landing_id,
+                    landing_title,
+                    can_manage: true,
+                });
+            }
+            Ok(invitations)
         })
     }
 
@@ -431,9 +657,17 @@ impl SpaceDirectory for HostingDirectory {
         label: Option<&'a str>,
         max_uses: u32,
         recipient: Option<&'a str>,
+        landing_kind: Option<&'a str>,
+        landing_id: Option<Id>,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async move {
+            let (landing_kind, landing_id) = validate_landing_pair(landing_kind, landing_id)?;
+            if recipient.is_some() && landing_kind.is_some() {
+                return Err(SpaceDirectoryError::invalid(
+                    "a direct invitation cannot carry a landing target",
+                ));
+            }
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             let (url, invitation) = match recipient {
                 Some(recipient) => (
@@ -448,28 +682,109 @@ impl SpaceDirectory for HostingDirectory {
                 None => self
                     .cp
                     .create_space_invitation_idempotent(
-                        &caller, space.id, label, max_uses, request_id,
+                        &caller,
+                        space.id,
+                        label,
+                        max_uses,
+                        landing_kind,
+                        landing_id,
+                        request_id,
                     )
                     .await
                     .map_err(directory_error)?,
             };
-            let status = invitation_status(
-                invitation.status(neha::time::Timestamp::now().as_microseconds()),
-            );
-            Ok(SpaceDirectoryInvitationCreated {
-                url,
-                invitation: SpaceDirectoryInvitation {
-                    id: invitation.id,
-                    created_at: invitation.created_at,
-                    expires_at: invitation.expires_at,
-                    status: status.to_owned(),
-                    label: invitation.label,
-                    max_uses: invitation.max_uses,
-                    use_count: invitation.use_count,
-                    kind: invitation_kind(invitation.kind).to_owned(),
-                    recipient: invitation.recipient,
-                },
-            })
+            let invitation = self.directory_invitation(space.id, invitation, true).await;
+            Ok(SpaceDirectoryInvitationCreated { url, invitation })
+        })
+    }
+
+    fn invitation_status<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        invitation_id: Id,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitation, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            let invitation = self
+                .cp
+                .store
+                .space_invitation_by_id(invitation_id)
+                .await
+                .map_err(directory_error)?
+                .filter(|invitation| invitation.space_id == space.id)
+                .ok_or_else(|| SpaceDirectoryError::not_found("no such invitation"))?;
+            let role = self
+                .cp
+                .store
+                .space_role(space.id, caller.id)
+                .await
+                .map_err(directory_error)?;
+            let can_manage = invitation.created_by == caller.id
+                || matches!(role.as_deref(), Some("owner" | "admin"));
+            Ok(self
+                .directory_invitation(space.id, invitation, can_manage)
+                .await)
+        })
+    }
+
+    fn invitation_url<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+        invitation_id: Id,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
+            self.invitation_url_for_caller(&space, &caller, invitation_id)
+                .await
+        })
+    }
+
+    fn create_invitation_for_subject<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_subject: &'a str,
+        label: Option<&'a str>,
+        max_uses: u32,
+        landing_kind: Option<&'a str>,
+        landing_id: Option<Id>,
+        request_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SpaceDirectoryInvitation, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (landing_kind, landing_id) = validate_landing_pair(landing_kind, landing_id)?;
+            let (space, caller) = self
+                .directory_subject_caller(space_id, caller_subject)
+                .await?;
+            let (_url, invitation) = self
+                .cp
+                .create_space_invitation_idempotent(
+                    &caller,
+                    space.id,
+                    label,
+                    max_uses,
+                    landing_kind,
+                    landing_id,
+                    request_id,
+                )
+                .await
+                .map_err(directory_error)?;
+            Ok(self.directory_invitation(space.id, invitation, true).await)
+        })
+    }
+
+    fn invitation_url_for_subject<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_subject: &'a str,
+        invitation_id: Id,
+    ) -> BoxFuture<'a, Result<String, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (space, caller) = self
+                .directory_subject_caller(space_id, caller_subject)
+                .await?;
+            self.invitation_url_for_caller(&space, &caller, invitation_id)
+                .await
         })
     }
 
@@ -687,17 +1002,17 @@ fn parse_space(space_id: &str) -> Result<Id, SpaceDirectoryError> {
         .map_err(|_| SpaceDirectoryError::not_found("no such Space"))
 }
 
-fn invitation_summary(invitation: HostSpaceInvitationSummary) -> SpaceDirectoryInvitation {
-    SpaceDirectoryInvitation {
-        id: invitation.id,
-        created_at: invitation.created_at,
-        expires_at: invitation.expires_at,
-        status: invitation_status(invitation.status).to_owned(),
-        label: invitation.label,
-        max_uses: invitation.max_uses,
-        use_count: invitation.use_count,
-        kind: invitation_kind(invitation.kind).to_owned(),
-        recipient: invitation.recipient,
+/// Validates that a landing target is either absent or a Board/Group pair.
+fn validate_landing_pair(
+    landing_kind: Option<&str>,
+    landing_id: Option<Id>,
+) -> Result<(Option<&str>, Option<Id>), SpaceDirectoryError> {
+    match (landing_kind, landing_id) {
+        (None, None) => Ok((None, None)),
+        (Some(kind @ ("board" | "group")), Some(id)) => Ok((Some(kind), Some(id))),
+        _ => Err(SpaceDirectoryError::invalid(
+            "the landing target must be a Board or Group pair",
+        )),
     }
 }
 

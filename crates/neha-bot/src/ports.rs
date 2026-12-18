@@ -210,6 +210,16 @@ pub trait BotLinksPort: Send + Sync {
         let _ = computer;
         None
     }
+    /// Returns the managed office Python interpreter a Local Computer's
+    /// greeting reported, when its channel is live and the Host accepts the
+    /// path.
+    ///
+    /// Only a Local Computer can report one; a Hosted, SSH, offline, or older
+    /// Computer returns `None`.
+    fn local_office_python(&self, computer: Id) -> Option<String> {
+        let _ = computer;
+        None
+    }
     /// Returns whether this Space runs Worker-backed Hosted Computers.
     fn hosted_workers(&self) -> bool;
     /// Returns the channel version a Computer last reported.
