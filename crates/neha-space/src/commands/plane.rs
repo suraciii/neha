@@ -326,6 +326,19 @@ impl CommandPlane {
         self.assist.complete(self, acting, prompt).await
     }
 
+    /// Runs the shared lightweight assist helper without caching its raw reply.
+    ///
+    /// A caller that validates the reply itself uses this path so an invalid
+    /// or off-spec answer is retried on the next call instead of being served
+    /// from the assist cache; only the caller's own validated result is kept.
+    pub(crate) async fn assist_complete_uncached(
+        &self,
+        acting: Id,
+        prompt: crate::assist_llm::AssistPrompt,
+    ) -> Option<String> {
+        self.assist.complete_uncached(self, acting, prompt).await
+    }
+
     /// Reads the Deployment's current plugin settings and OAuth clients.
     ///
     /// Falls back to this Space's startup configuration when no Control Plane

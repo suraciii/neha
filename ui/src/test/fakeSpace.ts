@@ -2813,6 +2813,10 @@ export class FakeCommands {
     return space.standingWorkSupported;
   }
 
+  supportsChatSuggestions(): boolean {
+    return space.outdatedRelease === null;
+  }
+
   /**
    * Sends one command whose name and arguments the caller narrowed as a pair.
    * The fake answers through the same switch every tuple call uses.

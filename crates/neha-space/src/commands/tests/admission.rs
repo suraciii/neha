@@ -27,7 +27,9 @@ fn the_command_spec_classifies_every_variant_once() {
 }
 
 #[test]
-fn chat_suggestions_is_a_read_without_a_capability() {
+fn chat_suggestions_is_a_read_gated_by_the_protocol_handshake() {
+    // The command arrived with protocol 40; the client's hello version gates
+    // it, so the admission table carries no extra connection capability.
     let command = CommandCall::ChatSuggestions {
         bot: Id::new(),
         locale: Some("zh".to_owned()),

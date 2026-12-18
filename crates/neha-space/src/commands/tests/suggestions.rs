@@ -251,7 +251,8 @@ fn seed_memory(
     text: &str,
 ) -> Id {
     let id = Id::new();
-    state.memories.push(
+    state.memories.insert(
+        id,
         serde_json::from_value::<MemoryView>(json!({
             "memory": id,
             "bot": bot,
@@ -736,9 +737,9 @@ async fn a_missing_model_or_bad_reply_falls_back_to_the_static_suggestions() {
     assert_eq!(connected.suggestions.len(), 3);
     assert_eq!(provider.bodies.lock().unwrap().len(), 1);
 
-    // A Model reply that is not a JSON string array falls back. The assist
-    // layer keeps its own short-lived cache of the raw reply, so a refresh
-    // does not call the Provider again; the command cache keeps no fallback.
+    // A Model reply that is not a JSON string array falls back and is not
+    // cached anywhere: the raw reply bypasses the assist cache and the command
+    // cache keeps only validated answers, so the next refresh retries.
     let space = TestSpace::open().await;
     let provider = fake_provider(Duration::ZERO, "not a json array").await;
     seed_model(&space, provider.base_url.clone(), true).await;
@@ -757,10 +758,58 @@ async fn a_missing_model_or_bad_reply_falls_back_to_the_static_suggestions() {
     }
     assert_eq!(
         provider.bodies.lock().unwrap().len(),
-        1,
-        "the assist cache keeps the raw reply from reaching the Provider again"
+        2,
+        "an invalid reply is not cached, so the refresh retries the Provider"
     );
     assert_eq!(space.plane.suggestions.len(), 0);
+}
+
+#[tokio::test]
+async fn an_off_spec_or_empty_reply_is_not_cached_and_retries() {
+    let expected_static = vec![
+        "帮我理清今天最该先做的一件事".to_owned(),
+        "告诉我你现在最能帮上忙的事".to_owned(),
+        "把本周要做的事排成几步按时跟进".to_owned(),
+    ];
+    // Three valid JSON strings that fail the strict rules: the first has no
+    // imperative verb start. A refresh must ask the Model again.
+    let off_spec = r#"["今天最该先做的一件事需要理清","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#;
+    for reply in [off_spec, ""] {
+        // An empty reply is retried upstream until the assist budget ends, so
+        // keep that case on the short timeout to stay fast.
+        let space = if reply.is_empty() {
+            TestSpace::open_with_assist_timeout(Duration::from_millis(50)).await
+        } else {
+            TestSpace::open().await
+        };
+        let provider = fake_provider(Duration::ZERO, reply).await;
+        seed_model(&space, provider.base_url.clone(), true).await;
+        let owner = account(true);
+        let bot = {
+            let mut state = space.plane.state.write().unwrap();
+            seed_user(&mut state, &owner, "owner");
+            let computer = seed_computer(&mut state, owner.id, true);
+            let (bot, _) = seed_bot(&mut state, owner.id, computer, "资料助手", true);
+            bot
+        };
+        let mut calls = 0;
+        for _ in 0..2 {
+            let fallback = result_of(&space, &owner, command(bot, "zh")).await;
+            assert!(!fallback.from_model, "reply {reply:?} falls back");
+            assert_eq!(fallback.suggestions, expected_static);
+            let now = provider.bodies.lock().unwrap().len();
+            assert!(
+                now > calls,
+                "reply {reply:?} is not cached, so the second call retries"
+            );
+            calls = now;
+        }
+        assert_eq!(
+            space.plane.suggestions.len(),
+            0,
+            "neither the command cache nor the assist cache keeps it"
+        );
+    }
 }
 
 #[tokio::test]
@@ -779,6 +828,13 @@ async fn a_timed_out_model_reply_falls_back_silently() {
     let result = result_of(&space, &owner, command(bot, "zh")).await;
     assert!(!result.from_model);
     assert_eq!(result.suggestions[0], "帮我理清今天最该先做的一件事");
+    let retried = result_of(&space, &owner, command(bot, "zh")).await;
+    assert!(!retried.from_model);
+    assert_eq!(
+        provider.bodies.lock().unwrap().len(),
+        2,
+        "a timed-out reply is not cached, so the refresh asks the Model again"
+    );
     assert_eq!(
         space.plane.suggestions.len(),
         0,

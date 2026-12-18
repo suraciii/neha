@@ -11,7 +11,17 @@
 //! time — lets repeated opens of the same empty Chat answer from an in-memory
 //! result cache without asking the Model again. A missing Model, a timeout, an
 //! invalid or off-spec reply, or any Provider failure silently returns the
-//! refined static suggestions instead.
+//! refined static suggestions instead. Only a reply that passes every rule
+//! enters the result cache, and the raw Model reply never enters the shared
+//! assist cache, so a rejected answer is retried on the next open.
+//!
+//! Validation is deterministic and lexical. Besides language, length,
+//! punctuation, forbidden vocabulary, new-Bot inducement, collaboration, and
+//! unavailable-capability checks, each of the three suggestions must start
+//! with an imperative in its language and cover its assigned job in order:
+//! today's current work, one capability the Bot actually has, and a way to
+//! keep working over time. A valid paraphrase outside the cue lists falls
+//! back to the static copy rather than risking an off-spec suggestion.
 //!
 //! [`Assist`]: crate::assist_llm::Assist
 
@@ -215,7 +225,7 @@ struct BoardContext {
 
 impl SuggestionContext {
     /// Returns the rules the answer validation reads from this context.
-    fn rules(&self) -> ValidationRules<'_> {
+    fn rules(&self) -> ValidationRules {
         let capabilities = &self.capabilities;
         ValidationRules {
             locale: match self.locale {
@@ -223,24 +233,31 @@ impl SuggestionContext {
                 _ => Locale::En,
             },
             solo_local: self.solo_local,
-            computer_kind: capabilities.computer_kind.as_deref(),
+            computer_kind: capabilities.computer_kind.clone(),
             has_screen: capabilities.has_screen,
             reads_images: capabilities.reads_images,
             has_skills: !capabilities.enabled_skills.is_empty(),
             has_mcp: !capabilities.connected_mcp.is_empty(),
+            grounded_terms: grounding_terms(
+                &self.bot.name,
+                self.user_context
+                    .recent_boards
+                    .iter()
+                    .map(|board| board.title.as_str()),
+            ),
         }
     }
 }
 
 /// The boundary facts a suggestion answer must respect.
-#[derive(Clone, Copy, Debug)]
-struct ValidationRules<'a> {
+#[derive(Clone, Debug)]
+struct ValidationRules {
     /// The language the answer must be written in.
     locale: Locale,
     /// Whether multi-person collaboration must stay out of every answer.
     solo_local: bool,
     /// The Bot's Home Computer kind, when it resolves.
-    computer_kind: Option<&'a str>,
+    computer_kind: Option<String>,
     /// Whether a screen capability is actually available.
     has_screen: bool,
     /// Whether image reading is actually available.
@@ -249,9 +266,12 @@ struct ValidationRules<'a> {
     has_skills: bool,
     /// Whether any MCP server is connected for this Bot.
     has_mcp: bool,
+    /// Lowercased Latin words and Han runs from the Bot's name and the recent
+    /// Boards' titles. Naming one grounds a suggestion in the current work.
+    grounded_terms: Vec<String>,
 }
 
-impl ValidationRules<'_> {
+impl ValidationRules {
     /// Whether installed plugins or Skills exist for the Model to mention.
     fn has_extensions(&self) -> bool {
         self.has_skills || self.has_mcp
@@ -260,9 +280,108 @@ impl ValidationRules<'_> {
     /// Whether the Home Computer is the caller's local machine.
     fn has_local_computer(&self) -> bool {
         self.computer_kind
+            .as_deref()
             .is_some_and(|kind| kind.eq_ignore_ascii_case("local"))
     }
 }
+
+/// Extracts the meaningful words of the Bot's name and recent Board titles.
+///
+/// Latin words shorter than three letters and Han runs shorter than two
+/// scalars carry too little signal to prove grounding; the rest are lowercased
+/// for English and kept verbatim for Chinese.
+fn grounding_terms<'a>(
+    bot_name: &'a str,
+    board_titles: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut terms = Vec::new();
+    for text in std::iter::once(bot_name).chain(board_titles) {
+        for word in ascii_words(text) {
+            if word.len() >= 3 && !GROUNDING_STOP_WORDS.contains(&word.as_str()) {
+                terms.push(word);
+            }
+        }
+        for run in cjk_runs(text) {
+            if run.chars().count() >= 2 && !CJK_GROUNDING_STOP_WORDS.contains(&run) {
+                terms.push(run.to_owned());
+            }
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
+/// Contiguous Han runs of one string.
+fn cjk_runs(text: &str) -> Vec<&str> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, ch) in text.char_indices() {
+        if is_cjk(ch) {
+            if start.is_none() {
+                start = Some(index);
+            }
+        } else if let Some(begin) = start.take() {
+            runs.push(&text[begin..index]);
+        }
+    }
+    if let Some(begin) = start {
+        runs.push(&text[begin..]);
+    }
+    runs
+}
+
+/// Common words that name no particular Bot or Board.
+const GROUNDING_STOP_WORDS: &[&str] = &[
+    "the",
+    "and",
+    "for",
+    "with",
+    "that",
+    "this",
+    "from",
+    "your",
+    "you",
+    "my",
+    "our",
+    "are",
+    "was",
+    "were",
+    "has",
+    "have",
+    "had",
+    "not",
+    "but",
+    "all",
+    "any",
+    "can",
+    "will",
+    "new",
+    "bot",
+    "bots",
+    "task",
+    "tasks",
+    "work",
+    "today",
+    "week",
+    "assistant",
+    "helper",
+];
+
+/// Common Chinese words that name no particular Bot or Board.
+const CJK_GROUNDING_STOP_WORDS: &[&str] = &[
+    "助手",
+    "机器人",
+    "助理",
+    "任务",
+    "工作",
+    "今天",
+    "本周",
+    "每周",
+    "日常",
+    "事项",
+    "智能体",
+];
 
 /// One cached answer and when it expires.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,6 +394,67 @@ struct CachedSuggestions {
 
 type CacheKey = (Id, [u8; 32]);
 
+/// The bounded table behind one [`SuggestionCache`].
+///
+/// The clock is passed into [`SuggestionEntries::get_at`] and
+/// [`SuggestionEntries::insert_at`] so tests prove TTL expiry, capacity
+/// eviction, and Account isolation without sleeping.
+struct SuggestionEntries {
+    entries: HashMap<CacheKey, CachedSuggestions>,
+}
+
+impl SuggestionEntries {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Returns one fresh answer for this Account and fingerprint, dropping it
+    /// when it is already expired.
+    fn get_at(&mut self, account: Id, fingerprint: [u8; 32], now: Instant) -> Option<Vec<String>> {
+        let key = (account, fingerprint);
+        let entry = self.entries.get(&key)?;
+        if now < entry.expires_at {
+            return Some(entry.suggestions.clone());
+        }
+        self.entries.remove(&key);
+        None
+    }
+
+    /// Stores one validated answer at `now`, dropping expired entries first.
+    fn insert_at(
+        &mut self,
+        account: Id,
+        fingerprint: [u8; 32],
+        suggestions: Vec<String>,
+        now: Instant,
+    ) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+        let Some(expires_at) = now.checked_add(CACHE_TTL) else {
+            return;
+        };
+        let key = (account, fingerprint);
+        if !self.entries.contains_key(&key) && self.entries.len() >= CACHE_CAPACITY {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            key,
+            CachedSuggestions {
+                suggestions,
+                expires_at,
+            },
+        );
+    }
+}
+
 /// The command layer's in-memory cache of validated suggestion answers.
 ///
 /// It is keyed by the acting Account and the redacted context fingerprint. A
@@ -284,28 +464,21 @@ type CacheKey = (Id, [u8; 32]);
 /// a transient Provider failure can recover on the next refresh. The cache is
 /// bounded and expires entries at [`CACHE_TTL`].
 pub(crate) struct SuggestionCache {
-    entries: Mutex<HashMap<CacheKey, CachedSuggestions>>,
+    entries: Mutex<SuggestionEntries>,
 }
 
 impl SuggestionCache {
     /// Builds an empty cache.
     pub(crate) fn new() -> Self {
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(SuggestionEntries::new()),
         }
     }
 
     /// Returns one fresh Model answer for this Account and context fingerprint.
     fn get(&self, account: Id, fingerprint: [u8; 32]) -> Option<Vec<String>> {
         let mut entries = self.entries.lock().ok()?;
-        let now = Instant::now();
-        let key = (account, fingerprint);
-        let entry = entries.get(&key)?;
-        if now < entry.expires_at {
-            return Some(entry.suggestions.clone());
-        }
-        entries.remove(&key);
-        None
+        entries.get_at(account, fingerprint, Instant::now())
     }
 
     /// Stores one validated Model answer at the current time.
@@ -313,28 +486,27 @@ impl SuggestionCache {
         let Ok(mut entries) = self.entries.lock() else {
             return;
         };
-        let now = Instant::now();
-        entries.retain(|_, entry| entry.expires_at > now);
-        let Some(expires_at) = now.checked_add(CACHE_TTL) else {
-            return;
-        };
-        let key = (account, fingerprint);
-        if !entries.contains_key(&key) && entries.len() >= CACHE_CAPACITY {
-            let oldest = entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.expires_at)
-                .map(|(key, _)| *key);
-            if let Some(oldest) = oldest {
-                entries.remove(&oldest);
-            }
+        entries.insert_at(account, fingerprint, suggestions, Instant::now());
+    }
+
+    /// Returns one fresh answer at an injected clock time, for cache tests.
+    #[cfg(test)]
+    fn get_at(&self, account: Id, fingerprint: [u8; 32], now: Instant) -> Option<Vec<String>> {
+        self.entries.lock().ok()?.get_at(account, fingerprint, now)
+    }
+
+    /// Stores one answer at an injected clock time, for cache tests.
+    #[cfg(test)]
+    fn insert_at(
+        &self,
+        account: Id,
+        fingerprint: [u8; 32],
+        suggestions: Vec<String>,
+        now: Instant,
+    ) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.insert_at(account, fingerprint, suggestions, now);
         }
-        entries.insert(
-            key,
-            CachedSuggestions {
-                suggestions,
-                expires_at,
-            },
-        );
     }
 
     /// Returns how many answers the cache holds, for command tests.
@@ -342,7 +514,7 @@ impl SuggestionCache {
     pub(crate) fn len(&self) -> usize {
         self.entries
             .lock()
-            .map(|entries| entries.len())
+            .map(|entries| entries.entries.len())
             .unwrap_or(0)
     }
 }
@@ -377,7 +549,13 @@ pub(crate) async fn chat_suggestions(
         });
     }
     let prompt = AssistPrompt::new(AssistKind::ChatSuggestions, SUGGESTION_SYSTEM, input);
-    let reply = context.plane.assist_complete(account.id, prompt).await;
+    // The raw reply is validated below, so it must not enter the shared assist
+    // cache: an invalid or off-spec answer has to be retried on the next open.
+    // Only a reply that passes every rule enters the command cache above.
+    let reply = context
+        .plane
+        .assist_complete_uncached(account.id, prompt)
+        .await;
     let validated = reply
         .as_deref()
         .and_then(|output| validate_suggestions(output, &rules));
@@ -625,18 +803,19 @@ fn fallback_suggestions(locale: Locale) -> Vec<String> {
 
 /// Parses and strictly validates one Model reply, returning its three
 /// suggestions only when every rule holds.
-fn validate_suggestions(output: &str, rules: &ValidationRules<'_>) -> Option<Vec<String>> {
+fn validate_suggestions(output: &str, rules: &ValidationRules) -> Option<Vec<String>> {
     let parsed: Vec<String> = serde_json::from_str(output.trim()).ok()?;
     if parsed.len() != SUGGESTION_COUNT {
         return None;
     }
     let mut suggestions = Vec::with_capacity(SUGGESTION_COUNT);
     let mut seen = Vec::with_capacity(SUGGESTION_COUNT);
-    for suggestion in parsed {
+    for (index, suggestion) in parsed.into_iter().enumerate() {
         let trimmed = suggestion.trim();
         if trimmed.is_empty()
             || trimmed.contains(['\n', '\r'])
             || !valid_suggestion(trimmed, rules)
+            || !covers_role(trimmed, SUGGESTION_ROLES[index], rules)
             || seen.contains(&trimmed.to_lowercase())
         {
             return None;
@@ -649,7 +828,7 @@ fn validate_suggestions(output: &str, rules: &ValidationRules<'_>) -> Option<Vec
 
 /// Whether one trimmed suggestion obeys the length, language, and forbidden
 /// term rules for the context.
-fn valid_suggestion(suggestion: &str, rules: &ValidationRules<'_>) -> bool {
+fn valid_suggestion(suggestion: &str, rules: &ValidationRules) -> bool {
     let length_ok = match rules.locale {
         Locale::Zh => {
             let length = suggestion.chars().count();
@@ -660,7 +839,10 @@ fn valid_suggestion(suggestion: &str, rules: &ValidationRules<'_>) -> bool {
             (6..=14).contains(&words) && suggestion.chars().any(|ch| ch.is_ascii_alphabetic())
         }
     };
-    if !length_ok || suggestion.contains(['!', '！']) {
+    if !length_ok || suggestion.contains(['!', '！', '?', '？']) {
+        return false;
+    }
+    if !starts_with_imperative(suggestion, rules.locale) {
         return false;
     }
     if contains_jargon(suggestion) || promotes_new_bot(suggestion) {
@@ -689,6 +871,534 @@ fn valid_suggestion(suggestion: &str, rules: &ValidationRules<'_>) -> bool {
     }
     true
 }
+
+/// What job one of the three suggestions must do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuggestionRole {
+    /// The most immediately useful next step in the current Bot's work.
+    CurrentWork,
+    /// One thing this Bot can actually do in its current setup.
+    Capability,
+    /// A way to keep working over time.
+    Ongoing,
+}
+
+/// The jobs of the three suggestions, in the order the prompt asks for them.
+const SUGGESTION_ROLES: [SuggestionRole; SUGGESTION_COUNT] = [
+    SuggestionRole::CurrentWork,
+    SuggestionRole::Capability,
+    SuggestionRole::Ongoing,
+];
+
+/// Whether one suggestion covers the job of the position it fills.
+///
+/// The check is lexical and deterministic: it proves orientation, not deep
+/// intent. The first suggestion may also ground itself in a token of the
+/// Bot's name or a recent Board title. The prompt asks for the same three
+/// jobs, so an on-spec reply normally passes; an unusual paraphrase falls
+/// back to the static copy instead of reaching the reader off-spec.
+fn covers_role(suggestion: &str, role: SuggestionRole, rules: &ValidationRules) -> bool {
+    match role {
+        SuggestionRole::CurrentWork => {
+            matches_markers(
+                suggestion,
+                rules.locale,
+                CURRENT_WORK_EN_WORDS,
+                CURRENT_WORK_EN_PHRASES,
+                CURRENT_WORK_ZH_MARKERS,
+            ) || mentions_grounded_term(suggestion, rules)
+        }
+        SuggestionRole::Capability => matches_markers(
+            suggestion,
+            rules.locale,
+            CAPABILITY_EN_WORDS,
+            CAPABILITY_EN_PHRASES,
+            CAPABILITY_ZH_MARKERS,
+        ),
+        SuggestionRole::Ongoing => matches_markers(
+            suggestion,
+            rules.locale,
+            ONGOING_EN_WORDS,
+            ONGOING_EN_PHRASES,
+            ONGOING_ZH_MARKERS,
+        ),
+    }
+}
+
+/// Whether a suggestion uses any English word, English phrase, or Chinese
+/// marker for one role.
+fn matches_markers(
+    suggestion: &str,
+    locale: Locale,
+    en_words: &[&str],
+    en_phrases: &[&str],
+    zh_markers: &[&str],
+) -> bool {
+    match locale {
+        Locale::En => {
+            let words = ascii_words(suggestion);
+            let lower = suggestion.to_lowercase();
+            words.iter().any(|word| en_words.contains(&word.as_str()))
+                || en_phrases.iter().any(|phrase| lower.contains(phrase))
+        }
+        Locale::Zh => zh_markers.iter().any(|marker| suggestion.contains(marker)),
+    }
+}
+
+/// Whether a suggestion names a Latin word or Han run from the Bot's name or
+/// one of the recent Board titles.
+fn mentions_grounded_term(suggestion: &str, rules: &ValidationRules) -> bool {
+    if rules.grounded_terms.is_empty() {
+        return false;
+    }
+    let words = ascii_words(suggestion);
+    let lower = suggestion.to_lowercase();
+    rules.grounded_terms.iter().any(|term| {
+        if term.is_ascii() {
+            words.contains(term)
+        } else {
+            lower.contains(term.as_str())
+        }
+    })
+}
+
+/// Whether one suggestion opens like an instruction in its language.
+fn starts_with_imperative(suggestion: &str, locale: Locale) -> bool {
+    match locale {
+        Locale::En => {
+            let words = ascii_words(suggestion);
+            let mut words = words.iter();
+            let Some(first) = words.next() else {
+                return false;
+            };
+            // "Please ..." is an ordinary imperative lead; the verb after it
+            // still decides.
+            let verb = if first.as_str() == "please" {
+                words.next()
+            } else {
+                Some(first)
+            };
+            verb.is_some_and(|verb| EN_IMPERATIVE_VERBS.contains(&verb.as_str()))
+        }
+        Locale::Zh => {
+            !ZH_NON_IMPERATIVE_PREFIXES
+                .iter()
+                .any(|prefix| suggestion.starts_with(prefix))
+                && ZH_IMPERATIVE_PREFIXES
+                    .iter()
+                    .any(|prefix| suggestion.starts_with(prefix))
+        }
+    }
+}
+
+/// English imperative verbs accepted at the start of a suggestion.
+const EN_IMPERATIVE_VERBS: &[&str] = &[
+    "add",
+    "analyse",
+    "analyze",
+    "archive",
+    "arrange",
+    "ask",
+    "audit",
+    "book",
+    "brainstorm",
+    "break",
+    "bring",
+    "build",
+    "buy",
+    "capture",
+    "check",
+    "choose",
+    "clean",
+    "clear",
+    "collect",
+    "compare",
+    "compile",
+    "complete",
+    "confirm",
+    "contact",
+    "convert",
+    "copy",
+    "create",
+    "debug",
+    "deliver",
+    "dig",
+    "divide",
+    "document",
+    "draft",
+    "escalate",
+    "explain",
+    "explore",
+    "export",
+    "find",
+    "finish",
+    "fix",
+    "flag",
+    "focus",
+    "follow",
+    "gather",
+    "get",
+    "give",
+    "go",
+    "group",
+    "guide",
+    "handle",
+    "help",
+    "identify",
+    "import",
+    "inspect",
+    "invite",
+    "keep",
+    "label",
+    "list",
+    "log",
+    "look",
+    "maintain",
+    "make",
+    "map",
+    "monitor",
+    "move",
+    "note",
+    "open",
+    "order",
+    "organise",
+    "organize",
+    "outline",
+    "pause",
+    "photograph",
+    "pick",
+    "plan",
+    "prepare",
+    "print",
+    "prioritise",
+    "prioritize",
+    "propose",
+    "put",
+    "rank",
+    "read",
+    "reach",
+    "recommend",
+    "record",
+    "refresh",
+    "remind",
+    "rename",
+    "repeat",
+    "reply",
+    "request",
+    "resolve",
+    "respond",
+    "review",
+    "run",
+    "save",
+    "scan",
+    "schedule",
+    "screenshot",
+    "send",
+    "set",
+    "share",
+    "show",
+    "sketch",
+    "sort",
+    "split",
+    "start",
+    "stop",
+    "suggest",
+    "summarise",
+    "summarize",
+    "surface",
+    "sync",
+    "tag",
+    "take",
+    "teach",
+    "tell",
+    "test",
+    "tidy",
+    "track",
+    "translate",
+    "triage",
+    "turn",
+    "update",
+    "use",
+    "verify",
+    "walk",
+    "watch",
+    "write",
+];
+
+/// Chinese imperative leads accepted at the start of a suggestion.
+const ZH_IMPERATIVE_PREFIXES: &[&str] = &[
+    "帮我", "帮", "告诉", "给我", "为我", "替我", "把", "请", "让", "用", "打开", "整理", "安排",
+    "列出", "检查", "看看", "查看", "查", "读", "写", "做", "计划", "拆分", "跟进", "提醒", "设置",
+    "准备", "总结", "梳理", "规划", "对比", "分析", "找出", "挑出", "理清", "生成", "制定", "清空",
+    "归档", "记录", "保存", "翻译", "解释", "推荐", "说说", "讲讲", "列", "排", "挑", "选", "找",
+    "想", "改", "修", "统计", "汇总", "查询", "搜索", "搜", "分类", "排序", "跟踪", "追踪", "盯",
+    "通知", "叫我", "先", "带我", "陪我", "教我",
+];
+
+/// Chinese leads that mark a question, wish, or filler rather than an
+/// instruction. They are checked before the imperative list.
+const ZH_NON_IMPERATIVE_PREFIXES: &[&str] = &[
+    "我",
+    "你",
+    "他",
+    "她",
+    "它",
+    "我们",
+    "你们",
+    "他们",
+    "能不能",
+    "可不可以",
+    "为什么",
+    "怎么",
+    "如何",
+    "是否",
+    "要不要",
+    "请问",
+    "有没有",
+    "是不是",
+    "应该",
+    "可以",
+    "需要",
+    "希望",
+    "想要",
+];
+
+/// English words that tie the first suggestion to today's work or delivery.
+const CURRENT_WORK_EN_WORDS: &[&str] = &[
+    "today",
+    "tonight",
+    "finish",
+    "complete",
+    "urgent",
+    "priority",
+    "prioritize",
+    "prioritise",
+    "pick",
+    "sort",
+    "start",
+    "focus",
+    "deliver",
+    "deadline",
+    "due",
+    "task",
+    "tasks",
+    "checklist",
+    "review",
+    "prepare",
+    "plan",
+    "agenda",
+    "first",
+    "next",
+    "current",
+    "important",
+    "handle",
+    "triage",
+];
+
+/// English phrases that tie the first suggestion to today's work or delivery.
+const CURRENT_WORK_EN_PHRASES: &[&str] = &[
+    "one thing",
+    "most important",
+    "next step",
+    "right away",
+    "to-do",
+    "this morning",
+    "this afternoon",
+    "first thing",
+];
+
+/// Chinese markers that tie the first suggestion to today's work or delivery.
+const CURRENT_WORK_ZH_MARKERS: &[&str] = &[
+    "今天",
+    "今晚",
+    "上午",
+    "下午",
+    "最该",
+    "先做",
+    "优先",
+    "要紧",
+    "当务",
+    "第一步",
+    "眼前",
+    "眼下",
+    "接下来",
+    "理清",
+    "发布",
+    "交付",
+    "任务",
+    "清单",
+    "待办",
+    "事项",
+    "重点",
+    "完成",
+    "收尾",
+    "推进",
+    "当前",
+    "目前",
+    "手头",
+    "首要",
+    "最先",
+    "马上",
+    "截止",
+];
+
+/// English words that name a capability this Bot can offer.
+const CAPABILITY_EN_WORDS: &[&str] = &[
+    "computer",
+    "computers",
+    "pc",
+    "file",
+    "files",
+    "folder",
+    "folders",
+    "desktop",
+    "screen",
+    "screens",
+    "screenshot",
+    "screenshots",
+    "image",
+    "images",
+    "photo",
+    "photos",
+    "picture",
+    "pictures",
+    "plugin",
+    "plugins",
+    "extension",
+    "extensions",
+    "tool",
+    "tools",
+    "browser",
+    "capable",
+    "capability",
+    "capabilities",
+    "ability",
+    "abilities",
+    "strength",
+    "strengths",
+];
+
+/// English phrases that ask what the Bot can do in its current setup.
+const CAPABILITY_EN_PHRASES: &[&str] = &[
+    "what you can do",
+    "what can you do",
+    "what you can",
+    "what you're good at",
+    "what you are good at",
+    "good at",
+    "best at",
+    "best for",
+    "able to",
+    "can do",
+    "can help",
+    "how you can help",
+    "your strengths",
+    "your abilities",
+    "your capabilities",
+    "what you are able",
+    "what you're able",
+];
+
+/// Chinese markers that name a capability this Bot can offer.
+const CAPABILITY_ZH_MARKERS: &[&str] = &[
+    "电脑",
+    "文件",
+    "文件夹",
+    "桌面",
+    "屏幕",
+    "截屏",
+    "截图",
+    "图片",
+    "照片",
+    "图像",
+    "插件",
+    "工具",
+    "浏览器",
+    "能力",
+    "擅长",
+    "拿手",
+    "本事",
+    "能做什么",
+    "能帮上忙",
+    "能帮",
+    "能做",
+    "能处理",
+    "能完成",
+    "能为你",
+    "你会",
+    "连接的",
+    "外部工具",
+];
+
+/// English words that tie the third suggestion to ongoing work, follow-up,
+/// or a repeating rhythm.
+const ONGOING_EN_WORDS: &[&str] = &[
+    "schedule",
+    "scheduled",
+    "scheduling",
+    "remind",
+    "reminds",
+    "reminder",
+    "reminders",
+    "recurring",
+    "recur",
+    "repeat",
+    "repeating",
+    "daily",
+    "weekly",
+    "monthly",
+    "yearly",
+    "routine",
+    "ongoing",
+    "track",
+    "tracking",
+    "monitor",
+    "monitoring",
+    "watch",
+    "watching",
+    "steps",
+    "step",
+    "week",
+    "weeks",
+    "progress",
+    "regular",
+    "regularly",
+    "standing",
+    "every",
+];
+
+/// English phrases that tie the third suggestion to ongoing work, follow-up,
+/// or a repeating rhythm.
+const ONGOING_EN_PHRASES: &[&str] = &[
+    "follow up",
+    "follow-up",
+    "check in",
+    "check-in",
+    "break down",
+    "break it down",
+    "over time",
+    "long term",
+    "long-term",
+    "every day",
+    "each day",
+    "every week",
+    "each week",
+    "every morning",
+    "plan ahead",
+    "keep track",
+    "stay on top",
+    "set up a reminder",
+    "step by step",
+    "day by day",
+];
+
+/// Chinese markers that tie the third suggestion to ongoing work, follow-up,
+/// or a repeating rhythm.
+const ONGOING_ZH_MARKERS: &[&str] = &[
+    "跟进", "提醒", "定时", "定期", "每天", "每日", "每周", "每月", "周期", "持续", "长期", "常常",
+    "时常", "日常", "后续", "追踪", "跟踪", "进度", "循环", "重复", "按时", "排成", "步骤", "分步",
+    "本周", "这周", "下周", "计划", "规划", "保持", "每隔", "随时", "常在", "盯",
+];
 
 /// ASCII words of one suggestion, lowercased and split on non-letters.
 fn ascii_words(text: &str) -> Vec<String> {
@@ -972,20 +1682,21 @@ fn is_cjk(ch: char) -> bool {
 mod tests {
     use super::*;
 
-    fn rules(locale: Locale) -> ValidationRules<'static> {
+    fn rules(locale: Locale) -> ValidationRules {
         ValidationRules {
             locale,
             solo_local: false,
-            computer_kind: Some("local"),
+            computer_kind: Some("local".to_owned()),
             has_screen: true,
             reads_images: true,
             has_skills: true,
             has_mcp: true,
+            grounded_terms: Vec::new(),
         }
     }
 
     fn valid_en() -> &'static str {
-        r#"["Help me plan the week ahead.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#
+        r#"["Help me finish today's top task.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#
     }
 
     #[test]
@@ -1010,7 +1721,129 @@ mod tests {
     fn validation_accepts_three_distinct_on_spec_suggestions() {
         let validated = validate_suggestions(valid_en(), &rules(Locale::En)).expect("valid");
         assert_eq!(validated.len(), 3);
-        assert_eq!(validated[0], "Help me plan the week ahead.");
+        assert_eq!(validated[0], "Help me finish today's top task.");
+    }
+
+    #[test]
+    fn validation_requires_an_imperative_start_in_each_language() {
+        // A statement that names today's work but does not open with a verb is
+        // rejected even though its role markers and length are fine.
+        assert_eq!(
+            validate_suggestions(
+                r#"["Today's top task needs finishing first.","Tell me what you can do best for me now.","Break this week into steps and follow up."]"#,
+                &rules(Locale::En)
+            ),
+            None,
+            "a statement without an imperative verb start is off-spec"
+        );
+        // A question is rejected by its leading auxiliary and question mark.
+        assert_eq!(
+            validate_suggestions(
+                r#"["Can you finish today's top task?","Tell me what you can do best for me now.","Break this week into steps and follow up."]"#,
+                &rules(Locale::En)
+            ),
+            None
+        );
+        // "Please" is an ordinary imperative lead when a verb follows it.
+        assert!(
+            validate_suggestions(
+                r#"["Please help me finish today's top task.","Tell me what you can do best for me now.","Break this week into steps and follow up."]"#,
+                &rules(Locale::En)
+            )
+            .is_some()
+        );
+        // The Chinese copy starts with a wish word and a question word; both
+        // stay outside the imperative leads even though the rest is on spec.
+        for reply in [
+            r#"["我想理清今天最该先做的一件事","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#,
+            r#"["能不能帮我理清今天最该先做的事","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#,
+        ] {
+            assert_eq!(
+                validate_suggestions(reply, &rules(Locale::Zh)),
+                None,
+                "a Chinese wish or question lead is rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_requires_each_suggestion_to_cover_its_assigned_job_in_order() {
+        // The capability job moved into the first slot, the current-work job
+        // into the second: the order is part of the contract.
+        assert_eq!(
+            validate_suggestions(
+                r#"["Tell me what you can do best for me now.","Help me finish today's top task.","Set a weekly check-in for this work."]"#,
+                &rules(Locale::En)
+            ),
+            None,
+            "the first suggestion must cover current work"
+        );
+        // The second suggestion has no capability cue.
+        assert_eq!(
+            validate_suggestions(
+                r#"["Help me finish today's top task.","Set a weekly check-in for this work.","Use my computer to tidy the files."]"#,
+                &rules(Locale::En)
+            ),
+            None,
+            "the second suggestion must name a capability or ask what it can do"
+        );
+        // The third suggestion has no ongoing, repeating, or follow-up cue.
+        assert_eq!(
+            validate_suggestions(
+                r#"["Help me finish today's top task.","Use my computer to tidy the files.","Tell me what you can do best for me now."]"#,
+                &rules(Locale::En)
+            ),
+            None,
+            "the third suggestion must cover ongoing work"
+        );
+        assert_eq!(
+            validate_suggestions(
+                r#"["告诉我你现在最能帮上忙的事","帮我理清今天最该先做的一件事","把本周要做的事排成几步按时跟进"]"#,
+                &rules(Locale::Zh)
+            ),
+            None,
+            "the three Chinese jobs are checked in order too"
+        );
+        assert_eq!(
+            validate_suggestions(
+                r#"["帮我理清今天最该先做的一件事","告诉我你现在最能帮上忙的事","Help me finish today's top task."]"#,
+                &rules(Locale::Zh)
+            ),
+            None,
+            "the third Chinese suggestion needs an ongoing cue"
+        );
+    }
+
+    #[test]
+    fn the_first_suggestion_may_ground_itself_in_the_bot_or_a_recent_board() {
+        let mut grounded = rules(Locale::En);
+        grounded.grounded_terms = vec!["launch".to_owned()];
+        assert!(
+            validate_suggestions(
+                r#"["Help me draft the launch note.","Tell me what you can do best for me now.","Break this week into steps and follow up."]"#,
+                &grounded
+            )
+            .is_some(),
+            "a token from the Bot name or a recent Board title grounds the first job"
+        );
+        let mut chinese = rules(Locale::Zh);
+        chinese.grounded_terms = vec!["客户发布".to_owned()];
+        assert!(
+            validate_suggestions(
+                r#"["帮我顺手整理客户发布的资料","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#,
+                &chinese
+            )
+            .is_some(),
+            "the Chinese grounding path works on a Han run"
+        );
+        let terms = grounding_terms("Launch Bot", ["Q4 Release", "客户发布计划"]);
+        assert!(terms.iter().any(|term| term == "launch"));
+        assert!(terms.iter().any(|term| term == "release"));
+        assert!(terms.iter().any(|term| term == "客户发布计划"));
+        assert!(
+            !terms.iter().any(|term| term == "bot"),
+            "generic words are not grounding tokens"
+        );
     }
 
     #[test]
@@ -1094,7 +1927,7 @@ mod tests {
             "SSH",
         ] {
             let reply = serde_json::to_string(&[
-                format!("Use {jargon} to plan the week ahead."),
+                format!("Use {jargon} to finish today's top task."),
                 "Use my computer to tidy the files.".to_owned(),
                 "Set a weekly check-in for this work.".to_owned(),
             ])
@@ -1106,8 +1939,8 @@ mod tests {
             );
         }
         for reply in [
-            r#"["Create a research assistant that cites its sources.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
-            r#"["Make another helper to answer mail for me.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+            r#"["Create a research assistant for today's top task.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+            r#"["Make another helper to finish today's top task.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
         ] {
             assert_eq!(
                 validate_suggestions(reply, &rules(Locale::En)),
@@ -1117,7 +1950,7 @@ mod tests {
         }
         assert_eq!(
             validate_suggestions(
-                r#"["帮我创建一个查资料的 Bot","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#,
+                r#"["帮我创建一个查资料的 Bot 处理今天的事","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#,
                 &rules(Locale::Zh)
             ),
             None,
@@ -1127,12 +1960,12 @@ mod tests {
 
     #[test]
     fn validation_rejects_collaboration_when_solo_local_and_unavailable_capabilities() {
-        let collaboration = r#"["Invite a colleague to plan the week with me.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#;
+        let collaboration = r#"["Help me finish today's top task.","Invite a colleague to use my computer with me.","Set a weekly check-in for this work."]"#;
         assert!(validate_suggestions(collaboration, &rules(Locale::En)).is_some());
         let mut solo = rules(Locale::En);
         solo.solo_local = true;
         assert_eq!(validate_suggestions(collaboration, &solo), None);
-        let chinese = r#"["帮我拉同事一起整理本周的安排","告诉我你现在最能帮上忙的事","把本周要做的事排成几步按时跟进"]"#;
+        let chinese = r#"["帮我理清今天最该先做的一件事","帮我在电脑上和同事一起整理","把本周要做的事排成几步按时跟进"]"#;
         let mut chinese_solo = rules(Locale::Zh);
         chinese_solo.solo_local = true;
         assert_eq!(
@@ -1146,7 +1979,7 @@ mod tests {
         no_screen.has_screen = false;
         assert_eq!(
             validate_suggestions(
-                r#"["Take a screenshot of my screen for me.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Take a screenshot of my screen for me.","Set a weekly check-in for this work."]"#,
                 &no_screen
             ),
             None
@@ -1157,7 +1990,7 @@ mod tests {
         no_images.reads_images = false;
         assert_eq!(
             validate_suggestions(
-                r#"["Read the images in my folder for me.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Read the images in my folder for me.","Set a weekly check-in for this work."]"#,
                 &no_images
             ),
             None
@@ -1169,7 +2002,7 @@ mod tests {
         no_extensions.has_mcp = false;
         assert_eq!(
             validate_suggestions(
-                r#"["Use your plugins to plan the week ahead.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Use your plugins to plan the week ahead.","Set a weekly check-in for this work."]"#,
                 &no_extensions
             ),
             None
@@ -1180,7 +2013,7 @@ mod tests {
         no_mcp.has_mcp = false;
         assert_eq!(
             validate_suggestions(
-                r#"["Use your connected tools to plan the week ahead.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Use your connected tools to plan the week ahead.","Set a weekly check-in for this work."]"#,
                 &no_mcp
             ),
             None
@@ -1188,10 +2021,10 @@ mod tests {
 
         // A non-local Computer cannot be called the caller's local machine.
         let mut hosted = rules(Locale::En);
-        hosted.computer_kind = Some("hosted");
+        hosted.computer_kind = Some("hosted".to_owned());
         assert_eq!(
             validate_suggestions(
-                r#"["Use this computer to tidy the files for me.","Plan the week ahead for me.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Use this computer to tidy the files for me.","Set a weekly check-in for this work."]"#,
                 &hosted
             ),
             None
@@ -1202,7 +2035,7 @@ mod tests {
         no_computer.computer_kind = None;
         assert_eq!(
             validate_suggestions(
-                r#"["Use my computer to tidy the files.","Plan the week ahead for me.","Set a weekly check-in for this work."]"#,
+                r#"["Help me finish today's top task.","Use my computer to tidy the files.","Set a weekly check-in for this work."]"#,
                 &no_computer
             ),
             None
@@ -1256,5 +2089,116 @@ mod tests {
                 .is_some_and(|text| text.chars().count() <= 500)
         );
         assert!(context.user_context.owner_guidelines.chars().count() <= 300);
+    }
+
+    #[test]
+    fn cached_answers_expire_at_the_ttl_boundary() {
+        let cache = SuggestionCache::new();
+        let account = Id::new();
+        let fingerprint = [1_u8; 32];
+        let inserted = Instant::now();
+        cache.insert_at(account, fingerprint, vec!["one".to_owned()], inserted);
+        assert_eq!(
+            cache.get_at(account, fingerprint, inserted),
+            Some(vec!["one".to_owned()])
+        );
+        let just_before = inserted + CACHE_TTL - Duration::from_millis(1);
+        assert_eq!(
+            cache.get_at(account, fingerprint, just_before),
+            Some(vec!["one".to_owned()])
+        );
+        // At the TTL boundary the entry expires and is dropped from the cache.
+        let at_expiry = inserted + CACHE_TTL;
+        assert_eq!(cache.get_at(account, fingerprint, at_expiry), None);
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn cache_isolates_accounts_and_context_fingerprints() {
+        let cache = SuggestionCache::new();
+        let account = Id::new();
+        let other = Id::new();
+        let first = [1_u8; 32];
+        let second = [2_u8; 32];
+        let now = Instant::now();
+        cache.insert_at(account, first, vec!["mine".to_owned()], now);
+        assert_eq!(
+            cache.get_at(account, first, now),
+            Some(vec!["mine".to_owned()])
+        );
+        assert_eq!(
+            cache.get_at(other, first, now),
+            None,
+            "another Account never reads this answer"
+        );
+        assert_eq!(
+            cache.get_at(account, second, now),
+            None,
+            "a different context fingerprint never reads this answer"
+        );
+        cache.insert_at(other, first, vec!["theirs".to_owned()], now);
+        assert_eq!(
+            cache.get_at(account, first, now),
+            Some(vec!["mine".to_owned()])
+        );
+        assert_eq!(
+            cache.get_at(other, first, now),
+            Some(vec!["theirs".to_owned()])
+        );
+    }
+
+    #[test]
+    fn cache_bounds_answers_and_evicts_the_soonest_expiring() {
+        let cache = SuggestionCache::new();
+        let account = Id::new();
+        let start = Instant::now();
+        let fingerprint = |index: usize| {
+            let mut fingerprint = [0_u8; 32];
+            fingerprint[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            fingerprint
+        };
+        for index in 0..CACHE_CAPACITY {
+            cache.insert_at(
+                account,
+                fingerprint(index),
+                vec![format!("answer-{index}")],
+                start + Duration::from_secs(index as u64),
+            );
+        }
+        assert_eq!(cache.len(), CACHE_CAPACITY);
+
+        // One more answer evicts the entry closest to expiring, not a fresh one.
+        let latest = start + Duration::from_secs(CACHE_CAPACITY as u64);
+        cache.insert_at(
+            account,
+            fingerprint(CACHE_CAPACITY),
+            vec!["fresh".to_owned()],
+            latest,
+        );
+        assert_eq!(cache.len(), CACHE_CAPACITY);
+        assert_eq!(cache.get_at(account, fingerprint(0), latest), None);
+        assert_eq!(
+            cache.get_at(account, fingerprint(CACHE_CAPACITY), latest),
+            Some(vec!["fresh".to_owned()])
+        );
+        assert_eq!(
+            cache.get_at(account, fingerprint(CACHE_CAPACITY - 1), latest),
+            Some(vec![format!("answer-{}", CACHE_CAPACITY - 1)])
+        );
+
+        // Expired entries are purged before capacity is checked.
+        let after_ttl =
+            start + CACHE_TTL + Duration::from_secs(CACHE_CAPACITY as u64) + Duration::from_secs(1);
+        cache.insert_at(
+            account,
+            fingerprint(500),
+            vec!["after".to_owned()],
+            after_ttl,
+        );
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            cache.get_at(account, fingerprint(500), after_ttl),
+            Some(vec!["after".to_owned()])
+        );
     }
 }

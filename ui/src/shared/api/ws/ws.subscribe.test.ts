@@ -238,12 +238,14 @@ describe("record subscription", () => {
     // The Space's version is unknown before the hello: a process surface waits
     // for the greeting instead of asking a Space that may predate the command.
     expect(commands.supportsBackgroundProcesses()).toBe(false);
+    expect(commands.supportsChatSuggestions()).toBe(false);
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
     expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
     expect(commands.supportsStandingWork()).toBe(true);
     expect(commands.supportsBackgroundProcesses()).toBe(true);
+    expect(commands.supportsChatSuggestions()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
@@ -393,6 +395,14 @@ describe("record subscription", () => {
       await expect(commands.command("bot_list")).rejects.toMatchObject({
         code: "unsupported_version",
       });
+      // The empty-Chat suggestions command arrived with protocol 40; a Space
+      // that refused this build's hello is never asked for it, so no unknown
+      // command frame leaves and the page keeps its static copy.
+      expect(commands.supportsChatSuggestions()).toBe(false);
+      await expect(
+        commands.command("chat_suggestions", { bot: "b1", locale: "en" }),
+      ).rejects.toMatchObject({ code: "unsupported_version" });
+      expect(FakeSocket.instances[0]?.sent.some((frame) => frame.type === "command")).toBe(false);
       expect(FakeSocket.instances).toHaveLength(1);
     } finally {
       vi.useRealTimers();

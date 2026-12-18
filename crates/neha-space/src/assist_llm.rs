@@ -33,7 +33,10 @@
 //!   fingerprint covers only the kind, system, and input — never a precise
 //!   clock time — so callers keep fine-grained timestamps out of the
 //!   fingerprinted input (a coarse bucket such as a day is fine) or they
-//!   always miss.
+//!   always miss. A caller whose reply needs its own validation and retry
+//!   rules uses [`Assist::complete_uncached`] instead: the raw reply never
+//!   enters this cache, while resolution, budget, quota, and usage metering
+//!   stay the same.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -247,13 +250,43 @@ impl Assist {
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
+        self.complete_with(plane, acting, prompt, true).await
+    }
+
+    /// Completes one prompt for `acting` without reading or writing the reply
+    /// cache, returning `None` on any failure.
+    ///
+    /// A caller that validates the reply itself — an off-spec or invalid
+    /// answer must be retried on the next call rather than answered from a
+    /// cached raw reply — uses this path. Model resolution, the single
+    /// timeout budget, quota and credit admission, usage metering under the
+    /// `review` call kind, and silent degradation are identical to
+    /// [`Assist::complete`]; only the reply cache is bypassed, so failures
+    /// still write nothing.
+    pub(crate) async fn complete_uncached(
+        &self,
+        plane: &CommandPlane,
+        acting: Id,
+        prompt: AssistPrompt,
+    ) -> Option<String> {
+        self.complete_with(plane, acting, prompt, false).await
+    }
+
+    /// Completes one prompt, optionally reading and writing the reply cache.
+    async fn complete_with(
+        &self,
+        plane: &CommandPlane,
+        acting: Id,
+        prompt: AssistPrompt,
+        cache_reply: bool,
+    ) -> Option<String> {
         let AssistPrompt {
             kind,
             system,
             input,
             max_output,
         } = prompt;
-        if let Some(cached) = self.cached(acting, kind, system, &input) {
+        if cache_reply && let Some(cached) = self.cached(acting, kind, system, &input) {
             return Some(cached);
         }
         // One budget covers the whole call, including Model resolution (the
@@ -326,7 +359,9 @@ impl Assist {
             return None;
         }
         let output = output.to_owned();
-        self.remember(acting, kind, system, &input, output.clone());
+        if cache_reply {
+            self.remember(acting, kind, system, &input, output.clone());
+        }
         Some(output)
     }
 
@@ -813,6 +848,54 @@ mod tests {
         );
         assert_eq!(bodies[2]["max_tokens"].as_u64(), Some(256));
         assert_eq!(bodies[3]["max_tokens"].as_u64(), Some(1));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn complete_uncached_bypasses_the_reply_cache_and_still_meters_usage() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        let acting = Id::new();
+        let prompt = || {
+            AssistPrompt::new(
+                AssistKind::ChatSuggestions,
+                "Suggest.",
+                "{\"text\":\"hello\"}".to_owned(),
+            )
+        };
+
+        assert_eq!(
+            space.plane.assist_complete_uncached(acting, prompt()).await,
+            Some("trimmed reply".to_owned())
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "an uncached call never writes the raw reply to the assist cache"
+        );
+        let rows = space
+            .plane
+            .store
+            .usage_records(Some(acting), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "an uncached call still writes one usage row");
+        assert_eq!(rows[0].call_kind, UsageCallKind::Review);
+
+        // The next identical call reaches the Provider again: a caller that
+        // validates the reply itself gets a fresh answer to validate.
+        assert_eq!(
+            space.plane.assist_complete_uncached(acting, prompt()).await,
+            Some("trimmed reply".to_owned())
+        );
+        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "the raw reply still never enters the assist cache"
+        );
         task.abort();
     }
 

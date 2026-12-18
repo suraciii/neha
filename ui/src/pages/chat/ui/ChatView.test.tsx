@@ -208,7 +208,7 @@ interface Overrides {
   onFocused?: () => void;
   account?: Account;
   bot?: Bot | Accessor<Bot | null>;
-  models?: Model[] | Accessor<Model[]>;
+  models?: Model[] | Accessor<Model[] | undefined>;
   providers?: Provider[];
   vendors?: CatalogVendor[];
   onBotModel?: ChatViewProps["onBotModel"];
@@ -1667,7 +1667,11 @@ describe("ChatView", () => {
       }
       return Promise.resolve({});
     });
-    const screen = view({ commands: { command } as unknown as Commands });
+    const screen = view({
+      models: modelChoices,
+      providers: modelProviders,
+      commands: { command } as unknown as Commands,
+    });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
     const staticPrompts = [
       "Help me pick the one thing to finish today.",
@@ -1711,7 +1715,12 @@ describe("ChatView", () => {
       }
       return Promise.resolve({});
     });
-    const screen = view({ onSend, commands: { command } as unknown as Commands });
+    const screen = view({
+      onSend,
+      models: modelChoices,
+      providers: modelProviders,
+      commands: { command } as unknown as Commands,
+    });
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
@@ -1742,7 +1751,11 @@ describe("ChatView", () => {
       if (name === "chat_suggestions") throw new Error("offline");
       return {};
     });
-    const first = view({ commands: { command: rejected } as unknown as Commands });
+    const first = view({
+      models: modelChoices,
+      providers: modelProviders,
+      commands: { command: rejected } as unknown as Commands,
+    });
     await waitFor(() => expect(rejected).toHaveBeenCalled());
     await Promise.resolve();
     expect(
@@ -1758,7 +1771,11 @@ describe("ChatView", () => {
         ? { suggestions: ["Server fallback one", "Server fallback two", "Server fallback three"] }
         : {},
     );
-    const second = view({ commands: { command: fallback } as unknown as Commands });
+    const second = view({
+      models: modelChoices,
+      providers: modelProviders,
+      commands: { command: fallback } as unknown as Commands,
+    });
     await waitFor(() => expect(fallback).toHaveBeenCalled());
     await Promise.resolve();
     expect(
@@ -1767,6 +1784,47 @@ describe("ChatView", () => {
       ),
     ).toEqual(staticPrompts);
     expect(second.container.querySelector(".chat__suggestions--live")).toBeNull();
+  });
+
+  it("waits for a loaded Model list and a Space that speaks the command", async () => {
+    const command = vi.fn(async () => ({}));
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const [revision, setRevision] = createSignal(0);
+    const transport = {
+      command,
+      connectionRevision: () => revision(),
+      supportsChatSuggestions: () => revision() >= 1,
+    } as unknown as Commands;
+    view({ models, providers: modelProviders, commands: transport });
+
+    // No Model list yet and no accepted hello: nothing is asked.
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+    flush(() => setModels(modelChoices));
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+
+    // A greeting at the compatible protocol makes the request leave at once.
+    flush(() => setRevision(1));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+  });
+
+  it("skips suggestions for an empty chat that already holds a draft", async () => {
+    const command = vi.fn(async () => ({}));
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const screen = view({
+      models,
+      providers: modelProviders,
+      commands: { command } as unknown as Commands,
+    });
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "My draft" } }));
+    flush(() => setModels(modelChoices));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
   });
 
   // A Chat the reader opens at a named Message holds at that Message: the
