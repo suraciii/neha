@@ -1916,8 +1916,8 @@ export default function App() {
                                 onMemoryRemove={(memory) => removeMemory(memory)}
                                 standing={chatState.standing}
                                 onStandingLoad={() => {
-                                  const bot = untrack(() => chatState.pageBot);
-                                  if (bot) void chatRuntime.loadStandingWork(bot.id);
+                                  const botId = untrack(() => chatState.pageBot?.id);
+                                  if (botId) void chatRuntime.loadStandingWork(botId);
                                 }}
                                 onStandingHistory={(work) =>
                                   void chatRuntime.loadStandingHistory(work)

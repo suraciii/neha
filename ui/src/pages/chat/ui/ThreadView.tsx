@@ -695,7 +695,12 @@ export default function ThreadView(props: ThreadViewProps) {
             error={props.mobile || props.wide ? props.error : null}
             onDecide={props.onDecideQuestion}
             initialDraft={props.questionDrafts?.[question.question]}
-            onDraftChange={(draft) => props.onQuestionDraft?.(question.question, draft)}
+            onDraftChange={(draft) =>
+              props.onQuestionDraft?.(
+                untrack(() => question.question),
+                draft,
+              )
+            }
           />
         )}
       </Show>

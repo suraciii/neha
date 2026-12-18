@@ -3,7 +3,8 @@
 // needs, so it starts with both languages fully loaded and switches locale the
 // same way a page does.
 import { cleanup } from "@solidjs/testing-library";
-import { afterEach } from "vitest";
+import { OBSERVE } from "solid-js";
+import { afterAll, beforeEach } from "vitest";
 import { loadAllCatalogs } from "@/shared/i18n";
 
 await Promise.all([loadAllCatalogs("en-US"), loadAllCatalogs("zh-CN")]);
@@ -20,12 +21,72 @@ const unmockedFetch: typeof fetch = (input) => {
 };
 globalThis.fetch = unmockedFetch;
 
-afterEach(() => {
-  cleanup();
+// Fail any test that emits a Solid 2.0 warning or error diagnostic (such as
+// STRICT_READ_UNTRACKED, UNCOMMITTED_INPUT_OVERWRITTEN, NO_OWNER_CLEANUP,
+// REACTIVE_WRITE_IN_OWNED_SCOPE, or SYNC_NODE_RECEIVED_ASYNC). Subscribing to
+// Solid's structured `OBSERVE.diagnostics` channel stays active across
+// `vi.restoreAllMocks()` and per-test `vi.spyOn(console, ...)` overrides.
+if (!OBSERVE) {
+  throw new Error("Solid OBSERVE diagnostics are unavailable in the Vitest dev runtime.");
+}
+const solidDiagnostics: string[] = [];
+OBSERVE.diagnostics.subscribe((event) => {
+  if (event.severity === "info") return;
+  const parts = [event.message];
+  if (event.ownerPath?.length) parts.push(`in ${event.ownerPath.join(" > ")}`);
+  if (event.loc) parts.push(`at ${event.loc}`);
+  solidDiagnostics.push(parts.join("\n  "));
+});
+
+function assertClean(phase: string): void {
   const leaked = unmockedFetchCalls.splice(0);
+  const diagnostics = solidDiagnostics.splice(0);
+  const problems: string[] = [];
   if (leaked.length > 0) {
-    throw new Error(
-      `Test called unmocked fetch (${leaked.join(", ")}). Stub fetch or spy on the owning api method.`,
+    problems.push(
+      `Called unmocked fetch (${leaked.join(", ")}) ${phase}. Stub fetch or spy on the owning api method.`,
     );
   }
+  if (diagnostics.length > 0) {
+    problems.push(
+      `Emitted ${diagnostics.length} Solid diagnostic(s) ${phase}:\n${diagnostics.join("\n\n")}`,
+    );
+  }
+  if (problems.length > 0) {
+    throw new Error(problems.join("\n\n"));
+  }
+}
+
+function cleanupAndAssertClean(phase: string): void {
+  let cleanupError: unknown;
+  try {
+    cleanup();
+  } catch (error) {
+    cleanupError = error;
+  }
+  try {
+    assertClean(phase);
+  } catch (diagnosticError) {
+    if (cleanupError !== undefined) {
+      throw new AggregateError(
+        [cleanupError, diagnosticError],
+        `Test cleanup and diagnostic checks both failed ${phase}`,
+      );
+    }
+    throw diagnosticError;
+  }
+  if (cleanupError !== undefined) {
+    throw cleanupError;
+  }
+}
+
+beforeEach(({ onTestFinished }) => {
+  onTestFinished(() => {
+    cleanupAndAssertClean("during test");
+  });
+  assertClean("before test");
+});
+
+afterAll(() => {
+  cleanupAndAssertClean("after all tests");
 });

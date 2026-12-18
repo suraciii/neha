@@ -335,7 +335,21 @@ export default function BoardThread(props: BoardThreadProps) {
   // Another client's answer reaches this Thread through the record's decision
   // map even when the Board event itself does not reload the list.
   createEffect(
-    () => props.approvalDecisions?.(),
+    () => {
+      const decisions = props.approvalDecisions?.();
+      if (!decisions) return null;
+      const entries = Object.entries(decisions);
+      if (entries.length === 0) return null;
+      return Object.fromEntries(
+        entries.map(([id, decision]) => [
+          id,
+          {
+            decided: decision.decided,
+            ...(decision.lasting === undefined ? {} : { lasting: decision.lasting }),
+          },
+        ]),
+      );
+    },
     (decisions) => {
       if (!decisions) return;
       setApprovals((cards) => {

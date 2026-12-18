@@ -1,7 +1,7 @@
 // A brief disconnect is silent: the commands layer absorbs it and reconnects.
 // Only a connection that stays down earns this small notice, and even then it
 // takes no focus and covers no control while it is there.
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 
@@ -24,7 +24,7 @@ export default function ReconnectNotice(props: { commands: Commands }) {
   }
 
   function wait(): void {
-    if (visible() || timer !== null) return;
+    if (untrack(visible) || timer !== null) return;
     timer = window.setTimeout(() => {
       timer = null;
       setVisible(true);

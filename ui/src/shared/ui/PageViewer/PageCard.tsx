@@ -32,11 +32,16 @@ export default function PageCard(props: PageCardProps) {
   let generation = 0;
 
   createEffect(
-    () => ({ named: reference(), events: props.pageEvents, attempt: attempt() }),
-    ({ named }) => {
+    () => ({
+      named: reference(),
+      commands: props.commands,
+      events: props.pageEvents,
+      attempt: attempt(),
+    }),
+    ({ named, commands }) => {
       if (named === null) return;
       const gen = ++generation;
-      props.commands
+      commands
         .command("page_show", { page: named.page })
         .then((next) => {
           if (gen !== generation) return;

@@ -114,7 +114,10 @@ export default function JoinView(props: JoinViewProps) {
                 when={passwordLogin()}
                 fallback={<p class="host__muted">{t("console.join.external_hint")}</p>}
               >
-                <form onSubmit={props.redeemInvitation} aria-busy={props.busy ? "true" : "false"}>
+                <form
+                  onSubmit={(event) => props.redeemInvitation(event)}
+                  aria-busy={props.busy ? "true" : "false"}
+                >
                   <div class="host__email-field">
                     <Field label={t("console.email")}>
                       <Input
@@ -215,7 +218,10 @@ export default function JoinView(props: JoinViewProps) {
             </>
           }
         >
-          <form onSubmit={props.acceptInvitation} aria-busy={props.busy ? "true" : "false"}>
+          <form
+            onSubmit={(event) => props.acceptInvitation(event)}
+            aria-busy={props.busy ? "true" : "false"}
+          >
             <p class="host__join-account">
               {t("console.join.current", { email: props.account?.email ?? "" })}
             </p>

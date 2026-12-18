@@ -147,45 +147,55 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     await beginInstalled(view, token);
   }
 
-  async function enableOne(bot: Bot, contents: PackageView, token: number): Promise<void> {
+  async function enableOne(botId: string, contents: PackageView, token: number): Promise<void> {
     setBusy(true);
     const { servers: serverIds, skills } = packageComponents(contents);
-    const enabled = await deps.setBot(bot.id, serverIds, skills, true);
+    const enabled = await deps.setBot(botId, serverIds, skills, true);
     setBusy(false);
-    if (enabled && current(token)) setAutomaticBot(bot.id);
+    if (enabled && current(token)) setAutomaticBot(botId);
   }
 
   // A finished browser sign-in or token connection changes mcp_list. The flow
   // advances from that authoritative answer rather than from the button press.
   createEffect(
-    () => [step(), packageView(), deps.servers()] as const,
-    ([currentStep, page, listed]) => {
-      if (currentStep !== "connect" || page === null) return;
+    () => {
+      if (step() !== "connect") return false;
+      const page = packageView();
+      if (page === null) return false;
+      const listed = deps.servers();
       const ids = packageServerIds(page);
-      if (ids.every((id) => listed.find((server) => server.server === id)?.connected === true)) {
-        setStep("enable");
-      }
+      return ids.every((id) => listed.find((server) => server.server === id)?.connected === true);
+    },
+    (connected) => {
+      if (connected) setStep("enable");
     },
   );
 
   createEffect(
-    () => [step(), busy(), deps.libraryBusy(), bots(), packageView()] as const,
-    ([currentStep, currentBusy, libraryBusy, owned, page]) => {
+    () => {
+      const owned = bots();
+      return [
+        step(),
+        busy(),
+        deps.libraryBusy(),
+        owned.length === 1 ? (owned[0]?.id ?? null) : null,
+        packageView(),
+      ] as const;
+    },
+    ([currentStep, currentBusy, libraryBusy, soleBotId, page]) => {
       if (
         currentStep !== "enable" ||
         currentBusy ||
         libraryBusy ||
         autoAttempted ||
-        page === null
+        page === null ||
+        soleBotId === null
       ) {
         return;
       }
-      if (owned.length !== 1) return;
-      const [bot] = owned;
-      if (bot === undefined) return;
       if (!hasEnableableContents(page)) return;
       autoAttempted = true;
-      void enableOne(bot, page, generation);
+      void enableOne(soleBotId, page, generation);
     },
   );
 

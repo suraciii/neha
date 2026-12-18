@@ -70,22 +70,6 @@ export default function MembersSection(
     onRevokeInvitation?: (invitation: string) => Promise<boolean>;
   },
 ) {
-  const {
-    armedTransfer,
-    setArmedTransfer,
-    armedPromote,
-    setArmedPromote,
-    armedDemote,
-    setArmedDemote,
-    armedRemove,
-    setArmedRemove,
-    removeImpact,
-    setRemoveImpact,
-    armedLeave,
-    setArmedLeave,
-    leaveImpact,
-    setLeaveImpact,
-  } = props.state;
   const owns = () => props.canManage && props.account.role === "owner";
   const ownerViewer = () => props.account.role === "owner";
   // The new Owner the ownership disclosure chooses. No choice yet means the
@@ -103,9 +87,9 @@ export default function MembersSection(
   };
   const member = (userId: string) =>
     props.members.find((entry) => entry.local_user_id === userId) ?? null;
-  const roleTarget = () => member(armedPromote() ?? armedDemote() ?? "");
-  const removeTarget = () => member(armedRemove() ?? "");
-  const nextRole = () => (armedPromote() !== null ? "admin" : "member");
+  const roleTarget = () => member(props.state.armedPromote() ?? props.state.armedDemote() ?? "");
+  const removeTarget = () => member(props.state.armedRemove() ?? "");
+  const nextRole = () => (props.state.armedPromote() !== null ? "admin" : "member");
   const canChangeRole = (entry: SpaceMember) =>
     owns() && entry.role !== "owner" && entry.local_user_id !== props.account.id;
   const canRemove = (entry: SpaceMember) =>
@@ -153,13 +137,13 @@ export default function MembersSection(
 
   function disarmOthers() {
     intent += 1;
-    setArmedPromote(null);
-    setArmedDemote(null);
-    setArmedRemove(null);
-    setRemoveImpact(null);
-    setArmedTransfer(null);
-    setArmedLeave(false);
-    setLeaveImpact(null);
+    props.state.setArmedPromote(null);
+    props.state.setArmedDemote(null);
+    props.state.setArmedRemove(null);
+    props.state.setRemoveImpact(null);
+    props.state.setArmedTransfer(null);
+    props.state.setArmedLeave(false);
+    props.state.setLeaveImpact(null);
   }
 
   function armRole(entry: SpaceMember, role: "admin" | "member") {
@@ -167,8 +151,8 @@ export default function MembersSection(
     props.onNote(null);
     disarmOthers();
     focusBackTo = entry.local_user_id;
-    if (role === "admin") setArmedPromote(entry.local_user_id);
-    else setArmedDemote(entry.local_user_id);
+    if (role === "admin") props.state.setArmedPromote(entry.local_user_id);
+    else props.state.setArmedDemote(entry.local_user_id);
   }
 
   async function changeRole() {
@@ -180,14 +164,14 @@ export default function MembersSection(
     // target (already at that role, promoted away from the Owner's control, or
     // seen by an account that lost its own role) only disarms.
     if (!canChangeRole(entry) || entry.role === role) {
-      setArmedPromote(null);
-      setArmedDemote(null);
+      props.state.setArmedPromote(null);
+      props.state.setArmedDemote(null);
       return;
     }
     props.onNote(null);
     if (await props.onSetRole(entry.local_user_id, role)) {
-      setArmedPromote(null);
-      setArmedDemote(null);
+      props.state.setArmedPromote(null);
+      props.state.setArmedDemote(null);
       props.onNote("settings.people.role.done");
     }
   }
@@ -195,13 +179,13 @@ export default function MembersSection(
   async function transfer() {
     const entry = transferTo();
     if (entry === null || props.busy) return;
-    if (!owns() || armedTransfer() !== entry.local_user_id) {
-      setArmedTransfer(null);
+    if (!owns() || props.state.armedTransfer() !== entry.local_user_id) {
+      props.state.setArmedTransfer(null);
       return;
     }
     props.onNote(null);
     if (await props.onTransfer(entry.local_user_id)) {
-      setArmedTransfer(null);
+      props.state.setArmedTransfer(null);
       props.onNote("settings.people.transfer.done");
     }
   }
@@ -216,23 +200,23 @@ export default function MembersSection(
       return;
     }
     focusBackTo = entry.local_user_id;
-    setRemoveImpact(impact);
-    setArmedRemove(entry.local_user_id);
+    props.state.setRemoveImpact(impact);
+    props.state.setArmedRemove(entry.local_user_id);
   }
 
   async function remove() {
     const entry = removeTarget();
     if (entry === null || props.busy) return;
     if (!canRemove(entry)) {
-      setArmedRemove(null);
-      setRemoveImpact(null);
+      props.state.setArmedRemove(null);
+      props.state.setRemoveImpact(null);
       return;
     }
     props.onNote(null);
     const result = await props.onRemove(entry.local_user_id);
     if (result === false) return;
-    setArmedRemove(null);
-    setRemoveImpact(null);
+    props.state.setArmedRemove(null);
+    props.state.setRemoveImpact(null);
     props.onNote(
       result === "cleanup_pending"
         ? "settings.members.remove.pending"
@@ -249,22 +233,22 @@ export default function MembersSection(
     if (impact === null || ticket !== intent || !props.shown || props.busy || ownerViewer()) {
       return;
     }
-    setLeaveImpact(impact);
-    setArmedLeave(true);
+    props.state.setLeaveImpact(impact);
+    props.state.setArmedLeave(true);
   }
 
   async function leave() {
-    if (props.busy || !armedLeave()) return;
+    if (props.busy || !props.state.armedLeave()) return;
     if (ownerViewer()) {
-      setArmedLeave(false);
-      setLeaveImpact(null);
+      props.state.setArmedLeave(false);
+      props.state.setLeaveImpact(null);
       return;
     }
     props.onNote(null);
     const result = await props.onLeave();
     if (result === false) return;
-    setArmedLeave(false);
-    setLeaveImpact(null);
+    props.state.setArmedLeave(false);
+    props.state.setLeaveImpact(null);
     props.onNote(
       result === "cleanup_pending"
         ? "settings.members.leave.pending"
@@ -311,31 +295,34 @@ export default function MembersSection(
   // true, so the confirmation closes instead of writing something else.
   createEffect(
     () => {
+      const state = props.state;
       const role = roleTarget();
       const removal = removeTarget();
       return {
+        state,
         invalidRole:
-          (armedPromote() !== null || armedDemote() !== null) &&
+          (state.armedPromote() !== null || state.armedDemote() !== null) &&
           (!role || !canChangeRole(role) || role.role === nextRole()),
-        invalidRemoval: armedRemove() !== null && (!removal || !canRemove(removal)),
+        invalidRemoval: state.armedRemove() !== null && (!removal || !canRemove(removal)),
         invalidTransfer:
-          armedTransfer() !== null && (!owns() || armedTransfer() !== transferTo()?.local_user_id),
-        invalidLeave: armedLeave() && ownerViewer(),
+          state.armedTransfer() !== null &&
+          (!owns() || state.armedTransfer() !== transferTo()?.local_user_id),
+        invalidLeave: state.armedLeave() && ownerViewer(),
       };
     },
     (current) => {
       if (current.invalidRole) {
-        setArmedPromote(null);
-        setArmedDemote(null);
+        current.state.setArmedPromote(null);
+        current.state.setArmedDemote(null);
       }
       if (current.invalidRemoval) {
-        setArmedRemove(null);
-        setRemoveImpact(null);
+        current.state.setArmedRemove(null);
+        current.state.setRemoveImpact(null);
       }
-      if (current.invalidTransfer) setArmedTransfer(null);
+      if (current.invalidTransfer) current.state.setArmedTransfer(null);
       if (current.invalidLeave) {
-        setArmedLeave(false);
-        setLeaveImpact(null);
+        current.state.setArmedLeave(false);
+        current.state.setLeaveImpact(null);
       }
     },
   );
@@ -349,7 +336,7 @@ export default function MembersSection(
     const entry = roleTarget();
     if (entry === null) return "";
     return t(
-      armedPromote() !== null
+      props.state.armedPromote() !== null
         ? "settings.people.role.makeAdmin.hint"
         : "settings.people.role.makeMember.hint",
       { name: entry.display_name },
@@ -460,8 +447,8 @@ export default function MembersSection(
               disabled={props.busy}
               onArm={() => {}}
               onCancel={() => {
-                setArmedPromote(null);
-                setArmedDemote(null);
+                props.state.setArmedPromote(null);
+                props.state.setArmedDemote(null);
               }}
               onConfirm={changeRole}
               fallback={() => triggerFor(focusBackTo)}
@@ -481,12 +468,16 @@ export default function MembersSection(
               label={t("settings.members.remove")}
               confirmLabel={t("settings.members.remove.confirm")}
               hint={removeHint()}
-              detail={removeImpact() ? impactSummary(removeImpact() as DepartureImpact) : undefined}
+              detail={
+                props.state.removeImpact()
+                  ? impactSummary(props.state.removeImpact() as DepartureImpact)
+                  : undefined
+              }
               disabled={props.busy}
               onArm={() => {}}
               onCancel={() => {
-                setArmedRemove(null);
-                setRemoveImpact(null);
+                props.state.setArmedRemove(null);
+                props.state.setRemoveImpact(null);
               }}
               onConfirm={remove}
               fallback={() => triggerFor(focusBackTo)}
@@ -520,7 +511,7 @@ export default function MembersSection(
               class="settings-members__transfer"
               title={t("settings.people.transfer.summary")}
               onToggle={(open) => {
-                if (!open) setArmedTransfer(null);
+                if (!open) props.state.setArmedTransfer(null);
               }}
             >
               <div class="settings-members__transfer-body">
@@ -529,7 +520,7 @@ export default function MembersSection(
                   <Select
                     id="members-transfer-to"
                     value={transferTo()?.local_user_id ?? ""}
-                    disabled={props.busy || armedTransfer() !== null}
+                    disabled={props.busy || props.state.armedTransfer() !== null}
                     onChange={(event) => setTransferChoice(event.currentTarget.value)}
                   >
                     <For each={transferable()}>
@@ -543,7 +534,7 @@ export default function MembersSection(
                   {(entry) => (
                     <div class="panel__foot panel__foot--end">
                       <InlineConfirm
-                        armed={armedTransfer() === entry().local_user_id}
+                        armed={props.state.armedTransfer() === entry().local_user_id}
                         label={t("settings.people.transfer")}
                         confirmLabel={t("settings.people.transfer.armed", {
                           name: entry().display_name,
@@ -552,9 +543,9 @@ export default function MembersSection(
                         disabled={props.busy}
                         onArm={() => {
                           disarmOthers();
-                          setArmedTransfer(entry().local_user_id);
+                          props.state.setArmedTransfer(entry().local_user_id);
                         }}
-                        onCancel={() => setArmedTransfer(null)}
+                        onCancel={() => props.state.setArmedTransfer(null)}
                         onConfirm={transfer}
                       />
                     </div>
@@ -568,19 +559,19 @@ export default function MembersSection(
         <Show when={props.account.role !== "owner"}>
           <div class="settings-section__block settings-members__leave">
             <InlineConfirm
-              armed={armedLeave()}
+              armed={props.state.armedLeave()}
               label={t("settings.members.leave")}
               confirmLabel={t("settings.members.leave.confirm")}
               hint={
-                leaveImpact()
-                  ? impactSummary(leaveImpact() as DepartureImpact)
+                props.state.leaveImpact()
+                  ? impactSummary(props.state.leaveImpact() as DepartureImpact)
                   : t("settings.members.leave.hint")
               }
               disabled={props.busy}
               onArm={() => void armLeave()}
               onCancel={() => {
-                setArmedLeave(false);
-                setLeaveImpact(null);
+                props.state.setArmedLeave(false);
+                props.state.setLeaveImpact(null);
               }}
               onConfirm={leave}
             />
