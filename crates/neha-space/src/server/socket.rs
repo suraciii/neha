@@ -14,7 +14,7 @@ use neha::surface::{
     BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
     MAX_MESSAGE_PAGE_LIMIT, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
     MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY,
-    ServerFrame, VAULT_SECURE_FORMS_CAPABILITY, protocol_version_supported,
+    ServerFrame, VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -231,32 +231,31 @@ async fn handle_socket(
             },
         }
     };
-    let (hello, capabilities, time_zone, client_release) =
-        match serde_json::from_str::<ClientFrame>(text.as_str()) {
-            Ok(ClientFrame::Hello {
-                version,
-                capabilities,
-                time_zone,
-                release,
-            }) => (
-                version,
-                capabilities.into_iter().collect::<HashSet<String>>(),
-                time_zone,
-                release,
-            ),
-            _ => {
-                let _ = send_raw(
-                    &mut socket,
-                    ServerFrame::ProtocolError {
-                        message: "the first frame must be hello".to_owned(),
-                        code: None,
-                        release: None,
-                    },
-                )
-                .await;
-                return;
-            }
-        };
+    let (hello, capabilities, time_zone, client_release) = match parse_client_frame(text.as_str()) {
+        Ok(ClientFrame::Hello {
+            version,
+            capabilities,
+            time_zone,
+            release,
+        }) => (
+            version,
+            capabilities.into_iter().collect::<HashSet<String>>(),
+            time_zone,
+            release,
+        ),
+        _ => {
+            let _ = send_raw(
+                &mut socket,
+                ServerFrame::ProtocolError {
+                    message: "the first frame must be hello".to_owned(),
+                    code: None,
+                    release: None,
+                },
+            )
+            .await;
+            return;
+        }
+    };
     let release = server.client_release().await;
     // A client's own release is untrusted and bounded with the frame; keep the
     // log line short even when the greeting names a huge string.
@@ -487,7 +486,7 @@ async fn handle_socket(
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
                 let Message::Text(text) = message else { continue; };
-                match serde_json::from_str::<ClientFrame>(text.as_str()) {
+                match parse_client_frame(text.as_str()) {
                     Ok(ClientFrame::Hello { .. }) => {
                         if send(
                             &out,

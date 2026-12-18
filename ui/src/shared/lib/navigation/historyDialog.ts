@@ -13,7 +13,17 @@ function newSession(): string {
 // keeps treating the entry as the same surface, not as the app root. The
 // session stamp stops Forward after a reload or sign-out from reopening a
 // dialog this page did not show.
-export function createHistoryDialog({ isMobile, key }: { isMobile: () => boolean; key: string }) {
+export function createHistoryDialog({
+  isMobile,
+  key,
+  onClose,
+}: {
+  isMobile: () => boolean;
+  key: string;
+  // Runs when the User closes the dialog through its Close control or a
+  // phone's system Back. `leave` and `dismiss` are surface changes, not closes.
+  onClose?: () => void;
+}) {
   const marker = `neha${key}`;
   const stamp = `neha${key}Session`;
   const session = newSession();
@@ -63,6 +73,7 @@ export function createHistoryDialog({ isMobile, key }: { isMobile: () => boolean
     }
     setOpen(false);
     if (recorded()) history.replaceState(withoutMarker(), "");
+    onClose?.();
   }
 
   // Drop the marker without stepping back, for a surface change that leaves
@@ -82,8 +93,11 @@ export function createHistoryDialog({ isMobile, key }: { isMobile: () => boolean
   }
 
   function onPopState(): void {
+    const wasOpen = open();
     closing = false;
-    setOpen(recorded());
+    const next = recorded();
+    setOpen(next);
+    if (wasOpen && !next) onClose?.();
   }
 
   window.addEventListener("popstate", onPopState);

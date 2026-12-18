@@ -27,10 +27,12 @@ const GLOBAL_SCOPES = new Set([":root", ':root[data-theme="dark"]']);
 
 // Properties set outside the token table by the runtime or by a parent
 // surface: the viewport observer writes --viewport-height on the document
-// element; ChatView sets --chat-gutter on .chat for the stream's descendants;
+// element; ChatView sets --chat-gutter and --chat-read on .chat for the
+// stream's descendants;
 // the avatar's cut-out ring is shared between Roster and ChatView contexts.
 const SHARED_CUSTOM_PROPS = new Set([
   "--chat-gutter",
+  "--chat-read",
   "--dot-cutout",
   "--viewport-height",
   "--viewport-top",

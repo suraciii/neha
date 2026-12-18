@@ -930,7 +930,16 @@ bot: string,
 /**
  * The reader's language, `zh` or `en`; absent reads as `en`.
  */
-locale?: string, } } | { "name": "digest_snapshot" } | { "name": "digest_ack" } | { "name": "approval_list", "args": {
+locale?: string, } } | { "name": "digest_snapshot", "args": {
+/**
+ * The reader's language, `zh` or `en`; absent reads as `en`.
+ */
+locale?: string, } } | { "name": "digest_ack", "args": {
+/**
+ * The newest outcome sequence the caller saw; absent marks the
+ * record's current end.
+ */
+up_to_seq?: string, } } | { "name": "approval_list", "args": {
 /**
  * Only this Chat's approvals, when named.
  */
@@ -4161,4 +4170,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 41;
+export const PROTOCOL_VERSION = 42;

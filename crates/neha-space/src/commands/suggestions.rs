@@ -111,7 +111,7 @@ Hard rules:
 
 /// The language one suggestion answer uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Locale {
+pub(crate) enum Locale {
     /// Simplified Chinese.
     Zh,
     /// English.
@@ -121,7 +121,7 @@ enum Locale {
 impl Locale {
     /// Normalizes the requested locale tag; an unknown or absent tag reads as
     /// English, the client's own default.
-    fn parse(value: Option<&str>) -> Self {
+    pub(crate) fn parse(value: Option<&str>) -> Self {
         let Some(value) = value else {
             return Self::En;
         };
@@ -133,7 +133,7 @@ impl Locale {
     }
 
     /// The canonical tag the context and cache share.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Zh => "zh",
             Self::En => "en",

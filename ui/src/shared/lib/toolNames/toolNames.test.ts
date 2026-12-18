@@ -116,6 +116,7 @@ describe("built-in tool names", () => {
               space_grant_computer: "Grant Computer access",
               space_ungrant_computer: "Revoke Computer access",
               space_move_bot: "Move Bot",
+              space_attention_summary: "Summarize waiting work",
             }
           : {
               space_info: "查看 Space 信息",
@@ -126,6 +127,7 @@ describe("built-in tool names", () => {
               space_grant_computer: "授予电脑访问权限",
               space_ungrant_computer: "撤销电脑访问权限",
               space_move_bot: "移动 Bot",
+              space_attention_summary: "查看待办进展",
             };
       for (const [tool, name] of Object.entries(expected)) {
         expect(isBuiltInTool(tool), tool).toBe(true);

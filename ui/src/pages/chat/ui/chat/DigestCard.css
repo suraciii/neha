@@ -6,7 +6,8 @@
     display: flex;
     flex: none;
     flex-direction: column;
-    width: min(calc(100% - 2 * var(--gutter-page)), var(--measure-read));
+    /* The card aligns with the stream's rows and the composer's pill. */
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
     margin: 0 auto var(--gap-item);
     border-radius: var(--r-lg);
     background: var(--card-surface);
@@ -84,7 +85,21 @@
 
   .digest-card__entry {
     max-width: 100%;
+    min-width: 0;
     justify-content: flex-start;
+  }
+
+  .digest-card__entry-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .digest-card__notice {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
   }
 
   .digest-card__actions {
