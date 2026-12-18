@@ -105,11 +105,6 @@ pub async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> 
     // reset that cleared it here would lose a pending archive deadline if the
     // rebuild failed before that final write. With archiving disabled the old
     // index is simply replaced by the same projection deadline as before.
-    let mut entities = exec.sql();
-    entities
-        .push("DELETE FROM space_entities")
-        .where_space_only();
-    exec.execute(entities).await?;
     for table in ProjectionTable::ALL {
         let mut q = exec.sql();
         q.push("DELETE FROM ").push(table.name()).where_space_only();

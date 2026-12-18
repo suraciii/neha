@@ -21,10 +21,9 @@ use neha::seq::Seq;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
 
-use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::projection::{ProjectionMetadata, StoredEntityRow};
+use crate::projection::ProjectionMetadata;
 use crate::state::{GroupMemberView, State};
 use crate::store::Store;
 
@@ -57,7 +56,7 @@ pub(crate) fn sql<E: Into<crate::store::StoreError>>(error: E) -> SpaceBackendEr
 #[doc(hidden)]
 pub mod postgres;
 
-/// Decoded offline roster built from `space_entities` (`user` + `space_settings`).
+/// Decoded offline roster built from canonical `space_users` + `space_settings`.
 #[derive(Default)]
 pub(crate) struct OfflineRoster {
     roles: HashMap<Id, Role>,
@@ -94,50 +93,6 @@ impl OfflineRoster {
                 return None;
             }
         }
-        let ordered: HashSet<Id> = user_order.iter().copied().collect();
-        let current: HashSet<Id> = roster.roles.keys().copied().collect();
-        if ordered.len() != user_order.len() || ordered != current {
-            return None;
-        }
-        if roster.roles.values().filter(|role| role.owns()).count() > 1 {
-            return None;
-        }
-        Some((roster, roster_seq))
-    }
-
-    pub(crate) fn from_entity_rows(
-        rows: &[StoredEntityRow],
-        projection_seq: Seq,
-    ) -> Option<(Self, Option<Seq>)> {
-        let mut roster = Self::default();
-        let mut user_order = None;
-        let mut roster_seq: Option<Seq> = None;
-        for row in rows {
-            let kind = EntityKindName::parse(&row.kind)?;
-            let dto_version = u16::try_from(row.dto_version).ok()?;
-            let updated_seq = Seq::from_i64(row.updated_seq)?;
-            if updated_seq > projection_seq {
-                return None;
-            }
-            if updated_seq > Seq::ZERO {
-                roster_seq = Some(roster_seq.map_or(updated_seq, |cur| cur.max(updated_seq)));
-            }
-            match EntityPayload::decode(kind, &row.entity_id, dto_version, &row.data_json).ok()? {
-                EntityPayload::User(user) => {
-                    if roster.roles.insert(user.id, user.role).is_some() {
-                        return None;
-                    }
-                }
-                EntityPayload::SpaceSettings(settings) => {
-                    if user_order.is_some() {
-                        return None;
-                    }
-                    user_order = Some(settings.user_order);
-                }
-                _ => return None,
-            }
-        }
-        let user_order = user_order?;
         let ordered: HashSet<Id> = user_order.iter().copied().collect();
         let current: HashSet<Id> = roster.roles.keys().copied().collect();
         if ordered.len() != user_order.len() || ordered != current {
@@ -364,7 +319,6 @@ impl SqliteSpaceBackend {
             manifest_version,
             max_authority_kind_version,
             additive_projections_present,
-            entities: None,
             hot_projections: None,
             has_projection_rows: None,
             used_bot_workspace_dirs,
@@ -397,43 +351,24 @@ impl SqliteSpaceBackend {
             .fetch_one(&mut *transaction)
             .await
             .ok()?;
-            let (roster, roster_seq) = if v52_tables == 2 {
-                let users: Vec<(String, String, i64)> = sqlx::query_as(
-                    "SELECT user_id, role, updated_seq FROM space_users ORDER BY user_id",
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .ok()?;
-                let settings: Vec<(String, i64)> = sqlx::query_as(
-                    "SELECT user_order_json, updated_seq FROM space_settings \
-                     WHERE singleton = 'singleton'",
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .ok()?;
-                OfflineRoster::from_canonical_rows(&users, &settings, projection_seq)?
-            } else {
-                let rows = sqlx::query(
-                    "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                     FROM space_entities \
-                     WHERE kind IN ('user', 'space_settings') \
-                     ORDER BY kind, entity_id",
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .ok()?;
-                let mut entity_rows = Vec::with_capacity(rows.len());
-                for row in rows {
-                    entity_rows.push(StoredEntityRow {
-                        kind: row.try_get("kind").ok()?,
-                        entity_id: row.try_get("entity_id").ok()?,
-                        dto_version: row.try_get("dto_version").ok()?,
-                        data_json: row.try_get("data_json").ok()?,
-                        updated_seq: row.try_get("updated_seq").ok()?,
-                    });
-                }
-                OfflineRoster::from_entity_rows(&entity_rows, projection_seq)?
-            };
+            if v52_tables != 2 {
+                return None;
+            }
+            let users: Vec<(String, String, i64)> = sqlx::query_as(
+                "SELECT user_id, role, updated_seq FROM space_users ORDER BY user_id",
+            )
+            .fetch_all(&mut *transaction)
+            .await
+            .ok()?;
+            let settings: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT user_order_json, updated_seq FROM space_settings \
+                 WHERE singleton = 'singleton'",
+            )
+            .fetch_all(&mut *transaction)
+            .await
+            .ok()?;
+            let (roster, roster_seq) =
+                OfflineRoster::from_canonical_rows(&users, &settings, projection_seq)?;
             let identity_rows =
                 sqlx::query("SELECT subject, account_id FROM account_identities WHERE issuer = ?")
                     .bind(crate::seam::DELEGATED_ISSUER)
@@ -484,27 +419,18 @@ impl SqliteSpaceBackend {
             .fetch_one(&mut *transaction)
             .await
             .ok()?;
-            let raw_seq: i64 = if v52_tables == 2 {
-                sqlx::query_scalar(
-                    "SELECT MAX( \
-                       COALESCE((SELECT MAX(updated_seq) FROM space_users), 0), \
-                       COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE singleton = 'singleton'), 0) \
-                     )",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .ok()?
-            } else {
-                sqlx::query_scalar(
-                    "SELECT MAX( \
-                       COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE kind = 'user'), 0), \
-                       COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE kind = 'space_settings'), 0) \
-                     )",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .ok()?
-            };
+            if v52_tables != 2 {
+                return None;
+            }
+            let raw_seq: i64 = sqlx::query_scalar(
+                "SELECT MAX( \
+                   COALESCE((SELECT MAX(updated_seq) FROM space_users), 0), \
+                   COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE singleton = 'singleton'), 0) \
+                 )",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .ok()?;
             let seq = Seq::from_i64(raw_seq)?;
             (seq > Seq::ZERO && seq <= metadata.last_seq).then_some(seq)
         }
@@ -1091,11 +1017,13 @@ mod tests {
             .await
             .unwrap();
 
-        let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-        assert_eq!(entities, 0, "schema 52 must leave space_entities empty");
+        let has_entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(has_entities, 0, "schema 53 must drop space_entities");
 
         let direct = backend.read_directory(space_id).await.unwrap();
         let mut expected_roles = vec![(owner.id, Role::Owner), (member.id, Role::Admin)];

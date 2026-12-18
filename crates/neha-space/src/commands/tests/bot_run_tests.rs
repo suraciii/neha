@@ -58,7 +58,7 @@ mod approval {
             auth_kind: SshAuthKind::PrivateKey,
             read_only,
         });
-        let view = crate::entities::recorded_computer(
+        let view = neha_record::entities::recorded_computer(
             computer,
             owner,
             kind.to_owned(),
@@ -156,7 +156,7 @@ mod approval {
         /// Adds one granted SSH Computer with the given Workspace and name.
         fn grant_ssh(&self, name: &str, workspace: &str) -> Id {
             let id = Id::new();
-            let view = crate::entities::recorded_computer(
+            let view = neha_record::entities::recorded_computer(
                 id,
                 self.bot.owner,
                 "ssh".to_owned(),
@@ -189,7 +189,7 @@ mod approval {
         /// Adds one granted Local Computer with the given Workspace and name.
         fn grant_local(&self, name: &str, workspace: &str) -> Id {
             let id = Id::new();
-            let view = crate::entities::recorded_computer(
+            let view = neha_record::entities::recorded_computer(
                 id,
                 self.bot.owner,
                 "local".to_owned(),

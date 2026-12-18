@@ -2763,6 +2763,8 @@ mod tests {
         .unwrap();
         let prev_version = SCHEMA_VERSION - 1;
         for statement in [
+            "CREATE TABLE space_entities (kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq INTEGER NOT NULL, PRIMARY KEY(kind, entity_id))".to_owned(),
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) VALUES ('user', 'legacy-1', 1, '{}', 1)".to_owned(),
             "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)".to_owned(),
             "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'01', 'acc', 'browser', '', 1, 1, NULL)".to_owned(),
             "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)".to_owned(),
@@ -2794,6 +2796,7 @@ mod tests {
             .unwrap()
             .to_string();
         for retired in [
+            "space_entities",
             "sessions",
             "device_logins",
             "invitations",
@@ -2817,6 +2820,7 @@ mod tests {
             "a migrated source starts the compute ledger empty: {migrated}"
         );
         for retired in [
+            "space_entities",
             "sessions",
             "device_logins",
             "invitations",
@@ -2837,18 +2841,11 @@ mod tests {
             .fetch_one(&target.admin)
             .await
             .unwrap();
-            if table == "space_entities" {
-                assert_eq!(
-                    count, 0,
-                    "contracted schema 52 target must leave space_entities empty"
-                );
-            } else {
-                assert!(count > 0, "migrated schema 51 source left {table} empty");
-                assert!(
-                    migrated.contains(&format!("{table}: 0 -> {count}")),
-                    "a schema 51 source lacking v52 tables must rebuild {table} on target: {migrated}"
-                );
-            }
+            assert!(count > 0, "migrated schema 52 source left {table} empty");
+            assert!(
+                migrated.contains(&format!("{table}: 0 -> {count}")),
+                "a schema 52 source lacking v49/v52 columns must rebuild {table} on target: {migrated}"
+            );
         }
         for canonical in ["space_users", "space_settings"] {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -3044,7 +3041,10 @@ mod tests {
             return;
         };
         let target = TestTarget::fresh(&url).await;
-        for (index, case) in ["missing", "stale", "ahead", "bad_dto"].iter().enumerate() {
+        for (index, case) in ["missing", "stale", "ahead", "bad_manifest"]
+            .iter()
+            .enumerate()
+        {
             if index > 0 {
                 target.reset().await;
             }
@@ -3071,17 +3071,11 @@ mod tests {
             .execute(&mut source)
             .await
             .unwrap();
-            let payload = if *case == "bad_dto" {
-                "{".to_owned()
-            } else {
-                json!({"entity":"user","id":sentinel}).to_string()
-            };
             sqlx::query(
-                "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-                 VALUES ('user', ?, 1, ?, 1)",
+                "INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
+                 VALUES (?, 'Untrusted', 'member', 0, 1)",
             )
             .bind(sentinel.to_string())
-            .bind(payload)
             .execute(&mut source)
             .await
             .unwrap();
@@ -3089,7 +3083,7 @@ mod tests {
                 "missing" => None,
                 "stale" => Some("0"),
                 "ahead" => Some("99"),
-                "bad_dto" => Some("1"),
+                "bad_manifest" => Some("1"),
                 _ => unreachable!(),
             };
             if let Some(marker) = marker {
@@ -3115,15 +3109,6 @@ mod tests {
             run_migration(&seed.root, &target, false, false)
                 .await
                 .unwrap();
-            let sentinel_rows: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM space_entities WHERE space_id = $1 AND entity_id = $2",
-            )
-            .bind(*seed.space.as_uuid())
-            .bind(sentinel.to_string())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-            assert_eq!(sentinel_rows, 0, "{case} copied an untrusted cache row");
             let sentinel_users: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM space_users WHERE space_id = $1 AND user_id = $2",
             )
@@ -3133,16 +3118,6 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(sentinel_users, 0, "{case} copied an untrusted user row");
-            let entities: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
-                    .bind(*seed.space.as_uuid())
-                    .fetch_one(&target.admin)
-                    .await
-                    .unwrap();
-            assert_eq!(
-                entities, 0,
-                "{case} must leave space_entities empty on a contracted schema 52 target"
-            );
             let users: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM space_users WHERE space_id = $1")
                     .bind(*seed.space.as_uuid())
@@ -3293,7 +3268,6 @@ mod tests {
             .await
             .unwrap()
             .to_string();
-        assert!(migrated.contains("space_entities: 0 -> 0"), "{migrated}");
         assert!(migrated.contains("space_settings: 0 -> 1"), "{migrated}");
         assert!(migrated.contains("proj_files: 0 -> 0"), "{migrated}");
         assert!(migrated.contains("proj_file_scopes: 0 -> 0"), "{migrated}");
@@ -3345,13 +3319,6 @@ mod tests {
         .execute(&mut source)
         .await
         .unwrap();
-        sqlx::query(
-            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             VALUES ('user', 'user-1', 1, '{}', 1)",
-        )
-        .execute(&mut source)
-        .await
-        .unwrap();
         source.close().await.unwrap();
         sqlx::query(
             "CREATE FUNCTION tamper_reasoning() RETURNS trigger LANGUAGE plpgsql AS \
@@ -3380,7 +3347,6 @@ mod tests {
         for table in [
             "events",
             "accounts",
-            "space_entities",
             "space_users",
             "space_settings",
             "run_reasoning",

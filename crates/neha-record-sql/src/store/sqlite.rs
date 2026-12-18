@@ -1473,18 +1473,6 @@ impl RecordBackend for SqliteStore {
         Box::pin(async { Ok(true) })
     }
 
-    fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-
-    fn config_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async { Ok(true) })
-    }
-
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.workspace_archive_idle_days
             .store(u64::from(policy.idle_days), Ordering::Release);
@@ -2823,11 +2811,10 @@ async fn reset_projections_batched(connection: &mut SqliteConnection) -> Result<
         }
     }
 
-    for table in std::iter::once("space_entities").chain(
-        crate::projection::ProjectionTable::ALL
-            .iter()
-            .map(|t| t.name()),
-    ) {
+    for table in crate::projection::ProjectionTable::ALL
+        .iter()
+        .map(|t| t.name())
+    {
         loop {
             let mut transaction = connection
                 .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
@@ -2957,7 +2944,6 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         &state,
         applied_seq,
         last,
-        false,
     )
     .await?;
     transaction.commit().await.map_err(|error| {
@@ -3256,14 +3242,6 @@ mod push_tests {
         let bot = Id::new();
         insert_bot(&pool, &bot.to_string(), "Scout").await;
         assert_eq!(name(&pool, bot).await.unwrap(), "Scout");
-
-        // Confirm `space_entities` has no `'bot'` rows and push still resolves from `bots`.
-        let legacy_bots: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'bot'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(legacy_bots, 0);
 
         let absent = Id::new();
         assert!(name(&pool, absent).await.is_err());

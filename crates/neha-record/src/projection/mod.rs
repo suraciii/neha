@@ -1,9 +1,8 @@
-//! Backend-neutral materialization of the fifteen `proj_*` tables.
+//! Backend-neutral materialization of the canonical Space tables and projections.
 //!
-//! Events remain authoritative. The planner consumes the same touched delta as
-//! the entity writer; both SQLite and PostgreSQL write these owned rows in the
-//! append transaction. Trust markers certify those writes; no read-path switch
-//! lives here.
+//! Both SQLite and PostgreSQL write these owned rows atomically in the append
+//! transaction alongside the bounded event stream and command receipt. Trust
+//! markers certify those writes; no read-path switch lives here.
 
 pub mod manifest;
 pub mod mutate;
@@ -16,7 +15,7 @@ pub use manifest::validate_append_marker;
 pub use manifest::validate_legacy_append_marker;
 pub use manifest::{
     HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
-    StoredActiveRunChildrenRow, StoredEntityRow, StoredVaultRunGrantRow,
+    StoredActiveRunChildrenRow, StoredVaultRunGrantRow,
 };
 pub use mutate::ProjectionBase;
 pub use mutate::{ProjectionMaterializeError, ProjectionPlanner};

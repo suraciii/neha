@@ -148,7 +148,7 @@ fn seed_user(state: &mut State, account: &Account, role: &str) {
 
 fn seed_computer(state: &mut State, owner: Id, screen: bool) -> Id {
     let id = Id::new();
-    let mut view = crate::entities::recorded_computer(
+    let mut view = neha_record::entities::recorded_computer(
         id,
         owner,
         "local".to_owned(),

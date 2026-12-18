@@ -13,17 +13,14 @@ use neha::time::Timestamp;
 use serde::Serialize;
 
 use crate::db::DbExec;
-#[cfg(feature = "postgres")]
-use crate::entities::DualWriteOptions;
-use crate::entities::{EntityMaterializer, write_entities};
 use crate::projection::{
     ActiveRunEntryRow, ActiveRunRow, ApprovalRuleRow, BoardGrantRow, BoardRow, BotRow, ChatRow,
     ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow, GroupRow, HotProjectionRows,
     HydratedProjectionTrust, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow,
     PluginRow, ProjectionMetadata, ProjectionMutation, ProjectionTable, ProviderRow, QuestionRow,
     ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow,
-    SpaceUserRow, StandingWorkRow, StoredActiveRunChildrenRow, StoredEntityRow,
-    StoredVaultRunGrantRow, UserPreferenceRow, VaultEntryRow, writer,
+    SpaceUserRow, StandingWorkRow, StoredActiveRunChildrenRow, StoredVaultRunGrantRow,
+    UserPreferenceRow, VaultEntryRow, writer,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::state::{State, WakeupState};
@@ -232,38 +229,6 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
         manifest_version: metadata.manifest_version,
         status,
     })
-}
-
-/// Probes `space_entities` for stray rows on a brand-new seq0 Space.
-///
-/// All 43 legacy entity kinds now live in their canonical SQL tables and are
-/// hydrated via [`load_hot_projection_rows`], so non-fresh cold opens perform
-/// zero reads against `space_entities`.
-pub async fn load_stored_entities(
-    exec: &mut DbExec<'_>,
-) -> Result<Vec<StoredEntityRow>, StoreError> {
-    let mut entity_q = exec.sql();
-    entity_q
-        .push(
-            "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-             FROM space_entities",
-        )
-        .where_space_only()
-        .push(" ORDER BY kind, entity_id LIMIT 1");
-    let entity_rows = exec.fetch_all(entity_q).await?;
-    entity_rows
-        .into_iter()
-        .map(|row| {
-            Ok(StoredEntityRow {
-                kind: row.get_str("kind")?,
-                entity_id: row.get_str("entity_id")?,
-                dto_version: row.get_int("dto_version")?,
-                data_json: row.get_str("data_json")?,
-                updated_seq: row.get_i64("updated_seq")?,
-            })
-        })
-        .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(StoreError::from)
 }
 
 /// Loads active-run children (`proj_runs`, `proj_run_actions`), active
@@ -1247,17 +1212,10 @@ pub async fn read_projection_metadata(
         manifest_version,
         max_authority_kind_version,
         additive_projections_present,
-        entities: None,
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs,
     };
-
-    if metadata.needs_projection_presence() {
-        metadata.entities = Some(load_stored_entities(exec).await?);
-    } else if metadata.needs_cache_validation(crate::schema::build_schema_version()) {
-        metadata.entities = Some(Vec::new());
-    }
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
         metadata.hot_projections = Some(Box::pin(load_hot_projection_rows(exec)).await?);
@@ -1318,16 +1276,16 @@ pub async fn delete_projection_table_batch(
     exec.execute(q).await.map_err(StoreError::from)
 }
 
-/// Hydrates Hot [`State`] and [`WakeupState`] from `space_entities` and the
-/// canonical Hot projection tables at `expected_seq` inside the caller's read
-/// snapshot. Returns `Ok(None)` when the persisted checkpoint cannot be
-/// validated cleanly so an unpruned rebuild can fall back to seq0.
+/// Hydrates Hot [`State`] and [`WakeupState`] from the canonical Hot tables
+/// at `expected_seq` inside the caller's read snapshot. Returns `Ok(None)`
+/// when the persisted checkpoint cannot be validated cleanly so an unpruned
+/// rebuild can fall back to seq0.
 pub async fn hydrate_resume_state(
     exec: &mut DbExec<'_>,
     expected_seq: Seq,
 ) -> Result<Option<(State, WakeupState)>, StoreError> {
     let hot = load_hot_projection_rows(exec).await?;
-    let Ok(state) = neha_record::entities::hydrate_hot_state_checked(&[], &hot, Some(expected_seq))
+    let Ok(state) = neha_record::entities::hydrate_hot_state_checked(&hot, Some(expected_seq))
     else {
         return Ok(None);
     };
@@ -1354,13 +1312,12 @@ pub async fn delete_sqlite_fts_batch(exec: &mut DbExec<'_>, limit: i64) -> Resul
     Ok(result.rows_affected())
 }
 
-/// Writes one replayed rebuild batch's entity and projection mutations inside
+/// Writes one replayed rebuild batch's canonical SQL mutations inside
 /// the active write transaction.
 pub async fn write_rebuild_batch(
     exec: &mut DbExec<'_>,
     plan: &CommitPlan,
 ) -> Result<(), StoreError> {
-    write_entities(exec, plan.entity_mutations()).await?;
     writer::write_projections(exec, plan.projection_mutations()).await?;
     Ok(())
 }
@@ -1373,14 +1330,8 @@ pub async fn finalize_rebuild_in_tx(
     state: &State,
     applied_seq: Seq,
     last_seq: Seq,
-    dual_write_config_entities: bool,
 ) -> Result<(), StoreError> {
     if applied_seq == Seq::ZERO {
-        if dual_write_config_entities {
-            let settings = EntityMaterializer::initial_settings(state)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            write_entities(exec, &[settings]).await?;
-        }
         let settings_row = SpaceSettingsRow::from_state(state, Seq::ZERO)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         writer::write_projections(
@@ -1397,14 +1348,13 @@ pub async fn finalize_rebuild_in_tx(
     Ok(())
 }
 
-/// Rebuilds every entity and projection table from seq0 inside the caller's
-/// single active write transaction (used by offline migration and single-tx
-/// rebuild paths). Refuses when `meta.floor_seq > 0`.
+/// Rebuilds every canonical Space table from seq0 inside the caller's single
+/// active write transaction (used by offline migration and single-tx rebuild
+/// paths). Refuses when `meta.floor_seq > 0`.
 #[cfg(feature = "postgres")]
 pub async fn rebuild_projections_in_tx(
     exec: &mut DbExec<'_>,
     omit_run_actions_json: bool,
-    dual_write: DualWriteOptions,
 ) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
@@ -1442,7 +1392,6 @@ pub async fn rebuild_projections_in_tx(
             Timestamp::now(),
             Some(preload),
             omit_run_actions_json,
-            dual_write,
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;
@@ -1456,63 +1405,6 @@ pub async fn rebuild_projections_in_tx(
             "projection replay ended at {cursor:?}, expected last_seq {last:?}"
         )));
     }
-    finalize_rebuild_in_tx(exec, &state, applied_seq, last, dual_write.config_entities).await?;
-    if dual_write.large_collections {
-        write_v50_tables_seq(exec, last).await?;
-    }
-    if dual_write.core_entities {
-        write_v51_tables_seq(exec, last).await?;
-    }
-    if dual_write.config_entities {
-        write_v52_tables_seq(exec, last).await?;
-    }
+    finalize_rebuild_in_tx(exec, &state, applied_seq, last).await?;
     Ok((state, last))
-}
-
-/// Stamps `meta('v50_tables_seq') = seq` inside the caller's write transaction
-/// during a PostgreSQL schema 49 -> 50/51 rolling upgrade so open-time failover
-/// reconciliation detects any writes made by a schema 49 Pod.
-#[cfg(feature = "postgres")]
-pub async fn write_v50_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.insert("meta")
-        .col("key", "v50_tables_seq")
-        .col("value", seq.as_i64().to_string())
-        .finish()
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Stamps `meta('v51_tables_seq') = seq` inside the caller's write transaction
-/// during a PostgreSQL schema 49/50 -> 51 rolling upgrade so open-time failover
-/// reconciliation detects any writes made by an N-1 (schema 50) or N-2 (schema 49) Pod.
-#[cfg(feature = "postgres")]
-pub async fn write_v51_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.insert("meta")
-        .col("key", "v51_tables_seq")
-        .col("value", seq.as_i64().to_string())
-        .finish()
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Stamps `meta('v52_tables_seq') = seq` inside the caller's write transaction
-/// during a PostgreSQL schema 50/51 -> 52 rolling upgrade so open-time failover
-/// reconciliation detects any writes made by an N-1 (schema 51) or N-2 (schema 50) Pod.
-#[cfg(feature = "postgres")]
-pub async fn write_v52_tables_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
-    let mut q = exec.sql();
-    q.insert("meta")
-        .col("key", "v52_tables_seq")
-        .col("value", seq.as_i64().to_string())
-        .finish()
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
 }

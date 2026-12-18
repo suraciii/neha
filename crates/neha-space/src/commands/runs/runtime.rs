@@ -5276,7 +5276,7 @@ mod tests {
             let mut state = space.state.write().expect("the Space state");
             state.computers.insert(
                 home,
-                crate::entities::recorded_computer(
+                neha_record::entities::recorded_computer(
                     home,
                     owner,
                     "local".to_owned(),
@@ -5292,7 +5292,7 @@ mod tests {
             );
             state.computers.insert(
                 target,
-                crate::entities::recorded_computer(
+                neha_record::entities::recorded_computer(
                     target,
                     owner,
                     "ssh".to_owned(),

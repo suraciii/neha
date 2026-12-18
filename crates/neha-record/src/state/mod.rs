@@ -613,8 +613,18 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
     }
 }
 
+/// Bounded single-writer Hot directory cache (Class A config/roster/routing
+/// entities plus active Runs and pending Questions).
+///
+/// Cold and large collections (`messages`, `files`, `pages`, `page_acls`,
+/// `tasks`, `approvals`, `memories`, `vault_requests`, `vault_uses`,
+/// `group_threads`, `compactions`, `standing_firings`, and terminal `runs`) are
+/// evicted after every commit by [`State::evict_cold_history`] and served
+/// authoritatively from SQL.
+pub type SpaceDirectoryCache = State;
+
 /// The control state shared by commands, runs, screens, and fanout.
-pub type HotControlState = State;
+pub type HotControlState = SpaceDirectoryCache;
 
 /// The synchronous fatal-close hooks one Space registers.
 ///

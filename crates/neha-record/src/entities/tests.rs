@@ -11,7 +11,7 @@ use crate::commit::CommitPlan;
 use crate::entities::dto::{BotDto, ENTITY_DTO_VERSION, SpaceSettingsDto};
 use crate::entities::hydrate_hot_state;
 use crate::projection::{BotRow, HotProjectionRows, SpaceSettingsRow};
-use crate::state::{BotView, State, WakeupState};
+use crate::state::{State, WakeupState};
 
 fn event(kind: EventKind, author: Author, data: Value, seq: i64) -> Event {
     Event {
@@ -167,7 +167,7 @@ fn canonical_bot_rows_hydrate_and_keep_their_folders_reserved() {
         space_settings: vec![SpaceSettingsRow::from_state(&state, seq).expect("settings encode")],
         ..Default::default()
     };
-    let hydrated = hydrate_hot_state(&[], &hot).expect("the canonical rows hydrate");
+    let hydrated = hydrate_hot_state(&hot).expect("the canonical rows hydrate");
     assert_eq!(hydrated.bots[&bot].workspace_dir.as_deref(), Some("Scout"));
     assert!(
         hydrated.used_bot_workspace_dirs.contains("scout"),

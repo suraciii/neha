@@ -21,11 +21,11 @@ use neha::usage::Usage;
 #[cfg(feature = "postgres")]
 use crate::db::DbVal;
 use crate::db::{DbExec, Dialect, Sql, batch_chunks};
-use crate::entities::ApprovalCardDto;
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MemoryRow, MessageRow, PageRow, RunRow, RunScope, TaskRow,
     ThreadRow, VaultRequestRow,
 };
+use neha_record::entities::ApprovalCardDto;
 use neha_record::state::waits::ExpirableWait;
 use neha_record::state::wakeup::PendingWaitExpiry;
 use neha_record::state::{
