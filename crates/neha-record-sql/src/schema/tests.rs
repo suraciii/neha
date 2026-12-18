@@ -70,14 +70,14 @@ async fn table_exists(connection: &mut SqliteConnection, table: &str) -> bool {
 }
 
 async fn message_columns(connection: &mut SqliteConnection) -> Vec<String> {
-    sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+    sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
         .fetch_all(&mut *connection)
         .await
         .unwrap()
 }
 
 async fn drop_v37_tables(connection: &mut SqliteConnection) {
-    sqlx::query("DROP TABLE IF EXISTS proj_messages_fts")
+    sqlx::query("DROP TABLE IF EXISTS messages_fts")
         .execute(&mut *connection)
         .await
         .unwrap();
@@ -100,7 +100,7 @@ async fn assert_search_indexes(connection: &mut SqliteConnection) {
     assert_eq!(event_indexes, 1);
     let carrier: String = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -164,14 +164,14 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
     migrate(&mut connection).await.unwrap();
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+         WHERE type = 'index' AND name = 'tasks_group_ready'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert_eq!(count, 1, "a fresh schema has the ready Task index");
 
-    sqlx::query("DROP INDEX proj_tasks_group_ready")
+    sqlx::query("DROP INDEX tasks_group_ready")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -179,7 +179,7 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
     migrate(&mut connection).await.unwrap();
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+         WHERE type = 'index' AND name = 'tasks_group_ready'",
     )
     .fetch_one(&mut connection)
     .await
@@ -189,22 +189,22 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
         "an expanded current schema is repaired idempotently"
     );
 
-    sqlx::query("DROP INDEX proj_tasks_group_ready")
+    sqlx::query("DROP INDEX tasks_group_ready")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX proj_tasks_active_run")
+    sqlx::query("DROP INDEX tasks_active_run")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE proj_tasks DROP COLUMN active_run_id")
+    sqlx::query("ALTER TABLE tasks DROP COLUMN active_run_id")
         .execute(&mut connection)
         .await
         .unwrap();
     migrate(&mut connection).await.unwrap();
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+         WHERE type = 'index' AND name = 'tasks_group_ready'",
     )
     .fetch_one(&mut connection)
     .await
@@ -214,7 +214,7 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
         "a legacy projection has no active_run_id to index"
     );
 
-    sqlx::query("ALTER TABLE proj_tasks ADD COLUMN active_run_id TEXT")
+    sqlx::query("ALTER TABLE tasks ADD COLUMN active_run_id TEXT")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -222,7 +222,7 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
     migrate(&mut connection).await.unwrap();
     let definition: String = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_tasks_group_ready'",
+         WHERE type = 'index' AND name = 'tasks_group_ready'",
     )
     .fetch_one(&mut connection)
     .await
@@ -231,7 +231,7 @@ async fn the_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
     assert!(predicate.contains("STATE = 'READY'"), "{definition}");
     assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
     let columns: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_index_info('proj_tasks_group_ready') ORDER BY seqno",
+        "SELECT name FROM pragma_index_info('tasks_group_ready') ORDER BY seqno",
     )
     .fetch_all(&mut connection)
     .await
@@ -764,27 +764,27 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     migrate(&mut connection).await.unwrap();
     for (index, expected_columns, predicate) in [
         (
-            "proj_runs_active_bot",
+            "runs_active_bot",
             &["bot_id", "seq"][..],
             "SUBAGENT IS NULL",
         ),
         (
-            "proj_runs_pending_delivery",
+            "runs_pending_delivery",
             &["bot_id", "seq"][..],
             "DELIVERED = 0",
         ),
         (
-            "proj_runs_active_subagent",
+            "runs_active_subagent",
             &["bot_id", "subagent", "seq"][..],
             "SUBAGENT IS NOT NULL",
         ),
         (
-            "proj_runs_standing_active",
+            "runs_standing_active",
             &["standing_work_id", "seq"][..],
             "ORIGIN = 'STANDING_WORK'",
         ),
         (
-            "proj_runs_standing_quiet",
+            "runs_standing_quiet",
             &["standing_work_id", "standing_scheduled_at", "seq"][..],
             "QUIET = 1",
         ),
@@ -810,11 +810,11 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
 
     // An expanded current schema repairs a dropped index idempotently.
     for index in [
-        "proj_runs_active_bot",
-        "proj_runs_pending_delivery",
-        "proj_runs_active_subagent",
-        "proj_runs_standing_active",
-        "proj_runs_standing_quiet",
+        "runs_active_bot",
+        "runs_pending_delivery",
+        "runs_active_subagent",
+        "runs_standing_active",
+        "runs_standing_quiet",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
             .execute(&mut connection)
@@ -824,11 +824,11 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     migrate(&mut connection).await.unwrap();
     migrate(&mut connection).await.unwrap();
     for index in [
-        "proj_runs_active_bot",
-        "proj_runs_pending_delivery",
-        "proj_runs_active_subagent",
-        "proj_runs_standing_active",
-        "proj_runs_standing_quiet",
+        "runs_active_bot",
+        "runs_pending_delivery",
+        "runs_active_subagent",
+        "runs_standing_active",
+        "runs_standing_quiet",
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -841,18 +841,18 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
     }
 
     // A legacy restore without the projection table has no Runs to index.
-    sqlx::query("DROP TABLE proj_runs")
+    sqlx::query("DROP TABLE runs")
         .execute(&mut connection)
         .await
         .unwrap();
     migrate(&mut connection).await.unwrap();
     migrate(&mut connection).await.unwrap();
     for index in [
-        "proj_runs_active_bot",
-        "proj_runs_pending_delivery",
-        "proj_runs_active_subagent",
-        "proj_runs_standing_active",
-        "proj_runs_standing_quiet",
+        "runs_active_bot",
+        "runs_pending_delivery",
+        "runs_active_subagent",
+        "runs_standing_active",
+        "runs_standing_quiet",
     ] {
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -861,7 +861,7 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
         .fetch_one(&mut connection)
         .await
         .unwrap();
-        assert_eq!(count, 0, "a legacy restore has no proj_runs to index");
+        assert_eq!(count, 0, "a legacy restore has no runs to index");
     }
 }
 
@@ -869,9 +869,9 @@ async fn the_runtime_run_indexes_are_fresh_expanded_and_legacy_guarded() {
 async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    assert!(table_exists(&mut connection, "file_scopes").await);
     let columns: Vec<(String, i64)> =
-        sqlx::query_as("SELECT name, pk FROM pragma_table_info('proj_file_scopes') ORDER BY cid")
+        sqlx::query_as("SELECT name, pk FROM pragma_table_info('file_scopes') ORDER BY cid")
             .fetch_all(&mut connection)
             .await
             .unwrap();
@@ -915,12 +915,12 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&mut connection)
         .await
         .unwrap();
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    assert!(table_exists(&mut connection, "file_scopes").await);
     let markers: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
@@ -958,12 +958,12 @@ async fn the_file_scope_projection_is_fresh_expanded_and_marker_resetting() {
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&mut connection)
         .await
         .unwrap();
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    assert!(table_exists(&mut connection, "file_scopes").await);
     let markers: Vec<(String, String)> = sqlx::query_as(
         "SELECT key, value FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
@@ -1007,12 +1007,12 @@ async fn the_current_manifest_marker_cannot_certify_a_missing_file_scope_table()
     .execute(&mut connection)
     .await
     .unwrap();
-    sqlx::query("DROP TABLE proj_file_scopes")
+    sqlx::query("DROP TABLE file_scopes")
         .execute(&mut connection)
         .await
         .unwrap();
     migrate(&mut connection).await.unwrap();
-    assert!(table_exists(&mut connection, "proj_file_scopes").await);
+    assert!(table_exists(&mut connection, "file_scopes").await);
     let markers: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
@@ -1068,11 +1068,11 @@ async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade
 async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+    sqlx::query("DROP INDEX messages_chat_file_seq")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE proj_messages DROP COLUMN file_id")
+    sqlx::query("ALTER TABLE messages DROP COLUMN file_id")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -1080,14 +1080,14 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
     migrate(&mut connection).await.unwrap();
     let indexes: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert_eq!(indexes, 0, "legacy messages have no file_id to index");
 
-    sqlx::query("ALTER TABLE proj_messages ADD COLUMN file_id TEXT")
+    sqlx::query("ALTER TABLE messages ADD COLUMN file_id TEXT")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -1095,14 +1095,14 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
     migrate(&mut connection).await.unwrap();
     let indexes: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert_eq!(indexes, 1);
     let columns: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_index_info('proj_messages_chat_file_seq') ORDER BY seqno",
+        "SELECT name FROM pragma_index_info('messages_chat_file_seq') ORDER BY seqno",
     )
     .fetch_all(&mut connection)
     .await
@@ -1110,7 +1110,7 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
     assert_eq!(columns, ["chat_id", "file_id", "seq"]);
     let definition: String = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1122,13 +1122,13 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
         "{definition}"
     );
 
-    sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+    sqlx::query("DROP INDEX messages_chat_file_seq")
         .execute(&mut connection)
         .await
         .unwrap();
     sqlx::query(
-        "CREATE INDEX proj_messages_chat_file_seq \
-         ON proj_messages(chat_id, file_id, seq)",
+        "CREATE INDEX messages_chat_file_seq \
+         ON messages(chat_id, file_id, seq)",
     )
     .execute(&mut connection)
     .await
@@ -1136,7 +1136,7 @@ async fn the_message_carrier_index_waits_for_legacy_columns_and_is_idempotent() 
     migrate(&mut connection).await.unwrap();
     let definition: String = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1255,9 +1255,9 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     for table in V38_PROJECTION_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
-    assert!(table_exists(&mut connection, "proj_messages_fts").await);
+    assert!(table_exists(&mut connection, "messages_fts").await);
     let fts: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages_fts'",
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1265,7 +1265,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     assert!(fts.contains("trigram case_sensitive 1"), "{fts}");
     let shadows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
-         AND name GLOB 'proj_messages_fts_*'",
+         AND name GLOB 'messages_fts_*'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1274,14 +1274,14 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
 
     assert!(!table_exists(&mut connection, "space_entities").await);
     let message_index: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_index_info('proj_messages_chat_thread_seq') ORDER BY seqno",
+        "SELECT name FROM pragma_index_info('messages_chat_thread_seq') ORDER BY seqno",
     )
     .fetch_all(&mut connection)
     .await
     .unwrap();
     assert_eq!(message_index, ["chat_id", "thread_id", "seq"]);
     let pending: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'proj_approvals_pending'",
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'approvals_pending'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1294,7 +1294,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(min_reader_version(&mut connection).await, 36);
-    assert!(table_exists(&mut connection, "proj_messages_fts").await);
+    assert!(table_exists(&mut connection, "messages_fts").await);
     assert_search_indexes(&mut connection).await;
 }
 
@@ -1309,55 +1309,55 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
             .unwrap();
     }
     sqlx::query(
-        "INSERT INTO proj_runs (\
+        "INSERT INTO runs (\
          run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
          status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-         usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+         usage_cache_write, usage_output, usage_reasoning, steps_json, plan_json\
          ) VALUES ('run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
-         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]')",
     )
     .execute(&mut connection)
     .await
     .unwrap();
     // Simulating the pre-expansion table removes the additive index first;
     // SQLite cannot drop its indexed Subagent column while that index exists.
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_history")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_history")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_history")
+    sqlx::query("DROP INDEX IF EXISTS runs_history")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_thread")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_thread")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_bot")
+    sqlx::query("DROP INDEX IF EXISTS runs_active_bot")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_pending_delivery")
+    sqlx::query("DROP INDEX IF EXISTS runs_pending_delivery")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_subagent")
+    sqlx::query("DROP INDEX IF EXISTS runs_active_subagent")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_active")
+    sqlx::query("DROP INDEX IF EXISTS runs_standing_active")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_quiet")
+    sqlx::query("DROP INDEX IF EXISTS runs_standing_quiet")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_chat_thread_seq")
+    sqlx::query("DROP INDEX IF EXISTS runs_chat_thread_seq")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_parent")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_parent")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -1374,7 +1374,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         "subagent",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE proj_runs DROP COLUMN {column}"
+            "ALTER TABLE runs DROP COLUMN {column}"
         )))
         .execute(&mut connection)
         .await
@@ -1396,20 +1396,20 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     assert_search_indexes(&mut connection).await;
     let history_index: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+         WHERE type = 'index' AND name = 'runs_subagent_history'",
     )
     .fetch_one(&mut connection)
     .await
     .unwrap();
     assert!(history_index.is_some());
     for index in [
-        "proj_runs_history",
-        "proj_runs_subagent_thread",
-        "proj_runs_active_bot",
-        "proj_runs_pending_delivery",
-        "proj_runs_active_subagent",
-        "proj_runs_standing_active",
-        "proj_runs_standing_quiet",
+        "runs_history",
+        "runs_subagent_thread",
+        "runs_active_bot",
+        "runs_pending_delivery",
+        "runs_active_subagent",
+        "runs_standing_active",
+        "runs_standing_quiet",
     ] {
         let definition: Option<String> =
             sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
@@ -1431,17 +1431,16 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         "result",
         "delivered",
     ] {
-        let present: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pragma_table_info('proj_runs') WHERE name = ?",
-        )
-        .bind(column)
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
+        let present: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = ?")
+                .bind(column)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
         assert_eq!(present, 1, "missing {column}");
     }
     let delivered: (String, i64, Option<String>) = sqlx::query_as(
-        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('runs') \
          WHERE name = 'delivered'",
     )
     .fetch_one(&mut connection)
@@ -1455,7 +1454,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         ("standing_manual", "INTEGER", 1, Some("0")),
     ] {
         let shape: (String, i64, Option<String>) = sqlx::query_as(
-            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('runs') \
              WHERE name = ?",
         )
         .bind(column)
@@ -1470,7 +1469,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     let row: SubagentRunFields = sqlx::query_as(
         "SELECT subagent, subagent_title, subagent_parent, input, result, delivered, \
          standing_command, standing_interval, standing_generation, standing_manual \
-             FROM proj_runs WHERE run_id = 'run'",
+             FROM runs WHERE run_id = 'run'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1480,7 +1479,7 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     let baseline_indexes: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_runs_standing_baseline'",
+         WHERE type = 'index' AND name = 'runs_standing_baseline'",
     )
     .fetch_one(&mut connection)
     .await
@@ -1496,17 +1495,17 @@ async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     // Rewind the additive column and the baseline to the previous release.
-    sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
+    sqlx::query("ALTER TABLE runs DROP COLUMN tainted")
         .execute(&mut connection)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO proj_runs (\
+        "INSERT INTO runs (\
          run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
          status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-         usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+         usage_cache_write, usage_output, usage_reasoning, steps_json, plan_json\
          ) VALUES ('run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
-         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]')",
     )
     .execute(&mut connection)
     .await
@@ -1524,7 +1523,7 @@ async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     let shape: (String, i64, Option<String>) = sqlx::query_as(
-        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('runs') \
          WHERE name = 'tainted'",
     )
     .fetch_one(&mut connection)
@@ -1533,11 +1532,10 @@ async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
     assert_eq!(shape, ("INTEGER".to_owned(), 0, None));
     // The Run that ended before the column existed keeps NULL, which a reader
     // treats as tainted.
-    let tainted: Option<i64> =
-        sqlx::query_scalar("SELECT tainted FROM proj_runs WHERE run_id = 'run'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
+    let tainted: Option<i64> = sqlx::query_scalar("SELECT tainted FROM runs WHERE run_id = 'run'")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
     assert_eq!(tainted, None);
     // A recorded end written before the field existed decodes the same way.
     let legacy: neha::record::RunFinished = serde_json::from_value(serde_json::json!({
@@ -2227,7 +2225,7 @@ async fn creates_every_table_from_an_empty_database() {
             "fresh v39 schema must not create retired table {table}"
         );
     }
-    assert!(table_exists(&mut connection, "proj_messages_fts").await);
+    assert!(table_exists(&mut connection, "messages_fts").await);
     migrate(&mut connection).await.unwrap();
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     // Any token row written without the column is final: that keeps a
@@ -2823,7 +2821,7 @@ async fn a_newer_schema_is_refused_before_the_reader_policy() {
 async fn an_existing_projection_gains_the_automation_column() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
-    sqlx::query("ALTER TABLE proj_messages DROP COLUMN automation_json")
+    sqlx::query("ALTER TABLE messages DROP COLUMN automation_json")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -2933,27 +2931,27 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
     // Roll the fresh database back to a schema 48 shape: drop v49 columns and
     // index, recreate retired `proj_runs_standing_seq`, and seed historical Bot
     // and User Messages before running the upgrade.
-    sqlx::query("DROP INDEX IF EXISTS proj_standing_firings_admitted")
+    sqlx::query("DROP INDEX IF EXISTS standing_firings_admitted")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation")
+    sqlx::query("ALTER TABLE run_actions DROP COLUMN screenshot_generation")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("ALTER TABLE proj_messages DROP COLUMN bot_id")
+    sqlx::query("ALTER TABLE messages DROP COLUMN bot_id")
         .execute(&mut connection)
         .await
         .unwrap();
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
-         ON proj_runs(standing_work_id, seq DESC)",
+         ON runs(standing_work_id, seq DESC)",
     )
     .execute(&mut connection)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO proj_messages \
+        "INSERT INTO messages \
          (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
           mentions_json, all_bots, compacted) \
          VALUES ('m-bot', 'chat-1', '{\"kind\":\"bot\",\"id\":\"bot-1\"}', 'hi', 'hi', 1, 1, '[]', '[]', 0, 0), \
@@ -2984,7 +2982,7 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
         }
     );
     let action_cols: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('run_actions')")
             .fetch_all(&mut connection)
             .await
             .unwrap();
@@ -2993,7 +2991,7 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
         "{action_cols:?}"
     );
     let bot_ids: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT message_id, bot_id FROM proj_messages ORDER BY seq")
+        sqlx::query_as("SELECT message_id, bot_id FROM messages ORDER BY seq")
             .fetch_all(&mut connection)
             .await
             .unwrap();
@@ -3006,7 +3004,7 @@ async fn upgrades_a_version_forty_eight_database_to_schema_forty_nine() {
         ]
     );
     let admitted_idx: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'proj_standing_firings_admitted'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'standing_firings_admitted'",
     )
     .fetch_one(&mut connection)
     .await
@@ -3040,14 +3038,10 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Roll back to a schema 49 shape: drop v50 tables and the 3 new proj_tasks
+    // Roll back to a schema 49 shape: drop v50 tables and the 3 new tasks
     // indexes, then seed retired `memory`, `vault_request`, and `vault_use`
     // rows in `space_entities`.
-    for index in [
-        "proj_tasks_group_thread",
-        "proj_tasks_bound",
-        "proj_tasks_assignee",
-    ] {
+    for index in ["tasks_group_thread", "tasks_bound", "tasks_assignee"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
             .execute(&mut connection)
             .await
@@ -3208,26 +3202,26 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
     .unwrap();
     assert_eq!(use_count, 1);
 
-    // Verify all 3 new `proj_tasks` indexes and v50 table indexes are used by
+    // Verify all 3 new `tasks` indexes and v50 table indexes are used by
     // SQLite's query planner.
     for (label, query, expected_index) in [
         (
-            "proj_tasks_group_thread",
-            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_group_thread \
+            "tasks_group_thread",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM tasks INDEXED BY tasks_group_thread \
              WHERE group_id = 'g' AND thread_id = 't'",
-            "proj_tasks_group_thread",
+            "tasks_group_thread",
         ),
         (
-            "proj_tasks_bound",
-            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_bound \
+            "tasks_bound",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM tasks INDEXED BY tasks_bound \
              WHERE state IN ('claimed', 'blocked') AND claimed_by_id = 'b'",
-            "proj_tasks_bound",
+            "tasks_bound",
         ),
         (
-            "proj_tasks_assignee",
-            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks INDEXED BY proj_tasks_assignee \
+            "tasks_assignee",
+            "EXPLAIN QUERY PLAN SELECT task_id FROM tasks INDEXED BY tasks_assignee \
              WHERE assignee_id = 'b'",
-            "proj_tasks_assignee",
+            "tasks_assignee",
         ),
         (
             "memories_bot_active_seq",
@@ -3587,7 +3581,7 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
     migrate(&mut connection).await.unwrap();
 
     // Roll back to a schema 51 state: drop all 18 v52 tables, recreate
-    // `proj_questions` without the 3 new columns, and populate representative
+    // `questions` without the 3 new columns, and populate representative
     // rows across all 31 Batch 2 kinds in `space_entities`.
     for table in super::V52_TABLES.iter().rev() {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
@@ -3595,12 +3589,12 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
             .await
             .unwrap();
     }
-    sqlx::query("DROP TABLE proj_questions")
+    sqlx::query("DROP TABLE questions")
         .execute(&mut connection)
         .await
         .unwrap();
     sqlx::query(
-        "CREATE TABLE proj_questions (\
+        "CREATE TABLE questions (\
              question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
              chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
              step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, \
@@ -3985,7 +3979,14 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        if 51 >= SCHEMA_VERSION - 2 {
+            SCHEMA_VERSION
+        } else {
+            51
+        }
+    );
     for table in super::V52_TABLES {
         assert!(
             table_exists(&mut connection, table).await,
@@ -4036,7 +4037,7 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
 
     let (call_index, ctx_seq, ctx_json): (i64, Option<i64>, Option<String>) = sqlx::query_as(
         "SELECT call_index, answer_app_context_seq, answer_app_context_json \
-         FROM proj_questions WHERE question_id = ?",
+         FROM questions WHERE question_id = ?",
     )
     .bind(question.to_string())
     .fetch_one(&mut connection)
@@ -4069,7 +4070,7 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
 
     let has_questions_run_index: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_questions_run'",
+         WHERE type = 'index' AND name = 'questions_run'",
     )
     .fetch_one(&mut connection)
     .await
@@ -4180,4 +4181,188 @@ async fn upgrades_a_version_fifty_two_database_to_schema_fifty_three_and_drops_s
     // Re-running migrate on v53 is idempotent.
     migrate(&mut connection).await.unwrap();
     assert!(!table_exists(&mut connection, "space_entities").await);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_three_database_to_schema_fifty_four_matching_fresh_shape() {
+    use std::collections::BTreeSet;
+
+    // 1. Capture the exact fresh schema 54 shape (tables, columns, indexes).
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    let fresh_tables: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .fetch_all(&mut fresh)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    let fresh_indexes: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+    )
+    .fetch_all(&mut fresh)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert!(
+        fresh_tables.iter().all(|name| !name.starts_with("proj_")),
+        "fresh schema 54 must have zero proj_* tables: {fresh_tables:?}"
+    );
+    assert!(
+        fresh_indexes.iter().all(|name| !name.starts_with("proj_")),
+        "fresh schema 54 must have zero proj_* indexes: {fresh_indexes:?}"
+    );
+
+    // 2. Construct a realistic schema 53 SQLite database (all 14 `proj_*`
+    //    tables, `proj_messages_fts`, `proj_runs.actions_json`, `proj_*` indexes)
+    //    carrying live message + run rows.
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO messages
+           (message_id, chat_id, author, text, text_folded, at, seq, runs_json, mentions_json, all_bots, compacted)
+           VALUES ('m-1', 'c-1', '{"kind":"user","id":"u-1"}', 'Hello Nebula', 'hello nebula', 100, 1, '[]', '[]', 0, 0)"#,
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO runs (         run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,          status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,          usage_cache_write, usage_output, usage_reasoning, steps_json, plan_json         ) VALUES ('r-1', 'c-1', 'b-1', 'u-1', 'cmd-1', 'm-1', 'user', 0,          'succeeded', 2, 2, 0, 0, 0, 0, 0, 0, '[]', '[]')",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+
+    // Drop clean indexes, rename clean tables back to `proj_*`, add
+    // `actions_json` back to `proj_runs`, recreate a legacy `proj_*` index and
+    // `proj_messages_fts`, and rewind `user_version` to 53.
+    let clean_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+    )
+    .fetch_all(&mut legacy)
+    .await
+    .unwrap();
+    for idx in clean_indexes {
+        if super::V54_TABLE_RENAMES
+            .iter()
+            .any(|(_, clean)| idx.starts_with(&format!("{clean}_")))
+        {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX \"{idx}\"")))
+                .execute(&mut legacy)
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::query("DROP TABLE messages_fts")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    for (legacy_name, clean_name) in super::V54_TABLE_RENAMES {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {clean_name} RENAME TO {legacy_name}"
+        )))
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    }
+    sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("CREATE INDEX proj_messages_chat_seq ON proj_messages(chat_id, seq DESC)")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("CREATE INDEX proj_runs_standing_seq ON proj_runs(standing_work_id, seq)")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE VIRTUAL TABLE proj_messages_fts USING fts5(             message_id UNINDEXED, chat_id UNINDEXED, text_folded,              tokenize = 'trigram case_sensitive 1')",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded)          SELECT rowid, message_id, chat_id, text_folded FROM proj_messages",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 53")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '53' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    // 3. Upgrade v53 -> v54 and re-run idempotently.
+    migrate(&mut legacy).await.unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+
+    // 4. Assert 100% table, column, and index parity with fresh v54!
+    let upgraded_tables: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .fetch_all(&mut legacy)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        upgraded_tables, fresh_tables,
+        "v53->v54 upgraded SQLite tables must match fresh v54 identically"
+    );
+    let upgraded_indexes: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
+    )
+    .fetch_all(&mut legacy)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        upgraded_indexes, fresh_indexes,
+        "v53->v54 upgraded SQLite indexes must match fresh v54 identically"
+    );
+    for (_, clean_name) in super::V54_TABLE_RENAMES {
+        let fresh_cols: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{clean_name}') ORDER BY name"
+        )))
+        .fetch_all(&mut fresh)
+        .await
+        .unwrap();
+        let upgraded_cols: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{clean_name}') ORDER BY name"
+        )))
+        .fetch_all(&mut legacy)
+        .await
+        .unwrap();
+        assert_eq!(
+            upgraded_cols, fresh_cols,
+            "v53->v54 columns on {clean_name} must match fresh v54"
+        );
+    }
+
+    // 5. Verify live rows + FTS5 trigram search + rowid parity survived.
+    let fts_match: (i64, String) = sqlx::query_as(
+        r#"SELECT f.rowid, f.message_id FROM messages_fts f
+           JOIN messages m ON m.rowid = f.rowid
+           WHERE messages_fts MATCH '"nebula"'"#,
+    )
+    .fetch_one(&mut legacy)
+    .await
+    .unwrap();
+    assert_eq!(fts_match.1, "m-1");
+    let run_status: String = sqlx::query_scalar("SELECT status FROM runs WHERE run_id = 'r-1'")
+        .fetch_one(&mut legacy)
+        .await
+        .unwrap();
+    assert_eq!(run_status, "succeeded");
 }

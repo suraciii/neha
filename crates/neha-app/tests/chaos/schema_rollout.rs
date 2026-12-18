@@ -3,7 +3,7 @@ use neha::id::Id;
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
-use neha_space::schema::SCHEMA_VERSION;
+use neha_space::schema::{SCHEMA_VERSION, V54_TABLE_RENAMES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -18,7 +18,7 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 52 baseline, which already writes Host schema 16 (matching this build).
+// 53 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
 
 const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
@@ -113,11 +113,47 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current full baseline (which already
-        // contains V37/V38 Space tables and the current Host tables). Re-create the 7
-        // retired v38 Space identity tables with forced RLS and runtime grants
-        // so the database matches a real pre-contract v38 baseline. For an N-2
-        // (v37) fixture, also re-create transitional `space_snapshots`.
+        // The fixture starts from the current schema 54 baseline. Rewind the
+        // 14 renamed tables (plus their PK constraints and secondary indexes)
+        // back to their schema 53 `proj_*` names with `proj_runs.actions_json`,
+        // and plant the retired pre-contract tables so the fixture matches a
+        // real pre-expand schema 53 (or N-2 schema 52) database that the real
+        // N-1 schema 53 binary can serve directly.
+        for (legacy, clean) in V54_TABLE_RENAMES {
+            let indexes: Vec<String> = sqlx::query_scalar(
+                "SELECT c.relname::text \
+                 FROM pg_catalog.pg_index i \
+                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND t.relname = $1 \
+                   AND NOT i.indisprimary",
+            )
+            .bind(clean)
+            .fetch_all(&admin)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {clean} RENAME TO {legacy}"
+            )))
+            .execute(&admin)
+            .await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {legacy} RENAME CONSTRAINT {clean}_pkey TO {legacy}_pkey"
+            )))
+            .execute(&admin)
+            .await?;
+            for idx in indexes {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ALTER INDEX {idx} RENAME TO proj_{idx}"
+                )))
+                .execute(&admin)
+                .await?;
+            }
+        }
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'")
+            .execute(&admin)
+            .await?;
         let mut setup_sql = String::from(CREATE_RETIRED_V39_SQL);
         for table in RETIRED_V39_TABLES {
             setup_sql.push_str(&format!(
@@ -134,16 +170,14 @@ impl Rollout {
             setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
         }
         // Plant `proj_message_cursors` and `space_entities` as pre-contract
-        // retired tables so expand preserves them for N-1 schema 52 pods and
-        // contract drops them cleanly.
+        // retired tables so expand preserves them and contract drops them
+        // alongside all 14 `proj_*` tables.
         setup_sql.push_str(CREATE_RETIRED_MESSAGE_CURSORS_SQL);
         setup_sql.push_str(CREATE_RETIRED_SPACE_ENTITIES_SQL);
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 52 / Host 16 baseline. Schema 53
-        // requires the cluster to be contracted at `52/52` before expanding so
-        // `space_entities` already receives zero live reads or writes.
+        // The old binary is the pinned Space 53 / Host 16 baseline.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -344,9 +378,10 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v52_objects_present(&self) -> Result<bool> {
+    async fn v54_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        Ok(neha_space::postgres::v52_schema_present(&mut conn).await?)
+        Ok(neha_space::postgres::v54_schema_present(&mut conn).await?
+            && neha_space::postgres::v54_clean_indexes_valid(&mut conn).await?)
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -373,16 +408,15 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        rollout.v52_objects_present().await?,
-        "the N-1 schema 52 fixture must already carry the 18 schema 52 canonical entity tables"
+        !rollout.v54_objects_present().await?,
+        "the unexpanded N-1 schema 53 fixture must not have schema 54 clean tables before expand"
     );
-    let entities_before: bool =
-        sqlx::query_scalar("SELECT to_regclass('space_entities') IS NOT NULL")
-            .fetch_one(&rollout.admin)
-            .await?;
+    let legacy_before: bool = sqlx::query_scalar("SELECT to_regclass('proj_messages') IS NOT NULL")
+        .fetch_one(&rollout.admin)
+        .await?;
     assert!(
-        entities_before,
-        "the N-1 schema 52 fixture must carry the retired space_entities table before expand"
+        legacy_before,
+        "the N-1 schema 53 fixture must carry the legacy proj_* tables before expand"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -411,6 +445,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     for table in RETIRED_V39_TABLES
         .into_iter()
         .chain(["proj_message_cursors", "space_entities"])
+        .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
     {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(table)
@@ -419,8 +454,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v52_objects_present().await?,
-        "expand must preserve the 18 schema 52 Batch 2 canonical entity tables and question columns"
+        rollout.v54_objects_present().await?,
+        "expand must install all 14 clean tables, valid indexes, and bidirectional mirror triggers"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -479,14 +514,14 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
             OLD_HOST_SCHEMA_VERSION
         )
     );
-    for table in V37_TABLES {
+    for (legacy, _) in V54_TABLE_RENAMES {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(table)
+            .bind(legacy)
             .fetch_one(&rollout.admin)
             .await?;
         assert!(
             present,
-            "fixture removed the previous release's {table} before expand"
+            "fixture removed the previous release's {legacy} before expand"
         );
     }
     let preserved = Id::new();
@@ -670,17 +705,47 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
             HOST_SCHEMA_VERSION
         )
     );
-    for table in RETIRED_V39_TABLES.into_iter().chain([
-        "space_snapshots",
-        "proj_message_cursors",
-        "space_entities",
-    ]) {
+    for table in RETIRED_V39_TABLES
+        .into_iter()
+        .chain(["space_snapshots", "proj_message_cursors", "space_entities"])
+        .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
+    {
         let dropped: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
             .bind(table)
             .fetch_one(&rollout.admin)
             .await?;
         assert!(dropped, "contract must drop {table}");
     }
+    for table in V37_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(present, "contract must preserve canonical {table}");
+    }
+    let leftover_v54_triggers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_catalog.pg_trigger t \
+         JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() AND t.tgname LIKE 'neha_v54_%'",
+    )
+    .fetch_one(&rollout.admin)
+    .await?;
+    assert_eq!(
+        leftover_v54_triggers, 0,
+        "contract must drop all v54 triggers"
+    );
+    let leftover_v54_fns: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = current_schema() AND p.proname LIKE 'neha_v54_%'",
+    )
+    .fetch_one(&rollout.admin)
+    .await?;
+    assert_eq!(
+        leftover_v54_fns, 0,
+        "contract must drop all v54 mirror functions"
+    );
     let retired_index_dropped: bool =
         sqlx::query_scalar("SELECT to_regclass('proj_runs_standing_seq') IS NULL")
             .fetch_one(&rollout.admin)
@@ -709,10 +774,7 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // Drop a required v38 projection table to simulate an unexpanded baseline.
-    sqlx::query("DROP TABLE proj_file_scopes")
-        .execute(&rollout.admin)
-        .await?;
+    // Unexpanded schema 53 fixture lacks the 14 clean schema 54 tables.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

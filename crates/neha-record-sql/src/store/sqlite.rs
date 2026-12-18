@@ -352,6 +352,18 @@ impl SqliteStore {
             .map_err(StoreError::from)
     }
 
+    pub async fn read_projection_metadata_for_schema(
+        connection: &mut SqliteConnection,
+        schema_version: i64,
+    ) -> Result<ProjectionMetadata, StoreError> {
+        projection_metadata::read_projection_metadata_for_schema(
+            &mut DbExec::Sqlite(connection),
+            schema_version,
+        )
+        .await
+        .map_err(StoreError::from)
+    }
+
     fn marker_enforced(&self) -> bool {
         #[cfg(not(any(test, feature = "test-support")))]
         {
@@ -1466,10 +1478,6 @@ impl RecordBackend for SqliteStore {
         // One process owns the SQLite database, so there is no mixed-version
         // reader to hold back: a Space that opened this build can use the
         // archive table the same build just created.
-        Box::pin(async { Ok(true) })
-    }
-
-    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
 
@@ -3262,15 +3270,15 @@ mod history_tests {
             .unwrap();
         let mut connection = pool.acquire().await.unwrap();
         schema::migrate(&mut connection).await.unwrap();
-        sqlx::query("DROP INDEX proj_runs_subagent_history")
+        sqlx::query("DROP INDEX runs_subagent_history")
             .execute(&mut *connection)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_history")
+        sqlx::query("DROP INDEX runs_history")
             .execute(&mut *connection)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_subagent_thread")
+        sqlx::query("DROP INDEX runs_subagent_thread")
             .execute(&mut *connection)
             .await
             .unwrap();
@@ -3282,7 +3290,7 @@ mod history_tests {
         assert_eq!(version, crate::schema::SCHEMA_VERSION);
         let definition: String = sqlx::query_scalar(
             "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+             WHERE type = 'index' AND name = 'runs_subagent_history'",
         )
         .fetch_one(&mut *connection)
         .await
@@ -3290,7 +3298,7 @@ mod history_tests {
         assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
         let history: String = sqlx::query_scalar(
             "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'proj_runs_history'",
+             WHERE type = 'index' AND name = 'runs_history'",
         )
         .fetch_one(&mut *connection)
         .await
@@ -3298,7 +3306,7 @@ mod history_tests {
         assert!(history.contains("COALESCE(started_seq, seq) DESC"));
         let thread: String = sqlx::query_scalar(
             "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'proj_runs_subagent_thread'",
+             WHERE type = 'index' AND name = 'runs_subagent_thread'",
         )
         .fetch_one(&mut *connection)
         .await
@@ -3333,13 +3341,13 @@ mod standing_tests {
     async fn insert_seed(pool: &sqlx::SqlitePool, work: Id, seed: &Seed) {
         if seed.legacy {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, actions_json, plan_json\
+                 usage_reasoning, steps_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+                 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -3357,14 +3365,14 @@ mod standing_tests {
             .unwrap();
         } else {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  standing_work_id, standing_scheduled_at, standing_command, standing_interval, \
                  standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, actions_json, plan_json\
+                 usage_reasoning, steps_json, plan_json\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, \
-                 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+                 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(seed.run.to_string())
             .bind(Id::new().to_string())
@@ -3387,7 +3395,7 @@ mod standing_tests {
         }
         for (index, shell_json) in seed.action_shells.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO proj_run_actions (\
+                "INSERT INTO run_actions (\
                  action_id, run_id, step, seq, tool, arguments_json, finished, status, \
                  output, shell_json, truncated, omitted_bytes\
                  ) VALUES (?, ?, ?, ?, 'shell', '{}', 1, 'succeeded', '', ?, 0, 0)",
@@ -3403,7 +3411,7 @@ mod standing_tests {
         }
         if let Some(outcome) = &seed.outcome_json {
             sqlx::query(
-                "INSERT INTO proj_standing_firings \
+                "INSERT INTO standing_firings \
                  (work_id, scheduled_at, fired_at, outcome_json, run_id) \
                  VALUES (?, ?, 0, ?, ?)",
             )
@@ -3560,7 +3568,7 @@ mod search_tests {
             let mut connection = pool.acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
             let rowid = sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
                   mentions_json, all_bots, compacted) \
                  VALUES (?, ?, ?, 'before', 'before', 0, 1, '[]', '[]', 0, 0) \
@@ -3575,7 +3583,7 @@ mod search_tests {
             .try_get(0)
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
                  VALUES (?, ?, ?, 'before')",
             )
             .bind(rowid)
@@ -3593,20 +3601,20 @@ mod search_tests {
             let mut connection = pool.acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
             sqlx::query(
-                "UPDATE proj_messages SET text = 'after', text_folded = 'after' \
+                "UPDATE messages SET text = 'after', text_folded = 'after' \
                  WHERE message_id = ?",
             )
             .bind(message.to_string())
             .execute(&mut *transaction)
             .await
             .unwrap();
-            sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+            sqlx::query("DELETE FROM messages_fts WHERE rowid = ?")
                 .bind(rowid)
                 .execute(&mut *transaction)
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
                  VALUES (?, ?, ?, 'after')",
             )
             .bind(rowid)
@@ -3623,12 +3631,12 @@ mod search_tests {
         {
             let mut connection = pool.acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
-            sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+            sqlx::query("DELETE FROM messages_fts WHERE rowid = ?")
                 .bind(rowid)
                 .execute(&mut *transaction)
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM proj_messages WHERE message_id = ?")
+            sqlx::query("DELETE FROM messages WHERE message_id = ?")
                 .bind(message.to_string())
                 .execute(&mut *transaction)
                 .await
@@ -3650,7 +3658,7 @@ mod search_tests {
             let mut connection = pool.acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
             let rowid = sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
                   mentions_json, all_bots, compacted) \
                  VALUES (?, ?, ?, 'before' || char(0) || 'after', \
@@ -3666,7 +3674,7 @@ mod search_tests {
             .try_get(0)
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
                  VALUES (?, ?, ?, 'before' || char(0) || 'after')",
             )
             .bind(rowid)
@@ -3676,7 +3684,7 @@ mod search_tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_files \
+                "INSERT INTO files \
                  (file_id, chat_id, name, name_folded, media_type, sha256, size, author, at, seq) \
                  VALUES (?, ?, 'legacy.txt', 'legacy' || char(0) || 'name.txt', \
                          'text/plain', ?, 1, ?, 0, 2)",
@@ -3700,7 +3708,7 @@ mod search_tests {
         schema::migrate(&mut connection).await.unwrap();
         schema::migrate(&mut connection).await.unwrap();
         let stored: (String, String) =
-            sqlx::query_as("SELECT text, text_folded FROM proj_messages WHERE message_id = ?")
+            sqlx::query_as("SELECT text, text_folded FROM messages WHERE message_id = ?")
                 .bind(message.to_string())
                 .fetch_one(&mut *connection)
                 .await
@@ -3710,14 +3718,14 @@ mod search_tests {
             ("before\0after".to_owned(), "before\u{fffd}after".to_owned())
         );
         let indexed: (i64, String) =
-            sqlx::query_as("SELECT rowid, text_folded FROM proj_messages_fts WHERE message_id = ?")
+            sqlx::query_as("SELECT rowid, text_folded FROM messages_fts WHERE message_id = ?")
                 .bind(message.to_string())
                 .fetch_one(&mut *connection)
                 .await
                 .unwrap();
         assert_eq!(indexed, (rowid, "before\u{fffd}after".to_owned()));
         let name_folded: String =
-            sqlx::query_scalar("SELECT name_folded FROM proj_files WHERE file_id = ?")
+            sqlx::query_scalar("SELECT name_folded FROM files WHERE file_id = ?")
                 .bind(file.to_string())
                 .fetch_one(&mut *connection)
                 .await
@@ -3732,7 +3740,7 @@ mod search_tests {
 
         // The marker makes later opens skip the folded-column scans entirely.
         sqlx::query(
-            "UPDATE proj_messages SET text_folded = 'before' || char(0) || 'after' \
+            "UPDATE messages SET text_folded = 'before' || char(0) || 'after' \
              WHERE message_id = ?",
         )
         .bind(message.to_string())
@@ -3740,7 +3748,7 @@ mod search_tests {
         .await
         .unwrap();
         sqlx::query(
-            "UPDATE proj_files SET name_folded = 'legacy' || char(0) || 'name.txt' \
+            "UPDATE files SET name_folded = 'legacy' || char(0) || 'name.txt' \
              WHERE file_id = ?",
         )
         .bind(file.to_string())
@@ -3749,8 +3757,8 @@ mod search_tests {
         .unwrap();
         schema::migrate(&mut connection).await.unwrap();
         let skipped: (String, String) = sqlx::query_as(
-            "SELECT (SELECT text_folded FROM proj_messages WHERE message_id = ?), \
-                    (SELECT name_folded FROM proj_files WHERE file_id = ?)",
+            "SELECT (SELECT text_folded FROM messages WHERE message_id = ?), \
+                    (SELECT name_folded FROM files WHERE file_id = ?)",
         )
         .bind(message.to_string())
         .bind(file.to_string())
@@ -3770,7 +3778,7 @@ mod search_tests {
         let pool = pool().await;
         let mut connection = pool.acquire().await.unwrap();
         let rows = sqlx::query(
-            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
+            "EXPLAIN QUERY PLAN SELECT message_id FROM messages \
              WHERE chat_id = ? AND instr(text_folded, ?) > 0 ORDER BY seq DESC LIMIT ?",
         )
         .bind(Id::new().to_string())
@@ -3784,13 +3792,13 @@ mod search_tests {
             .map(|row| row.get::<String, _>("detail"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(plan.contains("proj_messages_chat_seq"), "{plan}");
+        assert!(plan.contains("messages_chat_seq"), "{plan}");
         assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
 
         let rows = sqlx::query(
-            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
-             WHERE rowid IN (SELECT rowid FROM proj_messages_fts \
-                             WHERE proj_messages_fts MATCH ?) \
+            "EXPLAIN QUERY PLAN SELECT message_id FROM messages \
+             WHERE rowid IN (SELECT rowid FROM messages_fts \
+                             WHERE messages_fts MATCH ?) \
                AND instr(text_folded, ?) > 0 AND chat_id = ? \
              ORDER BY seq DESC LIMIT ?",
         )
@@ -3806,10 +3814,10 @@ mod search_tests {
             .map(|row| row.get::<String, _>("detail"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(plan.contains("proj_messages_fts"), "{plan}");
+        assert!(plan.contains("messages_fts"), "{plan}");
 
         let rows = sqlx::query(
-            "EXPLAIN QUERY PLAN SELECT message_id FROM proj_messages \
+            "EXPLAIN QUERY PLAN SELECT message_id FROM messages \
              WHERE chat_id = ? AND file_id = ? ORDER BY seq ASC LIMIT 1",
         )
         .bind(Id::new().to_string())
@@ -3822,7 +3830,7 @@ mod search_tests {
             .map(|row| row.get::<String, _>("detail"))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(plan.contains("proj_messages_chat_file_seq"), "{plan}");
+        assert!(plan.contains("messages_chat_file_seq"), "{plan}");
         assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
         drop(connection);
         pool.close().await;
@@ -3881,7 +3889,7 @@ mod preload_tests {
 
     async fn insert_file(pool: &sqlx::SqlitePool, file: Id, chat: Id, at: i64) {
         sqlx::query(
-            "INSERT INTO proj_file_scopes \
+            "INSERT INTO file_scopes \
              (chat_id, file_id, name, name_folded, media_type, sha256, size, author, \
               acting_id, at, seq) \
              VALUES (?, ?, 'report.csv', 'report.csv', 'text/csv', ?, 1, ?, NULL, 0, ?)",
@@ -3936,12 +3944,12 @@ mod preload_tests {
         seq: i64,
     ) {
         sqlx::query(
-            "INSERT INTO proj_runs (\
+            "INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
                  plan_json, delivered\
-             ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', \
+             ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, '[]', \
                        '[]', 0)",
         )
         .bind(run.to_string())
@@ -4322,13 +4330,13 @@ mod runtime_read_tests {
 
     async fn insert_run(pool: &sqlx::SqlitePool, run: Id, seed: &RunSeed) {
         sqlx::query(
-            "INSERT INTO proj_runs (\
+            "INSERT INTO runs (\
                  run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                 steps_json, actions_json, plan_json, subagent, delivered\
+                 steps_json, plan_json, subagent, delivered\
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, \
-                       '[]', '[]', '[]', ?, ?)",
+                       '[]', '[]', ?, ?)",
         )
         .bind(run.to_string())
         .bind(seed.chat.to_string())
@@ -4356,7 +4364,7 @@ mod runtime_read_tests {
         bot: Option<Id>,
     ) {
         sqlx::query(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
               runs_json, mentions_json, all_bots, compacted, bot_id) \
              VALUES (?, ?, ?, '{}', '', '', 0, ?, '[]', '[]', 0, 0, ?)",
@@ -4371,7 +4379,7 @@ mod runtime_read_tests {
         .unwrap();
     }
 
-    /// Inserts a Run whose anchor Message lives in `proj_messages`.
+    /// Inserts a Run whose anchor Message lives in `messages`.
     async fn insert_anchored_run(
         pool: &sqlx::SqlitePool,
         thread: Option<Id>,
@@ -4381,7 +4389,7 @@ mod runtime_read_tests {
         let message = Id::new();
         insert_cursor(pool, seed.chat, message, seed.seq, thread, Some(seed.bot)).await;
         insert_run(pool, run, &seed).await;
-        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET message_id = ? WHERE run_id = ?")
             .bind(message.to_string())
             .bind(run.to_string())
             .execute(pool)
@@ -4399,7 +4407,7 @@ mod runtime_read_tests {
         seq: i64,
     ) {
         sqlx::query(
-            "INSERT INTO proj_tasks (\
+            "INSERT INTO tasks (\
                  task_id, group_id, root_message_id, thread_id, owner_id, state, \
                  active_run_id, created, changed_seq, tags_json, needs_json\
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)",
@@ -4429,7 +4437,7 @@ mod runtime_read_tests {
         seq: i64,
     ) {
         sqlx::query(
-            "INSERT INTO proj_questions (\
+            "INSERT INTO questions (\
                  question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, \
                  input_json, decision_json, expired, closed, seq\
              ) VALUES (?, ?, ?, ?, ?, ?, 0, 'call', '{}', ?, ?, ?, ?)",
@@ -4725,7 +4733,7 @@ mod runtime_read_tests {
             },
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET subagent = ? WHERE run_id = ?")
             .bind(other_subagent.to_string())
             .bind(other_child.to_string())
             .execute(&pool)
@@ -4775,7 +4783,7 @@ mod runtime_read_tests {
             },
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET subagent = ? WHERE run_id = ?")
             .bind(subagent.to_string())
             .bind(blocked_child.to_string())
             .execute(&pool)
@@ -4971,7 +4979,7 @@ mod runtime_read_tests {
             },
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET message_id = ? WHERE run_id = ?")
             .bind(repeated_anchor.to_string())
             .bind(queued_delivery.to_string())
             .execute(&pool)
@@ -5279,7 +5287,7 @@ mod runtime_read_tests {
         // `runtime_reads_use_their_partial_indexes`.
         sqlx::query(
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-             INSERT INTO proj_questions (\
+             INSERT INTO questions (\
                  question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, \
                  input_json, decision_json, expired, closed, seq\
              ) SELECT 'decided-' || x, 'noise-message', 'noise-run', ?, 'noise-bot', \
@@ -5290,13 +5298,13 @@ mod runtime_read_tests {
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO proj_runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 'noise-subagent', 1 FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', 'noise-subagent', 1 FROM n",
         )
         .execute(&pool)
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO proj_tasks (                 task_id, group_id, root_message_id, thread_id, owner_id, state,                  created, changed_seq, tags_json, needs_json             ) SELECT 'noise-' || x, 'noise-group', 'noise-message', 'noise-thread',                       'noise-owner', 'waiting', x, x, '[]', '[]' FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO tasks (                 task_id, group_id, root_message_id, thread_id, owner_id, state,                  created, changed_seq, tags_json, needs_json             ) SELECT 'noise-' || x, 'noise-group', 'noise-message', 'noise-thread',                       'noise-owner', 'waiting', x, x, '[]', '[]' FROM n",
         )
         .execute(&pool)
         .await
@@ -5305,14 +5313,14 @@ mod runtime_read_tests {
         // Chat must not leak into lane, queue, task, or delivery reads.
         sqlx::query(
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-             INSERT INTO proj_runs (\
+             INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
                  plan_json, subagent, delivered\
              ) SELECT 'same-bot-hist-' || x, ?, ?, ?, \
                       'noise-command', 'noise-message', 'user', 0, 'succeeded', x + 100, 0, \
-                      0, 0, 0, 0, 0, 0, '[]', '[]', '[]', NULL, 0 FROM n",
+                      0, 0, 0, 0, 0, 0, '[]', '[]', NULL, 0 FROM n",
         )
         .bind(chat.to_string())
         .bind(bot.to_string())
@@ -5331,7 +5339,7 @@ mod runtime_read_tests {
             },
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET subagent = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET subagent = ? WHERE run_id = ?")
             .bind(active_subagent.to_string())
             .bind(queued_subagent_run.to_string())
             .execute(&pool)
@@ -5491,134 +5499,128 @@ mod runtime_read_tests {
         }
         let deliveries = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_pending_delivery \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_pending_delivery \
              WHERE bot_id = 'bot' AND subagent IS NOT NULL AND delivered = 0 \
                AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY seq ASC",
         )
         .await;
-        assert!(
-            deliveries.contains("proj_runs_pending_delivery"),
-            "{deliveries}"
-        );
+        assert!(deliveries.contains("runs_pending_delivery"), "{deliveries}");
         let active = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs \
-             INDEXED BY proj_runs_active_bot \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs \
+             INDEXED BY runs_active_bot \
              WHERE bot_id = 'bot' AND subagent IS NULL \
                AND status IN ('queued', 'running')",
         )
         .await;
-        assert!(active.contains("proj_runs_active_bot"), "{active}");
+        assert!(active.contains("runs_active_bot"), "{active}");
         let handoffs = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_messages \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM messages \
              WHERE chat_id = 'chat' AND thread_id = 'thread' AND seq > 1 \
                AND handoff_json IS NOT NULL",
         )
         .await;
-        assert!(
-            handoffs.contains("proj_messages_chat_thread_seq"),
-            "{handoffs}"
-        );
+        assert!(handoffs.contains("messages_chat_thread_seq"), "{handoffs}");
         let completion = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks \
+            "EXPLAIN QUERY PLAN SELECT task_id FROM tasks \
              WHERE active_run_id = 'run'",
         )
         .await;
-        assert!(completion.contains("proj_tasks_active_run"), "{completion}");
+        assert!(completion.contains("tasks_active_run"), "{completion}");
         let questions = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT question_id FROM proj_questions \
-             INDEXED BY proj_questions_pending \
+            "EXPLAIN QUERY PLAN SELECT question_id FROM questions \
+             INDEXED BY questions_pending \
              WHERE chat_id = 'chat' AND decision_json IS NULL AND expired = 0 AND closed = 0",
         )
         .await;
-        assert!(questions.contains("proj_questions_pending"), "{questions}");
+        assert!(questions.contains("questions_pending"), "{questions}");
         let lane = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_active_bot \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_active_bot \
              WHERE bot_id = 'bot' AND subagent IS NULL \
                AND status IN ('queued', 'running') AND status = 'queued' \
              ORDER BY seq ASC LIMIT 1",
         )
         .await;
-        assert!(lane.contains("proj_runs_active_bot"), "{lane}");
+        assert!(lane.contains("runs_active_bot"), "{lane}");
         assert!(!lane.contains("TEMP B-TREE"), "{lane}");
         let subagent_lane = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_active_subagent \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_active_subagent \
              WHERE bot_id = 'bot' AND subagent = 'subagent' AND subagent IS NOT NULL \
                AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
              ORDER BY seq ASC LIMIT 1",
         )
         .await;
         assert!(
-            subagent_lane.contains("proj_runs_active_subagent"),
+            subagent_lane.contains("runs_active_subagent"),
             "{subagent_lane}"
         );
         assert!(!subagent_lane.contains("TEMP B-TREE"), "{subagent_lane}");
         let subagent_active = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id, subagent FROM proj_runs \
-             INDEXED BY proj_runs_active_subagent \
+            "EXPLAIN QUERY PLAN SELECT run_id, subagent FROM runs \
+             INDEXED BY runs_active_subagent \
              WHERE bot_id = 'bot' AND subagent IS NOT NULL \
                AND status IN ('queued', 'running', 'waiting') ORDER BY seq ASC",
         )
         .await;
         assert!(
-            subagent_active.contains("proj_runs_active_subagent"),
+            subagent_active.contains("runs_active_subagent"),
             "{subagent_active}"
         );
         let delivery_active = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_active_bot \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_active_bot \
              WHERE bot_id = 'bot' AND subagent IS NULL \
                AND status IN ('queued', 'running') \
                AND chat_id = 'chat' AND acting_id = 'acting'",
         )
         .await;
         assert!(
-            delivery_active.contains("proj_runs_active_bot"),
+            delivery_active.contains("runs_active_bot"),
             "{delivery_active}"
         );
         let cursor_max = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
+            "EXPLAIN QUERY PLAN SELECT COALESCE(MAX(seq), 0) FROM messages \
              WHERE chat_id = 'chat' AND thread_id = 'thread' AND bot_id IS NULL",
         )
         .await;
         assert!(
-            cursor_max.contains("proj_messages_chat_thread_seq"),
+            cursor_max.contains("messages_chat_thread_seq"),
             "{cursor_max}"
         );
         let delivery_budget = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs AS r \
-             INDEXED BY proj_runs_chat_seq \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs AS r \
+             INDEXED BY runs_chat_seq \
              WHERE r.chat_id = 'chat' AND r.seq > 10 \
                AND r.bot_id = 'bot' AND r.acting_id = 'acting' \
                AND r.origin = 'subagent_delivery' \
-               AND (SELECT m.thread_id FROM proj_messages AS m \
+               AND (SELECT m.thread_id FROM messages AS m \
                     WHERE m.message_id = r.message_id AND m.chat_id = r.chat_id) = 'thread'",
         )
         .await;
         assert!(
-            delivery_budget.contains("proj_runs_chat_seq"),
+            delivery_budget.contains("runs_chat_seq"),
             "{delivery_budget}"
         );
         let standing_admitted = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_standing_firings \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM standing_firings \
              WHERE run_id IS NOT NULL AND fired_at > 10 AND fired_at <= 20",
         )
         .await;
         assert!(
-            standing_admitted.contains("proj_standing_firings_admitted"),
+            standing_admitted.contains("standing_firings_admitted"),
             "{standing_admitted}"
         );
         let standing_bounds = plan(
@@ -5630,52 +5632,49 @@ mod runtime_read_tests {
         assert!(standing_bounds.contains("events_at"), "{standing_bounds}");
         let standing_unfired = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs AS r \
-             INDEXED BY proj_runs_seq_desc \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs AS r \
+             INDEXED BY runs_seq_desc \
              JOIN events AS e ON e.seq = r.seq \
              WHERE r.seq >= 1 AND r.seq <= 10 \
                AND r.quiet = 1 AND r.origin = 'standing_work' \
                AND r.standing_work_id IS NOT NULL AND r.standing_scheduled_at IS NOT NULL \
                AND e.at > 10 AND e.at <= 20 \
-               AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f \
+               AND NOT EXISTS (SELECT 1 FROM standing_firings AS f \
                                WHERE f.work_id = r.standing_work_id \
                                  AND f.scheduled_at = r.standing_scheduled_at)",
         )
         .await;
         assert!(
-            standing_unfired.contains("proj_runs_seq_desc"),
+            standing_unfired.contains("runs_seq_desc"),
             "{standing_unfired}"
         );
         let place = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proj_runs \
-             INDEXED BY proj_runs_active_bot \
+            "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM runs \
+             INDEXED BY runs_active_bot \
              WHERE bot_id = 'bot' AND subagent IS NULL \
                AND status IN ('queued', 'running') AND seq < 5",
         )
         .await;
-        assert!(place.contains("proj_runs_active_bot"), "{place}");
+        assert!(place.contains("runs_active_bot"), "{place}");
         let active_task = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT task_id FROM proj_tasks \
-             INDEXED BY proj_tasks_active_run \
+            "EXPLAIN QUERY PLAN SELECT task_id FROM tasks \
+             INDEXED BY tasks_active_run \
              WHERE active_run_id = 'run' LIMIT 1",
         )
         .await;
-        assert!(
-            active_task.contains("proj_tasks_active_run"),
-            "{active_task}"
-        );
+        assert!(active_task.contains("tasks_active_run"), "{active_task}");
         let standing_active = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_standing_active \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_standing_active \
              WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting') \
                AND standing_work_id = 'work' ORDER BY seq ASC",
         )
         .await;
         assert!(
-            standing_active.contains("proj_runs_standing_active"),
+            standing_active.contains("runs_standing_active"),
             "{standing_active}"
         );
         assert!(
@@ -5684,14 +5683,14 @@ mod runtime_read_tests {
         );
         let standing_quiet = plan(
             &mut connection,
-            "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
-             INDEXED BY proj_runs_standing_quiet \
+            "EXPLAIN QUERY PLAN SELECT run_id FROM runs \
+             INDEXED BY runs_standing_quiet \
              WHERE quiet = 1 AND standing_work_id = 'work' AND standing_scheduled_at = 100 \
              ORDER BY seq ASC LIMIT 1",
         )
         .await;
         assert!(
-            standing_quiet.contains("proj_runs_standing_quiet"),
+            standing_quiet.contains("runs_standing_quiet"),
             "{standing_quiet}"
         );
         assert!(!standing_quiet.contains("TEMP B-TREE"), "{standing_quiet}");
@@ -5705,7 +5704,7 @@ mod runtime_read_tests {
         let author = serde_json::to_string(&neha::record::Author::User(Id::new())).unwrap();
         for (file_chat, name) in [(chat, "target.txt"), (other_chat, "foreign.txt")] {
             sqlx::query(
-                "INSERT INTO proj_file_scopes \
+                "INSERT INTO file_scopes \
                  (chat_id, file_id, name, name_folded, media_type, size, sha256, author, at, seq) \
                  VALUES (?, ?, ?, ?, 'text/plain', 42, 'abc', ?, 0, 1)",
             )
@@ -5718,8 +5717,8 @@ mod runtime_read_tests {
             .await
             .unwrap();
         }
-        // Exceed SQLite's 999 bind parameter limit on both `proj_messages` (1005
-        // steer IDs) and `proj_file_scopes` (1005 unique file IDs + `chat_id`).
+        // Exceed SQLite's 999 bind parameter limit on both `messages` (1005
+        // steer IDs) and `file_scopes` (1005 unique file IDs + `chat_id`).
         let mut steer_ids = Vec::with_capacity(1005);
         for index in 0..1005i64 {
             let id = Id::new();
@@ -5730,7 +5729,7 @@ mod runtime_read_tests {
                 let extra = Id::new();
                 let name = format!("f-{index}.txt");
                 sqlx::query(
-                    "INSERT INTO proj_file_scopes \
+                    "INSERT INTO file_scopes \
                      (chat_id, file_id, name, name_folded, media_type, size, sha256, author, at, \
                       seq) \
                      VALUES (?, ?, ?, ?, 'text/plain', 42, 'abc', ?, 0, ?)",
@@ -5747,7 +5746,7 @@ mod runtime_read_tests {
                 extra
             };
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (message_id, chat_id, thread_id, author, text, text_folded, file_id, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES (?, ?, NULL, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 0)",
@@ -5765,7 +5764,7 @@ mod runtime_read_tests {
         }
         let foreign_msg = Id::new();
         sqlx::query(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
               runs_json, mentions_json, all_bots, compacted) \
              VALUES (?, ?, NULL, ?, 'foreign', 'foreign', 0, 2000, '[]', '[]', 0, 0)",
@@ -5796,12 +5795,12 @@ mod runtime_read_tests {
         let first = &steers.messages[&steer_ids[0]];
         assert!(
             steers.model_text(first).contains("name=\"target.txt\""),
-            "file must resolve from chat-scoped proj_file_scopes"
+            "file must resolve from chat-scoped file_scopes"
         );
         let last = &steers.messages[&steer_ids[1004]];
         assert!(
             steers.model_text(last).contains("name=\"f-1004.txt\""),
-            "chunked proj_file_scopes lookup must return files past the 997-file boundary"
+            "chunked file_scopes lookup must return files past the 997-file boundary"
         );
         pool.close().await;
     }
@@ -5822,13 +5821,13 @@ mod runtime_read_tests {
         // `runtime_reads_use_their_partial_indexes`.
         sqlx::query(
             "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-             INSERT INTO proj_runs (\
+             INSERT INTO runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
                  plan_json, delivered\
              ) SELECT 'noise-st-' || x, 'c', 'b', 'a', 'cmd', 'm', 'user', 0, 'succeeded', \
-                      x + 100, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0 FROM n",
+                      x + 100, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 FROM n",
         )
         .execute(&pool)
         .await
@@ -5864,13 +5863,13 @@ mod runtime_read_tests {
             ),
         ] {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                      run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                      standing_work_id, quiet, standing_scheduled_at, status, seq, usage_seq, \
                      cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
-                     usage_output, usage_reasoning, steps_json, actions_json, plan_json, delivered\
+                     usage_output, usage_reasoning, steps_json, plan_json, delivered\
                  ) VALUES (?, ?, ?, ?, 'cmd', 'm', 'standing_work', ?, ?, ?, ?, ?, 0, \
-                           0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+                           0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(run.to_string())
             .bind(chat.to_string())
@@ -5886,7 +5885,7 @@ mod runtime_read_tests {
             .unwrap();
         }
         sqlx::query(
-            "INSERT INTO proj_standing_firings \
+            "INSERT INTO standing_firings \
              (work_id, scheduled_at, fired_at, outcome_json, seq) \
              VALUES (?, ?, ?, ?, 10)",
         )
@@ -5988,7 +5987,7 @@ mod runtime_read_tests {
                 _ => Id::new(),
             };
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', '[]', 0, 0)",
@@ -6011,7 +6010,7 @@ mod runtime_read_tests {
             let id = Id::new();
             steers.push(id);
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES (?, ?, ?, ?, 'steer', 'steer', 0, ?, '[]', '[]', 0, 0)",
@@ -6026,7 +6025,7 @@ mod runtime_read_tests {
             .unwrap();
         }
         sqlx::query(
-            "INSERT INTO proj_compactions \
+            "INSERT INTO compactions \
              (chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq) \
              VALUES (?, ?, ?, ?, 50, 'prior summary', 50)",
         )
@@ -6046,7 +6045,7 @@ mod runtime_read_tests {
             },
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET message_id = ? WHERE run_id = ?")
             .bind(anchor_msg.to_string())
             .bind(run.to_string())
             .execute(&pool)
@@ -6058,7 +6057,7 @@ mod runtime_read_tests {
             &RunSeed::child(chat, Some(thread), bot, acting, 12),
         )
         .await;
-        sqlx::query("UPDATE proj_runs SET message_id = ? WHERE run_id = ?")
+        sqlx::query("UPDATE runs SET message_id = ? WHERE run_id = ?")
             .bind(catalog_anchor_msg.to_string())
             .bind(catalog_child.to_string())
             .execute(&pool)

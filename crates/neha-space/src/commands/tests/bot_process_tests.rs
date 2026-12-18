@@ -1226,13 +1226,13 @@ mod standing_work {
     ) {
         if mode == ProjectedPreviousMode::Legacy {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
              standing_work_id, standing_scheduled_at, status, seq, usage_seq, cwd_writable, \
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-             usage_reasoning, steps_json, actions_json, plan_json\
+             usage_reasoning, steps_json, plan_json\
              ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, 'succeeded', ?, 0, 0, \
-             0, 0, 0, 0, 0, '[]', '[]', '[]')",
+             0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(previous.id.to_string())
             .bind(previous.chat.to_string())
@@ -1248,14 +1248,14 @@ mod standing_work {
             .unwrap();
         } else {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
              standing_work_id, standing_scheduled_at, standing_command, standing_interval, \
              standing_generation, standing_manual, status, seq, usage_seq, cwd_writable, \
              usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-             usage_reasoning, steps_json, actions_json, plan_json\
+             usage_reasoning, steps_json, plan_json\
              ) VALUES (?, ?, ?, ?, ?, ?, 'standing_work', 1, ?, ?, ?, ?, ?, 0, 'succeeded', \
-             ?, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+             ?, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(previous.id.to_string())
             .bind(previous.chat.to_string())
@@ -1275,7 +1275,7 @@ mod standing_work {
         }
         for action in &previous.actions {
             sqlx::query(
-                "INSERT INTO proj_run_actions (\
+                "INSERT INTO run_actions (\
              action_id, run_id, step, seq, tool, arguments_json, finished, status, output, \
              shell_json, truncated, omitted_bytes\
              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'succeeded', ?, ?, 0, 0)",
@@ -1299,7 +1299,7 @@ mod standing_work {
             .unwrap();
         }
         sqlx::query(
-            "INSERT INTO proj_standing_firings \
+            "INSERT INTO standing_firings \
          (work_id, scheduled_at, fired_at, outcome_json, run_id) VALUES (?, ?, 0, ?, ?)",
         )
         .bind(work.to_string())
@@ -1312,7 +1312,7 @@ mod standing_work {
         match mode {
             ProjectedPreviousMode::MalformedOutcome => {
                 sqlx::query(
-                    "UPDATE proj_standing_firings SET outcome_json = '{not json' \
+                    "UPDATE standing_firings SET outcome_json = '{not json' \
                  WHERE work_id = ? AND scheduled_at = ?",
                 )
                 .bind(work.to_string())
@@ -1322,13 +1322,11 @@ mod standing_work {
                 .unwrap();
             }
             ProjectedPreviousMode::MalformedActions => {
-                sqlx::query(
-                    "UPDATE proj_run_actions SET shell_json = '{not json' WHERE run_id = ?",
-                )
-                .bind(previous.id.to_string())
-                .execute(pool)
-                .await
-                .unwrap();
+                sqlx::query("UPDATE run_actions SET shell_json = '{not json' WHERE run_id = ?")
+                    .bind(previous.id.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap();
             }
             ProjectedPreviousMode::Complete | ProjectedPreviousMode::Legacy => {}
         }

@@ -1025,7 +1025,7 @@ impl RunQueue {
     /// Wakes active Subagent lanes of `bot` using the partial Subagent index,
     /// without scanning every Hot Run.
     ///
-    /// A short background task queries `proj_runs_active_subagent` and verifies
+    /// A short background task queries `runs_active_subagent` and verifies
     /// each candidate against Hot so only lanes matching `queued_only` are
     /// started or woken.
     fn wake_subagents_from_projection(
@@ -1159,7 +1159,7 @@ impl RunQueue {
                 .collect();
             bots.sort_unstable();
             bots.dedup();
-            // Evicted terminal Subagent Runs live in `proj_runs`, not Hot
+            // Evicted terminal Subagent Runs live in `runs`, not Hot
             // `state.runs`; check the remaining Bots asynchronously through
             // `wake_tasks` so a cold open or handoff still reconciles them.
             let check_bots: Vec<Id> = state

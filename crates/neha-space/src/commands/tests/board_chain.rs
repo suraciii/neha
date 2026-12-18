@@ -815,7 +815,7 @@ async fn lose_projection_row(space: &TestSpace, run: Id) {
     let pool = sqlx::sqlite::SqlitePool::connect_with(options)
         .await
         .unwrap();
-    sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+    sqlx::query("DELETE FROM runs WHERE run_id = ?")
         .bind(run.to_string())
         .execute(&pool)
         .await
@@ -858,7 +858,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
             .task_by_id(scope.task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks");
+            .expect("Task stays in tasks");
         let chain = crate::state::task_chain::resolve(
             &space.plane.store.reader(),
             &space.plane.state,
@@ -936,7 +936,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
                 .task_by_id(scope.task)
                 .await
                 .unwrap()
-                .expect("Task stays in proj_tasks");
+                .expect("Task stays in tasks");
             assert_eq!(task.state, neha::record::TaskState::Claimed);
             assert_eq!(task.active_run, Some(second));
             let state = space.plane.state.read().unwrap();
@@ -1261,7 +1261,7 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
             .task_by_id(task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks")
+            .expect("Task stays in tasks")
             .state,
         neha::record::TaskState::Ready,
         "archiving with an undelivered child must release the Task to Ready, not Completed"
@@ -1347,7 +1347,7 @@ async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordina
             .task_by_id(scope.task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks");
+            .expect("Task stays in tasks");
         let state = scope.space.plane.state.read().unwrap();
         let hot_chain = state.task_chain(&task);
         assert!(
@@ -1364,7 +1364,7 @@ async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordina
         .run_by_id(ordinary_child)
         .await
         .unwrap()
-        .expect("ordinary finished child is in proj_runs");
+        .expect("ordinary finished child is in runs");
     neha_bot::run::enqueue_delivery_for_test(scope.space.deps(), scope.bot, &ordinary_view)
         .await
         .unwrap();

@@ -366,7 +366,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
         .connect(&url)
         .await
         .unwrap();
-    sqlx::query("UPDATE proj_pages SET access = '{not-valid-json' WHERE page_id = ?")
+    sqlx::query("UPDATE pages SET access = '{not-valid-json' WHERE page_id = ?")
         .bind(page.to_string())
         .execute(&pool)
         .await
@@ -384,7 +384,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
     }
     assert!(
         reopened.reader().page_by_id(page).await.is_err(),
-        "a corrupt proj_pages row must fail closed on SQL read"
+        "a corrupt pages row must fail closed on SQL read"
     );
     drop(reopened);
     record.rebuild_projections().await.unwrap();
@@ -394,7 +394,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
         .page_by_id(page)
         .await
         .unwrap()
-        .expect("rebuild repairs proj_pages");
+        .expect("rebuild repairs pages");
     assert_eq!(row.owner, owner);
     assert!(rebuilt.shared_state().read().unwrap().page_acls.is_empty());
 }
@@ -670,11 +670,11 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             .unwrap();
     assert_eq!(table_count(pool.clone(), "groups").await, 1);
     assert_eq!(table_count(pool.clone(), "group_members").await, 1);
-    let proj_tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
+    let tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(proj_tasks, 1);
+    assert_eq!(tasks, 1);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -693,11 +693,11 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
     assert_eq!(table_count(pool.clone(), "user_preferences").await, 0);
     assert_eq!(table_count(pool.clone(), "groups").await, 0);
     assert_eq!(table_count(pool.clone(), "group_members").await, 0);
-    let proj_tasks_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_tasks")
+    let tasks_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(proj_tasks_after, 1);
+    assert_eq!(tasks_after, 1);
     pool.close().await;
 }
 
@@ -1653,7 +1653,7 @@ async fn entities_only_open_evicts_cold_history_and_serves_preloaded_writes() {
     }
     assert!(
         projected.reader().page_by_id(page).await.unwrap().is_some(),
-        "evicted Page stays readable via SQL proj_pages"
+        "evicted Page stays readable via SQL pages"
     );
 
     // 2. Subsequent writes over evicted Hot state succeed via SQL PreloadBatch:
@@ -2027,7 +2027,7 @@ async fn an_idle_drain_checkpoint_reports_no_unfinished_work() {
 }
 
 #[tokio::test]
-async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_proj_runs() {
+async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_runs() {
     let (_directory, _record, projected) = sqlite_store().await;
     let (owner, computer, bot, chat, message, child_run, subagent) = (
         Id::new(),
@@ -2137,12 +2137,12 @@ async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_proj_runs
     );
     assert!(
         projected.checkpoint_for_drain().await.unwrap(),
-        "checkpoint_for_drain must still detect the undelivered Subagent via proj_runs"
+        "checkpoint_for_drain must still detect the undelivered Subagent via runs"
     );
 }
 
 #[tokio::test]
-async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_generations() {
+async fn long_run_persists_run_actions_and_hydrates_active_screenshot_generations() {
     let (directory, record, projected) = sqlite_store().await;
     let (owner, computer, bot, chat, message, run) = (
         Id::new(),
@@ -2219,9 +2219,9 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
         .unwrap();
 
     // Execute 99 finished shell steps plus an in-flight 100th screenshot step
-    // on one active Run; `proj_runs.actions_json` must stay `"[]"` (O(1)) while
-    // `proj_run_actions` persists every action and the in-flight screenshot's
-    // `screenshot_generation`.
+    // on one active Run; `run_actions` persists every action and the in-flight
+    // screenshot's `screenshot_generation` while legacy `runs.actions_json` is
+    // absent in schema 54.
     for step in 1_u32..=99 {
         let action = Id::new();
         projected
@@ -2290,37 +2290,35 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_path.display()))
         .await
         .unwrap();
-    let actions_json: String =
-        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
-            .bind(run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        actions_json, "[]",
-        "100-step Run must keep proj_runs.actions_json O(1) empty"
-    );
-    let action_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = ?")
-            .bind(run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(action_count, 100);
-    let stored_gen: Option<i64> = sqlx::query_scalar(
-        "SELECT screenshot_generation FROM proj_run_actions WHERE action_id = ?",
+    let has_actions_json: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'actions_json'",
     )
-    .bind(screen_action.to_string())
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(
+        has_actions_json, 0,
+        "schema 54 runs table must not carry retired actions_json column"
+    );
+    let action_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = ?")
+        .bind(run.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(action_count, 100);
+    let stored_gen: Option<i64> =
+        sqlx::query_scalar("SELECT screenshot_generation FROM run_actions WHERE action_id = ?")
+            .bind(screen_action.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert!(
         stored_gen.is_some(),
-        "active screen action must persist screenshot_generation in proj_run_actions"
+        "active screen action must persist screenshot_generation in run_actions"
     );
 
     // Cold reopen hydrates all 100 actions + screenshot_generations from
-    // `proj_run_actions` and matches full replay identically.
+    // `run_actions` and matches full replay identically.
     drop(projected);
     let reopened = ProjectedStore::open(record.clone()).await.unwrap();
     let hydrated = reopened.shared_state().read().unwrap().clone();
@@ -2334,7 +2332,7 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     );
     assert!(hydrated.screenshot_generations.contains_key(&screen_action));
 
-    // Finishing the Run clears `proj_run_actions.screenshot_generation` to NULL.
+    // Finishing the Run clears `run_actions.screenshot_generation` to NULL.
     reopened
         .append(AppendRequest::new(
             Id::new(),
@@ -2351,7 +2349,7 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
         .await
         .unwrap();
     let remaining_gens: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_run_actions \
+        "SELECT COUNT(*) FROM run_actions \
          WHERE run_id = ? AND screenshot_generation IS NOT NULL",
     )
     .bind(run.to_string())
@@ -2360,7 +2358,7 @@ async fn long_run_keeps_actions_json_empty_and_hydrates_active_screenshot_genera
     .unwrap();
     assert_eq!(
         remaining_gens, 0,
-        "RunFinished must clear proj_run_actions.screenshot_generation"
+        "RunFinished must clear run_actions.screenshot_generation"
     );
     // Point-reading the terminal Run via RunSnapshot still reconstructs all 100 actions.
     let snapshot = record.reader().run_snapshot(run).await.unwrap().unwrap();

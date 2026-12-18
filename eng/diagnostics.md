@@ -253,7 +253,7 @@ registry directly, with no listener. Gauges that describe the moment
 (`neha_runs_queued`, `neha_runs_running`, `neha_runs_waiting`,
 `neha_ws_clients`, `neha_computers_connected`, `neha_record_seq`,
 `neha_record_bytes`) are recorded at scrape time. The three Run gauges read
-`proj_runs` status counts; WebSocket and Computer gauges read the live runtime,
+`runs` status counts; WebSocket and Computer gauges read the live runtime,
 and the record gauges read the Store. The rest are recorded where the event
 happens.
 

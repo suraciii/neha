@@ -16,7 +16,7 @@ use neha_record::store::StoreReader;
 
 /// The one authoritative draft builder for stopping a Subagent.
 ///
-/// The caller selects active Runs from `proj_runs` (including its Thread
+/// The caller selects active Runs from `runs` (including its Thread
 /// anchor) under the Bot gate. This builder only reads their Hot actions, which
 /// remain execution state, and ends every selected Run in one transaction.
 pub struct StopDrafts {
@@ -92,7 +92,7 @@ pub fn close_pending_approval_draft_with(
 
 /// Builds an `ApprovalExpired` draft when ending an active Run that is still
 /// waiting on an undecided Approval, so the pending card closes atomically in
-/// the same commit and leaves `proj_approvals_pending` and hot state.
+/// the same commit and leaves `approvals_pending` and hot state.
 pub fn close_pending_approval_draft(state: &State, run_id: Id) -> Option<EventDraft> {
     close_pending_approval_draft_with(state, run_id, None)
 }

@@ -9114,7 +9114,7 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
                 .task_by_id(task_id)
                 .await
                 .unwrap()
-                .expect("Task stays in proj_tasks");
+                .expect("Task stays in tasks");
             assert_eq!(task.state, neha::record::TaskState::Failed);
             assert!(task.active_run.is_none());
             assert_eq!(task.changed_seq, events[task_idx].seq);
@@ -9313,7 +9313,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             .task_by_id(task_id)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks")
+            .expect("Task stays in tasks")
             .state,
         neha::record::TaskState::Blocked
     );
@@ -9349,7 +9349,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             .task_by_id(task_id)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks")
+            .expect("Task stays in tasks")
             .state,
         neha::record::TaskState::Claimed
     );
@@ -9491,11 +9491,8 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
         .approval_by_id(approval)
         .await
         .unwrap()
-        .expect("Approval row stays in proj_approvals for audit history");
-    assert!(
-        stored.expired,
-        "proj_approvals.card_json must mark expired=true"
-    );
+        .expect("Approval row stays in approvals for audit history");
+    assert!(stored.expired, "approvals.card_json must mark expired=true");
     assert!(
         space.plane.state.read().unwrap().approvals.is_empty(),
         "evict_cold_history must remove the expired Approval from hot state"
@@ -9509,7 +9506,7 @@ async fn stopping_a_waiting_run_atomically_expires_its_pending_approval() {
         .unwrap();
     assert!(
         pending.is_empty(),
-        "expired Approval must leave proj_approvals_pending: {pending:?}"
+        "expired Approval must leave approvals_pending: {pending:?}"
     );
     assert_eq!(
         space

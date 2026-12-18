@@ -28,20 +28,20 @@ use neha_record::entities::{EntityKindName, EntityPayload};
 use super::*;
 
 const PROJECTION_TABLES: [&str; 44] = [
-    "proj_messages",
-    "proj_threads",
-    "proj_files",
-    "proj_file_scopes",
-    "proj_runs",
-    "proj_run_actions",
-    "proj_approvals",
-    "proj_questions",
-    "proj_pages",
-    "proj_page_versions",
-    "proj_compactions",
-    "proj_tasks",
-    "proj_standing_firings",
-    "proj_group_bot_activity",
+    "messages",
+    "threads",
+    "files",
+    "file_scopes",
+    "runs",
+    "run_actions",
+    "approvals",
+    "questions",
+    "pages",
+    "page_versions",
+    "compactions",
+    "tasks",
+    "standing_firings",
+    "group_bot_activity",
     "memories",
     "vault_requests",
     "vault_uses",
@@ -127,7 +127,7 @@ async fn count(pool: &sqlx::SqlitePool, table: &str) -> i64 {
 }
 
 async fn thread_status(pool: &sqlx::SqlitePool, thread: Id) -> String {
-    sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+    sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
         .bind(thread.to_string())
         .fetch_one(pool)
         .await
@@ -392,28 +392,28 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(appended.events.len(), 21);
 
     for (table, expected) in [
-        ("proj_messages", 2),
-        ("proj_files", 1),
-        ("proj_file_scopes", 1),
-        ("proj_runs", 1),
-        ("proj_run_actions", 1),
-        ("proj_approvals", 1),
-        ("proj_questions", 1),
-        ("proj_pages", 1),
-        ("proj_page_versions", 1),
-        ("proj_compactions", 1),
-        ("proj_threads", 0),
-        ("proj_tasks", 0),
-        ("proj_standing_firings", 0),
-        ("proj_group_bot_activity", 0),
-        ("proj_messages_fts", 2),
+        ("messages", 2),
+        ("files", 1),
+        ("file_scopes", 1),
+        ("runs", 1),
+        ("run_actions", 1),
+        ("approvals", 1),
+        ("questions", 1),
+        ("pages", 1),
+        ("page_versions", 1),
+        ("compactions", 1),
+        ("threads", 0),
+        ("tasks", 0),
+        ("standing_firings", 0),
+        ("group_bot_activity", 0),
+        ("messages_fts", 2),
         ("bots", 1),
         ("computers", 1),
         ("chats", 1),
     ] {
         assert_eq!(count(&pool, table).await, expected, "{table}");
     }
-    let message = sqlx::query("SELECT text_folded, compacted, compacted_summary, thread_id FROM proj_messages WHERE message_id = ?")
+    let message = sqlx::query("SELECT text_folded, compacted, compacted_summary, thread_id FROM messages WHERE message_id = ?")
         .bind(ids.root.to_string())
         .fetch_one(&pool)
         .await
@@ -423,7 +423,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(message.get::<String, _>("compacted_summary"), "Summary");
     assert_eq!(message.get::<Option<String>, _>("thread_id"), None);
     let mirrored: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+        "SELECT COUNT(*) FROM messages m JOIN messages_fts f ON f.rowid = m.rowid \
          WHERE f.message_id = m.message_id AND f.chat_id = m.chat_id AND f.text_folded = m.text_folded",
     )
     .fetch_one(&pool)
@@ -431,7 +431,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     .unwrap();
     assert_eq!(mirrored, 2);
 
-    let run = sqlx::query("SELECT status, thread_id, started_seq, seq, usage_seq, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json FROM proj_runs WHERE run_id = ?")
+    let run = sqlx::query("SELECT status, thread_id, started_seq, seq, usage_seq, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json FROM runs WHERE run_id = ?")
         .bind(ids.run.to_string())
         .fetch_one(&pool)
         .await
@@ -446,10 +446,9 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(run.get::<i64, _>("usage_cache_write"), 5);
     assert_eq!(run.get::<i64, _>("usage_output"), 6);
     assert_eq!(run.get::<i64, _>("usage_reasoning"), 7);
-    assert_eq!(run.get::<String, _>("actions_json"), "[]");
 
     let action = sqlx::query(
-        "SELECT seq, tool, finished, output, shell_json FROM proj_run_actions WHERE action_id = ?",
+        "SELECT seq, tool, finished, output, shell_json FROM run_actions WHERE action_id = ?",
     )
     .bind(ids.action.to_string())
     .fetch_one(&pool)
@@ -461,20 +460,20 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     assert_eq!(action.get::<String, _>("output"), "ok");
     assert!(action.get::<Option<String>, _>("shell_json").is_some());
     let approval: String =
-        sqlx::query_scalar("SELECT card_json FROM proj_approvals WHERE approval_id = ?")
+        sqlx::query_scalar("SELECT card_json FROM approvals WHERE approval_id = ?")
             .bind(ids.approval.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
     assert!(approval.contains("\"handoff\":true"));
-    let closed: i64 = sqlx::query_scalar("SELECT closed FROM proj_questions WHERE question_id = ?")
+    let closed: i64 = sqlx::query_scalar("SELECT closed FROM questions WHERE question_id = ?")
         .bind(ids.question.to_string())
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(closed, 1);
     let version: i64 =
-        sqlx::query_scalar("SELECT seq FROM proj_page_versions WHERE page_id = ? AND version = 1")
+        sqlx::query_scalar("SELECT seq FROM page_versions WHERE page_id = ? AND version = 1")
             .bind(ids.page.to_string())
             .fetch_one(&pool)
             .await
@@ -506,20 +505,20 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
             .await
             .unwrap();
     assert_eq!(marker_after_retry.as_deref(), Some("21"));
-    assert_eq!(count(&pool, "proj_messages").await, 2);
-    assert_eq!(count(&pool, "proj_messages_fts").await, 2);
+    assert_eq!(count(&pool, "messages").await, 2);
+    assert_eq!(count(&pool, "messages_fts").await, 2);
 
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
-    let rollback_tables = ["events", "commands", "space_users", "proj_messages"];
+    let rollback_tables = ["events", "commands", "space_users", "messages"];
     let mut before_counts = Vec::new();
     for table in rollback_tables {
         before_counts.push((table, count(&pool, table).await));
     }
     // FTS5 virtual tables do not support triggers. Removing the table makes
-    // the FTS insert fail after proj_messages was written, which proves the
+    // the FTS insert fail after messages was written, which proves the
     // surrounding append transaction rolls the base row back as well.
-    sqlx::query("DROP TABLE proj_messages_fts")
+    sqlx::query("DROP TABLE messages_fts")
         .execute(&pool)
         .await
         .unwrap();
@@ -546,15 +545,15 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
         let after = count(&pool, table).await;
         assert_eq!(after, before, "{table} changed across rollback");
     }
-    sqlx::query("CREATE VIRTUAL TABLE proj_messages_fts USING fts5(message_id UNINDEXED, chat_id UNINDEXED, text_folded, tokenize = 'trigram case_sensitive 1')")
+    sqlx::query("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, chat_id UNINDEXED, text_folded, tokenize = 'trigram case_sensitive 1')")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) SELECT rowid, message_id, chat_id, text_folded FROM proj_messages")
+    sqlx::query("INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) SELECT rowid, message_id, chat_id, text_folded FROM messages")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_messages_fts").await, 2);
+    assert_eq!(count(&pool, "messages_fts").await, 2);
     let retried = projected.append(failing).await.unwrap();
     assert_eq!(retried.events[0].seq, Seq::from_i64(22).unwrap());
     let marker_after_retry: Option<String> =
@@ -563,8 +562,8 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
             .await
             .unwrap();
     assert_eq!(marker_after_retry.as_deref(), Some("22"));
-    assert_eq!(count(&pool, "proj_messages").await, 3);
-    assert_eq!(count(&pool, "proj_messages_fts").await, 3);
+    assert_eq!(count(&pool, "messages").await, 3);
+    assert_eq!(count(&pool, "messages_fts").await, 3);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -585,7 +584,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
         .unwrap();
     let markers: (i64, i64) = sqlx::query_as(
         "SELECT SUM(CASE WHEN message_id = ? THEN compacted ELSE 0 END), \
-         SUM(CASE WHEN message_id = ? THEN compacted ELSE 0 END) FROM proj_messages",
+         SUM(CASE WHEN message_id = ? THEN compacted ELSE 0 END) FROM messages",
     )
     .bind(ids.root.to_string())
     .bind(ids.card_message.to_string())
@@ -593,7 +592,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
     .await
     .unwrap();
     assert_eq!(markers, (0, 1));
-    assert_eq!(count(&pool, "proj_messages_fts").await, 3);
+    assert_eq!(count(&pool, "messages_fts").await, 3);
     pool.close().await;
 }
 
@@ -623,7 +622,7 @@ async fn sqlite_page_delete_recreate_save_replaces_old_versions_in_one_batch() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_page_versions").await, 2);
+    assert_eq!(count(&pool, "page_versions").await, 2);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -650,9 +649,9 @@ async fn sqlite_page_delete_recreate_save_replaces_old_versions_in_one_batch() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_page_versions").await, 1);
+    assert_eq!(count(&pool, "page_versions").await, 1);
     let version: (i64, String) =
-        sqlx::query_as("SELECT version, sha256 FROM proj_page_versions WHERE page_id = ?")
+        sqlx::query_as("SELECT version, sha256 FROM page_versions WHERE page_id = ?")
             .bind(ids.page.to_string())
             .fetch_one(&pool)
             .await
@@ -660,7 +659,7 @@ async fn sqlite_page_delete_recreate_save_replaces_old_versions_in_one_batch() {
     assert_eq!(version.0, 1);
     assert_eq!(version.1, "e".repeat(64));
     let page: (i64, String) =
-        sqlx::query_as("SELECT current_version, title FROM proj_pages WHERE page_id = ?")
+        sqlx::query_as("SELECT current_version, title FROM pages WHERE page_id = ?")
             .bind(ids.page.to_string())
             .fetch_one(&pool)
             .await
@@ -682,7 +681,7 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    assert_eq!(count(&pool, "run_actions").await, 1);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -691,24 +690,16 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_run_actions").await, 1);
-    let action: String =
-        sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = ?")
-            .bind(ids.run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    assert_eq!(count(&pool, "run_actions").await, 1);
+    let action: String = sqlx::query_scalar("SELECT action_id FROM run_actions WHERE run_id = ?")
+        .bind(ids.run.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(action, ids.new_action.to_string());
-    let actions_json: String =
-        sqlx::query_scalar("SELECT actions_json FROM proj_runs WHERE run_id = ?")
-            .bind(ids.run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(actions_json, "[]");
     // The scoped delete runs before the upserts, so the recreated Run's own
     // `active_runs` row survives while its actions live authoritatively in
-    // `proj_runs` / `proj_run_actions` (and `space_entities` receives 0 writes).
+    // `runs` / `run_actions` (and `space_entities` receives 0 writes).
     let active_run_rows: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM active_runs WHERE run_id = ?")
             .bind(ids.run.to_string())
@@ -731,7 +722,7 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    assert_eq!(count(&pool, "run_actions").await, 1);
     pool.close().await;
 }
 
@@ -757,15 +748,14 @@ async fn sqlite_action_id_equal_to_run_id_does_not_collide_with_reconcile_key() 
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_run_actions").await, 1);
-    let action: String =
-        sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = ?")
-            .bind(ids.run.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    assert_eq!(count(&pool, "run_actions").await, 1);
+    let action: String = sqlx::query_scalar("SELECT action_id FROM run_actions WHERE run_id = ?")
+        .bind(ids.run.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(action, ids.run.to_string());
-    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE action_id = ?")
+    let old: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE action_id = ?")
         .bind(ids.old_action.to_string())
         .fetch_one(&pool)
         .await
@@ -786,7 +776,7 @@ async fn sqlite_action_id_equal_to_run_id_does_not_collide_with_reconcile_key() 
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_run_actions").await, 1);
+    assert_eq!(count(&pool, "run_actions").await, 1);
     pool.close().await;
 }
 
@@ -822,9 +812,9 @@ async fn sqlite_projection_writer_chunks_file_rows_at_999_binds() {
         .await
         .unwrap();
     let pool = pool(&directory).await;
-    assert_eq!(count(&pool, "proj_files").await, 120);
+    assert_eq!(count(&pool, "files").await, 120);
     let folded: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM proj_files WHERE name_folded LIKE 'grüße-%'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM files WHERE name_folded LIKE 'grüße-%'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -853,23 +843,23 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
         EventDraft::new(EventKind::BotDeleted, Author::User(ids.owner), json!({"bot":ids.bot,"deleted_by":ids.owner,"groups":[]})),
     ])).await.unwrap();
     for table in [
-        "proj_messages",
-        "proj_files",
-        "proj_file_scopes",
-        "proj_runs",
-        "proj_run_actions",
-        "proj_approvals",
-        "proj_pages",
-        "proj_page_versions",
-        "proj_compactions",
-        "proj_messages_fts",
+        "messages",
+        "files",
+        "file_scopes",
+        "runs",
+        "run_actions",
+        "approvals",
+        "pages",
+        "page_versions",
+        "compactions",
+        "messages_fts",
         "bots",
         "chats",
     ] {
         assert_eq!(count(&pool, table).await, 0, "{table}");
     }
     assert_eq!(
-        count(&pool, "proj_questions").await,
+        count(&pool, "questions").await,
         1,
         "question history is retained"
     );
@@ -911,26 +901,26 @@ async fn sqlite_bot_scope_delete_leaves_unrelated_runs() {
     // make a leak impossible to miss without paying for a five-figure fixture.
     sqlx::query(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-         INSERT INTO proj_runs (\
+         INSERT INTO runs (\
            run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
            origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
            usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-           steps_json, actions_json, plan_json\
+           steps_json, plan_json\
          ) \
          SELECT 'unrelated-' || x, 'unrelated-chat', NULL, 'unrelated-bot', \
            'unrelated-acting', 'unrelated-command', 'unrelated-message', 'user', 0, \
-           'succeeded', x, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]' \
+           'succeeded', x, 0, 0, 0, 0, 0, 0, 0, '[]', '[]' \
          FROM n",
     )
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 2_001);
+    assert_eq!(count(&pool, "runs").await, 2_001);
     // The scope delete must reach the Bot's Runs and the Chat's Runs through
     // their indexes instead of scanning the table. This text mirrors
     // `push_run_scope_predicate`.
     let plan =
-        sqlx::query("EXPLAIN QUERY PLAN DELETE FROM proj_runs WHERE bot_id = ? OR chat_id IN (?)")
+        sqlx::query("EXPLAIN QUERY PLAN DELETE FROM runs WHERE bot_id = ? OR chat_id IN (?)")
             .bind(ids.bot.to_string())
             .bind(ids.group.to_string())
             .fetch_all(&pool)
@@ -941,16 +931,15 @@ async fn sqlite_bot_scope_delete_leaves_unrelated_runs() {
             .collect::<Vec<_>>();
     assert!(
         plan.iter()
-            .any(|detail| detail.contains("proj_runs_bot_started")),
+            .any(|detail| detail.contains("runs_bot_started")),
         "the scope delete reads the Bot index: {plan:?}"
     );
     assert!(
-        plan.iter()
-            .any(|detail| detail.contains("proj_runs_chat_seq")),
+        plan.iter().any(|detail| detail.contains("runs_chat_seq")),
         "the scope delete reads the Chat index: {plan:?}"
     );
     assert!(
-        !plan.iter().any(|detail| detail.contains("SCAN proj_runs")),
+        !plan.iter().any(|detail| detail.contains("SCAN runs")),
         "the scope delete must not scan every Run: {plan:?}"
     );
     projected
@@ -966,12 +955,12 @@ async fn sqlite_bot_scope_delete_leaves_unrelated_runs() {
         .await
         .unwrap();
     let unrelated: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM proj_runs WHERE bot_id = 'unrelated-bot'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE bot_id = 'unrelated-bot'")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(unrelated, 2_000);
-    assert_eq!(count(&pool, "proj_runs").await, 2_000);
+    assert_eq!(count(&pool, "runs").await, 2_000);
     pool.close().await;
 }
 
@@ -1113,7 +1102,7 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         .await
         .unwrap();
     let foreign: (String, String) =
-        sqlx::query_as("SELECT bot_id, chat_id FROM proj_runs WHERE run_id = ?")
+        sqlx::query_as("SELECT bot_id, chat_id FROM runs WHERE run_id = ?")
             .bind(foreign_run.to_string())
             .fetch_one(&pool)
             .await
@@ -1123,8 +1112,8 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         (survivor_bot.to_string(), owned_chat.to_string()),
         "the fixture must keep the Run's Bot different from its Chat's Bot"
     );
-    assert_eq!(count(&pool, "proj_runs").await, 2);
-    assert_eq!(count(&pool, "proj_run_actions").await, 2);
+    assert_eq!(count(&pool, "runs").await, 2);
+    assert_eq!(count(&pool, "run_actions").await, 2);
     assert_eq!(thread_status(&pool, group_root).await, "working");
     assert_eq!(count(&pool, "active_runs").await, 2);
 
@@ -1148,8 +1137,8 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
-    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(count(&pool, "run_actions").await, 0);
     assert_eq!(thread_status(&pool, group_root).await, "idle");
     for run in [foreign_run, group_run] {
         let active_rows: i64 =
@@ -1176,8 +1165,8 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
-    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(count(&pool, "run_actions").await, 0);
     assert_eq!(thread_status(&pool, group_root).await, "idle");
     pool.close().await;
 }
@@ -1277,15 +1266,15 @@ async fn sqlite_bot_delete_in_one_batch_leaves_no_foreign_run_rows() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
-    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(count(&pool, "run_actions").await, 0);
     assert_eq!(count(&pool, "active_runs").await, 0);
     assert_eq!(count(&pool, "active_run_entries").await, 0);
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
-    assert_eq!(count(&pool, "proj_run_actions").await, 0);
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(count(&pool, "run_actions").await, 0);
     pool.close().await;
 }
 
@@ -1379,7 +1368,7 @@ async fn sqlite_user_removed_scopes_run_in_chat_reused_from_deleted_group() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 1);
+    assert_eq!(count(&pool, "runs").await, 1);
 
     // The Group id is reused as this User's Chat id in the same batch that
     // removes the User. The reducer deletes the Run in that Chat, so the
@@ -1405,14 +1394,14 @@ async fn sqlite_user_removed_scopes_run_in_chat_reused_from_deleted_group() {
         .await
         .unwrap();
     assert_eq!(
-        count(&pool, "proj_runs").await,
+        count(&pool, "runs").await,
         0,
         "the Run in the Chat created earlier in the batch must leave the projection"
     );
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
+    assert_eq!(count(&pool, "runs").await, 0);
     pool.close().await;
 }
 
@@ -1447,9 +1436,9 @@ async fn sqlite_bot_delete_retains_archived_read_only_pages_and_versions() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_pages").await, 1);
-    assert_eq!(count(&pool, "proj_page_versions").await, 1);
-    let read_only: i64 = sqlx::query_scalar("SELECT read_only FROM proj_pages WHERE page_id = ?")
+    assert_eq!(count(&pool, "pages").await, 1);
+    assert_eq!(count(&pool, "page_versions").await, 1);
+    let read_only: i64 = sqlx::query_scalar("SELECT read_only FROM pages WHERE page_id = ?")
         .bind(page.to_string())
         .fetch_one(&pool)
         .await
@@ -1494,19 +1483,19 @@ async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
         EventDraft::new(EventKind::UserRemoved, Author::User(user), json!({"user":user,"owner":owner})),
     ])).await.unwrap();
     for table in [
-        "proj_messages",
-        "proj_files",
-        "proj_file_scopes",
-        "proj_runs",
-        "proj_run_actions",
-        "proj_messages_fts",
+        "messages",
+        "files",
+        "file_scopes",
+        "runs",
+        "run_actions",
+        "messages_fts",
     ] {
         assert_eq!(count(&pool, table).await, 0, "{table}");
     }
-    assert_eq!(count(&pool, "proj_pages").await, 1);
-    assert_eq!(count(&pool, "proj_page_versions").await, 1);
+    assert_eq!(count(&pool, "pages").await, 1);
+    assert_eq!(count(&pool, "page_versions").await, 1);
     let transferred: (String, i64) =
-        sqlx::query_as("SELECT owner_id, read_only FROM proj_pages WHERE page_id = ?")
+        sqlx::query_as("SELECT owner_id, read_only FROM pages WHERE page_id = ?")
             .bind(shared_page.to_string())
             .fetch_one(&pool)
             .await
@@ -1558,10 +1547,10 @@ async fn sqlite_repeated_message_id_in_one_batch_keeps_the_last_row() {
         .unwrap();
     assert_eq!(record.last_seq().await.unwrap(), Seq::from_i64(6).unwrap());
     let pool = pool(&directory).await;
-    assert_eq!(count(&pool, "proj_messages").await, 1);
-    assert_eq!(count(&pool, "proj_messages_fts").await, 1);
+    assert_eq!(count(&pool, "messages").await, 1);
+    assert_eq!(count(&pool, "messages_fts").await, 1);
     let (text, stored_seq): (String, i64) =
-        sqlx::query_as("SELECT text, seq FROM proj_messages WHERE message_id = ?")
+        sqlx::query_as("SELECT text, seq FROM messages WHERE message_id = ?")
             .bind(message.to_string())
             .fetch_one(&pool)
             .await
@@ -1651,7 +1640,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         let pool = pool.clone();
         async move {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {MESSAGE_COLUMNS} FROM proj_messages \
+                "SELECT {MESSAGE_COLUMNS} FROM messages \
                  WHERE chat_id = ? AND seq <= ? ORDER BY seq"
             )))
             .bind(chat.to_string())
@@ -1764,7 +1753,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
     let recovered_messages = load_messages(cutoff.as_i64()).await;
     let compaction_row = sqlx::query(
         "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions WHERE chat_id = ?",
+         FROM compactions WHERE chat_id = ?",
     )
     .bind(chat.to_string())
     .fetch_one(&pool)
@@ -1860,10 +1849,10 @@ async fn appending_ready_bot(
         .unwrap();
 }
 
-/// Loads the prompt's `proj_messages` rows for one Chat at a cutoff.
+/// Loads the prompt's `messages` rows for one Chat at a cutoff.
 async fn load_prompt_messages(pool: &sqlx::SqlitePool, chat: Id, cutoff: i64) -> Vec<MessageView> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {MESSAGE_COLUMNS} FROM proj_messages WHERE chat_id = ? AND seq <= ? ORDER BY seq"
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ? AND seq <= ? ORDER BY seq"
     )))
     .bind(chat.to_string())
     .bind(cutoff)
@@ -2205,13 +2194,13 @@ async fn sqlite_repeated_group_message_keeps_activity_and_thread_batched_or_spli
         let pool = pool(directory).await;
         let last_seq = record.last_seq().await.unwrap().as_i64();
         let (text, seq): (String, i64) =
-            sqlx::query_as("SELECT text, seq FROM proj_messages WHERE message_id = ?")
+            sqlx::query_as("SELECT text, seq FROM messages WHERE message_id = ?")
                 .bind(reply.to_string())
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         let (last_message, last_activity): (String, i64) = sqlx::query_as(
-            "SELECT last_message_id, last_seq FROM proj_group_bot_activity \
+            "SELECT last_message_id, last_seq FROM group_bot_activity \
              WHERE group_id = ? AND bot_id = ?",
         )
         .bind(ids.group.to_string())
@@ -2221,7 +2210,7 @@ async fn sqlite_repeated_group_message_keeps_activity_and_thread_batched_or_spli
         .unwrap();
         let (reply_count, latest_json, last_thread_seq): (i64, Option<String>, i64) =
             sqlx::query_as(
-                "SELECT reply_count, latest_json, last_activity_seq FROM proj_threads \
+                "SELECT reply_count, latest_json, last_activity_seq FROM threads \
                  WHERE thread_id = ?",
             )
             .bind(ids.root.to_string())
@@ -2331,7 +2320,7 @@ async fn sqlite_cascade_delete_clears_only_the_removed_chats_cursors() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_messages").await, 2);
+    assert_eq!(count(&pool, "messages").await, 2);
 
     // A later batch removes the User and with it the private Chat it owned.
     projected
@@ -2347,7 +2336,7 @@ async fn sqlite_cascade_delete_clears_only_the_removed_chats_cursors() {
         .await
         .unwrap();
     let remaining: Vec<(String, String)> =
-        sqlx::query_as("SELECT chat_id, text FROM proj_messages ORDER BY chat_id")
+        sqlx::query_as("SELECT chat_id, text FROM messages ORDER BY chat_id")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -2431,7 +2420,7 @@ async fn sqlite_handoff_budget_counts_the_thread_s_automatic_handoffs() {
 }
 
 #[tokio::test]
-async fn sqlite_bot_reply_gate_reads_proj_messages_bot_id() {
+async fn sqlite_bot_reply_gate_reads_messages_bot_id() {
     let (directory, record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
     let owner = Id::new();
@@ -2462,14 +2451,14 @@ async fn sqlite_bot_reply_gate_reads_proj_messages_bot_id() {
         .await
         .unwrap();
     let bot_id_col: Option<String> =
-        sqlx::query_scalar("SELECT bot_id FROM proj_messages WHERE message_id = ?")
+        sqlx::query_scalar("SELECT bot_id FROM messages WHERE message_id = ?")
             .bind(bot_msg.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(bot_id_col.as_deref(), Some(bot.to_string().as_str()));
     let user_bot_id_col: Option<String> =
-        sqlx::query_scalar("SELECT bot_id FROM proj_messages WHERE message_id = ?")
+        sqlx::query_scalar("SELECT bot_id FROM messages WHERE message_id = ?")
             .bind(user_msg.to_string())
             .fetch_one(&pool)
             .await
@@ -2483,7 +2472,7 @@ async fn sqlite_bot_reply_gate_reads_proj_messages_bot_id() {
     };
     assert!(
         record.reader().bot_replied_since(gate(4, 6)).await.unwrap(),
-        "the Bot Message at seq 5 counts via proj_messages.bot_id"
+        "the Bot Message at seq 5 counts via messages.bot_id"
     );
     assert!(
         !record.reader().bot_replied_since(gate(5, 6)).await.unwrap(),
@@ -2505,9 +2494,9 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
         ))
         .await
         .unwrap();
-    let budget_sql = "SELECT COUNT(*) FROM proj_messages \
+    let budget_sql = "SELECT COUNT(*) FROM messages \
          WHERE chat_id = ? AND thread_id = ? AND handoff_json IS NOT NULL \
-           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
+           AND seq > (SELECT COALESCE(MAX(seq), 0) FROM messages \
                       WHERE chat_id = ? AND thread_id = ? AND bot_id IS NULL)";
     let plan = || {
         let pool = pool.clone();
@@ -2531,7 +2520,7 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     assert!(
         before
             .iter()
-            .any(|detail| detail.contains("proj_messages_chat_thread_seq")),
+            .any(|detail| detail.contains("messages_chat_thread_seq")),
         "the handoff budget reads the Thread index: {before:?}"
     );
 
@@ -2540,7 +2529,7 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     let mut transaction = pool.begin().await.unwrap();
     for chunk in 0..200 {
         let mut sql = String::from(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
               runs_json, mentions_json, all_bots, compacted, bot_id) VALUES ",
         );
@@ -2570,7 +2559,7 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
     // before it does not count.
     for (seq, handoff) in [(100_i64, Some("{}")), (101, None), (102, Some("{}"))] {
         sqlx::query(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
               handoff_json, runs_json, mentions_json, all_bots, compacted, bot_id) \
              VALUES (?, ?, ?, '{\"kind\":\"user\",\"id\":\"x\"}', 'x', 'x', 1, ?, ?, '[]', '[]', 0, 0, ?)",
@@ -2632,7 +2621,7 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     let pool = pool(&directory).await;
     sqlx::query(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
-         INSERT INTO proj_messages \
+         INSERT INTO messages \
          (message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
           runs_json, mentions_json, all_bots, compacted, bot_id) \
          SELECT 'm' || printf('%08d', x), 'unrelated', NULL, \
@@ -2646,7 +2635,7 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     // plan directly. This text mirrors `read_bot_replied_since`; the test still
     // asks the real reader below.
     let plan = sqlx::query(
-        "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM proj_messages \
+        "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM messages \
          WHERE chat_id = ? AND thread_id IS NULL AND seq > ? AND seq <= ? \
            AND bot_id IS NOT NULL)",
     )
@@ -2661,13 +2650,11 @@ async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     .collect::<Vec<_>>();
     assert!(
         plan.iter()
-            .any(|detail| detail.contains("proj_messages_chat_thread_seq")),
+            .any(|detail| detail.contains("messages_chat_thread_seq")),
         "the Bot reply range reads the Chat index: {plan:?}"
     );
     assert!(
-        !plan
-            .iter()
-            .any(|detail| detail.contains("SCAN proj_messages")),
+        !plan.iter().any(|detail| detail.contains("SCAN messages")),
         "the Bot reply range must not scan every Chat: {plan:?}"
     );
     let last = record.last_seq().await.unwrap();
@@ -2714,7 +2701,7 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
         .unwrap();
     let expected: Vec<(String, String, i64)> = {
         let pool = pool(&directory).await;
-        let rows = sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+        let rows = sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -2730,11 +2717,11 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE proj_messages SET text = 'corrupt'")
+        sqlx::query("UPDATE messages SET text = 'corrupt'")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM proj_messages WHERE seq = ?")
+        sqlx::query("DELETE FROM messages WHERE seq = ?")
             .bind(expected[1].2)
             .execute(&pool)
             .await
@@ -2754,9 +2741,9 @@ async fn sqlite_a_manifest_three_database_rebuilds_the_cursor_log_and_signs_four
             .await
             .unwrap();
     assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
-    assert_eq!(count(&pool, "proj_messages").await, 2);
+    assert_eq!(count(&pool, "messages").await, 2);
     let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+        sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -2782,7 +2769,7 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
         .unwrap();
     let expected: Vec<(String, String, i64)> = {
         let pool = pool(&directory).await;
-        let rows = sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+        let rows = sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -2800,7 +2787,7 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE proj_messages SET text = 'corrupt'")
+        sqlx::query("UPDATE messages SET text = 'corrupt'")
             .execute(&pool)
             .await
             .unwrap();
@@ -2822,7 +2809,7 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
         "a previous manifest cannot certify the projection this build writes"
     );
     let rebuilt: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT message_id, text, seq FROM proj_messages ORDER BY seq")
+        sqlx::query_as("SELECT message_id, text, seq FROM messages ORDER BY seq")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -3301,9 +3288,9 @@ async fn sqlite_group_created_and_deleted_in_one_batch_keeps_only_message_histor
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_messages").await, 1);
-    assert_eq!(count(&pool, "proj_messages_fts").await, 1);
-    assert_eq!(count(&pool, "proj_threads").await, 0);
+    assert_eq!(count(&pool, "messages").await, 1);
+    assert_eq!(count(&pool, "messages_fts").await, 1);
+    assert_eq!(count(&pool, "threads").await, 0);
     pool.close().await;
 }
 
@@ -3512,7 +3499,7 @@ async fn sqlite_standing_run_writer_roundtrips_baseline_identity() {
 
     let row: (Option<String>, Option<i64>, Option<i64>, i64) = sqlx::query_as(
         "SELECT standing_command, standing_interval, standing_generation, standing_manual \
-         FROM proj_runs WHERE run_id = ?",
+         FROM runs WHERE run_id = ?",
     )
     .bind(run.to_string())
     .fetch_one(&pool)
@@ -3546,16 +3533,16 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_threads").await, 1);
+    assert_eq!(count(&pool, "threads").await, 1);
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(status, "working");
     let run_thread: Option<String> =
-        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+        sqlx::query_scalar("SELECT thread_id FROM runs WHERE run_id = ?")
             .bind(ids.run.to_string())
             .fetch_one(&pool)
             .await
@@ -3578,7 +3565,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         .await
         .unwrap();
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
@@ -3595,7 +3582,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         )],
     )).await.unwrap();
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
@@ -3636,7 +3623,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         .await
         .unwrap();
     let firing_status: Option<String> =
-        sqlx::query_scalar("SELECT run_status FROM proj_standing_firings WHERE work_id = ?")
+        sqlx::query_scalar("SELECT run_status FROM standing_firings WHERE work_id = ?")
             .bind(ids.work.to_string())
             .fetch_one(&pool)
             .await
@@ -3657,14 +3644,14 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         .await
         .unwrap();
     let firing_status: Option<String> =
-        sqlx::query_scalar("SELECT run_status FROM proj_standing_firings WHERE work_id = ?")
+        sqlx::query_scalar("SELECT run_status FROM standing_firings WHERE work_id = ?")
             .bind(ids.work.to_string())
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(firing_status.as_deref(), Some("failed"));
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
@@ -3683,25 +3670,24 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_threads").await, 0);
+    assert_eq!(count(&pool, "threads").await, 0);
     for (table, expected) in [
-        ("proj_messages", 4),
-        ("proj_runs", 1),
-        ("proj_tasks", 1),
-        ("proj_compactions", 1),
-        ("proj_standing_firings", 1),
-        ("proj_group_bot_activity", 2),
-        ("proj_messages_fts", 4),
+        ("messages", 4),
+        ("runs", 1),
+        ("tasks", 1),
+        ("compactions", 1),
+        ("standing_firings", 1),
+        ("group_bot_activity", 2),
+        ("messages_fts", 4),
     ] {
         assert_eq!(count(&pool, table).await, expected, "{table}");
     }
-    let firing = sqlx::query(
-        "SELECT run_id, run_status, run_error FROM proj_standing_firings WHERE work_id = ?",
-    )
-    .bind(ids.work.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let firing =
+        sqlx::query("SELECT run_id, run_status, run_error FROM standing_firings WHERE work_id = ?")
+            .bind(ids.work.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         firing.get::<Option<String>, _>("run_id").as_deref(),
         Some(ids.run.to_string().as_str())
@@ -3715,7 +3701,7 @@ async fn sqlite_group_delete_removes_threads_but_retains_history_and_activity() 
         Some("boom")
     );
     let activity: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM proj_group_bot_activity WHERE group_id = ? AND last_message_id = ?",
+        "SELECT COUNT(*) FROM group_bot_activity WHERE group_id = ? AND last_message_id = ?",
     )
     .bind(ids.group.to_string())
     .bind(handoff.to_string())
@@ -3765,10 +3751,10 @@ async fn sqlite_run_delete_refreshes_group_thread_status() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 0);
-    assert_eq!(count(&pool, "proj_threads").await, 1);
+    assert_eq!(count(&pool, "runs").await, 0);
+    assert_eq!(count(&pool, "threads").await, 1);
     let status: String =
-        sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+        sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
             .fetch_one(&pool)
             .await
@@ -3846,7 +3832,7 @@ async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics(
         "child waiting is excluded"
     );
     let child_thread: Option<String> =
-        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+        sqlx::query_scalar("SELECT thread_id FROM runs WHERE run_id = ?")
             .bind(child.to_string())
             .fetch_one(&pool)
             .await
@@ -3939,7 +3925,7 @@ async fn sqlite_subagent_and_delivery_runs_keep_reducer_thread_status_semantics(
         .await
         .unwrap();
     let missing_thread: Option<String> =
-        sqlx::query_scalar("SELECT thread_id FROM proj_runs WHERE run_id = ?")
+        sqlx::query_scalar("SELECT thread_id FROM runs WHERE run_id = ?")
             .bind(missing_anchor.to_string())
             .fetch_one(&pool)
             .await
@@ -3960,43 +3946,43 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     // The additive Subagent history index belongs to the expanded shape. A
     // legacy table simulation drops it before removing the indexed column;
     // the normal reopen must restore both the columns and the index.
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_history")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_history")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_history")
+    sqlx::query("DROP INDEX IF EXISTS runs_history")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_thread")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_thread")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_bot")
+    sqlx::query("DROP INDEX IF EXISTS runs_active_bot")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_pending_delivery")
+    sqlx::query("DROP INDEX IF EXISTS runs_pending_delivery")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_active_subagent")
+    sqlx::query("DROP INDEX IF EXISTS runs_active_subagent")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_active")
+    sqlx::query("DROP INDEX IF EXISTS runs_standing_active")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_standing_quiet")
+    sqlx::query("DROP INDEX IF EXISTS runs_standing_quiet")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_chat_thread_seq")
+    sqlx::query("DROP INDEX IF EXISTS runs_chat_thread_seq")
         .execute(&legacy_pool)
         .await
         .unwrap();
-    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_parent")
+    sqlx::query("DROP INDEX IF EXISTS runs_subagent_parent")
         .execute(&legacy_pool)
         .await
         .unwrap();
@@ -4009,7 +3995,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         "subagent",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE proj_runs DROP COLUMN {column}"
+            "ALTER TABLE runs DROP COLUMN {column}"
         )))
         .execute(&legacy_pool)
         .await
@@ -4025,7 +4011,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     let reopened_pool = pool(&directory).await;
     let history_index: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_runs_subagent_history'",
+         WHERE type = 'index' AND name = 'runs_subagent_history'",
     )
     .fetch_one(&reopened_pool)
     .await
@@ -4162,7 +4148,7 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
     let reloaded_pool = pool(&directory).await;
     let row: SubagentRunFields = sqlx::query_as(
         "SELECT subagent, subagent_title, subagent_parent, input, result, delivered \
-             FROM proj_runs WHERE run_id = ?",
+             FROM runs WHERE run_id = ?",
     )
     .bind(child.to_string())
     .fetch_one(&reloaded_pool)
@@ -4558,13 +4544,13 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         assert!(count(&pool, table).await > 0, "{table} must be populated");
     }
     let mut tables = PROJECTION_TABLES.to_vec();
-    tables.extend(["proj_messages_fts", "space_users", "events", "commands"]);
+    tables.extend(["messages_fts", "space_users", "events", "commands"]);
     let mut before = Vec::new();
     for table in &tables {
         before.push((*table, count(&pool, table).await));
     }
     let fts_before: Vec<(String, i64)> =
-        sqlx::query_as("SELECT message_id, rowid FROM proj_messages_fts ORDER BY message_id")
+        sqlx::query_as("SELECT message_id, rowid FROM messages_fts ORDER BY message_id")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -4585,7 +4571,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         assert_eq!(count(&pool, table).await, expected, "{table} changed");
     }
     let fts_after: Vec<(String, i64)> =
-        sqlx::query_as("SELECT message_id, rowid FROM proj_messages_fts ORDER BY message_id")
+        sqlx::query_as("SELECT message_id, rowid FROM messages_fts ORDER BY message_id")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -4668,7 +4654,6 @@ fn run_row_with_origin(
         usage_output: 0,
         usage_reasoning: 0,
         steps_json: "[]".to_owned(),
-        actions_json: "[]".to_owned(),
         plan_json: "[]".to_owned(),
         waiting_json: None,
         subagent: None,
@@ -4715,7 +4700,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     .await
     .unwrap();
     let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
@@ -4744,7 +4729,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     .await
     .unwrap();
     let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
@@ -4776,7 +4761,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     .await
     .unwrap();
     let status: String = sqlx::query_scalar(
-        "SELECT last_run_status FROM proj_threads WHERE space_id = $1 AND thread_id = $2",
+        "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",
     )
     .bind(*space.as_uuid())
     .bind(thread.to_string())
@@ -4819,15 +4804,14 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let actions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1")
-                .bind(ids.run.to_string())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
+        let actions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
+            .bind(ids.run.to_string())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
         assert_eq!(actions, 1);
         let action: String =
-            sqlx::query_scalar("SELECT action_id FROM proj_run_actions WHERE run_id = $1")
+            sqlx::query_scalar("SELECT action_id FROM run_actions WHERE run_id = $1")
                 .bind(ids.run.to_string())
                 .fetch_one(tx.conn_mut())
                 .await
@@ -4854,7 +4838,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_run_actions WHERE run_id = $1")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM run_actions WHERE run_id = $1")
             .bind(ids.run.to_string())
             .fetch_one(tx.conn_mut())
             .await
@@ -5017,7 +5001,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     .await
     .unwrap();
     let before: (i64, i64) = sqlx::query_as(
-        "SELECT m.rowid, f.rowid FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+        "SELECT m.rowid, f.rowid FROM messages m JOIN messages_fts f ON f.rowid = m.rowid \
          WHERE m.message_id = ?",
     )
     .bind(message.to_string())
@@ -5033,7 +5017,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     .await
     .unwrap();
     let after: (i64, String) = sqlx::query_as(
-        "SELECT m.rowid, f.text_folded FROM proj_messages m JOIN proj_messages_fts f ON f.rowid = m.rowid \
+        "SELECT m.rowid, f.text_folded FROM messages m JOIN messages_fts f ON f.rowid = m.rowid \
          WHERE m.message_id = ?",
     )
     .bind(message.to_string())
@@ -5043,7 +5027,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     assert_eq!(before.0, after.0);
     assert_eq!(after.1, "συσ");
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages_fts")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages_fts")
             .fetch_one(&mut *transaction)
             .await
             .unwrap(),
@@ -5056,14 +5040,14 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
     .await
     .unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages")
             .fetch_one(&mut *transaction)
             .await
             .unwrap(),
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM proj_messages_fts")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages_fts")
             .fetch_one(&mut *transaction)
             .await
             .unwrap(),
@@ -5087,7 +5071,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
         (vec!["failed"], "failed"),
         (vec!["failed", "succeeded"], "idle"),
     ] {
-        sqlx::query("DELETE FROM proj_runs")
+        sqlx::query("DELETE FROM runs")
             .execute(&mut *transaction)
             .await
             .unwrap();
@@ -5112,7 +5096,7 @@ async fn sqlite_fts_rowid_mirrors_updates_and_deletes_and_thread_status_is_deriv
         .await
         .unwrap();
         let actual: String =
-            sqlx::query_scalar("SELECT last_run_status FROM proj_threads WHERE thread_id = ?")
+            sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
                 .bind(thread.to_string())
                 .fetch_one(&mut *transaction)
                 .await
@@ -5152,16 +5136,16 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
             .await
             .unwrap();
         for (table, expected) in [
-            ("proj_messages", 2),
-            ("proj_files", 1),
-            ("proj_file_scopes", 1),
-            ("proj_runs", 1),
-            ("proj_run_actions", 1),
-            ("proj_approvals", 1),
-            ("proj_questions", 1),
-            ("proj_pages", 1),
-            ("proj_page_versions", 1),
-            ("proj_compactions", 1),
+            ("messages", 2),
+            ("files", 1),
+            ("file_scopes", 1),
+            ("runs", 1),
+            ("run_actions", 1),
+            ("approvals", 1),
+            ("questions", 1),
+            ("pages", 1),
+            ("page_versions", 1),
+            ("compactions", 1),
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -5176,7 +5160,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
@@ -5184,18 +5168,17 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         count
     };
     assert_eq!(hidden, 0, "RLS must hide another Space's messages");
-    let fts_table: Option<String> =
-        sqlx::query_scalar("SELECT to_regclass('proj_messages_fts')::TEXT")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
+    let fts_table: Option<String> = sqlx::query_scalar("SELECT to_regclass('messages_fts')::TEXT")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
     assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
     // Materialize after the schema/table filter so `pg_get_indexdef` never
     // opens an index from another test schema that is concurrently dropping.
     let gin_indexes: i64 = sqlx::query_scalar(
         "WITH indexes AS MATERIALIZED ( \
              SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND tablename = 'proj_messages' \
+             WHERE schemaname = current_schema() AND tablename = 'messages' \
          ) SELECT COUNT(*) FROM indexes WHERE indexdef ILIKE '%USING gin%'",
     )
     .fetch_one(&admin)
@@ -5203,7 +5186,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     .unwrap();
     assert_eq!(
         gin_indexes, 1,
-        "PostgreSQL creates the composite pg_trgm GIN index on proj_messages"
+        "PostgreSQL creates the composite pg_trgm GIN index on messages"
     );
 
     sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
@@ -5211,13 +5194,17 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         .await
         .unwrap();
     sqlx::query(
-        "ALTER TABLE proj_messages ALTER COLUMN message_id TYPE TEXT COLLATE neha_projection_en_us",
+        "ALTER TABLE messages ALTER COLUMN message_id TYPE TEXT COLLATE neha_projection_en_us",
     )
     .execute(&admin)
     .await
     .unwrap();
-    sqlx::query("ALTER TABLE proj_messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us")
-        .execute(&admin).await.unwrap();
+    sqlx::query(
+        "ALTER TABLE messages ALTER COLUMN text_folded TYPE TEXT COLLATE neha_projection_en_us",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
     {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
@@ -5238,7 +5225,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let text = sqlx::query_scalar("SELECT text FROM proj_messages WHERE message_id = $1")
+        let text = sqlx::query_scalar("SELECT text FROM messages WHERE message_id = $1")
             .bind(ids.root.to_string())
             .fetch_one(tx.conn_mut())
             .await
@@ -5249,7 +5236,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(updated, "conflict update");
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
-    let rollback_tables = ["events", "commands", "space_users", "proj_messages"];
+    let rollback_tables = ["events", "commands", "space_users", "messages"];
     let mut before_counts = Vec::new();
     {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
@@ -5267,7 +5254,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     }
     sqlx::query("CREATE FUNCTION reject_projection_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected projection failure'; END; $$")
         .execute(&admin).await.unwrap();
-    sqlx::query("CREATE TRIGGER reject_projection_message BEFORE INSERT ON proj_messages FOR EACH ROW EXECUTE FUNCTION reject_projection_message()")
+    sqlx::query("CREATE TRIGGER reject_projection_message BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION reject_projection_message()")
         .execute(&admin).await.unwrap();
     let failing = AppendRequest::new(
         Id::new(),
@@ -5296,7 +5283,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         }
         tx.commit().await.unwrap();
     }
-    sqlx::query("DROP TRIGGER reject_projection_message ON proj_messages")
+    sqlx::query("DROP TRIGGER reject_projection_message ON messages")
         .execute(&admin)
         .await
         .unwrap();
@@ -5322,7 +5309,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
@@ -5334,7 +5321,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, wrong_space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
@@ -5366,7 +5353,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM files")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
@@ -5381,7 +5368,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM proj_files")
+        sqlx::query("DELETE FROM files")
             .execute(tx.conn_mut())
             .await
             .unwrap();
@@ -5431,7 +5418,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        let count = sqlx::query_scalar("SELECT COUNT(*) FROM proj_page_versions")
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM page_versions")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap();
@@ -5457,13 +5444,13 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
             .await
             .unwrap();
         for table in [
-            "proj_messages",
-            "proj_files",
-            "proj_runs",
-            "proj_run_actions",
-            "proj_pages",
-            "proj_page_versions",
-            "proj_compactions",
+            "messages",
+            "files",
+            "runs",
+            "run_actions",
+            "pages",
+            "page_versions",
+            "compactions",
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -5561,10 +5548,10 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
     }
     let batch_pool = pool(&batch_dir).await;
     let split_pool = pool(&split_dir).await;
-    assert_eq!(count(&batch_pool, "proj_files").await, 1);
-    assert_eq!(count(&split_pool, "proj_files").await, 1);
-    assert_eq!(count(&batch_pool, "proj_file_scopes").await, 1);
-    assert_eq!(count(&split_pool, "proj_file_scopes").await, 1);
+    assert_eq!(count(&batch_pool, "files").await, 1);
+    assert_eq!(count(&split_pool, "files").await, 1);
+    assert_eq!(count(&batch_pool, "file_scopes").await, 1);
+    assert_eq!(count(&split_pool, "file_scopes").await, 1);
 
     batch
         .append(AppendRequest::new(
@@ -5591,14 +5578,14 @@ async fn sqlite_file_projection_log_matches_batched_and_split_add_delete() {
         .await
         .unwrap();
 
-    assert_eq!(count(&batch_pool, "proj_files").await, 0);
-    assert_eq!(count(&split_pool, "proj_files").await, 0);
+    assert_eq!(count(&batch_pool, "files").await, 0);
+    assert_eq!(count(&split_pool, "files").await, 0);
     // Deleting Chat B removes only B's row from the keyed projection; File
     // F still belongs to Chat A even though the single-row download table lost
     // its only row when the second write displaced the first.
     for pool in [&batch_pool, &split_pool] {
         let scopes: Vec<(String, String)> =
-            sqlx::query_as("SELECT chat_id, file_id FROM proj_file_scopes")
+            sqlx::query_as("SELECT chat_id, file_id FROM file_scopes")
                 .fetch_all(pool)
                 .await
                 .unwrap();
@@ -5764,7 +5751,7 @@ async fn sqlite_file_scopes_follow_recreated_and_moved_files() {
     let split_pool = pool(&split_dir).await;
     async fn rows(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
         sqlx::query_as::<_, (String, String, String)>(
-            "SELECT chat_id, file_id, name FROM proj_file_scopes ORDER BY chat_id",
+            "SELECT chat_id, file_id, name FROM file_scopes ORDER BY chat_id",
         )
         .fetch_all(pool)
         .await
@@ -5780,7 +5767,7 @@ async fn sqlite_file_scopes_follow_recreated_and_moved_files() {
     // is Chat A's recreated File.
     for pool in [&batch_pool, &split_pool] {
         let download: (String, String) =
-            sqlx::query_as("SELECT chat_id, name FROM proj_files WHERE file_id = ?")
+            sqlx::query_as("SELECT chat_id, name FROM files WHERE file_id = ?")
                 .bind(file.to_string())
                 .fetch_one(pool)
                 .await
@@ -5902,8 +5889,8 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
 
     for (directory, projected) in [(&batch_dir, &batch), (&split_dir, &split)] {
         let pool = pool(directory).await;
-        assert_eq!(count(&pool, "proj_files").await, 1);
-        let row = sqlx::query("SELECT chat_id, name FROM proj_files WHERE file_id = ?")
+        assert_eq!(count(&pool, "files").await, 1);
+        let row = sqlx::query("SELECT chat_id, name FROM files WHERE file_id = ?")
             .bind(file.to_string())
             .fetch_one(&pool)
             .await
@@ -6015,7 +6002,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
             .await
             .unwrap();
         let rows = sqlx::query(
-            "SELECT text, seq, bot_id FROM proj_messages \
+            "SELECT text, seq, bot_id FROM messages \
              WHERE space_id = $1 ORDER BY seq",
         )
         .bind(*space.as_uuid())
@@ -6035,13 +6022,12 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
         rows
     };
     let sqlite_pool = pool(&directory).await;
-    let sqlite_rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT text, seq, bot_id FROM proj_messages WHERE chat_id = ? ORDER BY seq",
-    )
-    .bind(chat.to_string())
-    .fetch_all(&sqlite_pool)
-    .await
-    .unwrap();
+    let sqlite_rows: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as("SELECT text, seq, bot_id FROM messages WHERE chat_id = ? ORDER BY seq")
+            .bind(chat.to_string())
+            .fetch_all(&sqlite_pool)
+            .await
+            .unwrap();
     assert_eq!(pg_rows, sqlite_rows);
     assert_eq!(pg_rows.len(), 1);
 
@@ -6114,7 +6100,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
 }
 
 #[tokio::test]
-async fn bot_deleted_removes_group_compactions_from_proj_compactions() {
+async fn bot_deleted_removes_group_compactions_from_compactions() {
     let dir = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(dir.path()).unwrap();
     let record = Arc::new(Store::open(&home).await.unwrap());
@@ -6261,7 +6247,7 @@ async fn bot_deleted_removes_group_compactions_from_proj_compactions() {
             .await
             .unwrap()
             .is_none(),
-        "BotDeleted must delete the deleted Bot's Group compactions from proj_compactions"
+        "BotDeleted must delete the deleted Bot's Group compactions from compactions"
     );
     assert_eq!(
         record

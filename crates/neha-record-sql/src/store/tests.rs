@@ -1786,14 +1786,14 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
         "WITH RECURSIVE numbers(number) AS (\
              VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
          )\
-         INSERT INTO proj_runs (\
+         INSERT INTO runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
              status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
-             usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,\
+             usage_cache_write, usage_output, usage_reasoning, steps_json,\
              plan_json, delivered\
          )\
          SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, ?, ?, 'user', 0,\
-                 'running', number, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0 \
+                 'running', number, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 \
          FROM numbers",
     )
     .bind(chat.to_string())
@@ -1808,7 +1808,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
         "WITH RECURSIVE numbers(number) AS (\
              VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
          )\
-         INSERT INTO proj_approvals (\
+         INSERT INTO approvals (\
              approval_id, run_id, chat_id, bot_id, action_id, tool, summary, reason,\
              expired, seq, handoff, card_json\
          )\
@@ -1827,7 +1827,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
         "WITH RECURSIVE numbers(number) AS (\
              VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
          )\
-         INSERT INTO proj_tasks (\
+         INSERT INTO tasks (\
              task_id, group_id, root_message_id, thread_id, owner_id, state, created,\
              changed_seq, tags_json, needs_json\
          )\
@@ -1846,7 +1846,7 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
         "WITH RECURSIVE numbers(number) AS (\
              VALUES(1) UNION ALL SELECT number + 1 FROM numbers WHERE number < 1001\
          )\
-         INSERT INTO proj_pages (\
+         INSERT INTO pages (\
              page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version,\
              media_type, size, sha256, created, updated, seq\
          )\

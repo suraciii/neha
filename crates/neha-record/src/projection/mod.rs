@@ -173,20 +173,20 @@ impl ProjectionTable {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Messages => "proj_messages",
-            Self::Threads => "proj_threads",
-            Self::Files => "proj_files",
-            Self::FileScopes => "proj_file_scopes",
-            Self::Runs => "proj_runs",
-            Self::Actions => "proj_run_actions",
-            Self::Approvals => "proj_approvals",
-            Self::Questions => "proj_questions",
-            Self::Pages => "proj_pages",
-            Self::PageVersions => "proj_page_versions",
-            Self::Compactions => "proj_compactions",
-            Self::Tasks => "proj_tasks",
-            Self::StandingFirings => "proj_standing_firings",
-            Self::GroupBotActivity => "proj_group_bot_activity",
+            Self::Messages => "messages",
+            Self::Threads => "threads",
+            Self::Files => "files",
+            Self::FileScopes => "file_scopes",
+            Self::Runs => "runs",
+            Self::Actions => "run_actions",
+            Self::Approvals => "approvals",
+            Self::Questions => "questions",
+            Self::Pages => "pages",
+            Self::PageVersions => "page_versions",
+            Self::Compactions => "compactions",
+            Self::Tasks => "tasks",
+            Self::StandingFirings => "standing_firings",
+            Self::GroupBotActivity => "group_bot_activity",
             Self::Memories => "memories",
             Self::VaultRequests => "vault_requests",
             Self::VaultUses => "vault_uses",
@@ -730,7 +730,7 @@ projection_row!(
 
 /// One File in one Conversation.
 ///
-/// `proj_files` keeps a single row per File ID for the download path, while a
+/// `files` keeps a single row per File ID for the download path, while a
 /// File ID may legitimately exist in several Conversations. This row is keyed
 /// by both, so a preload restores the exact FileView one Conversation holds.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -803,7 +803,6 @@ pub struct RunRow {
     pub usage_output: i64,
     pub usage_reasoning: i64,
     pub steps_json: String,
-    pub actions_json: String,
     pub plan_json: String,
     pub waiting_json: Option<String>,
     pub subagent: Option<String>,
@@ -860,7 +859,6 @@ projection_row!(
         usage_output,
         usage_reasoning,
         steps_json,
-        actions_json,
         plan_json,
         waiting_json,
         subagent,
