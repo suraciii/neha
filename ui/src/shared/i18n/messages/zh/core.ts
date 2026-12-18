@@ -711,6 +711,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.sessions.more": "查看其余 {count} 个会话",
   "settings.account.sessions.retry": "重试",
   "settings.account.signOut.client": "退出当前会话",
+  "settings.account.signOut.lockedOut":
+    "先在下方「密码与登录方式」设置密码或通行密钥后，才可退出本机登录。",
   "settings.account.signOut.everywhere": "退出所有会话",
   "settings.account.signOut.everywhere.armed": "全部退出",
   "settings.account.signOut.everywhere.hint": "退出所有 Space 的登录，包括当前会话？",
@@ -718,6 +720,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.signOut.others.confirm": "确认退出",
   "settings.account.signOut.others.done": "已退出其他会话",
   "settings.account.signOut.others.hint": "退出所有 Space 的其他会话？当前会话将保持登录。",
+  "settings.accountDevices": "设备与连接",
   "settings.account.yourSpaces.failed": "无法打开“你的 Space”。",
   "settings.account.yourSpaces.note":
     "这个 Space 属于托管部署。打开“你的 Space”管理账号中的 Space。",

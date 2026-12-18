@@ -1121,7 +1121,7 @@ export default function BoardView(props: BoardViewProps) {
                   {(description) => <p class="board-view__info-description">{description()}</p>}
                 </Show>
                 <p class="board-view__info-line">
-                  {userName(current().owner)} ·{" "}
+                  <Show when={!props.soloLocal}>{userName(current().owner)} · </Show>
                   {t("boards.created", { when: dateTimeLabel(current().created) })}
                 </p>
                 <Show when={archived() || current().tags.length > 0}>

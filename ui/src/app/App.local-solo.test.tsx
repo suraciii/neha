@@ -4,11 +4,12 @@
 // Group response mode. A Local Space with another member keeps the full shell.
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { describe, expect, it, vi } from "vitest";
-import type { BoardView } from "@/shared/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, type BoardView, type HostMe } from "@/shared/api";
 import { fileOf, pageOf, space } from "@/test/fakeSpace";
 import {
   button,
+  drain,
   element,
   maybeButton,
   openBotPanel,
@@ -26,6 +27,10 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
+afterEach(() => {
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+});
+
 // One Local Deployment as its deployment config answers it.
 function localDeployment() {
   return {
@@ -36,6 +41,44 @@ function localDeployment() {
 // The fake Space with the single Owner account a personal Local Space has.
 function soloUsers(): void {
   space.users = space.users.filter((user) => user.id === space.account.id);
+}
+
+// Stands in for the Desktop Space page's preload bridge, whose presence is
+// what tells the client it runs inside the app.
+function installDesktopBridge(): void {
+  (window as Window).nehaDesktop = {
+    openSpaces: vi.fn(),
+    getSpaceLabel: vi.fn().mockResolvedValue("Local Space"),
+    hostedRoot: vi.fn().mockResolvedValue(null),
+    openYourSpaces: vi.fn().mockResolvedValue({ ok: true }),
+    onSpaceAttention: vi.fn(() => () => {}),
+  } as unknown as Window["nehaDesktop"];
+}
+
+function hostIdentity(overrides: Partial<HostMe> = {}): HostMe {
+  return {
+    id: space.account.id,
+    email: null,
+    username: "ada",
+    email_verified: false,
+    display_name: space.account.display_name,
+    is_operator: true,
+    space_quota: 1,
+    status: "active",
+    created_at: 0,
+    has_authenticator: false,
+    has_password: false,
+    has_passkey: false,
+    ...overrides,
+  };
+}
+
+function spaceUsageCommands(): unknown[] {
+  return space.frames.filter(
+    (frame) =>
+      frame.name === "usage_summary" &&
+      (frame.args as { scope?: string } | undefined)?.scope === "space",
+  );
 }
 
 // Opens the client on a Local Deployment and waits for its first Chat.
@@ -299,5 +342,157 @@ describe("a personal Local Deployment", () => {
     await openBotPanel(view);
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeTruthy();
     expect(view.container.textContent).toContain("Who can use it");
+  });
+});
+
+describe("a personal Local Deployment's Settings and sign-out", () => {
+  useView();
+
+  it("withholds sign-out in the Desktop app until a password or passkey exists", async () => {
+    soloUsers();
+    installDesktopBridge();
+    // A second other session so the other-session controls show as well.
+    space.sessions.push({
+      ...(space.sessions[1] as (typeof space.sessions)[number]),
+      id: "s0",
+      name: "tablet",
+    });
+    let me = hostIdentity();
+    const hostMe = vi.spyOn(api, "hostMe").mockImplementation(async () => ({ ...me }));
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalled());
+
+    // The account menu withholds Sign out and the redundant role label.
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
+    const menu = view.baseElement.querySelector<HTMLElement>('[role="menu"]');
+    if (!menu) throw new Error("no account menu");
+    expect(
+      [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).not.toContain("Sign out");
+    expect(menu.querySelector(".action-menu__role")).toBeNull();
+
+    const settingsItem = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.trim() === "Settings",
+    );
+    if (!settingsItem) throw new Error("no Settings item");
+    flush(() => fireEvent.click(settingsItem));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(maybeButton(view, "Sign out other sessions")).toBeTruthy());
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+    // Ending the other sessions stays available.
+    expect(
+      view.baseElement.querySelector('[aria-label="Session actions for laptop"]'),
+    ).toBeTruthy();
+
+    // Setting a password immediately restores both the Account buttons and the
+    // account menu's Sign out.
+    vi.spyOn(api, "changePassword").mockImplementation(async (_current, next) => {
+      space.passwordChanges.push({ current: "", next });
+      me = { ...me, has_password: true };
+    });
+    const fold = view.baseElement.querySelector<HTMLDetailsElement>(
+      "details.settings-account__login-methods",
+    );
+    if (!fold) throw new Error("no login methods fold");
+    flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
+    const setPassword = button(view, "Set password");
+    await waitFor(() => expect(setPassword.disabled).toBe(false));
+    flush(() => fireEvent.click(setPassword));
+    const newPassword = view.baseElement.querySelector<HTMLInputElement>(
+      'input[name="new_password"]',
+    );
+    const again = view.baseElement.querySelector<HTMLInputElement>(
+      'input[name="new_password_again"]',
+    );
+    if (!newPassword || !again) throw new Error("no password fields");
+    flush(() => fireEvent.input(newPassword, { target: { value: "a much better password" } }));
+    flush(() => fireEvent.input(again, { target: { value: "a much better password" } }));
+    fireEvent.submit(newPassword.closest("form") as HTMLFormElement);
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
+    expect(
+      [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toContain("Sign out");
+  });
+
+  it.each([
+    "/settings",
+    "/settings/general",
+    "/settings/members",
+    "/settings/invitations",
+    "/settings/space-usage",
+    "/settings/space-computers",
+  ])("folds the solo Local Settings address %s onto Preferences", async (address) => {
+    soloUsers();
+    history.replaceState(null, "", address);
+    const view = renderApp(localDeployment());
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(location.pathname).toBe("/settings/preferences"));
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Preferences");
+    await waitFor(() => expect(element(view, '[name="automations_running"]')).toBeTruthy());
+    expect(space.invitationReads).toBe(0);
+    expect(space.asked).not.toContain("computer_admin_inventory");
+    expect(space.asked).not.toContain("space_quota_get");
+    expect(spaceUsageCommands()).toEqual([]);
+  });
+
+  it("moves a Settings deep link from Members to Preferences when the Space shrinks live", async () => {
+    history.replaceState(null, "", "/settings/members");
+    const view = renderApp(localDeployment());
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(location.pathname).toBe("/settings/members"));
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toContain("Members"),
+    );
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Grace"));
+    await drain();
+    await waitFor(() => expect(space.invitationReads).toBeGreaterThan(0));
+
+    const removed = space.users.find((user) => user.id !== space.account.id);
+    if (!removed) throw new Error("no other member to remove");
+    space.users = space.users.filter((user) => user.id === space.account.id);
+    const invitesBefore = space.invitationReads;
+    const preferenceReadsBefore = space.asked.filter((name) => name === "preference_list").length;
+    record("neha.user.removed", { user: removed.id });
+
+    await waitFor(() => expect(location.pathname).toBe("/settings/preferences"));
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Preferences"),
+    );
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "preference_list").length).toBeGreaterThan(
+        preferenceReadsBefore,
+      ),
+    );
+    expect(space.invitationReads).toBe(invitesBefore);
+    expect(space.asked).not.toContain("computer_admin_inventory");
+    expect(space.asked).not.toContain("space_quota_get");
+    expect(spaceUsageCommands()).toEqual([]);
+    await waitFor(() => expect(element(view, '[name="automations_running"]')).toBeTruthy());
+  });
+
+  it("keeps a Hosted Settings address on its own section", async () => {
+    history.replaceState(null, "", "/settings/members");
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(location.pathname).toBe("/settings/members"));
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toContain("Members"),
+    );
   });
 });

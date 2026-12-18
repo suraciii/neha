@@ -151,7 +151,11 @@ impl ControlPlane {
         let Some(account) = self.store.account(owner).await? else {
             return Ok(None);
         };
-        if account.status != "active" || self.has_password(owner).await? {
+        if account.status != "active"
+            || self.has_password(owner).await?
+            || self.has_passkey(owner).await?
+            || self.has_authenticator(owner).await?
+        {
             return Ok(None);
         }
         let Some(space_id) = self.default_space_id().await? else {
@@ -196,6 +200,15 @@ impl ControlPlane {
             )
             .await
             .map_err(|_| state_unavailable())?;
+        // A second Member may commit between the eligibility read above and
+        // this put; its own withdrawal can therefore run before the ticket
+        // lands. Re-check after the put and withdraw again when the Space is
+        // no longer a passwordless single-member Local Space, so a live ticket
+        // never outlives the join and becomes redeemable again after a leave.
+        if self.desktop_session_space(owner).await? != Some(space_id) {
+            self.clear_desktop_session_tickets().await?;
+            return Ok(None);
+        }
         Ok(Some(ticket))
     }
 
@@ -211,6 +224,35 @@ impl ControlPlane {
                 .remove(DESKTOP_SESSION_TICKET_KIND, &key)
                 .await
                 .map_err(|_| state_unavailable())?;
+        }
+        Ok(())
+    }
+
+    /// Remembers the file that carries the current Desktop session ticket.
+    ///
+    /// The deployment runtime derives the path from the configuration
+    /// directory and reports it when it writes the file; `None` forgets it.
+    pub fn remember_desktop_ticket_path(&self, path: Option<std::path::PathBuf>) {
+        *self
+            .desktop_ticket_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = path;
+    }
+
+    /// Withdraws every Desktop session ticket, in transient state and on disk.
+    ///
+    /// The live tickets are cleared first and the file the runtime reported is
+    /// removed best-effort: a file left behind cannot be redeemed once its
+    /// ticket is gone, and the next runtime open rewrites or removes it.
+    pub async fn withdraw_desktop_session_tickets(&self) -> Result<(), HostingError> {
+        self.clear_desktop_session_tickets().await?;
+        let path = self
+            .desktop_ticket_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(path) = path {
+            let _ = tokio::fs::remove_file(path).await;
         }
         Ok(())
     }
@@ -248,6 +290,9 @@ impl ControlPlane {
         let token = self
             .issue_host_session(account.id, DESKTOP_SESSION_CLIENT, "")
             .await?;
+        // The redeemed ticket is spent; no other copy may restore the Desktop
+        // or stay on disk.
+        self.withdraw_desktop_session_tickets().await?;
         Ok((account, token))
     }
 

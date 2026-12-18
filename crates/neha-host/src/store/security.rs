@@ -444,6 +444,16 @@ impl HostStore {
         Ok(exec.fetch_optional(q).await?.is_some())
     }
 
+    /// Returns whether an Account has at least one bound passkey.
+    pub async fn has_passkey(&self, account: Id) -> Result<bool, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push("SELECT 1 FROM host_passkeys WHERE account_id = ")
+            .bind(account);
+        Ok(exec.fetch_optional(q).await?.is_some())
+    }
+
     /// Returns every Account with a confirmed Authenticator.
     pub async fn confirmed_authenticators(&self) -> Result<Vec<Id>, HostError> {
         let mut read = self.begin_read().await?;

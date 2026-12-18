@@ -35,6 +35,7 @@ export default function HostAccountPage(props: {
       ...props.account,
       has_authenticator: false,
       has_password: false,
+      has_passkey: false,
     };
   const [identityStatus, setIdentityStatus] = createSignal<"loading" | "ready" | "error">(
     "loading",

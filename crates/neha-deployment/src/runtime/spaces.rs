@@ -1172,14 +1172,21 @@ impl DeploymentRuntime {
             let Ok(Some(space_id)) = self.cp.default_space_id().await else {
                 return None;
             };
-            if self
-                .cp
-                .store
-                .add_space_member(space_id, account.id)
-                .await
-                .is_err()
-            {
-                return None;
+            match self.cp.store.add_space_member(space_id, account.id).await {
+                Ok(true) => {
+                    if let Err(error) = self.cp.withdraw_desktop_session_tickets().await {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.desktop_session.withdraw_failed",
+                            space = %space_id,
+                            account = %account.id,
+                            error = %error,
+                            "the Desktop session ticket could not be withdrawn after a member joined"
+                        );
+                    }
+                }
+                Ok(false) => {}
+                Err(_) => return None,
             }
             // Retry with a disambiguated suffix if another Member already holds
             // the same display name so open sign-up never stalls on a collision.

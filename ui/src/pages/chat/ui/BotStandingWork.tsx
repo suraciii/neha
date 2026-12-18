@@ -23,6 +23,9 @@ import "./BotStandingWork.css";
 interface BotStandingWorkProps {
   bot: Bot;
   account: Account;
+  // A one-person Local Deployment speaks in the personal voice when its
+  // Automations are paused; a shared Space names the admin.
+  soloLocal?: boolean;
   users: User[];
   standing: StandingWorkState;
   onLoad: () => void;
@@ -357,7 +360,7 @@ export default function BotStandingWork(props: BotStandingWorkProps) {
 
       <Show when={props.standing.spacePaused}>
         <Banner tone="info" class="standing-work__space-paused">
-          {t("bot.standing.spacePaused")}
+          {props.soloLocal ? t("bot.standing.spacePausedPersonal") : t("bot.standing.spacePaused")}
         </Banner>
       </Show>
 

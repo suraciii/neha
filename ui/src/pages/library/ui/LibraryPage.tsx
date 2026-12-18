@@ -39,6 +39,9 @@ export interface LibraryPageProps {
   setBots: (bots: Bot[]) => void;
   // The Space's member count is explicit; Bot count says nothing about it.
   members: number;
+  // A one-person Local Deployment hides the Space/User scope choice on every
+  // plugin and MCP surface. Absent keeps the collaboration behavior.
+  soloLocal?: boolean;
   events: Accessor<number>;
   openings: Accessor<number>;
   onNavigate: (next: "chats" | "plugins") => void;
@@ -64,6 +67,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     bots,
     servers: library.servers,
     members: () => props.members,
+    soloLocal: () => props.soloLocal === true,
     libraryBusy: library.libraryBusy,
     error: () => library.browseError() ?? library.libraryError(),
     previewEntry: actions.previewEntry,
@@ -124,9 +128,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   });
 
   createEffect(
-    () => isAdmin(),
-    (admin) => {
-      setScope(admin ? "space" : "user");
+    () => [isAdmin(), props.soloLocal === true] as const,
+    ([admin, solo]) => {
+      setScope(admin && !solo ? "space" : "user");
     },
   );
   createEffect(
@@ -351,6 +355,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         accountId={account().id}
         isAdmin={isAdmin()}
         members={props.members}
+        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.libraryError()}
         updateAvailable={detailUpdateAvailable(page)}
@@ -413,6 +418,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         accountId={account().id}
         isAdmin={isAdmin()}
         members={props.members}
+        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.browseError()}
         updateAvailable={updateAvailable}
@@ -466,6 +472,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         accountId={account().id}
         isAdmin={isAdmin()}
         members={props.members}
+        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.browseError()}
         updateAvailable={false}
@@ -516,6 +523,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           accountId={account().id}
           isAdmin={isAdmin()}
           members={props.members}
+          soloLocal={props.soloLocal === true}
           busy={flow.busy() || library.libraryBusy()}
           onOAuthInfo={actions.serverOAuthInfo}
           onOAuthClientSet={actions.setServerOAuthClient}
@@ -538,6 +546,7 @@ export default function LibraryPage(props: LibraryPageProps) {
             accountId={account().id}
             isAdmin={isAdmin()}
             members={props.members}
+            soloLocal={props.soloLocal === true}
             allowCustomMcpUrls={allowCustomMcpUrls()}
             bots={bots()}
             busy={library.libraryBusy()}
@@ -591,6 +600,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           accountId={account().id}
           isAdmin={isAdmin()}
           members={props.members}
+          soloLocal={props.soloLocal === true}
           bots={bots()}
           packages={library.packages()}
           servers={library.servers()}

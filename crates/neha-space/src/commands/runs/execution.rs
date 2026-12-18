@@ -741,6 +741,7 @@ pub(crate) async fn finish_run(
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let deployment_oauth_clients =
         deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
+    let solo_local = plane.solo_local();
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
@@ -754,6 +755,7 @@ pub(crate) async fn finish_run(
         pending.bot.id,
         pending.acting,
         instructions_only,
+        solo_local,
         screens_offered(state, &pending, links),
         Some(pending.chat.id()),
         Some(pending.run),
@@ -1214,6 +1216,7 @@ pub(crate) async fn offered_tools(
     bot: Id,
     acting: Id,
     instructions_only: bool,
+    solo_local: bool,
     screens: neha_bot::run::ScreenOffer,
     chat: Option<Id>,
     run: Option<Id>,
@@ -1226,6 +1229,7 @@ pub(crate) async fn offered_tools(
         bot,
         acting,
         instructions_only,
+        solo_local,
         screens,
         run,
         chat,

@@ -148,6 +148,13 @@ pub struct ControlPlane {
     pub cluster_pool: Option<sqlx::PgPool>,
     /// The deployment runtime installed behind the seam, once it exists.
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    /// Where the deployment runtime wrote the current Desktop session ticket.
+    ///
+    /// The runtime derives the file from the configuration directory and
+    /// reports it here, so the Control Plane can remove it when a password,
+    /// passkey, confirmed Authenticator, second Member, or a redeemed ticket
+    /// withdraws desktop auto-restore.
+    pub desktop_ticket_path: std::sync::Mutex<Option<std::path::PathBuf>>,
     /// Whether this deployment started shutting down its listener and Spaces.
     ///
     /// Readiness answers `503` from the first stop request on, so a Service

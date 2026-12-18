@@ -17,6 +17,7 @@ import type {
   DepartureImpact,
   DeploymentConfig,
   EffectiveReviewModel,
+  HostMe,
   InFlightMode,
   LocalExecutionPolicy,
   MemberQuotaMode,
@@ -55,7 +56,7 @@ import type {
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
-import type { SettingsSection } from "../model/settings";
+import { effectiveSettingsSection, type SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
   DesktopCapability,
@@ -459,6 +460,16 @@ export interface SettingsDialogProps {
   mobile: boolean;
   /** From SettingsPage's device-push controller. */
   devicePush: DevicePushSettingController;
+  /** From SettingsPage's shell-owned solo-Local posture. */
+  soloLocal?: boolean;
+  /** From SettingsPage's shell-owned Member count. */
+  memberCount?: number;
+  /** From SettingsPage's shell-owned Host identity. */
+  hostIdentity?: HostMe | null;
+  /** From SettingsPage's shell-owned Host identity writer. */
+  onHostIdentityChange?: (identity: HostMe | null) => void;
+  /** From SettingsPage's shell-owned sign-out self-lockout guard. */
+  lockedOutIfSignedOut?: boolean;
 }
 
 // Keep section feedback and scrolling on the content side of the split. The
@@ -582,6 +593,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (section === "account") {
       return soloLocal() ? t("settings.accountDevices") : t("settings.accountAndSecurity");
     }
+    if (section === "computers" && soloLocal()) return t("settings.solo.computers");
+    if (section === "usage" && soloLocal()) return t("settings.solo.usage");
     if (section === "members" && administers()) return t("settings.membersAndInvitations");
     return t(`settings.section.${section}`);
   }
@@ -618,15 +631,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // section. A User who is neither the Space Owner nor an Admin sees no Space
   // Computers or Invitations section: those lists belong to the accounts that
   // administer the Space.
-  const memberCount = () =>
+  const derivedMemberCount = () =>
     props.state.usersStatus === "ready"
       ? props.state.users.length
       : Math.max(props.state.users.length, props.state.knownMemberCount ?? 0);
+  const memberCount = () => props.memberCount ?? derivedMemberCount();
   const multiMember = () => memberCount() > 1;
   // The one derived state for every personal-Local subtraction in this dialog.
   // A historical Local Space with more Members, and every Hosted Deployment,
   // keep their collaboration sections and dual grouping.
-  const soloLocal = () => isSoloLocal(props.state.deployment, memberCount());
+  const soloLocal = () => props.soloLocal ?? isSoloLocal(props.state.deployment, memberCount());
   const allowPersonal = () => props.state.allowPersonalProviders ?? true;
 
   const hasSpaceComputers = () =>
@@ -693,8 +707,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // change, or a step an older client wrote — falls back to that first section
   // rather than leaving the pane empty.
   const shown = (): SettingsSection => {
-    const chosen = props.section;
-    if (chosen === "invitations") return showMembers() ? "members" : firstVisible();
+    const chosen = effectiveSettingsSection(props.section, soloLocal());
     return chosen !== null && reads(chosen) ? chosen : firstVisible();
   };
   // A role change can replace the visible pane without going through a row's
@@ -908,6 +921,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               standingLoaded={props.state.spaceSettingsLoaded}
               canManageStanding={administers() && props.state.deployment !== null}
               onStandingWorkPaused={chooseStandingWorkPaused}
+              onRefreshPolicies={props.actions.onRefreshPolicies}
             />
 
             <ApprovalsSection
@@ -935,6 +949,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <UsageSection
               shown={shown() === "usage"}
               onHead={setUsageHead}
+              soloLocal={soloLocal()}
               period={props.state.usagePeriod ?? "month"}
               kind={props.state.myUsageKind ?? "all"}
               summary={props.state.myUsage ?? null}
@@ -1053,6 +1068,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <ComputersSection
               state={sections.computers}
               shown={shown() === "computers"}
+              soloLocal={soloLocal()}
               account={props.state.account}
               mobile={props.mobile}
               onHead={setComputersHead}
@@ -1147,6 +1163,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <AccountSection
               surface="local-space"
               soloLocal={soloLocal()}
+              hostIdentity={props.hostIdentity}
+              onHostIdentityChange={props.onHostIdentityChange}
+              lockedOutIfSignedOut={props.lockedOutIfSignedOut}
               state={sections.account}
               shown={shown() === "account"}
               onHead={setAccountHead}

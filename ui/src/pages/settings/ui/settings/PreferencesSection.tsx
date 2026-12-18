@@ -110,6 +110,9 @@ export default function PreferencesSection(props: {
   standingStatus?: SettingsReadStatus;
   standingLoaded?: boolean;
   canManageStanding?: boolean;
+  // The Policies Retry belongs to the shared pause row, so a failed read stays
+  // recoverable on the one surface that keeps the Automations switch.
+  onRefreshPolicies?: () => Promise<void>;
   onStandingWorkPaused?: (value: boolean) => Promise<boolean>;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
@@ -231,6 +234,7 @@ export default function PreferencesSection(props: {
               canManage={props.canManageStanding ?? false}
               busy={props.busy}
               soloLocal
+              onRefresh={props.onRefreshPolicies}
               onStandingWorkPaused={onStandingWorkPaused()}
             />
           )}

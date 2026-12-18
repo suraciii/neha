@@ -213,6 +213,8 @@ function loadMain(t, options = {}) {
   const configHome = options.configHome ?? path.join(home, "config");
   const sessionCookies = [];
   const cookiesSet = [];
+  const sessionFetches = [];
+  const stdoutWrites = [];
   const webRequestHandlers = { onHeadersReceived: undefined };
   let menu = null;
   let dialogResponse = options.dialogResponse ?? 0;
@@ -339,8 +341,23 @@ function loadMain(t, options = {}) {
             webRequestHandlers.onHeadersReceived = handler;
           },
         },
-        fetch: async () => new Response("Not found", { status: 404 }),
+        fetch: async (url, init) => {
+          sessionFetches.push({ url: String(url), options: init });
+          if (typeof options.sessionFetch === "function") return options.sessionFetch(url, init);
+          return new Response("Not found", { status: 404 });
+        },
       },
+      // Page previews stay inert unless a test opts into the renderer session;
+      // enabling them by default would leave a real polling timer running.
+      ...(options.pagePreviews === true || typeof options.sessionFetch === "function"
+        ? {
+            fromPartition: () => ({
+              webRequest: { onBeforeRequest: () => {} },
+              setPermissionRequestHandler: () => {},
+              setPermissionCheckHandler: () => {},
+            }),
+          }
+        : {}),
     },
     shell: {
       openExternal: async (url) => {
@@ -405,7 +422,11 @@ function loadMain(t, options = {}) {
       },
       pid: process.pid,
       platform: process.platform,
-      stdout: { write() {} },
+      stdout: {
+        write(chunk) {
+          stdoutWrites.push(String(chunk));
+        },
+      },
       stderr: { write() {} },
     },
     console: { error() {} },
@@ -444,7 +465,9 @@ function loadMain(t, options = {}) {
     notifications,
     openedExternal,
     cookiesSet,
+    sessionFetches,
     sessionCookies,
+    stdoutWrites,
     webRequest: webRequestHandlers,
     configHome,
     home,

@@ -198,7 +198,12 @@ function mockLifecycle(options: {
     }
     if (path === "/api/host/me" && method === "GET") {
       if (!current) throw new Error("the Account page requires an Account");
-      return jsonAnswer({ ...current, has_authenticator: false, has_password: false });
+      return jsonAnswer({
+        ...current,
+        has_authenticator: false,
+        has_password: false,
+        has_passkey: false,
+      });
     }
     if (path === "/api/host/sessions" && method === "GET") {
       return jsonAnswer([]);

@@ -1008,7 +1008,7 @@ expires: boolean, };
 /**
  * The signed-in Account plus the security facts its account page reads.
  */
-export type HostMe = { has_authenticator: boolean, has_password: boolean,
+export type HostMe = { has_authenticator: boolean, has_password: boolean, has_passkey: boolean,
 /**
  * The account identifier.
  */

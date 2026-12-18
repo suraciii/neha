@@ -10,7 +10,11 @@ import type { ShellView } from "@/app/shell/Roster";
 import type { ChatState } from "@/pages/chat";
 import { COMPUTER_PANEL_MEDIA, requestGroupView } from "@/pages/chat";
 import type { PluginsTab } from "@/pages/library";
-import { normalizeSettingsSection, type SettingsSection } from "@/pages/settings";
+import {
+  effectiveSettingsSection,
+  normalizeSettingsSection,
+  type SettingsSection,
+} from "@/pages/settings";
 import type { Bot, Chat, Group, SearchKind, SearchResult } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -117,13 +121,16 @@ export interface RouteDeps {
     providers: unknown[];
     models: { is_default: boolean }[];
   };
+  // Whether the Space is a one-person Local Deployment. A personal Local
+  // Space folds its Space-level governance sections into Preferences.
+  soloLocal: () => boolean;
   ready: () => boolean;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
 
 export function createRoute(deps: RouteDeps) {
-  const { chat, chatState, shell: shellState, ready } = deps;
+  const { chat, chatState, shell: shellState, soloLocal, ready } = deps;
   // A Space with no Provider or no default Model creates no Bot, so it offers
   // no such action.
   const canCreateBot = () =>
@@ -563,28 +570,58 @@ export function createRoute(deps: RouteDeps) {
   // entry. `remember()` writes steps only on a phone, and a wide window needs
   // the step too for its Back to return to the root.
   function openSettingsLink(section: SettingsSection): void {
+    const effective = effectiveSettingsSection(section, soloLocal()) ?? section;
     history.replaceState(rootScreen(), "", "/");
     openSettings();
-    chooseSettingsSection(section);
+    chooseSettingsSection(effective);
     // The entry names the pane explicitly rather than reading the signals back:
     // a signal write lands with the render, and the history entry must agree
     // with the dialog the link opens, not with the frame before it.
-    const opened: Screen = { ...rootScreen(), settings: true, section };
+    const opened: Screen = { ...rootScreen(), settings: true, section: effective };
     // The phone's openSettings wrote the dialog's step; a wide window writes
     // none, so it pushes here. Both then name the pane the link asked for.
-    if (isMobile()) history.replaceState(opened, "", settingsAddress(section));
-    else history.pushState(opened, "", settingsAddress(section));
+    if (isMobile()) history.replaceState(opened, "", settingsAddress(effective));
+    else history.pushState(opened, "", settingsAddress(effective));
   }
 
-  // The section a Settings address names. `/settings` alone opens General, the
-  // first Space section, and a segment this build does not know falls back to
-  // it too; the dialog narrows further to the first pane this User may read.
+  // The section a Settings address names. A personal Local Space has no Space
+  // governance pages: its bare `/settings` address and every folded section
+  // resolve to Preferences. Elsewhere `/settings` alone opens General and a
+  // segment this build does not know falls back to it too; the dialog narrows
+  // further to the first pane this User may read.
   function settingsSectionAtAddress(): SettingsSection | null {
     if (!atSettingsAddress()) return null;
     const path = location.pathname.replace(/\/+$/, "");
     const segment = path.slice(SETTINGS_ADDRESS.length + 1);
-    return segment === "" ? "general" : (normalizeSettingsSection(segment) ?? "general");
+    const solo = soloLocal();
+    const fallback: SettingsSection = solo ? "preferences" : "general";
+    const named = segment === "" ? fallback : (normalizeSettingsSection(segment) ?? fallback);
+    return effectiveSettingsSection(named, solo) ?? fallback;
   }
+
+  // A section the open Settings dialog effectively shows whenever the posture
+  // changes under it (a live Member change can shrink a shared Local Space back
+  // to a personal one). The URL follows in place, replacing the current entry
+  // rather than pushing a new step. The dialog's chosen section moves too, so
+  // the same effective section reaches the Settings model's reads.
+  createEffect(
+    () => {
+      if (!settingsOpen()) return null;
+      const chosen = settingsSection();
+      if (chosen === null) return null;
+      const effective = effectiveSettingsSection(chosen, soloLocal());
+      if (effective === null || effective === chosen) return null;
+      return { effective, current: screen(), mobile: isMobile() };
+    },
+    (pending) => {
+      if (pending === null) return;
+      const { effective, current, mobile } = pending;
+      setSettingsSection(effective);
+      const next: Screen = { ...current, section: effective };
+      if (atSettingsAddress()) history.replaceState(next, "", settingsAddress(effective));
+      else if (mobile) history.replaceState(next, "");
+    },
+  );
 
   // A Task chosen outside its Group first opens the Group, then asks the
   // mounted ChatView to open the same ThreadView every other surface uses.

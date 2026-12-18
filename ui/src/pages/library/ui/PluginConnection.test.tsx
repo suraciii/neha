@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { button, element, type View } from "@/test/view";
 import type { ServerOAuthInfo } from "../model/library";
 import PluginConnection, { type PluginConnectionProps } from "./PluginConnection";
@@ -35,6 +35,9 @@ function oauthInfo(): ServerOAuthInfo {
 function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
   const onOAuthInfo = vi.fn(async () => oauthInfo());
   const onOAuthClientSet = vi.fn(async () => true);
+  const onScopeChange = vi.fn();
+  const onSignIn = vi.fn(async () => {});
+  const onConnect = vi.fn(async () => {});
   const props: PluginConnectionProps = {
     servers: [server],
     accountId: "u1",
@@ -42,9 +45,9 @@ function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
     members: 1,
     busy: false,
     scope: "space",
-    onScopeChange: vi.fn(),
-    onSignIn: vi.fn(async () => {}),
-    onConnect: vi.fn(async () => {}),
+    onScopeChange,
+    onSignIn,
+    onConnect,
     onRetry: vi.fn(async () => {}),
     onOAuthInfo,
     onOAuthClientSet,
@@ -53,7 +56,7 @@ function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
   };
   const view = render(() => <PluginConnection {...props} />);
   flush();
-  return { view, onOAuthInfo, onOAuthClientSet };
+  return { view, onOAuthInfo, onOAuthClientSet, onScopeChange, onSignIn, onConnect };
 }
 
 async function openOAuth(view: View): Promise<HTMLElement> {
@@ -168,5 +171,42 @@ describe("PluginConnection OAuth client form", () => {
       "A confidential client needs its secret on every save. Enter one here, or choose No secret.",
     );
     expect(onOAuthClientSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("PluginConnection credential scope", () => {
+  const disconnected: McpServer = {
+    ...server,
+    connected: false,
+    credential: "none",
+  };
+
+  it("uses the reader's own credentials and hides the scope choice in a personal Local Deployment", async () => {
+    const { view, onSignIn, onConnect } = renderConnection({
+      servers: [disconnected],
+      soloLocal: true,
+    });
+    expect(view.container.querySelector(".plugin-connections__scope")).toBeNull();
+    expect(view.container.textContent).not.toContain(t("plugins.connection.scope.space"));
+
+    flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "user"));
+
+    flush(() => fireEvent.click(button(view, t("plugins.connection.useToken"))));
+    const token = element<HTMLInputElement>(view, 'input[name="connection_token_s1"]');
+    flush(() => fireEvent.input(token, { target: { value: "secret" } }));
+    flush(() => fireEvent.submit(token.closest("form") as HTMLFormElement));
+    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "secret", "user"));
+  });
+
+  it("keeps the Admin scope choice for a Hosted or multi-member Space", async () => {
+    const { view, onScopeChange, onSignIn } = renderConnection({ servers: [disconnected] });
+    expect(view.container.querySelector(".plugin-connections__scope")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, t("plugins.connection.scope.user"))));
+    expect(onScopeChange).toHaveBeenCalledWith("user");
+
+    flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "space"));
   });
 });

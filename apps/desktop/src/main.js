@@ -1356,7 +1356,7 @@ function installMenu() {
       ctx.showRemoteAccessSettings();
     },
     onConnectPhone: () => void ctx.connectPhoneFromMenu(),
-    onOpenInBrowser: () => void ctx.openLocalSpaceInBrowser(),
+    onOpenInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
     onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     onRetryDriver: ctx.retryDriverInstallation,
     onQuitOnClose: setQuitOnClose,
@@ -1425,7 +1425,7 @@ function installTray() {
       ctx.showRemoteAccessSettings();
     },
     connectPhone: () => void ctx.connectPhoneFromMenu(),
-    openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowser(),
+    openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
     turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
     onQuitOnClose: setQuitOnClose,
     quit: () => app.quit(),
@@ -2237,16 +2237,17 @@ async function localHostSessionCookie(origin) {
  * the shell opens the origin normally and lets the sign-in page show.
  */
 async function openLocalSpaceInBrowser() {
+  const copy = desktopMessages(ctx.effectiveLocale());
   let origin;
   try {
     await ctx.ensureLocalSpace();
     origin = selection.originKey(ctx.localOrigin ?? ctx.localUrl ?? "");
   } catch (error) {
     ctx.log("the Local Space could not open in the browser:", navigationError(error));
-    return { ok: false, message: "The Local Space could not start." };
+    return { ok: false, message: copy.openInBrowserStartFailed };
   }
   if (origin === null) {
-    return { ok: false, message: "The Local Space is not running on this computer." };
+    return { ok: false, message: copy.openInBrowserNotRunning };
   }
   let cookie = null;
   try {
@@ -2260,13 +2261,71 @@ async function openLocalSpaceInBrowser() {
     cookie = null;
   }
   if (cookie === null) {
-    return openBrowserUrl(`${origin}/`);
+    return openBrowserUrl(`${origin}/`, copy);
   }
-  let response;
+  let response = await requestBrowserHandoff(origin, cookie);
+  if (response === null) {
+    return { ok: false, message: copy.openInBrowserFailed };
+  }
+  if (response.status === 401) {
+    // A stale or revoked cookie cannot hand off. Renew the session once from
+    // the desktop ticket and retry; when no ticket works, open the sign-in
+    // page instead of looping or failing silently.
+    let renewed = false;
+    if (typeof ctx.exchangeDesktopSessionTicket === "function") {
+      try {
+        renewed = (await ctx.exchangeDesktopSessionTicket(origin)) === true;
+      } catch (error) {
+        ctx.log("the Local Space session could not be renewed:", navigationError(error));
+      }
+    }
+    let renewedCookie = null;
+    if (renewed) {
+      try {
+        renewedCookie = await localHostSessionCookie(origin);
+      } catch (error) {
+        ctx.log("the Local Space session could not be read:", navigationError(error));
+      }
+    }
+    if (renewedCookie === null) {
+      ctx.log("the Local Space refused the browser handoff (401); opening the sign-in page");
+      return openBrowserUrl(`${origin}/`, copy);
+    }
+    response = await requestBrowserHandoff(origin, renewedCookie);
+    if (response === null) {
+      return { ok: false, message: copy.openInBrowserFailed };
+    }
+    if (response.status === 401) {
+      ctx.log(
+        "the Local Space refused the browser handoff after renewal (401); opening the sign-in page",
+      );
+      return openBrowserUrl(`${origin}/`, copy);
+    }
+  }
+  if (response.status < 200 || response.status >= 300) {
+    ctx.log(`the Local Space refused the browser handoff (${response.status})`);
+    return { ok: false, message: copy.openInBrowserFailed };
+  }
+  let body = null;
+  try {
+    body = JSON.parse(response.body);
+  } catch {
+    body = null;
+  }
+  const code = typeof body?.code === "string" ? body.code.trim() : "";
+  if (code === "") {
+    ctx.log("the Local Space returned no browser handoff code");
+    return { ok: false, message: copy.openInBrowserFailed };
+  }
+  return openBrowserUrl(`${origin}/#browser-handoff=${encodeURIComponent(code)}`, copy);
+}
+
+/** Requests one browser handoff code through the probe transport. */
+async function requestBrowserHandoff(origin, cookie) {
   try {
     // Probe connects to loopback while keeping the `*.localhost` Host, which
     // Node's resolver and fetch cannot do on every platform.
-    response = await sendSpaceRequest(origin, {
+    return await sendSpaceRequest(origin, {
       method: "POST",
       path: "/api/host/session/browser-handoff",
       headers: {
@@ -2282,35 +2341,51 @@ async function openLocalSpaceInBrowser() {
       "the Local Space browser handoff could not be requested:",
       navigationError(error),
     );
-    return { ok: false, message: "The Local Space could not open in the browser." };
+    return null;
   }
-  if (response.status < 200 || response.status >= 300) {
-    ctx.log(`the Local Space refused the browser handoff (${response.status})`);
-    return { ok: false, message: "The Local Space could not open in the browser." };
-  }
-  let body = null;
-  try {
-    body = JSON.parse(response.body);
-  } catch {
-    body = null;
-  }
-  const code = typeof body?.code === "string" ? body.code.trim() : "";
-  if (code === "") {
-    ctx.log("the Local Space returned no browser handoff code");
-    return { ok: false, message: "The Local Space could not open in the browser." };
-  }
-  return openBrowserUrl(`${origin}/#browser-handoff=${encodeURIComponent(code)}`);
 }
 
 /** Opens one system-browser URL and reports a failure without its contents. */
-async function openBrowserUrl(url) {
+async function openBrowserUrl(url, copy = desktopMessages(ctx.effectiveLocale())) {
   try {
     await shell.openExternal(url);
     return { ok: true };
   } catch (error) {
     ctx.log("the browser could not be opened:", navigationError(error));
-    return { ok: false, message: "The browser could not be opened." };
+    return { ok: false, message: copy.browserOpenFailed };
   }
+}
+
+/** Tells the User why opening the Local Space in the browser failed. */
+function reportOpenInBrowserFailure(result) {
+  const copy = desktopMessages(ctx.effectiveLocale());
+  const message =
+    typeof result?.message === "string" && result.message !== ""
+      ? result.message
+      : copy.openInBrowserFailed;
+  void ctx
+    .showMessageDialog({
+      type: "error",
+      buttons: [copy.ok],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message,
+    })
+    .catch(() => {});
+}
+
+/** The menu and tray's Open Local Space in Browser action. */
+function openLocalSpaceInBrowserFromMenu() {
+  void Promise.resolve()
+    .then(() => ctx.openLocalSpaceInBrowser())
+    .then((result) => {
+      if (result?.ok === false) reportOpenInBrowserFailure(result);
+    })
+    .catch((error) => {
+      ctx.log("the Local Space could not open in the browser:", navigationError(error));
+      reportOpenInBrowserFailure(null);
+    });
 }
 
 // ------------------------------------------------------------------------ ipc ---
@@ -2470,6 +2545,7 @@ const shellFunctions = {
   maybeCapture,
   navigationError,
   openLocalSpaceInBrowser,
+  openLocalSpaceInBrowserFromMenu,
   openReleaseNotesFromMenu,
   openSavedSpace,
   preferencesView,

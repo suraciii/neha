@@ -172,6 +172,20 @@ function setupTokenFromUrl(setupUrl) {
 }
 
 /**
+ * Hides a Setup link's one-time fragment token before a child line is echoed.
+ *
+ * The CLI prints `Setup: <origin>/setup#<token>`; the fragment is the
+ * credential, so the echoed line names the link without its secret.
+ *
+ * @param {unknown} line
+ * @returns {string}
+ */
+function redactSetupLine(line) {
+  const text = String(line ?? "");
+  return text.replace(/(Setup: https?:\/\/[^\s#]+)#\S*/g, "$1#<redacted>");
+}
+
+/**
  * Reads one Set-Cookie header into its cookie and attributes.
  *
  * @param {unknown} header
@@ -238,6 +252,12 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   let sessionRecoveryInstalled = false;
   /** Origins whose one guarded 401 recovery already ran for the current child. */
   const unauthorizedRecoveryAttempts = new Set();
+  /** Origins where the User deliberately signed out during this child. */
+  const explicitlySignedOutOrigins = new Set();
+  /** In-flight Local Session ensure calls, one promise per origin. */
+  const pendingSessionEnsures = new Map();
+  /** In-flight one-use ticket exchanges, one promise per origin. */
+  const pendingTicketExchanges = new Map();
   /** The Page preview poller for the running Local Space origin. */
   let pagePreviews = null;
 
@@ -530,7 +550,7 @@ function startSpace() {
     );
 
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
-      process.stdout.write(`[space] ${line}\n`);
+      process.stdout.write(`[space] ${redactSetupLine(line)}\n`);
       // A replaced child can still drain stdout after exit; only the child the
       // shell currently owns may move the startup or relay state.
       if (ctx.server !== child) return;
@@ -742,7 +762,19 @@ function readDesktopSessionTicket(origin) {
 }
 
 /** Exchanges the one-use desktop Session ticket for a Host Session cookie. */
-async function exchangeDesktopSessionTicket(origin) {
+function exchangeDesktopSessionTicket(origin) {
+  if (typeof origin !== "string" || origin === "") return Promise.resolve(false);
+  const pending = pendingTicketExchanges.get(origin);
+  if (pending) return pending;
+  const task = exchangeDesktopSessionTicketOnce(origin).finally(() => {
+    if (pendingTicketExchanges.get(origin) === task) pendingTicketExchanges.delete(origin);
+  });
+  pendingTicketExchanges.set(origin, task);
+  return task;
+}
+
+/** One ticket exchange; callers share it through `exchangeDesktopSessionTicket`. */
+async function exchangeDesktopSessionTicketOnce(origin) {
   const ticket = readDesktopSessionTicket(origin);
   if (ticket === null) return false;
   let response;
@@ -785,8 +817,19 @@ async function exchangeDesktopSessionTicket(origin) {
  * An existing cookie is reused. When it is missing, the one-use desktop
  * Session ticket is exchanged once. Returns whether a cookie is now present.
  */
-async function ensureLocalSession(origin) {
-  if (typeof origin !== "string" || origin === "") return false;
+function ensureLocalSession(origin) {
+  if (typeof origin !== "string" || origin === "") return Promise.resolve(false);
+  const pending = pendingSessionEnsures.get(origin);
+  if (pending) return pending;
+  const task = ensureLocalSessionOnce(origin).finally(() => {
+    if (pendingSessionEnsures.get(origin) === task) pendingSessionEnsures.delete(origin);
+  });
+  pendingSessionEnsures.set(origin, task);
+  return task;
+}
+
+/** Checks for the cookie and, only when it is missing, exchanges the ticket. */
+async function ensureLocalSessionOnce(origin) {
   try {
     if (await hasHostSessionCookie(origin)) return true;
   } catch (error) {
@@ -859,7 +902,7 @@ async function setupLocalDesktopAccount(origin, setupUrl) {
  * reloads the Local view. The guard keeps a rejected ticket from looping.
  */
 async function recoverLocalSession(origin) {
-  if (unauthorizedRecoveryAttempts.has(origin)) return;
+  if (unauthorizedRecoveryAttempts.has(origin) || explicitlySignedOutOrigins.has(origin)) return;
   unauthorizedRecoveryAttempts.add(origin);
   ctx.log("the Local Space session was refused; restoring it from the desktop ticket");
   const restored = await exchangeDesktopSessionTicket(origin);
@@ -867,12 +910,57 @@ async function recoverLocalSession(origin) {
     ctx.log("the Local Space session could not be restored from its ticket");
     return;
   }
+  // A restart or reconnect may have replaced the Local origin while the
+  // ticket exchange ran; never reload a view for the old one.
+  if (origin !== ctx.localOrigin) return;
   const entry = ctx.spaces.get(selection.LOCAL_KEY);
   const contents = entry?.view?.webContents;
   if (!contents || contents.isDestroyed?.() || typeof contents.reload !== "function") return;
   try {
     await contents.reload();
   } catch {}
+}
+
+/** The session-probe routes whose 401 may mean the Local Host Session expired. */
+const SESSION_PROBE_PATHS = new Set(["/api/me", "/api/host/me", "/api/space/bootstrap"]);
+
+/** The pathname of one request URL, or null when it cannot be parsed. */
+function requestPathname(url) {
+  try {
+    return new URL(String(url)).pathname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Watches Local Space responses for a refused session probe or a sign-out.
+ *
+ * Only a GET 401 on a session-probe route can restore the session. A 2xx
+ * `POST /api/host/logout` marks the origin as explicitly signed out so later
+ * 401s never silently sign the User back in.
+ */
+function observeLocalSessionResponse(details) {
+  const status = details?.statusCode;
+  const origin = selection.originKey(details?.url);
+  if (origin === null || origin !== ctx.localOrigin) return;
+  const pathname = requestPathname(details?.url);
+  if (pathname === null) return;
+  const method = String(details?.method ?? "").toUpperCase();
+  if (
+    method === "POST" &&
+    pathname === "/api/host/logout" &&
+    typeof status === "number" &&
+    status >= 200 &&
+    status < 300
+  ) {
+    explicitlySignedOutOrigins.add(origin);
+    return;
+  }
+  if (status !== 401 || method !== "GET") return;
+  if (!SESSION_PROBE_PATHS.has(pathname)) return;
+  if (explicitlySignedOutOrigins.has(origin)) return;
+  void recoverLocalSession(origin);
 }
 
 /**
@@ -889,10 +977,7 @@ function installLocalSessionRecovery() {
   webRequest.onHeadersReceived((details, callback) => {
     if (details?.responseHeaders) callback({ responseHeaders: details.responseHeaders });
     else callback({});
-    if (details?.statusCode !== 401) return;
-    const origin = selection.originKey(details.url);
-    if (origin === null || origin !== ctx.localOrigin) return;
-    void recoverLocalSession(origin);
+    observeLocalSessionResponse(details);
   });
 }
 
@@ -996,6 +1081,7 @@ async function ensureLocalSpace({ fromRestart = false } = {}) {
 
 /** Stops the child a half-finished start left up, then reports the quit. */
 async function abortStart(started) {
+  stopPagePreviews();
   if (started?.child) {
     if (ctx.server === started.child) ctx.server = undefined;
     await closeSpace(started.child);
@@ -1014,7 +1100,6 @@ async function startLocalSpaceOnce() {
   if (ctx.quitting) await abortStart(started);
   ctx.log(`the browser origin is ${origin}`);
   ctx.localOrigin = origin;
-  startLocalPagePreviews(origin);
   ctx.localListening = started.listening;
   // A fresh child prints a one-time Setup link: the desktop exchanges its
   // token for the passwordless local owner and a Host Session so the view
@@ -1022,14 +1107,17 @@ async function startLocalSpaceOnce() {
   // missing Host Session from the one-use desktop ticket. A failure leaves
   // the normal page (Setup or the signed-out page) for the User.
   unauthorizedRecoveryAttempts.clear();
+  explicitlySignedOutOrigins.clear();
   installLocalSessionRecovery();
   let localUrl;
+  let sessionReady;
   if (started.setup) {
     const ready = await setupLocalDesktopAccount(origin, started.setup);
     if (ctx.quitting) await abortStart(started);
+    sessionReady = ready;
     localUrl = ready ? `${origin}/` : startupUrl(started, origin);
   } else {
-    await ensureLocalSession(origin);
+    sessionReady = await ensureLocalSession(origin);
     if (ctx.quitting) await abortStart(started);
     localUrl = `${origin}/`;
   }
@@ -1039,6 +1127,9 @@ async function startLocalSpaceOnce() {
     throw new Error("the Space closed before its session was ready");
   }
   ctx.localUrl = localUrl;
+  // Page previews authenticate with the Host Session; start polling only once
+  // the setup or ticket exchange has established it.
+  if (sessionReady) startLocalPagePreviews(origin);
   // A start on a new port must replace a view whose guard still names the old
   // one; this also reconciles the entry after a failed rebind is retried.
   reconcileLocalSpaceEntry();
@@ -1177,7 +1268,7 @@ async function openLocalSpace() {
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSession, ensureLocalSpace, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSession, ensureLocalSpace, exchangeDesktopSessionTicket, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
 };
 
 // The launch rules stay callable without an Electron shell: the tests exercise
@@ -1186,6 +1277,7 @@ module.exports = Object.assign(module.exports, {
   desktopOwnerIdentity,
   parseSessionCookie,
   portConflict,
+  redactSetupLine,
   setupTokenFromUrl,
   spaceLaunch,
 });

@@ -111,6 +111,32 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     : null;
 }
 
+// The sections a personal Local Space folds away: it has no Space-level
+// governance pages, so every one of them lands on Preferences. A historical
+// Local Space with more Members and every Hosted Deployment keep them.
+const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
+  "general",
+  "members",
+  "invitations",
+  "space-usage",
+  "space-computers",
+]);
+
+// The one section authority shared by the route, the Settings model's reads,
+// and the dialog: the section a chosen or addressed name resolves to in the
+// current posture. A null choice stays null so a narrow viewport still opens
+// the section list; callers that show a pane coalesce it to Preferences.
+export function effectiveSettingsSection(
+  section: SettingsSection | null,
+  soloLocal: boolean,
+): SettingsSection | null {
+  if (section === null) return null;
+  if (soloLocal) return SOLO_LOCAL_FOLDED_SECTIONS.has(section) ? "preferences" : section;
+  // Invitations live inside Members everywhere else, so a legacy anchor keeps
+  // landing on the pane that now owns it.
+  return section === "invitations" ? "members" : section;
+}
+
 // What the shell hands the page: its transport, the settings store it shares
 // with the shell's Bot panel, the account and the shell lists the handlers
 // update, the reads the chat page shares (Vault, Computers), the record-event
@@ -146,6 +172,9 @@ export interface SettingsDeps {
   onSpaceRenamed?: (name: string) => void;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
+  // Whether the Space is a one-person Local Deployment. The shell owns this
+  // derivation so the model, the dialog, and the route agree on it.
+  soloLocal: Accessor<boolean>;
 }
 
 export function createSettings(deps: SettingsDeps) {
@@ -167,7 +196,13 @@ export function createSettings(deps: SettingsDeps) {
 
   // A late failure still releases the busy state, but is not an error on the
   // page the reader has moved to. Reads keep their own independent statuses.
-  const pane = () => (deps.open() ? (deps.section() ?? "preferences") : null);
+  const soloLocal = () => deps.soloLocal();
+  // The section the open dialog effectively shows. The route and the dialog
+  // read the same authority, so a folded section never asks for its hidden
+  // reads while the pane shows Preferences.
+  const effectiveSection = () =>
+    effectiveSettingsSection(deps.section(), soloLocal()) ?? "preferences";
+  const pane = () => (deps.open() ? effectiveSection() : null);
   function capturePane() {
     const origin = untrack(pane);
     return () => untrack(pane) === origin;
@@ -369,6 +404,12 @@ export function createSettings(deps: SettingsDeps) {
   // invitation list, so the section stays idle for that reader.
   async function refreshInvitations(): Promise<void> {
     const request = ++invitationsRequest;
+    // A personal Local Space has no invitation page; a caller that reaches this
+    // read anyway must not ask the hidden endpoint.
+    if (untrack(soloLocal)) {
+      patch({ invitations: [], invitationsStatus: "idle" });
+      return;
+    }
     if (!untrack(() => account()?.is_admin)) {
       patch({ invitations: [], invitationsStatus: "idle" });
       return;
@@ -1227,7 +1268,7 @@ export function createSettings(deps: SettingsDeps) {
     adminComputersRequest += 1;
   });
   const canReadAdminComputers = () =>
-    deps.open() && deps.section() === "space-computers" && account()?.is_admin === true;
+    deps.open() && effectiveSection() === "space-computers" && account()?.is_admin === true;
 
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
@@ -1518,27 +1559,25 @@ export function createSettings(deps: SettingsDeps) {
   // the list is about sessions, not about the Space's configuration, and it
   // changes whenever another client signs in or out.
   createEffect(
-    () => ({
-      shown: deps.open() ? (deps.section() ?? "preferences") : null,
+    () =>
+      deps.open() &&
+      effectiveSection() === "account" &&
       // The section reads Sessions only where Account security renders inline,
       // which is a Local Deployment's SingleOrigin Space: a Hosted Deployment
       // keeps its Account in the Console.
-      inline:
-        isLocalDeployment(state.deployment) && state.deployment?.address_mode === "single_origin",
-    }),
-    ({ shown, inline }) => {
-      if (shown === "account" && inline) {
-        void session.refreshSessions();
-      }
+      isLocalDeployment(state.deployment) &&
+      state.deployment?.address_mode === "single_origin",
+    (shown, previous) => {
+      if (shown && previous !== true) void session.refreshSessions();
     },
   );
 
   // The Space mute is read when its own section opens, so the rest of the
   // client does not depend on the push endpoint being configured.
   createEffect(
-    () => deps.open() && deps.section() === "notifications",
-    (shown) => {
-      if (shown) void deps.loadMutes();
+    () => deps.open() && effectiveSection() === "notifications",
+    (shown, previous) => {
+      if (shown && previous !== true) void deps.loadMutes();
     },
   );
 
@@ -1546,33 +1585,27 @@ export function createSettings(deps: SettingsDeps) {
   // reads it when it opens.
   createEffect(
     () =>
-      deps.open() &&
-      (deps.section() === null ||
-        deps.section() === "preferences" ||
-        deps.section() === "approvals"),
-    (shown) => {
-      if (shown) void preferences.refreshPreferences();
+      deps.open() && (effectiveSection() === "preferences" || effectiveSection() === "approvals"),
+    (shown, previous) => {
+      if (shown && previous !== true) void preferences.refreshPreferences();
     },
   );
 
   // The saved rules also belong to the signed-in User and are read when the
   // Approvals section opens, after a removal asks them to read again.
   createEffect(
-    () => deps.open() && deps.section() === "approvals",
-    (shown) => {
-      if (shown) void refreshRules();
+    () => deps.open() && effectiveSection() === "approvals",
+    (shown, previous) => {
+      if (shown && previous !== true) void refreshRules();
     },
   );
 
   // Invitations live inside Members for Admins, so opening Members refreshes
   // them alongside any legacy "invitations" route anchor.
   createEffect(
-    () =>
-      deps.open() &&
-      (deps.section() === "members" || deps.section() === "invitations") &&
-      account()?.is_admin === true,
-    (shown) => {
-      if (shown) void refreshInvitations();
+    () => deps.open() && effectiveSection() === "members" && account()?.is_admin === true,
+    (shown, previous) => {
+      if (shown && previous !== true) void refreshInvitations();
     },
   );
 
@@ -1591,27 +1624,27 @@ export function createSettings(deps: SettingsDeps) {
   // the dialog opened on its list and the User then chose that section. The
   // personal Computers section never asks for the Admin inventory.
   createEffect(
-    () => deps.open() && deps.section() === "space-computers" && account()?.is_admin === true,
-    (shown) => {
-      if (shown) void refreshAdminComputers();
+    () => deps.open() && effectiveSection() === "space-computers" && account()?.is_admin === true,
+    (shown, previous) => {
+      if (shown && previous !== true) void refreshAdminComputers();
     },
   );
 
   createEffect(
-    () => deps.open() && deps.section() === "usage" && usageIdentity(),
-    (shown) => {
-      if (shown) void refreshMyUsage();
+    () => deps.open() && effectiveSection() === "usage" && usageIdentity(),
+    (shown, previous) => {
+      if (shown && previous !== shown) void refreshMyUsage();
     },
   );
 
   createEffect(
     () =>
       deps.open() &&
-      deps.section() === "space-usage" &&
+      effectiveSection() === "space-usage" &&
       account()?.is_admin === true &&
       usageIdentity(),
-    (shown) => {
-      if (shown) {
+    (shown, previous) => {
+      if (shown && previous !== shown) {
         void refreshSpaceUsage();
         void refreshSpaceQuota();
       }
@@ -1619,9 +1652,10 @@ export function createSettings(deps: SettingsDeps) {
   );
 
   createEffect(
-    () => deps.open() && (deps.section() === "models" || deps.section() === "personal-models"),
-    (shown) => {
-      if (shown) void refreshQuotaStatus();
+    () =>
+      deps.open() && (effectiveSection() === "models" || effectiveSection() === "personal-models"),
+    (shown, previous) => {
+      if (shown && previous !== true) void refreshQuotaStatus();
     },
   );
 
@@ -1631,7 +1665,7 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      if (untrack(() => deps.open() && deps.section() === "space-computers")) {
+      if (untrack(() => deps.open() && effectiveSection() === "space-computers")) {
         void refreshAdminComputers();
       }
     },
@@ -1655,7 +1689,7 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.ruleEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      if (untrack(() => deps.open() && deps.section() === "approvals")) void refreshRules();
+      if (untrack(() => deps.open() && effectiveSection() === "approvals")) void refreshRules();
     },
   );
 

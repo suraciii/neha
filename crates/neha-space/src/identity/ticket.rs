@@ -3,12 +3,16 @@
 //! `neha serve` writes a ticket to the User's configuration directory;
 //! `neha computer pair` reads it and exchanges it for a Computer and its
 //! credential. The ticket is short-lived, works once, and binds one start of
-//! the Space: the configuration directory is hidden from Bots, the file is
-//! written `0600`, and only the ticket's digest is stored.
+//! the Space: built-in Bot file tools and sandboxed MCP servers cannot read
+//! the configuration directory, the file is written `0600`, and only the
+//! ticket's digest is stored. An unsandboxed `Mode::Machine` local shell runs
+//! as the User and is not fenced from it.
 //!
 //! Several Spaces on one machine share a configuration directory, so every
-//! start writes under `spaces/<home-key>` named by its Space's home. A start
-//! only ever clears and writes its own Space's file.
+//! start writes under `spaces/<space-home-key>/local-computer.ticket` named by
+//! its Space's home; the Desktop session ticket lives in the sibling
+//! `spaces/<browser-host-key>/desktop-session.ticket` folder. A start only ever
+//! clears and writes its own Space's file.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -78,12 +82,12 @@ pub struct StartTicket {
 
 /// Returns the file that carries this start's local ticket, if there is one.
 ///
-/// The file lives in the User's standard configuration directory, which the
-/// daemon hides from Bots: a Local Bot's shell and file tools cannot read the
-/// plaintext ticket. Both the Space and the CLI use these two places. When
-/// neither `XDG_CONFIG_HOME` nor `HOME` names a directory there is nowhere to
-/// write the file, and a pairing takes a ticket from the signed-in CLI's HTTP
-/// request instead.
+/// The file lives in the User's standard configuration directory, which
+/// built-in Bot file tools and sandboxed MCP servers cannot read, so they
+/// cannot read the plaintext ticket. Both the Space and the CLI use these two
+/// places. When neither `XDG_CONFIG_HOME` nor `HOME` names a directory there
+/// is nowhere to write the file, and a pairing takes a ticket from the
+/// signed-in CLI's HTTP request instead.
 ///
 /// The path is per Space: `spaces/<home-key>/local-computer.ticket`, so two
 /// Spaces sharing a configuration directory never clobber each other.
@@ -115,10 +119,15 @@ pub(crate) fn configuration_directory(home: &Home) -> Option<PathBuf> {
 
 /// Returns the Desktop session ticket path for one Local browser host.
 ///
-/// Desktop derives this folder from the `Local browser:` origin it launches the
-/// Space with, so the file lives under the deployment's browser-host key rather
-/// than a Space's own key. It still sits inside the configuration directory
-/// that is hidden from Bots and written `0600` by the shared ticket writer.
+/// `desktop-session.ticket` lives at
+/// `<config>/spaces/<browser-host-key>/desktop-session.ticket`, a sibling key
+/// folder to the Space's own
+/// `<config>/spaces/<space-home-key>/local-computer.ticket`, both inside the
+/// protected configuration directory that built-in Bot file tools and
+/// sandboxed MCP servers cannot read. Desktop derives this folder from the
+/// `Local browser:` origin it launches the Space with, so the file lives under
+/// the deployment's browser-host key rather than a Space's own key. The shared
+/// ticket writer writes it `0600`.
 #[must_use]
 pub fn desktop_session_path(home: &Home, browser_host: &str) -> Option<PathBuf> {
     let suffix = browser_host
@@ -274,30 +283,50 @@ pub async fn remove_file(path: &Path) -> Result<(), TicketError> {
 
 /// Writes a ticket file as JSON `{"ticket", "url"}` with mode `0600`.
 ///
-/// The file is restricted before its contents can be read by another process
-/// on this machine. Callers that issue their own short-lived local ticket
-/// share this writer so the permission rule has one implementation.
+/// The contents go to a fresh sibling temporary file created `0600` (Unix) and
+/// never follow an existing path or symlink, are synced, and then rename over
+/// the target, so a reader sees either the old ticket or the new one and never
+/// a truncated file. Callers that issue their own short-lived local ticket
+/// share this writer so the permission and atomicity rules have one
+/// implementation.
 pub async fn write(path: &Path, ticket: &str, url: &str) -> Result<(), TicketError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     let body = serde_json::to_vec(&serde_json::json!({"ticket": ticket, "url": url}))
         .map_err(TicketError::Corrupt)?;
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path).await?;
-    tokio::io::AsyncWriteExt::write_all(&mut file, &body).await?;
-    tokio::io::AsyncWriteExt::flush(&mut file).await?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await?;
+    let temp = temp_path(path);
+    let result = async {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&temp).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &body).await?;
+        tokio::io::AsyncWriteExt::flush(&mut file).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&temp, path).await?;
+        Ok::<(), std::io::Error>(())
     }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temp).await;
+    }
+    result?;
 
     Ok(())
+}
+
+/// Returns a fresh sibling temporary path for one ticket file.
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(
+        path.file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("ticket")),
+    );
+    name.push(format!(".{}.tmp", secret()));
+    path.with_file_name(name)
 }
 
 /// Limits how often one address may try to pair.
@@ -371,8 +400,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        MAX_PAIR_ATTEMPTS, MAX_PAIR_PEERS, PairLimiter, SPACES_DIR, TICKET_FILE, config_directory,
-        path, path_from, space_key,
+        DESKTOP_SESSION_TICKET_FILE, MAX_PAIR_ATTEMPTS, MAX_PAIR_PEERS, PairLimiter, SPACES_DIR,
+        TICKET_FILE, config_directory, desktop_session_path, path, path_from, space_key, write,
     };
     use crate::home::Home;
 
@@ -567,5 +596,129 @@ mod tests {
             )) && home_path.ends_with(TICKET_FILE),
             "HOME's .config holds the per-Space folder: {home_path}"
         );
+    }
+
+    #[test]
+    fn the_desktop_session_ticket_lives_under_its_browser_host_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config");
+        let home = Home::open_with_ticket_directory(directory.path(), &config).unwrap();
+        assert_eq!(
+            desktop_session_path(&home, "neha-abc123.localhost"),
+            Some(
+                config
+                    .join(SPACES_DIR)
+                    .join("abc123")
+                    .join(DESKTOP_SESSION_TICKET_FILE)
+            ),
+            "the desktop ticket is a sibling key folder to the Space's own ticket"
+        );
+        for host in [
+            "neha-.localhost",
+            "neha-../x.localhost",
+            "neha-a/b.localhost",
+            "neha-a\\b.localhost",
+            "neha-a.b.localhost",
+            "example.com",
+            "neha-abc.example.com",
+            "abc.localhost",
+            "neha-abc.localhost.example",
+            "",
+        ] {
+            assert_eq!(
+                desktop_session_path(&home, host),
+                None,
+                "a browser host that is not one plain local key is refused: {host:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ticket_writer_replaces_the_file_atomically_and_privately() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ticket.json");
+        write(&path, "first", "http://first.test").await.unwrap();
+        // A permissive file left by an older writer must not survive.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write(&path, "second", "http://second.test").await.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"ticket": "second", "url": "http://second.test"})
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the replacement file is private");
+        }
+        let entries: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("ticket.json")],
+            "the temporary file is renamed away, not left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ticket_writer_never_follows_an_existing_symlink() {
+        let directory = tempfile::tempdir().unwrap();
+        let victim = directory.path().join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let path = directory.path().join("ticket.json");
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        write(&path, "ticket", "http://space.test").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "keep me",
+            "the writer replaces the symlink instead of its target"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the target path is now a regular ticket file"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"ticket": "ticket", "url": "http://space.test"})
+        );
+        let entries: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            !entries
+                .iter()
+                .any(|name| name.to_string_lossy().ends_with(".tmp")),
+            "no temporary file is left behind: {entries:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ticket_writer_creates_new_files_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("spaces")
+            .join("key")
+            .join(TICKET_FILE);
+        write(&path, "ticket", "http://space.test").await.unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the new ticket file is private");
     }
 }

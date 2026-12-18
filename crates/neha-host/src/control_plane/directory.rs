@@ -867,6 +867,7 @@ impl ControlPlane {
         address: &str,
         local_name: Option<&str>,
     ) -> Result<String, HostingError> {
+        self.withdraw_desktop_session_tickets().await?;
         let result = async {
             let control = self.space_control()?;
             control.ensure_space_open(address).await?;
@@ -1030,6 +1031,16 @@ impl ControlPlane {
                 ));
             }
         };
+        if let Err(error) = self.withdraw_desktop_session_tickets().await {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.desktop_session.withdraw_failed",
+                space = %space_id,
+                account = %account.id,
+                error = %error,
+                "the Desktop session ticket could not be withdrawn after a member joined"
+            );
+        }
         let result = async {
             let control = self.space_control()?;
             control.ensure_space_open(&space.address).await?;

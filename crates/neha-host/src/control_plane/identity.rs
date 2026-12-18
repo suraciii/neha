@@ -985,6 +985,7 @@ impl ControlPlane {
         self.space_control()?
             .notify_revoked_sessions(&space_ids, &revoked, true)
             .await?;
+        self.withdraw_desktop_session_tickets().await?;
         Ok(())
     }
 
@@ -1322,6 +1323,9 @@ impl ControlPlane {
         self.space_control()?
             .notify_revoked_sessions(&space_ids, &revoked, false)
             .await?;
+        // A password is an explicit credential: automatic Desktop restore must
+        // not outlive it.
+        self.withdraw_desktop_session_tickets().await?;
         Ok(())
     }
 

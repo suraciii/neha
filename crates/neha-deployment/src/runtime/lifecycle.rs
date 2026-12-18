@@ -683,14 +683,18 @@ impl DeploymentRuntime {
     /// Keeps the Desktop session ticket beside the Local Computer ticket in
     /// step with whether this Space may still restore a Desktop session.
     ///
-    /// The file lives in the same per-Space configuration folder as
-    /// `local-computer.ticket`, which the configuration directory already
-    /// hides from Bots. Desktop derives the file from the `Local browser:`
-    /// origin, so it lives under the deployment's browser-host key. When the
-    /// Desktop flag is off, or the Space is no longer a passwordless
-    /// single-member Local Space, the file is removed and every issued ticket
-    /// is cleared so a bare `neha serve` cannot leave a usable file or
-    /// credential behind.
+    /// `desktop-session.ticket` lives at
+    /// `<config>/spaces/<browser-host-key>/desktop-session.ticket`, a sibling
+    /// key folder to the per-Space `<config>/spaces/<space-home-key>/local-computer.ticket`
+    /// inside the protected configuration directory that built-in Bot file
+    /// tools and sandboxed MCP servers cannot read. Desktop derives the folder
+    /// from the `Local browser:` origin, so it lives under the deployment's
+    /// browser-host key. When the Desktop flag is off, or the Space is no
+    /// longer a passwordless single-member Local Space, the file is removed
+    /// and every issued ticket is cleared so a bare `neha serve` cannot leave
+    /// a usable file or credential behind. A password, a bound passkey, a
+    /// confirmed Authenticator, a second Member joining, or a redeemed ticket
+    /// withdraws the file and live tickets at once.
     async fn sync_desktop_session_ticket(
         &self,
         space_id: Id,
@@ -698,6 +702,8 @@ impl DeploymentRuntime {
         ticket_path: Option<&std::path::Path>,
         public_url: &str,
     ) -> Result<(), HostingError> {
+        self.cp
+            .remember_desktop_ticket_path(ticket_path.map(std::path::Path::to_path_buf));
         if !self.desktop_local_auth() {
             self.cp.clear_desktop_session_tickets().await?;
             if let Some(path) = ticket_path {

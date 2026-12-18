@@ -387,7 +387,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           {(member) => (
             <div class="board-settings__grant">
               <span class="board-settings__who">{botName(member.member.id)}</span>
-              <Badge>{t("group.role.post")}</Badge>
+              <Show when={!props.soloLocal}>
+                <Badge>{t("group.role.post")}</Badge>
+              </Show>
               {revokeConfirm(botName(member.member.id), {
                 kind: "bot",
                 id: member.member.id,

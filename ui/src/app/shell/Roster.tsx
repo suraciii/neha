@@ -72,6 +72,9 @@ interface RosterProps {
   account: Account;
   // A one-person Local Deployment has no other people to add to a new Group.
   soloLocal?: boolean;
+  // Signing out this Desktop client would lock the User out of a personal
+  // Local Space, so the account menu withholds Sign out.
+  lockedOutIfSignedOut?: boolean;
   // Every Bot the User owns or may use, in record order.
   bots: Bot[];
   // The Space's Users, so a row names the owner of a Bot this User does not
@@ -1287,6 +1290,7 @@ export default function Roster(props: RosterProps) {
                     <GroupRow
                       group={group}
                       account={props.account}
+                      soloLocal={props.soloLocal}
                       bots={props.bots}
                       users={props.users ?? []}
                       active={chatSurfaceActive() && props.activeGroup?.id === group.id}
@@ -1360,6 +1364,8 @@ export default function Roster(props: RosterProps) {
         <RosterAccountMenu
           accountName={props.account.display_name}
           role={roleLabel()}
+          soloLocal={props.soloLocal}
+          lockedOutIfSignedOut={props.lockedOutIfSignedOut}
           consoleLinks={props.consoleLinks}
           onSettings={props.onSettings}
           onSignOut={props.onSignOut}
