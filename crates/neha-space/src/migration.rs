@@ -181,6 +181,7 @@ pub struct SpaceKeyConfig {
 pub struct SpaceMigrationOptions {
     pub resume: bool,
     pub persist_space_id: bool,
+    pub archive_policy: WorkspaceArchivePolicy,
 }
 
 /// A validated source Space snapshot ready for dry-run verification or migration.
@@ -1352,13 +1353,13 @@ pub fn version_label(minimum: Option<i64>) -> String {
 /// tables and v46 Cluster placement column.
 pub async fn verify_target_space_version(
     connection: &mut PgConnection,
+    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
     // Archive wakeups are gated on the fixed schema 45 baseline: an expanded
     // 45/45 target already preserves them, and only a target below schema 45 is
     // refused in every migration path (dry-run, preflight, and the real copy)
     // when archiving is enabled.
-    let archive_policy = migration_archive_policy()?;
     if let Some(minimum) = space_minimum {
         verify_archive_target_gate(archive_policy, minimum)?;
     }
@@ -1639,10 +1640,6 @@ async fn migrated_archive_due(
     Ok(crate::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
 }
 
-fn migration_archive_policy() -> Result<WorkspaceArchivePolicy, MigrationError> {
-    crate::config::workspace_archive_policy_from_env().map_err(|error| invalid(error.to_string()))
-}
-
 async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String>, MigrationError> {
     if !source.columns.contains_key("computer_workspace_archives") {
         return Ok(Vec::new());
@@ -1673,14 +1670,14 @@ async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String
 pub async fn verify_archive_source_target_gate(
     source: &SourceSpace,
     target_minimum: i64,
+    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<(), MigrationError> {
     if target_minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION {
         return Ok(());
     }
-    let policy = migration_archive_policy()?;
     let states = source_archive_wakeup_states(source).await?;
-    if policy.is_active() || !states.is_empty() {
-        let reason = if policy.is_active() {
+    if archive_policy.is_active() || !states.is_empty() {
+        let reason = if archive_policy.is_active() {
             "Workspace archiving is enabled".to_owned()
         } else {
             format!(
@@ -1887,9 +1884,9 @@ pub async fn migrate_space(
     options: SpaceMigrationOptions,
     report: &mut String,
 ) -> Result<(), MigrationError> {
-    let archive_policy = migration_archive_policy()?;
+    let archive_policy = options.archive_policy;
     verify_archive_target_gate(archive_policy, space_min_reader_version)?;
-    verify_archive_source_target_gate(source, space_min_reader_version).await?;
+    verify_archive_source_target_gate(source, space_min_reader_version, archive_policy).await?;
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -1982,14 +1979,14 @@ pub async fn verify_space_read_only(
     plans: &[TablePlan],
     keys: &SpaceKeyConfig,
     persist_space_id: bool,
+    archive_policy: WorkspaceArchivePolicy,
     connection: &mut PgConnection,
     report: &mut String,
 ) -> Result<(), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
-    let archive_policy = migration_archive_policy()?;
     let target_minimum = space_minimum.unwrap_or(space_version);
     verify_archive_target_gate(archive_policy, target_minimum)?;
-    verify_archive_source_target_gate(source, target_minimum).await?;
+    verify_archive_source_target_gate(source, target_minimum, archive_policy).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
     }
@@ -2668,10 +2665,13 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let source = archive_source(directory.path(), "active").await;
-        let refused =
-            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
-                .await
-                .expect_err("a target older than schema 45 cannot keep the source wakeup");
+        let refused = verify_archive_source_target_gate(
+            &source,
+            WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1,
+            disabled,
+        )
+        .await
+        .expect_err("a target older than schema 45 cannot keep the source wakeup");
         let message = refused.to_string();
         assert!(message.contains("migrate-schema --contract"), "{message}");
         assert!(
@@ -2679,9 +2679,13 @@ mod tests {
             "{message}"
         );
         assert!(
-            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION)
-                .await
-                .is_ok(),
+            verify_archive_source_target_gate(
+                &source,
+                WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+                disabled,
+            )
+            .await
+            .is_ok(),
             "a schema 45 target carries the source archive wakeup"
         );
     }

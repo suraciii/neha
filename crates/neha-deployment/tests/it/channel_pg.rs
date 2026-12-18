@@ -369,6 +369,7 @@ async fn bind_channel(pod: &Pod, space: &Space, cookie: &str) -> Id {
     let server = pod
         .running
         .space_server_for_test(space.id)
+        .await
         .expect("the owner runtime is open");
     server
         .channels
@@ -691,7 +692,11 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     if !sent.iter().any(|text| text.contains("你可以这样回复")) {
         let row = connection_row(&admin, connection).await.ok().flatten();
         let receipt = receipt_action(&admin, "message-help").await.ok().flatten();
-        let open = owner.running.space_server_for_test(space.id).is_some();
+        let open = owner
+            .running
+            .space_server_for_test(space.id)
+            .await
+            .is_some();
         panic!(
             "the Space answered the inbound /help from the projections: {sent:?}; \
              updates={} row={row:?} receipt={receipt:?} open={open}",
@@ -733,6 +738,7 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     let connections = owner
         .running
         .space_server_for_test(space.id)
+        .await
         .expect("the owner runtime stays open")
         .channels
         .connections();
@@ -843,7 +849,11 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
         .await
         .expect("the Owner Pod drains");
     assert!(
-        owner.running.space_server_for_test(space.id).is_some(),
+        owner
+            .running
+            .space_server_for_test(space.id)
+            .await
+            .is_some(),
         "a draining Pod keeps serving the Space it already holds"
     );
     let owner_pod = Uuid::parse_str(&owner.pod_id().expect("the Owner Pod UUID")).expect("a UUID");
@@ -898,12 +908,17 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
         "the Owner Pod answered the forwarded message: {sent:?}"
     );
     assert!(
-        poller.running.space_server_for_test(space.id).is_none(),
+        poller
+            .running
+            .space_server_for_test(space.id)
+            .await
+            .is_none(),
         "the poller forwards to the Owner instead of opening the Space"
     );
     let delivered = owner
         .running
         .space_server_for_test(space.id)
+        .await
         .expect("the Owner runtime")
         .channels
         .connection(connection)

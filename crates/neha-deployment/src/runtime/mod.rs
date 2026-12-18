@@ -1294,12 +1294,13 @@ impl RunningHosting {
 
     /// Returns one open Space runtime for integration assertions.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
-        self.hosting.spaces.try_lock().ok().and_then(|spaces| {
-            spaces
-                .get(&space_id)
-                .map(|runtime| Arc::clone(&runtime.server))
-        })
+    pub async fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
+        self.hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space_id)
+            .map(|runtime| Arc::clone(&runtime.server))
     }
 
     /// Opens one Space through the Hosting claim path for failover tests.

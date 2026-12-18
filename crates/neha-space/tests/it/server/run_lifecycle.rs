@@ -1781,11 +1781,11 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
     for _ in 0..500 {
         let done = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
             .unwrap()
-            .runs
-            .get(&run)
             .is_some_and(|view| {
                 matches!(
                     view.status,
@@ -2029,11 +2029,11 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
     for _ in 0..500 {
         let done = running
             .test_fields()
-            .state
-            .read()
+            .store
+            .reader()
+            .run_by_id(run)
+            .await
             .unwrap()
-            .runs
-            .get(&run)
             .is_some_and(|view| {
                 matches!(
                     view.status,
