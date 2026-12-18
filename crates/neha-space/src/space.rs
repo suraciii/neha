@@ -51,6 +51,9 @@ async fn stop_and_flush_billing(
     }
     server.close();
     server.runs.shutdown().await;
+    // Let the channel outbound loop finish its short buffered-card flush
+    // before the task set aborts it.
+    server.wait_for_outbound_flush(Duration::from_secs(3)).await;
     tasks.shutdown().await;
     #[cfg(any(test, feature = "test-support"))]
     let _wait = fenced.then(FencedSocketWaitGuard::enter);
@@ -666,6 +669,12 @@ impl HostedSpace {
                     self.server.close();
                 }
                 self.server.runs.shutdown().await;
+                // The drain path never called `close()`, so ask the channel
+                // outbound task to flush before its task set is aborted.
+                self.server.stop_channel_outbound();
+                self.server
+                    .wait_for_outbound_flush(Duration::from_secs(3))
+                    .await;
                 // Stop the background Workers manager before their Workers: a
                 // live reconciler can restart an always_on Worker between stops.
                 self.tasks.shutdown().await;

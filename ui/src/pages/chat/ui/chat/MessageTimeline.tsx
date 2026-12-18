@@ -284,6 +284,38 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const [liveSuggestions, setLiveSuggestions] = createSignal<string[] | null>(null);
   let draftTouched = false;
   let suggestionsRequest = 0;
+  let suggestionsBox: HTMLDivElement | undefined;
+  let focusedSuggestion: number | null = null;
+  // Remember which suggestion button held focus before the list is replaced,
+  // so a dynamic replacement never drops focus to document.body.
+  const rememberSuggestionFocus = () => {
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    if (!suggestionsBox || !active || !(active instanceof HTMLElement)) {
+      focusedSuggestion = null;
+      return;
+    }
+    if (!suggestionsBox.contains(active)) {
+      focusedSuggestion = null;
+      return;
+    }
+    const buttons = Array.from(suggestionsBox.querySelectorAll("button"));
+    const index = buttons.indexOf(active as HTMLButtonElement);
+    focusedSuggestion = index >= 0 ? index : null;
+  };
+  const restoreSuggestionFocus = () => {
+    const index = focusedSuggestion;
+    if (index === null) return;
+    queueMicrotask(() => {
+      if (!suggestionsBox) return;
+      const buttons = Array.from(suggestionsBox.querySelectorAll("button"));
+      if (buttons.length === 0) return;
+      if (suggestionsBox.contains(document.activeElement)) return;
+      const target = buttons[Math.min(index, buttons.length - 1)];
+      if (target && typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    });
+  };
   onCleanup(() => {
     suggestionsRequest += 1;
   });
@@ -293,59 +325,73 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (hasDraft) draftTouched = true;
     },
   );
-  createEffect(
-    () => {
-      const botId = props.bot?.id;
-      const conversation = props.conversationId;
-      const language = locale();
-      // Reading the hello revision makes the effect run once the connection
-      // greets; the capability answer then waits for a Space at protocol 40.
-      props.commands.connectionRevision?.();
-      const compatible = props.commands.supportsChatSuggestions?.() ?? true;
-      const modelReady = props.modelReadiness === undefined || props.modelReadiness === "ready";
-      const modelsLoaded = props.modelsLoaded ?? true;
-      const blocked =
-        props.group != null ||
-        unavailable() ||
-        !modelReady ||
-        !modelsLoaded ||
-        !compatible ||
-        untrack(() => !props.onSuggest);
-      const empty = props.conversationLoaded && untrack(() => props.messages.length === 0);
-      return { botId, conversation, language, blocked, empty };
-    },
-    ({ botId, conversation, language, blocked, empty }) => {
-      // Reading the draft untracked keeps typing from cancelling or restarting
-      // an in-flight request; the response itself decides whether to apply.
-      draftTouched = untrack(() => props.draft !== "");
-      const request = ++suggestionsRequest;
-      setLiveSuggestions(null);
-      // An empty Chat that already holds a draft, or a Model list that is not
-      // loaded yet, would spend a Model call nobody can see: skip it.
-      if (!botId || !conversation || blocked || !empty || untrack(() => props.draft !== "")) return;
-      const requested = language.startsWith("zh") ? "zh" : "en";
-      void props.commands
-        .command("chat_suggestions", { bot: botId, locale: requested })
-        .then((answer) => {
-          if (
-            request !== suggestionsRequest ||
-            draftTouched ||
-            props.draft !== "" ||
-            props.messages.length > 0
-          ) {
-            return;
-          }
-          const suggestions = liveSuggestionsFrom(answer);
-          if (suggestions !== null) setLiveSuggestions(suggestions);
-        })
-        .catch(() => {
-          // The command arrived with protocol 40, so an older Space refuses
-          // this client's hello before any request leaves; any other refusal
-          // or timeout keeps the static copy silently. The reader is never
-          // interrupted.
-        });
-    },
-  );
+  // The effect's source is one stable primitive string, so a Bot or Chat
+  // reference refresh or a WS reconnect with the same answer never re-runs
+  // the body: the live suggestions stay put, the draft is untouched, and no
+  // second Model call leaves.
+  const suggestionKey = () => {
+    const botId = props.bot?.id ?? "";
+    const conversation = props.conversationId ?? "";
+    const language = locale();
+    // Reading the hello revision makes the effect re-evaluate once the
+    // connection greets; the capability answer then waits for a Space at
+    // protocol 40.
+    props.commands.connectionRevision?.();
+    const compatible = props.commands.supportsChatSuggestions?.() ?? true;
+    const modelReady = props.modelReadiness === undefined || props.modelReadiness === "ready";
+    const modelsLoaded = props.modelsLoaded ?? true;
+    const blocked =
+      props.group != null ||
+      unavailable() ||
+      !modelReady ||
+      !modelsLoaded ||
+      !compatible ||
+      untrack(() => !props.onSuggest);
+    const empty = props.conversationLoaded && untrack(() => props.messages.length === 0);
+    return `${botId}|${conversation}|${language}|${blocked ? "1" : "0"}|${empty ? "1" : "0"}`;
+  };
+  const suggestionKeyMemo = createMemo(suggestionKey);
+  createEffect(suggestionKeyMemo, (key) => {
+    const [botId = "", conversation = "", language = "en", blockedFlag = "0", emptyFlag = "0"] =
+      key.split("|");
+    const blocked = blockedFlag === "1";
+    const empty = emptyFlag === "1";
+    // Reading the draft untracked keeps typing from cancelling or restarting
+    // an in-flight request; the response itself decides whether to apply.
+    draftTouched = untrack(() => props.draft !== "");
+    const request = ++suggestionsRequest;
+    rememberSuggestionFocus();
+    setLiveSuggestions(null);
+    restoreSuggestionFocus();
+    // An empty Chat that already holds a draft, or a Model list that is not
+    // loaded yet, would spend a Model call nobody can see: skip it.
+    if (!botId || !conversation || blocked || !empty || untrack(() => props.draft !== "")) return;
+    const requested = language.startsWith("zh") ? "zh" : "en";
+    void props.commands
+      .command("chat_suggestions", { bot: botId, locale: requested })
+      .then((answer) => {
+        if (
+          request !== suggestionsRequest ||
+          draftTouched ||
+          props.draft !== "" ||
+          props.messages.length > 0
+        ) {
+          return;
+        }
+        const suggestions = liveSuggestionsFrom(answer);
+        if (suggestions !== null) {
+          rememberSuggestionFocus();
+          setLiveSuggestions(suggestions);
+          restoreSuggestionFocus();
+        }
+      })
+      .catch(() => {
+        // The command arrived with protocol 40, so an older Space refuses
+        // this client's hello before any request leaves; any other refusal
+        // or timeout keeps the static copy silently. The reader is never
+        // interrupted.
+      });
+  });
   const staticSuggestions = () => STATIC_SUGGESTION_KEYS.map((key) => t(key));
   const shownSuggestions = () => liveSuggestions() ?? staticSuggestions();
   const canControl = () =>
@@ -965,6 +1011,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   }
                 >
                   <div
+                    ref={(element) => {
+                      suggestionsBox = element;
+                    }}
                     class={`chat__suggestions${liveSuggestions() !== null ? " chat__suggestions--live" : ""}`}
                   >
                     <For each={shownSuggestions()}>

@@ -86,6 +86,9 @@ pub struct CommandPlane {
     pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
+    /// The Space's external chat channels, shared with the live server so a
+    /// management write clears the same in-memory target a command does.
+    pub(crate) channels: Option<Arc<crate::channel::Channels>>,
     /// The shared lightweight read-only LLM helper.
     pub(crate) assist: crate::assist_llm::Assist,
     /// The command layer's in-memory cache of validated empty-Chat suggestions.
@@ -274,7 +277,7 @@ impl CommandPlane {
             local_plugins: self.local_plugins.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
-            channels: None,
+            channels: self.channels.as_deref(),
             identity: &self.identity,
             links: &self.links,
             processes: self.process_sessions(),

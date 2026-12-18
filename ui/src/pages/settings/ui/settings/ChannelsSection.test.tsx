@@ -388,19 +388,31 @@ describe("the WeChat channel section", () => {
     expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
   });
 
-  it("keeps the plain target line when no target is available", async () => {
+  it("offers the way back to following the Primary Bot when an explicit target is gone", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
       channels: [
         connected({ target_follows_primary: false, target_bot_id: null, target_bot_name: null }),
       ],
     });
+    const patch = vi
+      .spyOn(api, "patchChannel")
+      .mockImplementation(async (_kind, values) => connected(values));
     const view = renderSection();
 
-    await waitFor(() => expect(view.container.textContent).toContain("Target Bot"));
-    expect(view.container.textContent).toContain("No Bot selected");
-    expect(view.queryByRole("button", { name: "Follow the Primary Bot again" })).toBeNull();
+    await waitFor(() => expect(view.container.textContent).toContain("Talking to: no Bot yet"));
+    expect(view.container.textContent).toContain(
+      "Once you create a Bot, WeChat follows your Primary Bot automatically.",
+    );
     expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
+    const follow = view.getByRole<HTMLButtonElement>("button", {
+      name: "Follow the Primary Bot again",
+    });
+    fireEvent.click(follow);
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { follow_primary: true }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Talking to: Primary Bot · Scout"),
+    );
   });
 
   it("stops polling the login when the QR scan page closes", async () => {

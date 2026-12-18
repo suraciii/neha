@@ -11,6 +11,7 @@
 - `folder-reference`: Dragging a folder into the message box inserts its path in the desktop app for a Bot on this computer, and shows one hint line otherwise.
 - `background-processes`: The Chat header pill and **Activity → Computer** list background processes, with a tool badge for `dsh`/`pi`/`codex`/`claude`, copyable working directory, session identifier, and output, a live read-only terminal preview, a wide terminal dialog, and a two-step Stop on every surface.
 - `chat-persistence`: Restarting `neha serve` and confirming Chat history and workspace files survive.
+- `chat-suggestions`: An empty Bot Chat shows three starting suggestions immediately (static copy), then the server's `chat_suggestions` command may replace them in place with three validated Model suggestions grounded in the Bot's name, description, working instructions, recent Boards, and owner Guidelines. The answer is cached per Account and redacted context fingerprint, concurrent opens share one upstream call, and an off-spec reply cools that context for 30 seconds before another Model call.
 
 ## How to get to it (user POV)
 
@@ -22,6 +23,7 @@
 - With a background process running (for example a Bot that called `process_start` with `background: true`), the Chat header shows **1 background process**. Open it to check the tool badge, working directory copy, session copy or resume command copy, and the inline terminal that refreshes while the process runs. Expand it (`.process-dialog-open`) to check the wide read-only dialog closes the Popover, keeps its final frame after a two-step Stop, and shows **Output is no longer kept for this process.** when the Computer drops the ended session; closing the dialog returns focus to `.chat__processes`. At 390px confirm the toolbar does not overflow.
 - With a File delivered in a Chat, check the File card, a row-style File row (for example in a Board's Library), the image preview and its viewer, and the Bot Library's File rows. In the desktop app each offers **Open** and **Save as…** and no `a[download]`; in a browser the `a[download]` download link stays and no Open/Save actions appear. **Open** opens a regular File with the system application; **Save as…** opens the native save dialog and dismissing it adds no message. Open an executable or script File (such as `tool.sh`): it is shown in the file manager instead of run, and the card says **Showed the file in the file manager**.
 - Drag a folder into the message box. In the desktop app with a Bot on this computer (or a Bot member in a Group on this computer), the folder's path is inserted at the caret as plain text and no attachment appears. Otherwise, including in a browser, for a Bot on another computer, or when the path cannot be resolved, no attachment appears and the composer shows **To reference a folder, drag it into the Neha desktop app or paste its path.** Dragging regular files still attaches them as Files, up to 10 at once.
+- Open an empty Bot Chat whose Bot has a Model. Three suggestion buttons appear at once; when the Model answers, their labels change in place without clearing the draft or the composer. Click one without sending: it fills the message box and keeps the draft editable. Reopen the same empty Chat: the same three suggestions return from the fingerprint cache (no second Model call). Edit the Bot's description or working instructions and reopen: the context changes and a new Model call runs.
 - CLI entry points: `neha bot create <name>`, `neha chat list`, `neha chat send --bot <name> "<text>" --follow`.
 
 ## Driving it with control-neha
@@ -50,6 +52,14 @@ For the desktop File and folder-reference checks, run the focused UI and desktop
 pnpm --dir ui exec vitest run src/shared/ui/FileCard/FileCard.test.tsx src/pages/chat/ui/BotLibrary.test.tsx src/pages/chat/ui/chat/useComposer.test.tsx src/pages/chat/ui/botPanel/ComputerTab.test.tsx
 node --test apps/desktop/test/workspace-bridge.test.js
 ```
+
+For the empty-Chat suggestions path, inspect `chat_suggestions` in the browser network/WS frames or run the focused command tests:
+
+```bash
+cargo test -p neha-space --all-features --lib -- commands::suggestions:: commands::tests::suggestions::
+```
+
+Server entry points: `crates/neha-space/src/commands/suggestions.rs` (`chat_suggestions`, `SuggestionCache`), `crates/neha-space/src/commands/tests/suggestions.rs`, and the client effect in `ui/src/pages/chat/ui/chat/MessageTimeline.tsx` (stable string key; dynamic replacement keeps suggestion focus).
 
 ## Gotchas
 

@@ -18,6 +18,7 @@ use neha_channel::{InboundMedia, MediaKind};
 
 use super::channel_outbound as outbound;
 use crate::channel::{ChannelConnection, ChannelInbound, ChannelStatus};
+use crate::channel::{DeliveredCard, DeliveredCardKind};
 use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
@@ -93,6 +94,7 @@ pub(crate) enum ControlText {
 }
 
 /// The one waiting request a bare word may answer.
+#[derive(Debug)]
 enum Pending {
     /// An Approval that waits.
     Approval { approval: Id },
@@ -106,6 +108,23 @@ enum Pending {
     /// A credential request.
     Vault { request: Id },
 }
+
+/// What a bare reply (one without an `#A`/`#Q` tag) may answer right now.
+#[derive(Debug)]
+enum BareReply {
+    /// No delivered waiting card is still pending for this connection.
+    None,
+    /// Exactly one delivered card waits, but outside the target Chat: a bare
+    /// reply is an ordinary Chat message and never settles it.
+    CrossContainer,
+    /// Exactly one delivered card waits in the target Chat.
+    TargetChat(Pending),
+    /// Two or more delivered cards still wait: only a numbered tag is safe.
+    Ambiguous,
+}
+
+/// The guidance when several delivered cards compete for one bare reply.
+const AMBIGUOUS_REPLY: &str = "当前有多条待处理请求，请带编号回复：审批用 1 #A<n> 允许、0 #A<n> 拒绝；提问用 回答内容 #Q<编号> 或 /skip #Q<编号>。用 /status 查看全部待处理。";
 
 /// How one inbound message's text may be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,24 +473,23 @@ async fn dispatch(
         }
         ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
-    if !text.is_empty()
-        && let Some(pending) = only_pending(server, chat).await
-        && settle_pending(
-            server, connection, account, session, inbound, pending, text, &control,
-        )
-        .await?
-    {
-        return Ok(());
-    }
-    if !text.is_empty()
-        && !chat_waiting_exists(server, chat).await
-        && let Some(pending) = unique_answerable_pending(server, account.id, chat).await
-        && settle_pending(
-            server, connection, account, session, inbound, pending, text, &control,
-        )
-        .await?
-    {
-        return Ok(());
+    if !text.is_empty() {
+        match bare_reply(server, connection, account.id, chat).await {
+            BareReply::None | BareReply::CrossContainer => {}
+            BareReply::Ambiguous => {
+                reply(server, connection, AMBIGUOUS_REPLY).await;
+                return Ok(());
+            }
+            BareReply::TargetChat(pending) => {
+                if settle_pending(
+                    server, connection, account, session, inbound, pending, text, &control,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+            }
+        }
     }
     send_message(server, connection, account, session, inbound, chat, text).await
 }
@@ -578,6 +596,11 @@ fn tagged_question_match(state: &State, account: Id, tag: &str) -> TaggedQuestio
         if crate::channel::batch::question_tag_hex(question.question) != tag {
             continue;
         }
+        // An unauthorised Question tag must look exactly like one that never
+        // existed: check the read authority before reporting it as known.
+        if state.question_refusal(question, account).is_some() {
+            continue;
+        }
         known = true;
         if !question.pending() {
             continue;
@@ -586,9 +609,6 @@ fn tagged_question_match(state: &State, account: Id, tag: &str) -> TaggedQuestio
             continue;
         };
         if run.status != RunStatus::Waiting || run.question != Some(question.question) {
-            continue;
-        }
-        if state.question_refusal(question, account).is_some() {
             continue;
         }
         found.push((question.question, question.input.options.clone()));
@@ -847,61 +867,193 @@ async fn decide_approval(
     .await
 }
 
-/// Returns the one Approval in this Chat, when exactly one waits.
-async fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
-    let approvals = server
+/// Resolves what one bare reply may settle for this connection.
+///
+/// Only cards the outbound loop actually delivered to this connection count.
+/// A card still inside its four-second window, or one that only exists in a
+/// Board or Group, never swallows an ordinary Chat message or approves work
+/// the User never saw.
+async fn bare_reply(
+    server: &SpaceServer,
+    connection: &ChannelConnection,
+    account: Id,
+    target_chat: Id,
+) -> BareReply {
+    let delivered = server.channels.delivered_cards(connection.id);
+    if delivered.is_empty() {
+        return BareReply::None;
+    }
+    let Ok(approvals) = server.store.reader().pending_approvals(None, false).await else {
+        return BareReply::None;
+    };
+    let Ok(vault_requests) = server
         .store
         .reader()
-        .pending_approvals(Some(chat), false)
+        .pending_vault_requests(Some(account), None, false)
         .await
-        .ok()?;
-    let vault_requests = server
-        .store
-        .reader()
-        .pending_vault_requests(None, Some(chat), false)
-        .await
-        .ok()?;
-    let state = server.state.read().ok()?;
+    else {
+        return BareReply::None;
+    };
+    let Ok(state) = server.state.read() else {
+        return BareReply::None;
+    };
+    let (reply, live) = delivered_bare_reply(
+        &state,
+        account,
+        target_chat,
+        &delivered,
+        &approvals,
+        &vault_requests,
+    );
+    server.channels.retain_delivered(connection.id, &live);
+    reply
+}
+
+/// Decides what one bare reply addresses from the delivered cards that are
+/// still live and answerable.
+fn delivered_bare_reply(
+    state: &State,
+    account: Id,
+    target_chat: Id,
+    delivered: &[DeliveredCard],
+    pending_approvals: &[crate::state::ApprovalView],
+    pending_vault_requests: &[crate::state::VaultRequestView],
+) -> (BareReply, Vec<DeliveredCard>) {
+    let mut live = Vec::new();
     let mut pending = Vec::new();
-    for view in &approvals {
-        if view.chat == chat && view.decided.is_none() && !view.expired {
-            pending.push(Pending::Approval {
-                approval: view.approval,
-            });
+    for card in delivered {
+        match card.kind {
+            DeliveredCardKind::Approval => {
+                let Some(view) = pending_approvals
+                    .iter()
+                    .find(|view| view.approval == card.id)
+                else {
+                    continue;
+                };
+                if view.decided.is_some() || view.expired {
+                    continue;
+                }
+                if state.is_threaded_container(view.chat)
+                    && !state.reads_container(view.chat, account)
+                {
+                    continue;
+                }
+                let Some(audience) = state.approval_audience(view, account) else {
+                    continue;
+                };
+                if !audience.can_answer {
+                    continue;
+                }
+                live.push(*card);
+                pending.push((
+                    state.container_kind(view.chat),
+                    view.chat,
+                    Pending::Approval {
+                        approval: view.approval,
+                    },
+                ));
+            }
+            DeliveredCardKind::Question => {
+                let Some(view) = state.questions.get(&card.id) else {
+                    continue;
+                };
+                if !view.pending() {
+                    continue;
+                }
+                if state.is_threaded_container(view.chat)
+                    && !state.reads_container(view.chat, account)
+                {
+                    continue;
+                }
+                let Some(run) = state.runs.get(&view.run) else {
+                    continue;
+                };
+                if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+                    continue;
+                }
+                if state.question_refusal(view, account).is_some() {
+                    continue;
+                }
+                live.push(*card);
+                pending.push((
+                    state.container_kind(view.chat),
+                    view.chat,
+                    Pending::Question {
+                        question: view.question,
+                        options: view.input.options.clone(),
+                    },
+                ));
+            }
+            DeliveredCardKind::Vault => {
+                let Some(view) = pending_vault_requests
+                    .iter()
+                    .find(|view| view.request == card.id)
+                else {
+                    continue;
+                };
+                if !view.pending() || view.acting != account {
+                    continue;
+                }
+                if state.runs.get(&view.run).and_then(|run| run.active_wait())
+                    != Some(ActiveWait::VaultRequest(view.request))
+                {
+                    continue;
+                }
+                if state.credential_refusal(view, account).is_some() {
+                    continue;
+                }
+                live.push(*card);
+                pending.push((
+                    state.container_kind(view.chat),
+                    view.chat,
+                    Pending::Vault {
+                        request: view.request,
+                    },
+                ));
+            }
+            DeliveredCardKind::Takeover => {
+                let Some(view) = state.runs.values().find(|view| {
+                    view.waiting.as_ref().is_some_and(|waiting| {
+                        outbound::takeover_wait_pending(waiting) && waiting.request == Some(card.id)
+                    })
+                }) else {
+                    continue;
+                };
+                if view.quiet || view.subagent.is_some() {
+                    continue;
+                }
+                if state.takeover_refusal(view, account).is_some() {
+                    continue;
+                }
+                let Some(request) = view.waiting.as_ref().and_then(|waiting| waiting.request)
+                else {
+                    continue;
+                };
+                live.push(*card);
+                pending.push((
+                    state.container_kind(view.chat),
+                    view.chat,
+                    Pending::Takeover {
+                        run: view.id,
+                        request,
+                    },
+                ));
+            }
         }
     }
-    for view in state.questions.values() {
-        if view.chat == chat && view.pending() {
-            pending.push(Pending::Question {
-                question: view.question,
-                options: view.input.options.clone(),
-            });
-        }
+    if pending.is_empty() {
+        return (BareReply::None, live);
     }
-    for view in &vault_requests {
-        if view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered {
-            pending.push(Pending::Vault {
-                request: view.request,
-            });
-        }
+    if pending.len() > 1 {
+        return (BareReply::Ambiguous, live);
     }
-    for view in state.runs.values() {
-        if view.chat == chat
-            && let Some(waiting) = &view.waiting
-            && outbound::takeover_wait_pending(waiting)
-            && let Some(request) = waiting.request
-        {
-            pending.push(Pending::Takeover {
-                run: view.id,
-                request,
-            });
-        }
-    }
-    if pending.len() == 1 {
-        pending.pop()
+    let (container, chat, item) = pending.pop().expect("one pending");
+    let reply = if container == Some(ContainerKind::Chat) && chat == target_chat {
+        BareReply::TargetChat(item)
     } else {
-        None
-    }
+        BareReply::CrossContainer
+    };
+    (reply, live)
 }
 
 /// Answers every pending Approval in this Chat with Allow once.
@@ -1065,202 +1217,6 @@ async fn answer_question(
         confirmation,
     )
     .await
-}
-
-/// Returns whether this Chat still has any waiting item.
-async fn chat_waiting_exists(server: &SpaceServer, chat: Id) -> bool {
-    let Ok(approvals) = server
-        .store
-        .reader()
-        .pending_approvals(Some(chat), false)
-        .await
-    else {
-        return true;
-    };
-    let Ok(vault_requests) = server
-        .store
-        .reader()
-        .pending_vault_requests(None, Some(chat), false)
-        .await
-    else {
-        return true;
-    };
-    let Ok(state) = server.state.read() else {
-        return true;
-    };
-    approvals
-        .iter()
-        .any(|view| view.chat == chat && view.decided.is_none() && !view.expired)
-        || state
-            .questions
-            .values()
-            .any(|view| view.chat == chat && view.pending())
-        || vault_requests.iter().any(|view| {
-            view.chat == chat && !view.saved && !view.declined && !view.expired && !view.answered
-        })
-        || state.runs.values().any(|view| {
-            view.chat == chat
-                && view
-                    .waiting
-                    .as_ref()
-                    .is_some_and(outbound::takeover_wait_pending)
-        })
-}
-
-/// Returns the one waiting item this account may answer outside its Chat.
-///
-/// The target Bot's Chat's bare-answer rules run first; this fallback only
-/// runs when that Chat has nothing waiting. Only Boards and Groups and the
-/// target Chat itself are addressable: another Bot's private Chat and items
-/// the channel never sends (Credential and Control requests outside the
-/// target Chat) are not answered by a bare reply. Two or more answerable
-/// items are ambiguous and answer `None`.
-async fn unique_answerable_pending(
-    server: &SpaceServer,
-    account: Id,
-    target_chat: Id,
-) -> Option<Pending> {
-    let approvals = server
-        .store
-        .reader()
-        .pending_approvals(None, false)
-        .await
-        .ok()?;
-    let vault_requests = server
-        .store
-        .reader()
-        .pending_vault_requests(Some(account), None, false)
-        .await
-        .ok()?;
-    let state = server.state.read().ok()?;
-    unique_answerable_pending_with(&state, account, target_chat, &approvals, &vault_requests)
-}
-
-/// Returns the one pending item `account` may answer in any container.
-#[cfg(test)]
-fn unique_answerable_pending_in_state(
-    state: &State,
-    account: Id,
-    target_chat: Id,
-) -> Option<Pending> {
-    let vault_requests: Vec<crate::state::VaultRequestView> =
-        state.vault_requests.values().cloned().collect();
-    unique_answerable_pending_with(
-        state,
-        account,
-        target_chat,
-        &state.approvals,
-        &vault_requests,
-    )
-}
-
-fn unique_answerable_pending_with(
-    state: &State,
-    account: Id,
-    target_chat: Id,
-    pending_approvals: &[crate::state::ApprovalView],
-    pending_vault_requests: &[crate::state::VaultRequestView],
-) -> Option<Pending> {
-    let mut pending = Vec::new();
-    for view in pending_approvals {
-        if view.decided.is_some() || view.expired {
-            continue;
-        }
-        if !addressable_conversation(state, view.chat, target_chat)
-            || !matches!(
-                state.container_kind(view.chat),
-                Some(ContainerKind::Chat | ContainerKind::Group | ContainerKind::Board)
-            )
-        {
-            continue;
-        }
-        if state.is_threaded_container(view.chat) && !state.reads_container(view.chat, account) {
-            continue;
-        }
-        let Some(audience) = state.approval_audience(view, account) else {
-            continue;
-        };
-        if !audience.can_answer {
-            continue;
-        }
-        pending.push(Pending::Approval {
-            approval: view.approval,
-        });
-    }
-    for view in state.questions.values() {
-        if !view.pending() {
-            continue;
-        }
-        if !addressable_conversation(state, view.chat, target_chat) {
-            continue;
-        }
-        let Some(run) = state.runs.get(&view.run) else {
-            continue;
-        };
-        if run.status != RunStatus::Waiting || run.question != Some(view.question) {
-            continue;
-        }
-        if state.question_refusal(view, account).is_some() {
-            continue;
-        }
-        pending.push(Pending::Question {
-            question: view.question,
-            options: view.input.options.clone(),
-        });
-    }
-    for view in pending_vault_requests {
-        if !view.pending() || view.acting != account {
-            continue;
-        }
-        if !target_chat_only(state, view.chat, target_chat) {
-            continue;
-        }
-        if state.credential_refusal(view, account).is_some() {
-            continue;
-        }
-        let waiting = state
-            .runs
-            .get(&view.run)
-            .is_some_and(|run| run.active_wait() == Some(ActiveWait::VaultRequest(view.request)));
-        if waiting {
-            pending.push(Pending::Vault {
-                request: view.request,
-            });
-        }
-    }
-    for view in state.runs.values() {
-        if let Some(waiting) = &view.waiting
-            && outbound::takeover_wait_pending(waiting)
-            && target_chat_only(state, view.chat, target_chat)
-            && state.takeover_refusal(view, account).is_none()
-            && let Some(request) = waiting.request
-        {
-            pending.push(Pending::Takeover {
-                run: view.id,
-                request,
-            });
-        }
-    }
-    if pending.len() == 1 {
-        pending.pop()
-    } else {
-        None
-    }
-}
-
-/// Whether a bare reply may address one Conversation: the target Bot's Chat,
-/// or a Board or Group. Another Bot's private Chat stays out of the fallback.
-fn addressable_conversation(state: &State, chat: Id, target_chat: Id) -> bool {
-    match state.container_kind(chat) {
-        Some(ContainerKind::Chat) => chat == target_chat,
-        Some(ContainerKind::Group | ContainerKind::Board) => true,
-        None => false,
-    }
-}
-
-/// Whether one waiting item belongs to the target Bot's Chat itself.
-fn target_chat_only(state: &State, chat: Id, target_chat: Id) -> bool {
-    state.container_kind(chat) == Some(ContainerKind::Chat) && chat == target_chat
 }
 
 /// Returns the Chat's active Run, when one works or waits.
@@ -2293,10 +2249,11 @@ mod tests {
             }
             _ => panic!("the owner should match the pending Question"),
         }
-        // Another User's tag lookup never reveals a Chat Question as answerable.
+        // Another User's tag lookup must look exactly like a tag that never
+        // existed: no Handled/Missing oracle for a private Question.
         assert!(matches!(
             tagged_question_match(&state, other, &tag),
-            TaggedQuestionMatch::Handled
+            TaggedQuestionMatch::Missing
         ));
         let missing = crate::channel::batch::question_tag_hex(Id::new());
         assert!(matches!(
@@ -2331,56 +2288,52 @@ mod tests {
         assert_eq!(pending_approvals(&state, board), vec![board_approval]);
     }
 
-    #[test]
-    fn a_bare_reply_addresses_only_the_target_chat_or_a_shared_item() {
-        let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
-        match unique_answerable_pending_in_state(&state, owner, chat) {
-            Some(Pending::Question {
-                question: found, ..
-            }) => assert_eq!(found, question),
-            _ => panic!("the one pending target-Chat Question should be bare-answerable"),
-        }
-        // A Question in another Bot's private Chat is never bare-answerable and
-        // does not make the target Chat's single Question ambiguous.
-        let second_chat = Id::new();
-        let second_run = Id::new();
-        let second_question = Id::new();
-        state.chats.insert(
-            second_chat,
-            crate::state::ChatView {
-                id: second_chat,
-                owner,
-                bot,
-                status: ChatStatus::Idle,
-                active_run: None,
-                plan: None,
-                waiting: None,
-                background: None,
-                last_message_preview: None,
-            },
+    /// A shared standalone Board with a waiting Question and its Bot member.
+    fn add_board_question(state: &mut State, owner: Id, bot: Id, text: &str) -> (Id, Id, Id) {
+        use crate::state::{BoardView, QuestionView};
+        let board = Id::new();
+        let run = Id::new();
+        let question = Id::new();
+        state.boards.insert(
+            board,
+            serde_json::from_value::<BoardView>(serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Shared Board",
+                "description": "shared",
+                "standalone": true,
+                "claimants": [bot],
+                "tags": [],
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "members": [{
+                    "member": {"kind": "bot", "id": bot},
+                    "role": "post",
+                }],
+            }))
+            .expect("a Board view"),
         );
         let mut run_view = crate::commands::fixtures::run_view(None);
-        run_view.id = second_run;
-        run_view.chat = second_chat;
+        run_view.id = run;
+        run_view.chat = board;
         run_view.bot = bot;
         run_view.acting = owner;
         run_view.status = RunStatus::Waiting;
-        run_view.question = Some(second_question);
-        state.runs.insert(second_run, run_view);
+        run_view.question = Some(question);
+        state.runs.insert(run, run_view);
         state.questions.insert(
-            second_question,
-            crate::state::QuestionView {
-                question: second_question,
+            question,
+            QuestionView {
+                question,
                 message: Id::new(),
-                run: second_run,
-                chat: second_chat,
+                run,
+                chat: board,
                 bot,
                 acting: owner,
                 step: 1,
                 index: 0,
-                call: "call-q2".to_owned(),
+                call: "call-board-q".to_owned(),
                 input: neha::record::QuestionInput {
-                    text: "Second?".to_owned(),
+                    text: text.to_owned(),
                     options: None,
                     detail: None,
                 },
@@ -2392,53 +2345,337 @@ mod tests {
                 seq: neha::seq::Seq::from_i64(3).unwrap(),
             },
         );
-        match unique_answerable_pending_in_state(&state, owner, chat) {
-            Some(Pending::Question {
-                question: found, ..
-            }) => assert_eq!(found, question),
-            _ => panic!("another Bot's private Chat stays outside the bare reply"),
-        }
-        assert!(
-            unique_answerable_pending_in_state(&state, owner, Id::new()).is_none(),
-            "two private Chats are not cross-container bare-answerable"
+        (board, run, question)
+    }
+
+    /// A shared standalone Board with a waiting Approval and its Bot member.
+    fn add_board_approval(state: &mut State, owner: Id, bot: Id) -> (Id, Id, ApprovalView) {
+        use crate::state::BoardView;
+        let board = Id::new();
+        let run = Id::new();
+        let approval = Id::new();
+        state.boards.insert(
+            board,
+            serde_json::from_value::<BoardView>(serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Shared Board",
+                "standalone": true,
+                "claimants": [bot],
+                "tags": [],
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "members": [{
+                    "member": {"kind": "bot", "id": bot},
+                    "role": "post",
+                }],
+            }))
+            .expect("a Board view"),
         );
-        // A second pending Question in the target Chat makes a bare reply
-        // ambiguous; the card's tag is then required.
-        let third_run = Id::new();
-        let third_question = Id::new();
+        let mut view = approval_view(board, approval, 4, false, false);
+        view.run = run;
+        view.bot = bot;
+        view.acting = owner;
         let mut run_view = crate::commands::fixtures::run_view(None);
-        run_view.id = third_run;
+        run_view.id = run;
+        run_view.chat = board;
+        run_view.bot = bot;
+        run_view.acting = owner;
+        run_view.status = RunStatus::Waiting;
+        run_view.approval = Some(approval);
+        state.runs.insert(run, run_view);
+        let stored = view.clone();
+        state.approvals.push(view);
+        (board, run, stored)
+    }
+
+    /// One target Chat with its own waiting Approval.
+    fn add_chat_approval(state: &mut State, owner: Id, bot: Id, chat: Id) -> (Id, ApprovalView) {
+        let approval = Id::new();
+        let run = Id::new();
+        let mut view = approval_view(chat, approval, 5, false, false);
+        view.run = run;
+        view.bot = bot;
+        view.acting = owner;
+        let mut run_view = crate::commands::fixtures::run_view(None);
+        run_view.id = run;
         run_view.chat = chat;
         run_view.bot = bot;
         run_view.acting = owner;
         run_view.status = RunStatus::Waiting;
-        run_view.question = Some(third_question);
-        state.runs.insert(third_run, run_view);
-        state.questions.insert(
-            third_question,
-            crate::state::QuestionView {
-                question: third_question,
-                message: Id::new(),
-                run: third_run,
-                chat,
-                bot,
-                acting: owner,
-                step: 1,
-                index: 0,
-                call: "call-q3".to_owned(),
-                input: neha::record::QuestionInput {
-                    text: "Third?".to_owned(),
-                    options: None,
-                    detail: None,
-                },
-                decision: None,
-                answer: None,
-                expired: false,
-                closed: false,
-                expires_at: None,
-                seq: neha::seq::Seq::from_i64(4).unwrap(),
-            },
+        run_view.approval = Some(approval);
+        state.runs.insert(run, run_view);
+        let stored = view.clone();
+        state.approvals.push(view);
+        (run, stored)
+    }
+
+    fn card(kind: DeliveredCardKind, id: Id) -> DeliveredCard {
+        DeliveredCard { kind, id }
+    }
+
+    fn settles_bare(reply: &BareReply) -> bool {
+        matches!(reply, BareReply::TargetChat(_))
+    }
+
+    #[test]
+    fn a_shared_question_never_swallows_an_ordinary_private_chat_message() {
+        let (mut state, owner, _other, bot, chat, _run, chat_question) = chat_question_state();
+        // The target Chat has no waiting item; only a shared Board Question
+        // waits. Removing the chat's own question keeps the setup focused.
+        state.questions.remove(&chat_question);
+        if let Some(run) = state.runs.values_mut().next() {
+            run.status = RunStatus::Succeeded;
+            run.question = None;
+        }
+        let (_board, _board_run, board_question) =
+            add_board_question(&mut state, owner, bot, "Board only?");
+        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+
+        // Undelivered shared Question: a bare private message is not settled.
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
+        assert!(matches!(reply, BareReply::None));
+        assert!(!settles_bare(&reply));
+
+        // Delivered shared Question: still never bare-answerable and never
+        // swallows the private Chat message.
+        let shared = [card(DeliveredCardKind::Question, board_question)];
+        let (reply, live) = delivered_bare_reply(&state, owner, chat, &shared, &approvals, &vaults);
+        assert!(
+            matches!(reply, BareReply::CrossContainer),
+            "a shared Board Question must not become a bare Chat answer: {reply:?}"
         );
-        assert!(unique_answerable_pending_in_state(&state, owner, chat).is_none());
+        assert!(!settles_bare(&reply));
+        assert_eq!(live, shared, "the live delivered card stays tracked");
+    }
+
+    #[test]
+    fn an_unseen_approval_is_never_approved_by_a_bare_yes() {
+        let (mut state, owner, _other, bot, chat, _run, _question) = chat_question_state();
+        // Drop the chat's Question and keep only a shared Board Approval that
+        // never reached this connection.
+        state.questions.clear();
+        for run in state.runs.values_mut() {
+            run.status = RunStatus::Succeeded;
+            run.question = None;
+        }
+        let (_board, _board_run, approval) = add_board_approval(&mut state, owner, bot);
+        let approvals = state.approvals.clone();
+        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
+        assert!(
+            matches!(reply, BareReply::None),
+            "an unseen Board Approval is never a bare target: {reply:?}"
+        );
+        let delivered = [card(DeliveredCardKind::Approval, approval.approval)];
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &delivered, &approvals, &vaults);
+        assert!(
+            matches!(reply, BareReply::CrossContainer),
+            "even a delivered Board Approval needs its #A tag: {reply:?}"
+        );
+        assert!(!settles_bare(&reply));
+    }
+
+    #[test]
+    fn a_card_inside_the_four_second_window_is_not_bare_answerable() {
+        let (mut state, owner, _other, bot, chat, _run, question) = chat_question_state();
+        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+
+        // Nothing has been delivered yet: the Question is still waiting in its
+        // four-second batch window and a bare reply is an ordinary message.
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
+        assert!(matches!(reply, BareReply::None));
+        assert!(!settles_bare(&reply));
+
+        // Once the outbound loop records the successful delivery, the Chat's
+        // single card becomes bare-answerable.
+        let delivered = [card(DeliveredCardKind::Question, question)];
+        let (reply, live) =
+            delivered_bare_reply(&state, owner, chat, &delivered, &approvals, &vaults);
+        match reply {
+            BareReply::TargetChat(Pending::Question {
+                question: found, ..
+            }) => assert_eq!(found, question),
+            other => panic!("a delivered target-Chat card must be bare-answerable: {other:?}"),
+        }
+        assert_eq!(live, delivered);
+
+        // A target-Chat Approval that has not been delivered is equally
+        // unsettled: an unseen Approval never gets a silent yes.
+        state.questions.remove(&question);
+        if let Some(run) = state.runs.values_mut().next() {
+            run.status = RunStatus::Running;
+            run.question = None;
+        }
+        let (_run, approval) = add_chat_approval(&mut state, owner, bot, chat);
+        let approvals = state.approvals.clone();
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &[], &approvals, &vaults);
+        assert!(matches!(reply, BareReply::None));
+        let delivered = [card(DeliveredCardKind::Approval, approval.approval)];
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &delivered, &approvals, &vaults);
+        assert!(matches!(reply, BareReply::TargetChat(_)));
+    }
+
+    #[test]
+    fn chat_and_shared_cards_together_require_a_numbered_tag() {
+        let (mut state, owner, _other, bot, chat, chat_run, chat_question) = chat_question_state();
+        let (_board, _board_run, board_question) =
+            add_board_question(&mut state, owner, bot, "Board too?");
+        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+
+        let both = [
+            card(DeliveredCardKind::Question, chat_question),
+            card(DeliveredCardKind::Question, board_question),
+        ];
+        let (reply, live) = delivered_bare_reply(&state, owner, chat, &both, &approvals, &vaults);
+        assert!(
+            matches!(reply, BareReply::Ambiguous),
+            "one Chat card plus one Board card must ask for a numbered tag: {reply:?}"
+        );
+        assert!(!settles_bare(&reply));
+        assert_eq!(live.len(), 2, "both live cards remain tracked");
+
+        // With only the Chat card delivered, the same reply addresses it.
+        let chat_only = [card(DeliveredCardKind::Question, chat_question)];
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &chat_only, &approvals, &vaults);
+        assert!(matches!(reply, BareReply::TargetChat(_)));
+
+        // A target Chat Approval plus any shared live card is ambiguous too.
+        state.questions.remove(&chat_question);
+        if let Some(run) = state.runs.get_mut(&chat_run) {
+            run.status = RunStatus::Running;
+            run.question = None;
+        }
+        let (_run, approval) = add_chat_approval(&mut state, owner, bot, chat);
+        let approvals = state.approvals.clone();
+        let mixed = [
+            card(DeliveredCardKind::Approval, approval.approval),
+            card(DeliveredCardKind::Question, board_question),
+        ];
+        let (reply, _) = delivered_bare_reply(&state, owner, chat, &mixed, &approvals, &vaults);
+        assert!(matches!(reply, BareReply::Ambiguous));
+    }
+
+    #[test]
+    fn a_previous_target_chats_delivered_card_blocks_a_bare_reply() {
+        let (mut state, owner, _other, bot, chat, _run, target_question) = chat_question_state();
+        // A card delivered to the same connection for the Bot Chat it followed
+        // before the target changed still counts as an unresolved delivered
+        // card, so a bare reply must not settle the new target Chat's card.
+        let old_chat = Id::new();
+        state.chats.insert(
+            old_chat,
+            serde_json::from_value::<crate::state::ChatView>(serde_json::json!({
+                "id": old_chat,
+                "owner": owner,
+                "bot": bot,
+            }))
+            .expect("a Chat view"),
+        );
+        let (_old_run, old_approval) = add_chat_approval(&mut state, owner, bot, old_chat);
+        let approvals = state.approvals.clone();
+        let vaults: Vec<crate::state::VaultRequestView> = Vec::new();
+        let delivered = [
+            card(DeliveredCardKind::Question, target_question),
+            card(DeliveredCardKind::Approval, old_approval.approval),
+        ];
+        let (reply, live) =
+            delivered_bare_reply(&state, owner, chat, &delivered, &approvals, &vaults);
+        assert!(
+            matches!(reply, BareReply::Ambiguous),
+            "an old target Chat's delivered card must still make one bare reply ambiguous: {reply:?}"
+        );
+        assert_eq!(
+            live, delivered,
+            "the old target-Chad card is not dropped before the count"
+        );
+
+        // With only the old Chat's card, a bare reply is still not an answer:
+        // it is a message for the current target Chat, and the old card stays
+        // tracked until it is settled by its own tag or disappears.
+        let only_old = [card(DeliveredCardKind::Approval, old_approval.approval)];
+        let (reply, live) =
+            delivered_bare_reply(&state, owner, chat, &only_old, &approvals, &vaults);
+        assert!(matches!(reply, BareReply::CrossContainer));
+        assert_eq!(live, only_old);
+    }
+
+    #[test]
+    fn a_bare_reply_rechecks_answer_permission_and_credential_wait() {
+        use crate::state::VaultRequestView;
+        let (mut state, owner, other, bot, chat, _run, question) = chat_question_state();
+        let approvals: Vec<ApprovalView> = state.approvals.clone();
+        let vaults: Vec<VaultRequestView> = Vec::new();
+        let delivered = [card(DeliveredCardKind::Question, question)];
+        // Another User may not answer the owner's private Chat Question even
+        // if the card were recorded as delivered to them.
+        let (reply, live) =
+            delivered_bare_reply(&state, other, chat, &delivered, &approvals, &vaults);
+        assert!(matches!(reply, BareReply::None));
+        assert!(live.is_empty(), "an unauthorised card is pruned");
+
+        // A Credential card whose Run wait moved on is no longer answerable.
+        state.questions.remove(&question);
+        let run_id = state.runs.keys().next().copied().unwrap();
+        let request = Id::new();
+        {
+            let run = state.runs.get_mut(&run_id).unwrap();
+            run.status = RunStatus::Waiting;
+            run.question = None;
+            run.vault_request = None;
+        }
+        let vault = serde_json::from_value::<VaultRequestView>(serde_json::json!({
+            "request": request,
+            "run": run_id,
+            "chat": chat,
+            "bot": bot,
+            "acting": owner,
+            "step": 1,
+            "index": 0,
+            "call": "call-v",
+            "kind": "secret",
+            "name": "api-key",
+            "label": "API key",
+            "purpose": "call the service",
+            "replace": null,
+            "template": null,
+            "schema": null,
+            "defaults": null,
+            "ephemeral_only": false,
+            "granted_entry": null,
+            "granted_persistent": false,
+            "saved": false,
+            "declined": false,
+            "expired": false,
+            "answered": false,
+            "expires_at": null,
+            "seq": "6",
+        }))
+        .expect("a Vault request view");
+        let delivered_vault = [card(DeliveredCardKind::Vault, request)];
+        let (reply, _) = delivered_bare_reply(
+            &state,
+            owner,
+            chat,
+            &delivered_vault,
+            &approvals,
+            std::slice::from_ref(&vault),
+        );
+        assert!(
+            matches!(reply, BareReply::None),
+            "a Credential request without the Run's active Vault wait is not answerable"
+        );
+        // With the Run waiting on this request and the right acting User, it
+        // becomes the target Chat's single bare-answerable card.
+        state.runs.get_mut(&run_id).unwrap().vault_request = Some(request);
+        let (reply, _) =
+            delivered_bare_reply(&state, owner, chat, &delivered_vault, &approvals, &[vault]);
+        assert!(matches!(
+            reply,
+            BareReply::TargetChat(Pending::Vault { .. })
+        ));
     }
 }

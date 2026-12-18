@@ -17,7 +17,7 @@ pub mod http;
 pub mod offline;
 pub mod service;
 
-pub use service::{ChannelConnection, ChannelStatus, Channels};
+pub use service::{ChannelConnection, ChannelStatus, Channels, DeliveredCard, DeliveredCardKind};
 
 use neha::id::Id;
 
