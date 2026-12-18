@@ -1060,8 +1060,8 @@ async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        50,
-        "a v50 database is now N-3: it upgrades, but keeps its older reader gate"
+        51,
+        "a v51 database is now N-3: it upgrades, but keeps its older reader gate"
     );
 }
 
@@ -3486,8 +3486,8 @@ async fn upgrades_a_version_fifty_one_database_and_backfills_v51_tables() {
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        50,
-        "a v50 database is now N-3: it upgrades, but keeps its older reader gate"
+        51,
+        "a v51 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     assert!(!table_exists(&mut connection, "proj_message_cursors").await);
     assert!(
@@ -3584,11 +3584,11 @@ async fn upgrades_a_version_fifty_one_database_and_backfills_v51_tables() {
 }
 
 #[tokio::test]
-async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills_v52_tables() {
+async fn upgrades_a_version_fifty_two_database_and_backfills_v52_tables() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
 
-    // Roll back to a schema 51 state: drop all 18 v52 tables, recreate
+    // Roll back to a schema 52 state: drop all 18 v52 tables, recreate
     // `proj_questions` without the 3 new columns, and populate representative
     // rows across all 31 Batch 2 kinds in `space_entities`.
     for table in super::V52_TABLES.iter().rev() {
@@ -3975,11 +3975,11 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
         .await
         .unwrap();
     }
-    sqlx::query("PRAGMA user_version = 51")
+    sqlx::query("PRAGMA user_version = 52")
         .execute(&mut connection)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '51' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '52' WHERE key = 'min_reader_version'")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -4182,4 +4182,49 @@ async fn upgrades_a_version_fifty_two_database_to_schema_fifty_three_and_drops_s
     // Re-running migrate on v53 is idempotent.
     migrate(&mut connection).await.unwrap();
     assert!(!table_exists(&mut connection, "space_entities").await);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_three_database_to_schema_fifty_four_and_adds_message_files() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    async fn message_columns(connection: &mut sqlx::SqliteConnection) -> Vec<String> {
+        sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(connection)
+            .await
+            .unwrap()
+    }
+    assert!(
+        message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|name| name == "files_json"),
+        "a fresh schema must carry proj_messages.files_json"
+    );
+
+    // Simulate a schema 53 database that predates the ordered File list.
+    sqlx::query("ALTER TABLE proj_messages DROP COLUMN files_json")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 53")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '53' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert!(
+        message_columns(&mut connection)
+            .await
+            .iter()
+            .any(|name| name == "files_json"),
+        "upgrading from v53 must add proj_messages.files_json"
+    );
+    migrate(&mut connection).await.unwrap();
 }

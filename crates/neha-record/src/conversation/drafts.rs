@@ -390,7 +390,7 @@ impl MessageDraft {
         } else if let Some(file) = files.first()
             && !data.get("file").is_some_and(|value| !value.is_null())
         {
-            // A single File keeps the schema 4 shape so an older reader still
+            // A single File keeps the earlier shape so an older reader still
             // reads it; only a Message carrying several Files needs version 5.
             data["file"] = json!(file);
         }

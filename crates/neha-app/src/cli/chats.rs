@@ -1555,7 +1555,7 @@ fn read_rows(messages: &[MessageView], escape: bool) -> Vec<String> {
         } else {
             format!("[{seq}] {author}: {text}")
         });
-        if let Some(file) = message.file {
+        for file in message.file_ids() {
             let file = file.to_string();
             let file = if escape { escape_text(&file) } else { file };
             rows.push(format!("  file {file}"));

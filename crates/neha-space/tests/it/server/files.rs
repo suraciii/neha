@@ -277,9 +277,14 @@ async fn inline_download_only_accepts_safe_images_audio_and_pdfs() {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(revalidated.status(), reqwest::StatusCode::NOT_MODIFIED, "{name}");
             assert_eq!(
-                revalidated.headers()["x-content-type-options"], "nosniff",
+                revalidated.status(),
+                reqwest::StatusCode::NOT_MODIFIED,
+                "{name}"
+            );
+            assert_eq!(
+                revalidated.headers()["x-content-type-options"],
+                "nosniff",
                 "{name}"
             );
             assert_eq!(

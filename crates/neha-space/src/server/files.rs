@@ -1455,7 +1455,10 @@ const PDF_INLINE_CSP: &str = "default-src 'none'; sandbox";
 /// `304` revalidation: a cached PDF must keep its sandboxing policy instead of
 /// falling back to the Space-wide document policy.
 fn add_inline_headers(headers: &mut HeaderMap, media_type: &str) {
-    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
     if normalized_media_type(media_type) == "application/pdf" {
         headers.insert(
             "content-security-policy",
