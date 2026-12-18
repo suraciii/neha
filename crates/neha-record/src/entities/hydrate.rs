@@ -1,10 +1,12 @@
-//! Hydrates Hot [`State`] from validated `space_entities` and authoritative
-//! projection rows.
+//! Hydrates the bounded Hot directory cache ([`State`]) from authoritative
+//! canonical SQL rows.
 //!
 //! This reconstructs every Hot control-plane and active-run collection without
-//! reading event history or CBOR snapshots. Historical collections (`messages`,
-//! `files`, `pages`, `group_threads`, `compactions`, `standing_firings`, and
-//! terminal `runs`) stay empty and are served from the SQL projection tables.
+//! reading event history or CBOR snapshots. Historical and large collections
+//! (`messages`, `files`, `pages`, `page_acls`, `tasks`, `approvals`,
+//! `memories`, `vault_requests`, `vault_uses`, `group_threads`, `compactions`,
+//! `standing_firings`, and terminal `runs`) stay empty and are served directly
+//! from SQL.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -17,7 +19,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::VaultBots;
 
-use crate::projection::{ActiveRunEntryRow, HotProjectionRows, StoredEntityRow};
+use crate::projection::{ActiveRunEntryRow, HotProjectionRows};
 use crate::state::{
     AccessView, ActionView, BoardView, BotView, ChatStatus, ChatView, ComputerView,
     GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView, QuestionView,
@@ -26,8 +28,8 @@ use crate::state::{
 };
 
 use super::dto::{
-    ActionDto, ActiveRunDto, EntityKindName, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto,
-    RunSteerDto, StepDto, WaitSkipDto,
+    ActionDto, ActiveRunDto, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto, RunSteerDto,
+    StepDto, WaitSkipDto,
 };
 
 /// Builds the durable view one recorded Computer describes.
@@ -113,61 +115,29 @@ pub fn recorded_computer(
     })
 }
 
-/// Reconstructs Hot [`State`] from a trusted Space's `space_entities` and Hot
-/// projection rows.
+/// Reconstructs Hot [`State`] from a trusted Space's authoritative canonical
+/// SQL rows.
 ///
-/// Fails closed if any row has an unknown kind, wrong DTO version, invalid
-/// identity/security invariants, missing singleton `space_settings`, terminal
-/// `active_run`, orphaned Run child row, or corrupt/mismatched Hot projection row.
+/// Fails closed if any row violates identity/security invariants, is missing
+/// singleton `space_settings`, stores a terminal `active_run`, carries an
+/// orphaned Run child row, or has corrupt/mismatched Hot rows.
 #[cfg(any(test, feature = "test-support"))]
-pub fn hydrate_hot_state(
-    rows: &[StoredEntityRow],
-    hot_projections: &HotProjectionRows,
-) -> Result<State, String> {
-    hydrate_hot_state_checked(rows, hot_projections, None)
+pub fn hydrate_hot_state(hot_projections: &HotProjectionRows) -> Result<State, String> {
+    hydrate_hot_state_checked(hot_projections, None)
 }
 
-/// Validates and reconstructs Hot [`State`] from `space_entities` and
-/// authoritative Hot projection rows in a single pass.
+/// Validates and reconstructs Hot [`State`] from authoritative canonical SQL
+/// rows in a single pass.
 ///
 /// When `max_updated_seq` is supplied (the certified `projection_seq` /
 /// `last_seq`), any row whose cursor exceeds it fails validation so the caller
-/// rebuilds from seq0 instead of trusting ahead-of-cursor rows.
+/// rebuilds from seq0 (when unpruned) instead of trusting ahead-of-cursor rows.
 pub fn hydrate_hot_state_checked(
-    rows: &[StoredEntityRow],
     hot_projections: &HotProjectionRows,
     max_updated_seq: Option<Seq>,
 ) -> Result<State, String> {
-    let invalid = |kind: &str, id: &str, reason: String| {
-        format!("required entity {kind} {id} is unreadable: {reason}")
-    };
-
     let mut state = State::default();
-
-    for row in rows {
-        if let Some(last_seq) = max_updated_seq
-            && row.updated_seq > last_seq.as_i64()
-        {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                "updated_seq is ahead of projection_seq".to_owned(),
-            ));
-        }
-        // All 43 legacy `space_entities` kinds are retired and hydrated from
-        // their canonical SQL tables in `hot_projections`; any unrecognized
-        // kind still fails closed so corrupt rows trigger recovery.
-        if EntityKindName::parse(&row.kind).is_none() {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                "unknown entity kind".to_owned(),
-            ));
-        }
-    }
-
     hydrate_hot_projections(&mut state, hot_projections, max_updated_seq)?;
-
     Ok(state)
 }
 

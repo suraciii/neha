@@ -22,7 +22,6 @@ pub mod crypto;
 pub mod db;
 pub(crate) mod deployment;
 pub mod diagnostics;
-pub(crate) mod entities;
 pub(crate) mod error;
 pub mod home;
 pub mod identity;
@@ -128,8 +127,8 @@ pub use server::{start_with_clock, start_with_worker_config};
 pub use space::{HostedSpace, OpeningSpace, Running, UnloadMode, UnloadOutcome};
 pub use state::{
     BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView,
-    HotControlState, MessageView, ModelView, ProviderView, RunStatus, RunView, SharedState, State,
-    StateRef, UserView,
+    HotControlState, MessageView, ModelView, ProviderView, RunStatus, RunView, SharedState,
+    SpaceDirectoryCache, State, StateRef, UserView,
 };
 pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, StoreError};
 

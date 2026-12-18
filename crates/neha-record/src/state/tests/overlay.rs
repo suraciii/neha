@@ -119,9 +119,6 @@ fn apply_both(
         Err(error) => {
             if matches!(
                 &error,
-                CommitPlanError::Entity { message } if message.contains("duplicate entity id")
-            ) || matches!(
-                &error,
                 CommitPlanError::Projection { message }
                     if message.contains("duplicate projection primary key")
             ) {

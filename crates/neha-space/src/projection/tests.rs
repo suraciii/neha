@@ -13,7 +13,6 @@ use sqlx::Acquire as _;
 use sqlx::Row;
 use tempfile::tempdir;
 
-use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
 use crate::search::fold_search_text;
 use crate::state::{
@@ -24,6 +23,7 @@ use crate::store::read::{
     BotReplyQuery, FromDbRow, HandoffBudgetRequest, HistorySnapshot, MESSAGE_COLUMNS,
 };
 use crate::store::{AppendRequest, ProjectedStore, Store};
+use neha_record::entities::{EntityKindName, EntityPayload};
 
 use super::*;
 
@@ -511,7 +511,7 @@ async fn sqlite_append_materializes_private_tables_fts_and_rolls_back_together()
 
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
-    let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
+    let rollback_tables = ["events", "commands", "space_users", "proj_messages"];
     let mut before_counts = Vec::new();
     for table in rollback_tables {
         before_counts.push((table, count(&pool, table).await));
@@ -716,7 +716,6 @@ async fn sqlite_recreated_run_id_replaces_old_actions_and_finished_history_remai
             .await
             .unwrap();
     assert_eq!(active_run_rows, 1);
-    assert_eq!(count(&pool, "space_entities").await, 0);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -1128,7 +1127,6 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
     assert_eq!(count(&pool, "proj_run_actions").await, 2);
     assert_eq!(thread_status(&pool, group_root).await, "working");
     assert_eq!(count(&pool, "active_runs").await, 2);
-    assert_eq!(count(&pool, "space_entities").await, 0);
 
     projected
         .append(AppendRequest::new(
@@ -1175,11 +1173,6 @@ async fn sqlite_bot_delete_scopes_foreign_run_in_owned_chat_and_refreshes_thread
         .await
         .unwrap();
     assert_eq!(survivor, 1, "the surviving Bot row must stay");
-    assert_eq!(
-        count(&pool, "space_entities").await,
-        0,
-        "retired entity kinds must not enter space_entities"
-    );
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
@@ -1288,7 +1281,6 @@ async fn sqlite_bot_delete_in_one_batch_leaves_no_foreign_run_rows() {
     assert_eq!(count(&pool, "proj_run_actions").await, 0);
     assert_eq!(count(&pool, "active_runs").await, 0);
     assert_eq!(count(&pool, "active_run_entries").await, 0);
-    assert_eq!(count(&pool, "space_entities").await, 0);
 
     drop(projected);
     record.rebuild_projections().await.unwrap();
@@ -1526,7 +1518,6 @@ async fn sqlite_user_removed_deletes_private_history_and_run_tombstones() {
         .await
         .unwrap();
     assert_eq!(user_rows, 0);
-    assert_eq!(count(&pool, "space_entities").await, 0);
     pool.close().await;
 }
 
@@ -4139,7 +4130,6 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         json!("subagent")
     );
     assert_eq!(answer_row.value, json!(answer));
-    assert_eq!(count(&entity_pool, "space_entities").await, 0);
     entity_pool.close().await;
     drop(projected);
 
@@ -4568,7 +4558,7 @@ async fn sqlite_late_before_commit_failure_rolls_back_all_tables_fts_entities_an
         assert!(count(&pool, table).await > 0, "{table} must be populated");
     }
     let mut tables = PROJECTION_TABLES.to_vec();
-    tables.extend(["proj_messages_fts", "space_entities", "events", "commands"]);
+    tables.extend(["proj_messages_fts", "space_users", "events", "commands"]);
     let mut before = Vec::new();
     for table in &tables {
         before.push((*table, count(&pool, table).await));
@@ -4918,7 +4908,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
         .await
         .unwrap();
     let mut tables = PROJECTION_TABLES.to_vec();
-    tables.extend(["space_entities", "events", "commands"]);
+    tables.extend(["space_users", "events", "commands"]);
     let mut before = Vec::new();
     let wakeup_before: Option<i64> = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
@@ -5259,7 +5249,7 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     assert_eq!(updated, "conflict update");
     let before_state = projected.shared_state().read().unwrap().clone();
     let before_wakeup = projected.wakeup();
-    let rollback_tables = ["events", "commands", "space_entities", "proj_messages"];
+    let rollback_tables = ["events", "commands", "space_users", "proj_messages"];
     let mut before_counts = Vec::new();
     {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)

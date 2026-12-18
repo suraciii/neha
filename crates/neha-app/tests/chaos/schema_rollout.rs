@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_deployment::test_support::postgres::{
-    HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES,
+    HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
 };
 use neha_space::schema::SCHEMA_VERSION;
 use reqwest::Client;
@@ -18,8 +18,25 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 51 baseline, which already writes Host schema 16 (matching this build).
+// 52 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+
+const CREATE_RETIRED_SPACE_ENTITIES_SQL: &str = "\
+    CREATE TABLE IF NOT EXISTS space_entities \
+    (space_id UUID NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL, \
+     dto_version INTEGER NOT NULL, data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+     PRIMARY KEY(space_id, kind, entity_id));\n\
+    CREATE INDEX IF NOT EXISTS space_entities_kind_seq \
+      ON space_entities(space_id, kind, updated_seq);\n\
+    CREATE INDEX IF NOT EXISTS space_entities_entity_c \
+      ON space_entities(space_id, kind, entity_id COLLATE \"C\");\n\
+    ALTER TABLE space_entities ENABLE ROW LEVEL SECURITY;\n\
+    ALTER TABLE space_entities FORCE ROW LEVEL SECURITY;\n\
+    DROP POLICY IF EXISTS neha_space_isolation ON space_entities;\n\
+    CREATE POLICY neha_space_isolation ON space_entities \
+    USING (space_id = neha_current_space_id()) \
+    WITH CHECK (space_id = neha_current_space_id());\n\
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE space_entities TO neha_runtime;\n";
 
 const CREATE_RETIRED_MESSAGE_CURSORS_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS proj_message_cursors \
@@ -113,18 +130,20 @@ impl Rollout {
                  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO neha_runtime;\n"
             ));
         }
-        if space_version == SCHEMA_VERSION - 2 {
+        if space_version == OLDEST_SUPPORTED_SPACE_VERSION {
             setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
         }
-        // Plant `proj_message_cursors` as a lingering pre-contract retired table
-        // so expand preserves it and contract drops it cleanly.
+        // Plant `proj_message_cursors` and `space_entities` as pre-contract
+        // retired tables so expand preserves them for N-1 schema 52 pods and
+        // contract drops them cleanly.
         setup_sql.push_str(CREATE_RETIRED_MESSAGE_CURSORS_SQL);
+        setup_sql.push_str(CREATE_RETIRED_SPACE_ENTITIES_SQL);
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 51 / Host 16 baseline. A 51/51
-        // fixture is its fresh baseline; 50/50 with preserved v37..v51 objects
-        // is the baseline left by the previous release's expand Job.
+        // The old binary is the pinned Space 52 / Host 16 baseline. Schema 53
+        // requires the cluster to be contracted at `52/52` before expanding so
+        // `space_entities` already receives zero live reads or writes.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -133,26 +152,6 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 (schema 51) baseline predates the 18 schema 52 Batch 2
-        // canonical entity tables and the 3 additive `proj_questions` columns;
-        // only `--expand` adds those v52 objects while the old binary keeps
-        // serving.
-        for table in neha_space::schema::V52_TABLES.iter().rev() {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
-                .execute(&admin)
-                .await?;
-        }
-        sqlx::query("DROP INDEX IF EXISTS proj_questions_run")
-            .execute(&admin)
-            .await?;
-        sqlx::query(
-            "ALTER TABLE proj_questions \
-             DROP COLUMN IF EXISTS call_index, \
-             DROP COLUMN IF EXISTS answer_app_context_seq, \
-             DROP COLUMN IF EXISTS answer_app_context_json",
-        )
-        .execute(&admin)
-        .await?;
 
         Ok(Self {
             _root: root,
@@ -374,8 +373,16 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v52_objects_present().await?,
-        "the N-1 fixture must predate the 18 schema 52 Batch 2 tables and question columns"
+        rollout.v52_objects_present().await?,
+        "the N-1 schema 52 fixture must already carry the 18 schema 52 canonical entity tables"
+    );
+    let entities_before: bool =
+        sqlx::query_scalar("SELECT to_regclass('space_entities') IS NOT NULL")
+            .fetch_one(&rollout.admin)
+            .await?;
+    assert!(
+        entities_before,
+        "the N-1 schema 52 fixture must carry the retired space_entities table before expand"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -403,7 +410,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     );
     for table in RETIRED_V39_TABLES
         .into_iter()
-        .chain(["proj_message_cursors"])
+        .chain(["proj_message_cursors", "space_entities"])
     {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(table)
@@ -413,7 +420,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     }
     assert!(
         rollout.v52_objects_present().await?,
-        "expand must add the 18 schema 52 Batch 2 canonical entity tables and question columns"
+        "expand must preserve the 18 schema 52 Batch 2 canonical entity tables and question columns"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -462,12 +469,12 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
-    let rollout = Rollout::start_with_space_version(SCHEMA_VERSION - 2).await?;
+    let rollout = Rollout::start_with_space_version(OLDEST_SUPPORTED_SPACE_VERSION).await?;
     assert_eq!(
         rollout.versions().await?,
         (
-            SCHEMA_VERSION - 2,
-            SCHEMA_VERSION - 2,
+            OLDEST_SUPPORTED_SPACE_VERSION,
+            OLDEST_SUPPORTED_SPACE_VERSION,
             OLD_HOST_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION
         )
@@ -521,16 +528,15 @@ async fn expand_accepts_a_previously_expanded_v37_baseline() -> Result<()> {
     assert!(
         output.contains(&format!(
             "Space schema: {}; minimum reader: {}",
-            SCHEMA_VERSION - 2,
-            SCHEMA_VERSION - 2
+            OLDEST_SUPPORTED_SPACE_VERSION, OLDEST_SUPPORTED_SPACE_VERSION
         )),
         "{output}"
     );
     assert_eq!(
         rollout.versions().await?,
         (
-            SCHEMA_VERSION - 2,
-            SCHEMA_VERSION - 2,
+            OLDEST_SUPPORTED_SPACE_VERSION,
+            OLDEST_SUPPORTED_SPACE_VERSION,
             OLD_HOST_SCHEMA_VERSION,
             OLD_HOST_SCHEMA_VERSION
         ),
@@ -664,10 +670,11 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
             HOST_SCHEMA_VERSION
         )
     );
-    for table in RETIRED_V39_TABLES
-        .into_iter()
-        .chain(["space_snapshots", "proj_message_cursors"])
-    {
+    for table in RETIRED_V39_TABLES.into_iter().chain([
+        "space_snapshots",
+        "proj_message_cursors",
+        "space_entities",
+    ]) {
         let dropped: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
             .bind(table)
             .fetch_one(&rollout.admin)

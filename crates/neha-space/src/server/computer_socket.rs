@@ -2174,7 +2174,7 @@ mod tests {
         let (computer, bot) = (Id::new(), Id::new());
         {
             let mut state = server.state.write().expect("state");
-            let view = crate::entities::recorded_computer(
+            let view = neha_record::entities::recorded_computer(
                 computer,
                 bot,
                 "local".to_owned(),

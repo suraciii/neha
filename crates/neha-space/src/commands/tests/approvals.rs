@@ -136,7 +136,7 @@ async fn fixture() -> Fixture {
         ] {
             state.computers.insert(
                 id,
-                crate::entities::recorded_computer(
+                neha_record::entities::recorded_computer(
                     id,
                     owner.id,
                     kind.to_owned(),

@@ -1057,7 +1057,11 @@ async fn the_retired_message_cursor_table_is_absent_fresh_and_dropped_on_upgrade
     migrate(&mut connection).await.unwrap();
     assert!(!table_exists(&mut connection, "proj_message_cursors").await);
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        50,
+        "a v50 database is now N-3: it upgrades, but keeps its older reader gate"
+    );
 }
 
 #[tokio::test]
@@ -1268,14 +1272,7 @@ async fn upgrades_a_version_thirty_six_database_with_v37_v38_tables_and_fts() {
     .unwrap();
     assert_eq!(shadows, 5);
 
-    let entity_key: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info('space_entities') \
-         WHERE pk > 0 ORDER BY pk",
-    )
-    .fetch_all(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(entity_key, ["kind", "entity_id"]);
+    assert!(!table_exists(&mut connection, "space_entities").await);
     let message_index: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM pragma_index_info('proj_messages_chat_thread_seq') ORDER BY seqno",
     )
@@ -3062,6 +3059,15 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
             .await
             .unwrap();
     }
+    sqlx::query(
+        "CREATE TABLE space_entities (\
+             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (kind, entity_id))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
 
     let owner = Id::new();
     let bot = Id::new();
@@ -3173,14 +3179,11 @@ async fn upgrades_a_version_forty_nine_database_to_schema_fifty_and_backfills_v5
         "a v49 database is now N-3: it upgrades, but keeps its older reader gate"
     );
 
-    // Retired entity rows are migrated and cleaned out of `space_entities`.
-    let retired_left: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind IN ('memory', 'vault_request', 'vault_use')",
-    )
-    .fetch_one(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(retired_left, 0);
+    // Retired entity rows are migrated and `space_entities` is dropped at v53.
+    assert!(
+        !table_exists(&mut connection, "space_entities").await,
+        "schema 53 must drop space_entities after backfilling v50 tables"
+    );
 
     let mem_text: String = sqlx::query_scalar("SELECT text FROM memories WHERE memory_id = ?")
         .bind(memory_id.to_string())
@@ -3296,6 +3299,15 @@ async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51
              at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
              reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
              file_id TEXT, card_json TEXT, PRIMARY KEY (chat_id, message_id, seq))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE space_entities (\
+             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (kind, entity_id))",
     )
     .execute(&mut connection)
     .await
@@ -3470,31 +3482,22 @@ async fn upgrades_a_version_fifty_database_to_schema_fifty_one_and_backfills_v51
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        50,
+        "a v50 database is now N-3: it upgrades, but keeps its older reader gate"
+    );
     assert!(!table_exists(&mut connection, "proj_message_cursors").await);
+    assert!(
+        !table_exists(&mut connection, "space_entities").await,
+        "schema 53 must drop space_entities after backfilling v51/v52 tables"
+    );
     for table in super::V51_TABLES {
         assert!(
             table_exists(&mut connection, table).await,
             "missing {table}"
         );
     }
-    let retired_left: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities \
-         WHERE kind IN ('bot', 'computer', 'computer_grant', 'chat', 'group', 'board', 'standing_work')",
-    )
-    .fetch_one(&mut connection)
-    .await
-    .unwrap();
-    assert_eq!(retired_left, 0);
-    let user_entity_left: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE kind = 'user'")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
-    assert_eq!(
-        user_entity_left, 0,
-        "schema 52 also migrates user rows out of space_entities into space_users"
-    );
     let user_name: String =
         sqlx::query_scalar("SELECT display_name FROM space_users WHERE user_id = ?")
             .bind(owner.to_string())
@@ -3604,6 +3607,15 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
              decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, \
              closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
              PRIMARY KEY (question_id))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE space_entities (\
+             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (kind, entity_id))",
     )
     .execute(&mut connection)
     .await
@@ -3989,13 +4001,9 @@ async fn upgrades_a_version_fifty_one_database_to_schema_fifty_two_and_backfills
             "{table} must be backfilled from space_entities"
         );
     }
-    let remaining_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(
-        remaining_entities, 0,
-        "all 31 Batch 2 kinds must be drained"
+    assert!(
+        !table_exists(&mut connection, "space_entities").await,
+        "schema 53 must drop space_entities after backfilling all 31 Batch 2 kinds"
     );
 
     let (last_used_at, last_used_bot): (Option<i64>, Option<String>) = sqlx::query_as(
@@ -4123,4 +4131,53 @@ fn v52_backfill_accumulator_routes_through_authoritative_entity_decoder() {
             .is_err(),
         "mismatched entity_id must fail closed"
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_version_fifty_two_database_to_schema_fifty_three_and_drops_space_entities() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Fresh v53 database must have all v50/v51/v52 canonical tables and no `space_entities`.
+    assert!(!table_exists(&mut connection, "space_entities").await);
+    for table in super::V50_TABLES
+        .iter()
+        .chain(super::V51_TABLES.iter())
+        .chain(super::V52_TABLES.iter())
+    {
+        assert!(
+            table_exists(&mut connection, table).await,
+            "fresh v53 database must include canonical table {table}"
+        );
+    }
+
+    // Simulate a schema 52 database carrying the empty retired `space_entities` table.
+    sqlx::query(
+        "CREATE TABLE space_entities (\
+             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (kind, entity_id))",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 52")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '52' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    assert!(
+        !table_exists(&mut connection, "space_entities").await,
+        "upgrading from v52 to v53 must drop space_entities"
+    );
+    // Re-running migrate on v53 is idempotent.
+    migrate(&mut connection).await.unwrap();
+    assert!(!table_exists(&mut connection, "space_entities").await);
 }

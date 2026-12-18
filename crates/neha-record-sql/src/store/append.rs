@@ -223,7 +223,6 @@ pub async fn append_in_tx(
     }
 
     if let Some(plan) = &plan {
-        crate::entities::write_entities(exec, plan.entity_mutations()).await?;
         crate::projection::writer::write_projections(exec, plan.projection_mutations()).await?;
         crate::projection::writer::write_marker(exec, last_seq).await?;
     } else {

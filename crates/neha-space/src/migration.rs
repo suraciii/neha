@@ -28,15 +28,13 @@ use uuid::Uuid;
 
 use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
-use crate::entities::DualWriteOptions;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::kek;
 use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
-    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
+    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
@@ -61,7 +59,7 @@ const SPACE_SOURCE_TABLES: [&str; 13] = [
 ];
 
 const SPACE_TARGET_ONLY_TABLES: [&str; 2] = ["space_cursors", "space_next_wakeups"];
-const SPACE_SKIPPED_TABLES: [&str; 10] = [
+const SPACE_SKIPPED_TABLES: [&str; 11] = [
     "space_snapshots",
     "space_leases",
     RETIRED_V39_TABLES[0],
@@ -72,6 +70,7 @@ const SPACE_SKIPPED_TABLES: [&str; 10] = [
     RETIRED_V39_TABLES[5],
     RETIRED_V39_TABLES[6],
     "proj_message_cursors",
+    "space_entities",
 ];
 
 /// Tables every supported source Space carries, in copy and report order.
@@ -444,7 +443,7 @@ impl SourceSpace {
                         "cannot read source projection trust metadata: {error}"
                     ))
                 })?;
-            // Accepted schema 51 and 52 sources: rebuild when the source
+            // Accepted schema 52 and 53 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
             // closed on `Corrupt` (including a pruned source whose markers
@@ -721,7 +720,6 @@ async fn projection_oracle(
     source: &mut SqliteConnection,
     last: Seq,
     omit_run_actions_json: bool,
-    dual_write: DualWriteOptions,
 ) -> Result<SqliteConnection, MigrationError> {
     let mut oracle = SqliteConnection::connect("sqlite::memory:").await?;
     crate::schema::migrate(&mut oracle).await?;
@@ -749,12 +747,10 @@ async fn projection_oracle(
             Timestamp::now(),
             None,
             omit_run_actions_json,
-            dual_write,
         )
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
         let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
-        crate::entities::write_entities(&mut exec, plan.entity_mutations()).await?;
         crate::projection::writer::write_projections(&mut exec, plan.projection_mutations())
             .await?;
         transaction.commit().await?;
@@ -770,11 +766,6 @@ async fn projection_oracle(
     let mut transaction = oracle.begin().await?;
     let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
     if last == Seq::ZERO {
-        if dual_write.config_entities {
-            let settings = crate::entities::EntityMaterializer::initial_settings(&state)
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            crate::entities::write_entities(&mut exec, &[settings]).await?;
-        }
         let settings_row = crate::projection::SpaceSettingsRow::from_state(&state, Seq::ZERO)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         crate::projection::writer::write_projections(
@@ -804,7 +795,6 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         return projection.primary_key();
     }
     match table {
-        "space_entities" => &["kind", "entity_id"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         "usage_records" => &["id"],
@@ -2113,16 +2103,10 @@ pub async fn migrate_space(
         if source.should_rebuild_projections(space_min_reader_version) {
             let omit_run_actions_json =
                 space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
-            let dual_write = DualWriteOptions {
-                large_collections: space_min_reader_version < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-                core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
-                config_entities: space_min_reader_version < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
-            };
             postgres_store::rebuild_projections_in_transaction(
                 &mut transaction,
                 source.id,
                 omit_run_actions_json,
-                dual_write,
             )
             .await?;
         }
@@ -2173,18 +2157,11 @@ pub async fn migrate_space(
             if source.should_rebuild_projections(space_min_reader_version) {
                 let omit_run_actions_json =
                     space_min_reader_version >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
-                let dual_write = DualWriteOptions {
-                    large_collections: space_min_reader_version
-                        < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-                    core_entities: space_min_reader_version < CORE_ENTITIES_SOT_SCHEMA_VERSION,
-                    config_entities: space_min_reader_version < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
-                };
                 let mut tx = runtime.begin().await?;
                 postgres_store::rebuild_projections_in_transaction(
                     &mut tx,
                     source.id,
                     omit_run_actions_json,
-                    dual_write,
                 )
                 .await?;
                 tx.commit().await?;
@@ -2304,11 +2281,6 @@ async fn verify_space_in_transaction(
     })?;
     let rebuild_projections = source.should_rebuild_projections(target_minimum);
     let omit_run_actions_json = target_minimum >= crate::schema::RUN_ACTIONS_SOT_SCHEMA_VERSION;
-    let dual_write = DualWriteOptions {
-        large_collections: target_minimum < LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-        core_entities: target_minimum < CORE_ENTITIES_SOT_SCHEMA_VERSION,
-        config_entities: target_minimum < CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
-    };
     if rebuild_projections {
         let expected_marker = source.max_seq.as_i64().to_string();
         let marker: Option<String> = sqlx::query_scalar(
@@ -2380,7 +2352,6 @@ async fn verify_space_in_transaction(
                 &mut source_connection,
                 source.max_seq,
                 omit_run_actions_json,
-                dual_write,
             )
             .await?,
         )
@@ -2519,6 +2490,8 @@ fn render_space(
         let count = source.counts.get(table).copied().unwrap_or(0);
         let reason = if RETIRED_V39_TABLES.contains(&table) {
             "retired Space identity table"
+        } else if matches!(table, "proj_message_cursors" | "space_entities") {
+            "retired legacy Space table"
         } else {
             "rebuilt or created at runtime"
         };
@@ -3018,91 +2991,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v38_initialize_adds_entity_prefix_index_for_migration_targets() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        let before: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-        sqlx::query("DROP INDEX space_entities_entity_c")
-            .execute(&admin)
-            .await
-            .unwrap();
-        assert!(
-            sqlx::query_scalar::<_, bool>("SELECT to_regclass('space_entities_entity_c') IS NULL",)
-                .fetch_one(&admin)
-                .await
-                .unwrap()
-        );
-
-        crate::postgres::initialize(&admin).await.unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        let after: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-        assert_eq!(
-            after, before,
-            "the additive index must not bump the baseline"
-        );
-        let definition: String = sqlx::query_scalar(
-            "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'space_entities_entity_c'",
-        )
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-        assert!(definition.contains("COLLATE \"C\""), "{definition}");
-
-        // An already expanded N-2 Space keeps its tables but may predate
-        // the additive index. Startup must repair it on the owner connection
-        // without bumping either baseline.
-        let baseline = SCHEMA_VERSION - 2;
-        sqlx::query("DROP INDEX space_entities_entity_c")
-            .execute(&admin)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(baseline)
-            .execute(&admin)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        let expanded_version: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-        assert_eq!(expanded_version, (baseline, baseline));
-        assert!(
-            sqlx::query_scalar::<_, bool>(
-                "SELECT to_regclass('space_entities_entity_c') IS NOT NULL",
-            )
-            .fetch_one(&admin)
-            .await
-            .unwrap()
-        );
-        admin.close().await;
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
     async fn streamed_checksum_matches_one_batch() {
         let mut connection = SqliteConnection::connect(":memory:").await.unwrap();
         sqlx::query(
-            "CREATE TABLE space_entities (\
-             kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
-             data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
-             PRIMARY KEY (kind, entity_id))",
+            "CREATE TABLE space_users (\
+             user_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL, \
+             authenticator INTEGER NOT NULL, updated_seq BIGINT NOT NULL, \
+             PRIMARY KEY (user_id))",
         )
         .execute(&mut connection)
         .await
@@ -3110,31 +3005,31 @@ mod tests {
         sqlx::query(
             "WITH RECURSIVE seq(n) AS (\
              VALUES(0) UNION ALL SELECT n + 1 FROM seq WHERE n < 1000) \
-             INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
-             SELECT 'user', printf('user-%03d', n), 1, '{}', n FROM seq",
+             INSERT INTO space_users (user_id, display_name, role, authenticator, updated_seq) \
+             SELECT printf('user-%03d', n), printf('User %03d', n), 'member', 0, n FROM seq",
         )
         .execute(&mut connection)
         .await
         .unwrap();
         let plan = TablePlan {
-            source: "space_entities".to_owned(),
-            target: "space_entities".to_owned(),
+            source: "space_users".to_owned(),
+            target: "space_users".to_owned(),
             columns: vec![
                 TargetColumn {
-                    name: "kind".to_owned(),
+                    name: "user_id".to_owned(),
                     data_type: "text".to_owned(),
                 },
                 TargetColumn {
-                    name: "entity_id".to_owned(),
+                    name: "display_name".to_owned(),
                     data_type: "text".to_owned(),
                 },
                 TargetColumn {
-                    name: "dto_version".to_owned(),
+                    name: "role".to_owned(),
+                    data_type: "text".to_owned(),
+                },
+                TargetColumn {
+                    name: "authenticator".to_owned(),
                     data_type: "integer".to_owned(),
-                },
-                TargetColumn {
-                    name: "data_json".to_owned(),
-                    data_type: "text".to_owned(),
                 },
                 TargetColumn {
                     name: "updated_seq".to_owned(),
@@ -3154,7 +3049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pruned_schema_fifty_one_source_is_refused_with_upgrade_message() {
+    async fn pruned_source_lacking_projection_tables_is_refused_with_upgrade_message() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = crate::store::Store::open(&home).await.unwrap();
@@ -3164,7 +3059,7 @@ mod tests {
             store
                 .append(crate::store::AppendRequest::new(
                     Id::new(),
-                    format!("pruned-v51:{i}"),
+                    format!("pruned-v52:{i}"),
                     vec![neha::record::EventDraft::new(
                         neha::record::EventKind::UserJoined,
                         neha::record::Author::User(user),
@@ -3186,25 +3081,29 @@ mod tests {
                 .await
                 .unwrap();
         }
+        let prev_version = SCHEMA_VERSION - 1;
         for sql in [
-            "DELETE FROM events WHERE seq <= 1",
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
-            "PRAGMA user_version = 51",
-            "UPDATE meta SET value = '51' WHERE key = 'min_reader_version'",
+            "DELETE FROM events WHERE seq <= 1".to_owned(),
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')".to_owned(),
+            format!("PRAGMA user_version = {prev_version}"),
+            format!("UPDATE meta SET value = '{prev_version}' WHERE key = 'min_reader_version'"),
         ] {
-            sqlx::query(sql).execute(&mut conn).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut conn)
+                .await
+                .unwrap();
         }
         conn.close().await.unwrap();
 
         let error = SourceSpace::load(dir.path(), None)
             .await
             .err()
-            .expect("pruned schema 51 source must be refused");
+            .expect("pruned source lacking canonical tables must be refused");
         let message = error.to_string();
         assert!(
             message.contains("pruned events (floor_seq = 1)")
                 && message.contains("open with this build first"),
-            "pruned schema 51 source must fail with actionable upgrade message before replay: {message}"
+            "pruned source must fail with actionable upgrade message before replay: {message}"
         );
     }
 }

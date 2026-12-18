@@ -13,8 +13,8 @@ pub use neha::schema::{
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
     CORE_ENTITIES_SOT_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
     LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    SPACE_ENTITIES_RETIRED_SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -36,12 +36,12 @@ pub const RETIRED_V39_TABLES: [&str; 7] = [
     "passkeys",
 ];
 
-/// The business tables added by the additive schema 37 expansion.
+/// The business tables added by the additive schema 37 expansion (excluding
+/// `space_entities`, which was retired in schema 53).
 ///
 /// SQLite adds the `proj_messages_fts` virtual table separately. Its shadow
 /// tables are implementation details and are not Space business tables.
-pub const V37_TABLES: [&str; 14] = [
-    "space_entities",
+pub const V37_TABLES: [&str; 13] = [
     "proj_messages",
     "proj_threads",
     "proj_files",
@@ -384,19 +384,14 @@ pub const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_cha
 
 const SEARCH_FOLD_NUL_BACKFILL_MARKER: &str = "search_fold_nul_backfill_v1";
 
-/// Version 37 adds the entity cache and the core projection tables.
+/// Version 37 adds the core projection tables (`space_entities` was retired in
+/// schema 53 and is no longer created on fresh databases).
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
 /// it by `_rowid_`. Business columns use only the portable types shared with
 /// PostgreSQL. The FTS5 virtual table and its shadow tables are excluded from
 /// the business catalog and from offline migration.
 pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS space_entities (\
-         kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
-         data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
-         PRIMARY KEY (kind, entity_id))",
-    "CREATE INDEX IF NOT EXISTS space_entities_kind_seq \
-      ON space_entities(kind, updated_seq)",
     "CREATE TABLE IF NOT EXISTS proj_messages (\
          message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, \
          author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, \
@@ -1113,6 +1108,13 @@ const V52_SQLITE_SCHEMA: [&str; 29] = [
 /// so partial synthetic restore fixtures are handled safely.
 const VERSION_FIFTY_TWO_STATEMENTS: [&str; 0] = [];
 
+/// Version 53 retires and drops the legacy `space_entities` KV table on SQLite
+/// once the schema 50/51/52 canonical tables have been created and backfilled.
+///
+/// Applied idempotently inside [`ensure_v53_schema`] from [`ensure_v37_columns`]
+/// after [`ensure_v50_schema`], [`ensure_v51_schema`], and [`ensure_v52_schema`].
+const VERSION_FIFTY_THREE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1173,6 +1175,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_STATEMENTS,
     &VERSION_FIFTY_ONE_STATEMENTS,
     &VERSION_FIFTY_TWO_STATEMENTS,
+    &VERSION_FIFTY_THREE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1361,6 +1364,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     Box::pin(ensure_v50_schema(connection)).await?;
     Box::pin(ensure_v51_schema(connection)).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
+    ensure_v53_schema(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1708,20 +1712,28 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
 /// migrates existing `'memory'`, `'vault_request'`, and `'vault_use'` rows out
 /// of `space_entities`.
 async fn ensure_v50_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let has_entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    let has_proj_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_entities > 0 {
+    if has_proj_runs > 0 {
         for statement in V50_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
         }
-        backfill_sqlite_v50_tables(connection).await?;
+        let has_entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_entities > 0 {
+            backfill_sqlite_v50_tables(connection).await?;
+        }
     }
     let has_tasks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_tasks'",
@@ -1967,20 +1979,28 @@ pub(crate) fn push_v51_backfill_mutations(
 /// rows out of `space_entities`, and drops the retired `proj_message_cursors`
 /// table.
 async fn ensure_v51_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let has_entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    let has_proj_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_entities > 0 {
+    if has_proj_runs > 0 {
         for statement in V51_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
         }
-        backfill_sqlite_v51_tables(connection).await?;
+        let has_entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_entities > 0 {
+            backfill_sqlite_v51_tables(connection).await?;
+        }
     }
     sqlx::query("DROP TABLE IF EXISTS proj_message_cursors")
         .execute(&mut *connection)
@@ -2428,21 +2448,39 @@ async fn ensure_v52_schema(connection: &mut SqliteConnection) -> Result<(), Sche
             .await
             .map_err(crate::schema::schema_database)?;
     }
-    let has_entities: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+    let has_proj_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_entities > 0 {
+    if has_proj_runs > 0 {
         for statement in V52_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
         }
-        Box::pin(backfill_sqlite_v52_tables(connection)).await?;
+        let has_entities: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'space_entities'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_entities > 0 {
+            Box::pin(backfill_sqlite_v52_tables(connection)).await?;
+        }
     }
+    Ok(())
+}
+
+/// Drops the retired `space_entities` KV table once all v50/v51/v52 canonical
+/// tables exist and any legacy rows have been migrated out of it.
+async fn ensure_v53_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    sqlx::query("DROP TABLE IF EXISTS space_entities")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
