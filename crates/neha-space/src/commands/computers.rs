@@ -2227,7 +2227,7 @@ async fn local_workspace_update(
     };
     let mut updated = current.clone();
     updated.workspace = canonical.clone();
-    let result = json!(viewed_computer(
+    let mut result = json!(viewed_computer(
         &updated,
         context.runtime,
         context.links,
@@ -2235,6 +2235,10 @@ async fn local_workspace_update(
         context.worker,
         context.compute_meter(),
     ));
+    // `viewed_computer` overlays a Local Computer's last reported directory,
+    // which is still the old one until the record commits; this outcome names
+    // the canonical directory the daemon acknowledged.
+    result["workspace"] = json!(canonical);
     let data = json!({
         "computer": current.id,
         "sharing": current.sharing,
@@ -7547,6 +7551,9 @@ mod tests {
         let links = crate::computer_link::ComputerLinks::new();
         let (link, mut outgoing) =
             connect_test_link(&links, computer, neha_computer::channel::CHANNEL_VERSION);
+        // A connected daemon reports the directory it served before the
+        // change; the command's own answer must still name the new one.
+        link.set_reported_workspace(Some("/home/ada/Neha".to_owned()));
         let mut context = space.context();
         context.links = &links;
         let mut update = Box::pin(computer_update(
