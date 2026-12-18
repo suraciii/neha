@@ -735,6 +735,7 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
             chat,
             text: "hi".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),

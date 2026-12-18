@@ -1533,6 +1533,7 @@ async fn submit_mode(
             chat,
             text: text.to_owned(),
             file,
+            files: Vec::new(),
 
             cwd: None,
             cwd_writable: None,
@@ -1597,6 +1598,7 @@ async fn submit_in(socket: &mut Socket, chat: Id, text: &str, cwd: &str) -> Valu
             chat,
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
 
             cwd: Some(cwd.to_owned()),
             cwd_writable: Some(true),

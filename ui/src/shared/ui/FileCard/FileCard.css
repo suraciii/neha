@@ -42,6 +42,34 @@
     line-height: 1.4;
   }
 
+  /* A document File (a PDF) leads with its name: the whole leading row opens
+     the isolated preview while the download actions stay their own controls. */
+  .file-card--document {
+    padding: 0;
+  }
+
+  .file-card__open {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-2);
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    text-align: start;
+    cursor: zoom-in;
+  }
+
+  .file-card__open .file-card__text {
+    flex: 1;
+  }
+
+  .file-card--document .file-card__download {
+    margin-inline-end: var(--sp-1);
+  }
+
   @media (forced-colors: active) {
     .file-card {
       outline: 1px solid CanvasText;

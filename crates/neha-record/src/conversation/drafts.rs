@@ -54,6 +54,7 @@ pub struct MessageDraft {
     author: Author,
     acting: Option<Id>,
     file: Option<Id>,
+    files: Vec<Id>,
     run: Option<Id>,
     runs: Vec<Id>,
     mentions: Vec<Id>,
@@ -285,6 +286,13 @@ impl MessageDraft {
         self
     }
 
+    /// Names every File a Message carries, in order.
+    pub fn files(mut self, files: Vec<Id>) -> Self {
+        self.files = files;
+
+        self
+    }
+
     /// Names the Message a User send replies to.
     pub fn reply_to(mut self, reply: Id) -> Self {
         self.reply_to = Some(reply);
@@ -316,6 +324,7 @@ impl MessageDraft {
 
     /// Records the Message.
     pub fn into_draft(self) -> EventDraft {
+        let files = neha::record::canonical_message_files(self.file, &self.files);
         let mut data = json!({
             "message": self.message,
             "chat": self.chat,
@@ -374,6 +383,11 @@ impl MessageDraft {
             data["automation"] = json!(automation);
             version = 4;
         }
+        if !files.is_empty() {
+            data["file"] = json!(files[0]);
+            data["files"] = json!(files);
+            version = 5;
+        }
         let draft = EventDraft::new(EventKind::MessageAdded, self.author, data).at_version(version);
         match self.acting {
             Some(acting) => draft.acting(acting),
@@ -396,6 +410,7 @@ impl MessageDraft {
             author,
             acting,
             file: None,
+            files: Vec::new(),
             run: None,
             runs: Vec::new(),
             mentions: Vec::new(),
@@ -460,6 +475,7 @@ mod tests {
                 chat,
                 text: "hello".to_owned(),
                 file: None,
+                files: Vec::new(),
                 run: Some(run),
                 runs: vec![run, second],
                 mentions: vec![second],
@@ -546,9 +562,35 @@ mod tests {
                 "chat": chat,
                 "text": "hi",
                 "file": file,
+                "files": [file],
                 "run": run,
             })
         );
+        assert_eq!(draft.version, 5);
+    }
+
+    #[test]
+    fn several_files_are_written_in_order_with_the_first_as_the_legacy_file() {
+        let (account, chat, message, first, second) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let draft = MessageDraft::user_send(account, chat, message, "five".to_owned())
+            .files(vec![first, second, first])
+            .into_draft();
+        assert_eq!(
+            draft.data,
+            json!({
+                "message": message,
+                "chat": chat,
+                "text": "five",
+                "run": null,
+                "runs": [],
+                "mentions": [],
+                "all_bots": false,
+                "file": first,
+                "files": [first, second],
+            })
+        );
+        assert_eq!(draft.version, 5);
     }
 
     #[test]

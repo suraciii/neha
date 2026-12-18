@@ -28,6 +28,7 @@ import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { markdownToClipboard } from "@/shared/lib/markdownCopy";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { compareSeq } from "@/shared/lib/seq";
 import { isSoloOwnerGroup } from "@/shared/lib/soloContainer";
@@ -43,7 +44,6 @@ import {
 } from "@/shared/ui/AnswerCards";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
-import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
 import Markdown from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -53,11 +53,13 @@ import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
+import { messageFiles } from "../../model/messages";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
 import type { ChatIdentity } from "./identity";
+import MessageFiles from "./MessageFiles";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
@@ -153,7 +155,7 @@ type MessageTimelineProps = Pick<
 
 // A pointer gets one-click actions on hover. A finger gets a single menu
 // target, without capturing a press on selectable Markdown, links or code.
-function MessageActions(props: {
+export function MessageActions(props: {
   compact: boolean;
   text?: string;
   summary?: RunSummary | null;
@@ -169,7 +171,15 @@ function MessageActions(props: {
   });
   const copyLabel = () => feedback()?.label ?? t("chat.message.copy");
 
+  // The one copy action writes both a cleaned rich-text form for Word/WPS/
+  // Feishu and clean plain text for WeChat; the Markdown source stays in the
+  // side menu for the readers who want it.
   const copy = () => {
+    if (!props.text) return;
+    const markdown = markdownToClipboard(props.text);
+    void copyFeedback.copyRich(markdown.html, markdown.plain);
+  };
+  const copyMarkdown = () => {
     if (props.text) void copyFeedback.copy(props.text);
   };
   const runLabel = () => t("runDetails.viewProcess");
@@ -179,17 +189,22 @@ function MessageActions(props: {
     if (props.summary) props.onOpenRun?.(props.summary.run, trigger);
   }
   let menuTrigger: HTMLButtonElement;
-  const items = () => {
+  const processItem = (): ActionMenuItem => ({
+    label: runDescription(),
+    ariaLabel: runDescription(),
+    icon: "clock",
+    onSelect: () => openRun(menuTrigger),
+  });
+  const markdownItem = (): ActionMenuItem => ({
+    label: t("chat.message.copyMarkdown"),
+    icon: "clipboard",
+    onSelect: copyMarkdown,
+  });
+  const compactItems = () => {
     const choices: ActionMenuItem[] = [];
     if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
-    if (props.summary) {
-      choices.push({
-        label: runDescription(),
-        ariaLabel: runDescription(),
-        icon: "clock",
-        onSelect: () => openRun(menuTrigger),
-      });
-    }
+    if (props.text) choices.push(markdownItem());
+    if (props.summary) choices.push(processItem());
     return choices;
   };
 
@@ -213,6 +228,11 @@ function MessageActions(props: {
               >
                 <Icon name={feedback()?.icon ?? "copy"} size="sm" />
               </button>
+              <ActionMenu
+                label={t("chat.message.actions")}
+                actionClass="chat__message-menu"
+                items={[markdownItem()]}
+              />
             </Show>
             <Show when={props.summary}>
               <button
@@ -236,7 +256,7 @@ function MessageActions(props: {
           onTrigger={(trigger) => {
             menuTrigger = trigger;
           }}
-          items={items()}
+          items={compactItems()}
         />
       </Show>
       <span class="sr-only" role="status" aria-live="polite">
@@ -1088,7 +1108,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 "chat-row",
                 isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user",
               ];
-              if (message.card || message.file || rootTask() || createdBots()?.length)
+              if (
+                message.card ||
+                messageFiles(message).length > 0 ||
+                rootTask() ||
+                createdBots()?.length
+              )
                 parts.push("chat-row--card");
               if (props.group && startsRun()) parts.push("chat-row--author-change");
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
@@ -1239,8 +1264,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           </Show>
                         )}
                       </For>
-                      <Show when={message.file}>
-                        {(id) => <FileCard id={id()} file={props.files[id()] ?? null} />}
+                      <Show when={messageFiles(message).length > 0}>
+                        <MessageFiles ids={messageFiles(message)} files={props.files} />
                       </Show>
                       {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
@@ -1263,7 +1288,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                 onSend={(text) =>
                                   props.onSend(
                                     text,
-                                    null,
+                                    [],
                                     props.group && props.onOpenThread
                                       ? {
                                           replyTo: message.id,

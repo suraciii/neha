@@ -1736,6 +1736,7 @@ async fn send_one(
     let call = CommandCall::MessageSend(MessageSend {
         chat,
         text,
+        files: file.into_iter().collect(),
         file,
         cwd: None,
         cwd_writable: None,

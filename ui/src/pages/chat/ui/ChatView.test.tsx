@@ -834,6 +834,36 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".attachment")).toBeNull();
   });
 
+  it("quietly notes when a text-only model may not understand attached images", () => {
+    const screen = view({
+      bot: { ...bot, model: "m1" },
+      models: modelChoices,
+      providers: modelProviders,
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    const image = new File(["x"], "photo.png", { type: "image/png" });
+    flush(() => fireEvent.change(picker, { target: { files: [image] } }));
+    expect(screen.container.textContent).toContain("This model works with text only");
+    // The note is gentle and never blocks the send.
+    expect(element<HTMLButtonElement>(screen.container, ".composer__send").disabled).toBe(false);
+  });
+
+  it("omits the image note for a model that reads images", () => {
+    const vision = [{ ...chatModel("m1", "Vision"), reads_images: true }];
+    const screen = view({
+      bot: { ...bot, model: "m1" },
+      models: vision,
+      providers: modelProviders,
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+      }),
+    );
+    expect(screen.container.textContent).not.toContain("This model works with text only");
+  });
+
   it("ties the visually hidden keyboard hint to the field", () => {
     const screen = view();
     const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");

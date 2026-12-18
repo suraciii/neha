@@ -42,6 +42,13 @@ pub trait BotBlobPort: Send + Sync {
     fn get<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>>;
     /// Stores bytes under their SHA-256 digest and returns that digest.
     fn put_slice<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>>;
+    /// Returns the standard vision picture for the bytes stored under one
+    /// SHA-256 digest, or `None` when the bytes are not a supported image or
+    /// could not be standardized. A missing picture never fails a Run.
+    fn vision_picture<'a>(&'a self, sha256: &'a str) -> BoxFuture<'a, Option<Picture>> {
+        let _ = sha256;
+        Box::pin(async { None })
+    }
 }
 
 /// The Space's sealed credentials, as the Bot runtime needs them.

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use neha::blob::digest;
 use neha::config::{S3Storage, Storage};
 use neha::file::is_sha256;
@@ -23,6 +23,7 @@ use opendal::layers::TimeoutLayer;
 use opendal::services::{Fs, S3};
 use opendal::{ErrorKind, FuturesBytesStream, HttpTransporter, Operator};
 use opendal_http_transport_reqwest::ReqwestTransport;
+use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -56,6 +57,9 @@ const S3_WRITE_CHUNK: usize = 8 * 1024 * 1024;
 /// How long a best-effort `AbortMultipartUpload` may take after a failed or
 /// superseded write before returning the original write outcome.
 const S3_ABORT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The longest name one derived object may use under its kind's prefix.
+const MAX_DERIVED_NAME_BYTES: usize = 128;
 
 /// How long opening a new S3 connection may take before failing as unavailable.
 ///
@@ -351,6 +355,190 @@ impl Blobs {
     /// Copies slice bytes into the owned representation the store writes.
     pub async fn put_slice(&self, bytes: &[u8]) -> Result<String, BlobsError> {
         self.put(Bytes::copy_from_slice(bytes)).await
+    }
+
+    /// Stores a bounded stream of bytes and returns their digest and length.
+    ///
+    /// The stream is consumed one chunk at a time, so memory stays bounded by
+    /// the incoming chunk and one remote write piece. A stream that yields
+    /// more than `max_bytes` stops at once, cleans up every temporary object,
+    /// and answers [`BlobsError::FileTooLarge`]. A local store publishes the
+    /// finished scratch file with a hard link; a remote store streams into a
+    /// staging object and conditionally copies it to the content key, so an
+    /// object that already exists is reused and never replaced.
+    pub async fn put_stream<S>(&self, stream: S, max_bytes: u64) -> Result<StoredBlob, BlobsError>
+    where
+        S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
+    {
+        #[cfg(feature = "test-support")]
+        self.pause_for_test().await;
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                local_put_stream(root, scratch, stream, max_bytes).await
+            }
+            Backend::Remote => self.put_stream_remote(stream, max_bytes).await,
+        }
+    }
+
+    /// Streams one upload through a remote staging object, then promotes it.
+    ///
+    /// The staging object is always removed, whether the stream fails, exceeds
+    /// the bound, or finishes; a copy failure leaves the content key as it was
+    /// and removes only the staging object this write created.
+    async fn put_stream_remote<S>(
+        &self,
+        stream: S,
+        max_bytes: u64,
+    ) -> Result<StoredBlob, BlobsError>
+    where
+        S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
+    {
+        let staging = format!("staging/stream-{}", Id::new());
+        let mut writer = self
+            .operator
+            .writer_with(&staging)
+            .chunk(S3_WRITE_CHUNK)
+            .await
+            .map_err(BlobsError::Backend)?;
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+        let mut stream = std::pin::pin!(stream);
+        let mut failed = None;
+        while let Some(chunk) = stream.next().await {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    failed = Some(BlobsError::Upload(error));
+                    break;
+                }
+            };
+            let next = total.saturating_add(chunk.len() as u64);
+            if next > max_bytes {
+                failed = Some(BlobsError::FileTooLarge);
+                break;
+            }
+            hasher.update(&chunk);
+            if let Err(error) = writer.write(opendal::Buffer::from(chunk)).await {
+                failed = Some(BlobsError::Backend(error));
+                break;
+            }
+            total = next;
+        }
+        if let Some(error) = failed {
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+            self.delete_staging(&staging).await;
+            return Err(error);
+        }
+        if let Err(error) = writer.close().await {
+            let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+            self.delete_staging(&staging).await;
+            return Err(BlobsError::Backend(error));
+        }
+
+        let sha256 = hex_digest(hasher.finalize());
+        let key = key(&sha256)?;
+        let promoted = self.promote_staging(&staging, &key).await;
+        // The staging object has served its purpose whether or not the copy
+        // succeeded; a leftover object is only a cleanup delay, not data loss.
+        self.delete_staging(&staging).await;
+
+        promoted?;
+        Ok(StoredBlob {
+            sha256,
+            size: total,
+        })
+    }
+
+    /// Promotes one complete staging object to its content key without
+    /// replacing an object that already exists.
+    async fn promote_staging(&self, staging: &str, key: &str) -> Result<(), BlobsError> {
+        match self
+            .operator
+            .copy_with(staging, key)
+            .if_not_exists(true)
+            .await
+        {
+            Ok(_) => Ok(()),
+            // Another writer stored these bytes first; the existing object is
+            // the same content by definition.
+            Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
+            // A compatible store may reject a conditional CopyObject. Falling
+            // back to a conditional streamed write keeps the no-replace
+            // invariant and the bounded memory of the upload.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Unsupported | ErrorKind::ConfigInvalid
+                ) =>
+            {
+                self.copy_staging_streamed(staging, key).await
+            }
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Copies a staging object to its content key through a conditional
+    /// streamed write, for stores that cannot perform a conditional copy.
+    async fn copy_staging_streamed(&self, staging: &str, key: &str) -> Result<(), BlobsError> {
+        let metadata = self
+            .operator
+            .stat(staging)
+            .await
+            .map_err(BlobsError::Backend)?;
+        let length = metadata.content_length();
+        let mut writer = self
+            .operator
+            .writer_with(key)
+            .if_not_exists(true)
+            .chunk(S3_WRITE_CHUNK)
+            .await
+            .map_err(BlobsError::Backend)?;
+        if length > 0 {
+            let mut stream = match self
+                .operator
+                .reader_with(staging)
+                .content_length_hint(length)
+                .await
+            {
+                Ok(reader) => match reader.into_bytes_stream(0..length).await {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                        return Err(BlobsError::Backend(error));
+                    }
+                },
+                Err(error) => {
+                    let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                    return Err(BlobsError::Backend(error));
+                }
+            };
+            while let Some(chunk) = stream.next().await {
+                let chunk = match chunk {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                        return Err(BlobsError::RemoteRead(error));
+                    }
+                };
+                if let Err(error) = writer.write(opendal::Buffer::from(chunk)).await {
+                    let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                    return Err(BlobsError::Backend(error));
+                }
+            }
+        }
+        match writer.close().await {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::ConditionNotMatch => Ok(()),
+            Err(error) => {
+                let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, writer.abort()).await;
+                Err(BlobsError::Backend(error))
+            }
+        }
+    }
+
+    /// Best-effort removal of one staging object, bounded in time.
+    async fn delete_staging(&self, staging: &str) {
+        let _ = tokio::time::timeout(S3_ABORT_TIMEOUT, self.operator.delete(staging)).await;
     }
 
     /// Pauses the next write for a concurrency test; returns `(reached, release)`.
@@ -679,6 +867,141 @@ impl Blobs {
         Ok(BlobStream::Read { length, stream })
     }
 
+    /// Returns the stored length of one blob without reading its bytes.
+    pub async fn size(&self, sha256: &str) -> Result<u64, BlobsError> {
+        let key = key(sha256)?;
+        let metadata = self
+            .operator
+            .stat(&key)
+            .await
+            .map_err(BlobsError::Backend)?;
+
+        Ok(metadata.content_length())
+    }
+
+    /// Opens an exact byte range of one File's bytes for a streaming response.
+    ///
+    /// `range` is half-open (`start..end`). The digest must be a SHA-256 and
+    /// the range must lie within the object's stored length; anything else is
+    /// [`BlobsError::RangeNotSatisfiable`], which carries the total length so
+    /// a caller can answer `416` with `Content-Range: bytes */total`. The
+    /// returned stream has already opened its GET, so a backend failure maps
+    /// to the same API error before response headers are sent.
+    pub async fn get_range_stream(
+        &self,
+        sha256: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<BlobRange, BlobsError> {
+        let key = key(sha256)?;
+        let metadata = self
+            .operator
+            .stat(&key)
+            .await
+            .map_err(BlobsError::Backend)?;
+        let total = metadata.content_length();
+        if range.start >= range.end || range.start >= total || range.end > total {
+            return Err(BlobsError::RangeNotSatisfiable { total });
+        }
+        let start = range.start;
+        let length = range.end - range.start;
+        let mut stream = self
+            .operator
+            .reader_with(&key)
+            .content_length_hint(total)
+            .await
+            .map_err(BlobsError::Backend)?
+            .into_bytes_stream(range)
+            .await
+            .map_err(BlobsError::Backend)?;
+        if let Err(error) = stream.metadata().await
+            && error.kind() != ErrorKind::Unsupported
+        {
+            return Err(BlobsError::Backend(error));
+        }
+
+        Ok(BlobRange {
+            total,
+            start,
+            length,
+            stream,
+        })
+    }
+
+    /// Stores one rebuildable derived object under `derived/<kind>/<name>`.
+    ///
+    /// Derived objects are caches, so a write replaces the previous bytes. A
+    /// local store writes a scratch file and renames it into place; a remote
+    /// store writes the object. `name` is validated by [`derived_key`], so a
+    /// caller can only address one file directly under the kind's prefix.
+    pub async fn put_derived(
+        &self,
+        kind: DerivedKind,
+        name: &str,
+        bytes: Bytes,
+    ) -> Result<(), BlobsError> {
+        let key = derived_key(kind, name)?;
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                tokio::fs::create_dir_all(scratch).await?;
+                let temp = scratch.join(format!("derived-{}", Id::new()));
+                let written = write_complete(&temp, &bytes).await;
+                let stored = match written {
+                    Ok(()) => {
+                        let target = root.join(&key);
+                        let prepared = match target.parent() {
+                            Some(parent) => tokio::fs::create_dir_all(parent).await,
+                            None => Ok(()),
+                        };
+                        match prepared {
+                            // A rename replaces an existing derived object in
+                            // one step, so a reader never sees a partial write.
+                            Ok(()) => tokio::fs::rename(&temp, &target)
+                                .await
+                                .map_err(BlobsError::from),
+                            Err(error) => Err(error.into()),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                let _ = tokio::fs::remove_file(&temp).await;
+                stored
+            }
+            Backend::Remote => self
+                .operator
+                .write(&key, bytes)
+                .await
+                .map(|_| ())
+                .map_err(BlobsError::Backend),
+        }
+    }
+
+    /// Reads one derived object, answering `Ok(None)` when it is absent.
+    ///
+    /// A store outage is an error, not a cache miss, so a caller can tell
+    /// "render it again" from "the store is unavailable".
+    pub async fn get_derived(
+        &self,
+        kind: DerivedKind,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, BlobsError> {
+        let key = derived_key(kind, name)?;
+        match self.operator.read(&key).await {
+            Ok(buffer) => Ok(Some(buffer.to_vec())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Returns whether one derived object exists, without reading its bytes.
+    pub async fn derived_exists(&self, kind: DerivedKind, name: &str) -> Result<bool, BlobsError> {
+        let key = derived_key(kind, name)?;
+        match self.operator.stat(&key).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
     /// Stores bytes under a digest they need not hash to.
     ///
     /// A test uses this to stand in for a Blob store that answered with the
@@ -732,6 +1055,53 @@ pub enum BlobStream {
     },
 }
 
+/// The digest and length of one streamed File upload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredBlob {
+    /// The lowercase hex SHA-256 of the stored bytes.
+    pub sha256: String,
+    /// How many bytes were stored.
+    pub size: u64,
+}
+
+/// One opened byte range of a stored blob.
+pub struct BlobRange {
+    /// The whole object's byte length, for `Content-Range`.
+    pub total: u64,
+    /// The first byte offset of this range.
+    pub start: u64,
+    /// The number of bytes in this range.
+    pub length: u64,
+    /// The opened body, already requested from the store.
+    pub stream: FuturesBytesStream,
+}
+
+/// One rebuildable derived object kind under `derived/`.
+///
+/// Derived objects are caches, not Record data: their bytes can always be
+/// rebuilt from the authoritative File or Page, so a write replaces an older
+/// object and `get_derived` reports an absent cache as `Ok(None)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DerivedKind {
+    /// The normalized image a vision model reads.
+    Vision,
+    /// A rendered first-page preview image.
+    PagePreview,
+    /// Extracted plain text for full-text search.
+    Text,
+}
+
+impl DerivedKind {
+    /// Returns the object sub-prefix one kind is stored under.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Vision => "derived/vision/",
+            Self::PagePreview => "derived/page-preview/",
+            Self::Text => "derived/text/",
+        }
+    }
+}
+
 /// Lists one object to prove that an S3 store accepts its credentials.
 async fn check_operator(operator: &Operator) -> Result<(), BlobsError> {
     operator
@@ -763,6 +1133,91 @@ async fn local_put(root: &Path, scratch: &Path, key: &str, bytes: &[u8]) -> Resu
     let _ = tokio::fs::remove_file(&temp).await;
 
     published
+}
+
+/// Streams bytes into one scratch file, then publishes it under its digest.
+///
+/// The digest is computed while the chunks arrive, so the content is known as
+/// soon as the stream ends and no bytes are held in memory beyond one chunk.
+async fn local_put_stream<S>(
+    root: &Path,
+    scratch: &Path,
+    stream: S,
+    max_bytes: u64,
+) -> Result<StoredBlob, BlobsError>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
+{
+    tokio::fs::create_dir_all(scratch).await?;
+    let temp = scratch.join(Id::new().to_string());
+    let written = write_stream(&temp, stream, max_bytes).await;
+    let stored = match written {
+        Ok(stored) => {
+            let key = key(&stored.sha256)?;
+            publish(&temp, &root.join(key)).await.map(|()| stored)
+        }
+        Err(error) => Err(error),
+    };
+    let _ = tokio::fs::remove_file(&temp).await;
+
+    stored
+}
+
+/// Writes one incoming stream to a scratch file and hashes it as it arrives.
+async fn write_stream<S>(path: &Path, stream: S, max_bytes: u64) -> Result<StoredBlob, BlobsError>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>> + Send,
+{
+    let mut file = tokio::fs::File::create(path).await?;
+    let mut hasher = Sha256::new();
+    let mut total = 0_u64;
+    let mut stream = std::pin::pin!(stream);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(BlobsError::Upload)?;
+        let next = total.saturating_add(chunk.len() as u64);
+        if next > max_bytes {
+            return Err(BlobsError::FileTooLarge);
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+        total = next;
+    }
+    file.sync_all().await?;
+    let sha256 = hex_digest(hasher.finalize());
+
+    Ok(StoredBlob {
+        sha256,
+        size: total,
+    })
+}
+
+/// Formats a SHA-256 digest as lowercase hex.
+fn hex_digest(digest: impl AsRef<[u8]>) -> String {
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Returns where one derived object lives, refusing every other name shape.
+///
+/// A name is one path segment under the kind's prefix: non-empty, at most
+/// [`MAX_DERIVED_NAME_BYTES`] bytes, and only ASCII letters, digits, `.`, `-`,
+/// and `_`. A slash or `..` could escape the prefix, so both are refused.
+fn derived_key(kind: DerivedKind, name: &str) -> Result<String, BlobsError> {
+    let valid = !name.is_empty()
+        && name.len() <= MAX_DERIVED_NAME_BYTES
+        && name != "."
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if !valid {
+        return Err(BlobsError::InvalidDerivedName);
+    }
+
+    Ok(format!("{}{name}", kind.prefix()))
 }
 
 /// Writes all bytes of one blob and waits until they are on the device.
@@ -968,6 +1423,9 @@ pub enum BlobsError {
     /// A local blob could not be written.
     #[error("the blob store failed: {0}")]
     Local(#[from] std::io::Error),
+    /// The incoming upload stream failed.
+    #[error("the File upload failed: {0}")]
+    Upload(#[source] std::io::Error),
     /// A remote archive stream failed.
     #[error("the blob store failed: {0}")]
     RemoteRead(#[source] std::io::Error),
@@ -980,6 +1438,9 @@ pub enum BlobsError {
     /// A compressed Plugin archive exceeds the bounded read limit.
     #[error("the installed package archive is too large")]
     PluginArchiveTooLarge,
+    /// A streamed File upload exceeds the caller's size limit.
+    #[error("the File is larger than the allowed limit")]
+    FileTooLarge,
     /// A remote archive ended before its advertised length.
     #[error("the installed package archive is incomplete")]
     PluginArchiveIncomplete,
@@ -989,6 +1450,15 @@ pub enum BlobsError {
     /// A recorded Workspace archive object is absent from the store.
     #[error("the Workspace archive object is missing")]
     ArchiveMissing,
+    /// A requested byte range is empty or outside the stored object.
+    #[error("the requested byte range is not satisfiable")]
+    RangeNotSatisfiable {
+        /// The object's full byte length.
+        total: u64,
+    },
+    /// A derived object name could escape its kind's prefix.
+    #[error("the derived object name is not allowed")]
+    InvalidDerivedName,
 }
 
 impl BlobsError {
@@ -999,13 +1469,17 @@ impl BlobsError {
             Self::Open(_) => "open",
             Self::Backend(_) => "backend",
             Self::Local(_) => "local",
+            Self::Upload(_) => "upload",
             Self::RemoteRead(_) => "read",
             Self::MalformedDigest(_) => "digest",
             Self::ObjectConflict => "conflict",
             Self::PluginArchiveTooLarge => "too_large",
+            Self::FileTooLarge => "too_large",
             Self::PluginArchiveIncomplete => "incomplete",
             Self::PresignUnsupported => "presign_unsupported",
             Self::ArchiveMissing => "archive_missing",
+            Self::RangeNotSatisfiable { .. } => "range",
+            Self::InvalidDerivedName => "derived_name",
         }
     }
 
@@ -1017,12 +1491,16 @@ impl BlobsError {
         let error = match self {
             Self::Open(error) | Self::Backend(error) => error,
             Self::Local(_)
+            | Self::Upload(_)
             | Self::MalformedDigest(_)
             | Self::ObjectConflict
             | Self::PluginArchiveTooLarge
+            | Self::FileTooLarge
             | Self::PluginArchiveIncomplete
             | Self::PresignUnsupported
-            | Self::ArchiveMissing => return false,
+            | Self::ArchiveMissing
+            | Self::RangeNotSatisfiable { .. }
+            | Self::InvalidDerivedName => return false,
             Self::RemoteRead(error) => {
                 return error.get_ref().is_some_and(|source| {
                     source
@@ -1049,7 +1527,7 @@ impl BlobsError {
 
     /// Returns whether a Plugin archive exceeds the bounded read limit.
     pub fn is_too_large(&self) -> bool {
-        matches!(self, Self::PluginArchiveTooLarge)
+        matches!(self, Self::PluginArchiveTooLarge | Self::FileTooLarge)
     }
 
     /// Returns whether a remote archive ended before its advertised length.
@@ -1180,7 +1658,7 @@ mod tests {
     use futures_util::StreamExt as _;
     use neha::config::{S3Storage, Storage};
 
-    use super::{BlobStream, Blobs, BlobsError, Id, test_s3};
+    use super::{BlobRange, BlobStream, Blobs, BlobsError, DerivedKind, Id, test_s3};
     use bytes::Bytes;
 
     #[test]
@@ -1282,6 +1760,19 @@ mod tests {
         let blobs = Blobs::open(&root, &Storage::Local).unwrap();
 
         (root, blobs)
+    }
+
+    type ChunkResult = Result<Bytes, std::io::Error>;
+
+    fn stream_of(parts: Vec<ChunkResult>) -> impl futures_util::Stream<Item = ChunkResult> + Send {
+        futures_util::stream::iter(parts)
+    }
+
+    fn ok_chunks(payload: &[u8], size: usize) -> Vec<ChunkResult> {
+        payload
+            .chunks(size.max(1))
+            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+            .collect()
     }
 
     #[tokio::test]
@@ -2012,6 +2503,526 @@ mod tests {
             assert!(matches!(
                 blobs.workspace_archive_head(&key).await,
                 Err(BlobsError::ArchiveMissing)
+            ));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_streamed_upload_stores_its_digest_and_reuses_existing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let payload = b"streamed upload bytes";
+
+        let stored = blobs
+            .put_stream(stream_of(ok_chunks(payload, 5)), 1024)
+            .await
+            .unwrap();
+
+        assert_eq!(stored.sha256, neha::blob::digest(payload));
+        assert_eq!(stored.size, payload.len() as u64);
+        assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
+        assert_eq!(
+            blobs.size(&stored.sha256).await.unwrap(),
+            payload.len() as u64
+        );
+
+        // The same content is one object; a second stream reuses it.
+        let again = blobs
+            .put_stream(stream_of(ok_chunks(payload, 64)), 1024)
+            .await
+            .unwrap();
+        assert_eq!(again, stored);
+        let objects: Vec<_> = std::fs::read_dir(root.join(&stored.sha256[..2]))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(objects, [std::ffi::OsStr::new(&stored.sha256)]);
+        assert!(
+            std::fs::read_dir(root.join("tmp"))
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "a streamed upload leaves no scratch file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_over_the_limit_stops_and_cleans_its_scratch_file() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let yielded = Arc::new(AtomicUsize::new(0));
+        let counter = yielded.clone();
+        let stream = futures_util::stream::iter(0..10).map(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"abcd"))
+        });
+
+        let error = blobs.put_stream(stream, 16).await.unwrap_err();
+
+        assert!(matches!(error, BlobsError::FileTooLarge), "{error}");
+        assert!(error.is_too_large());
+        assert_eq!(
+            yielded.load(Ordering::SeqCst),
+            5,
+            "the stream stops at the first chunk past the bound"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsStr::new("tmp")]);
+        assert!(
+            std::fs::read_dir(root.join("tmp"))
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "an oversized upload leaves no scratch file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_stream_leaves_neither_blob_nor_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let stream = stream_of(vec![
+            Ok(Bytes::from_static(b"abc")),
+            Err(std::io::Error::other("the client went away")),
+        ]);
+
+        let error = blobs.put_stream(stream, 1024).await.unwrap_err();
+
+        assert!(matches!(error, BlobsError::Upload(_)), "{error}");
+        assert!(!error.is_unavailable());
+        assert!(blobs.get(ABC).await.is_err());
+        assert!(
+            std::fs::read_dir(root.join("tmp"))
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "a failed upload leaves no scratch file"
+        );
+    }
+
+    #[tokio::test]
+    async fn ranges_stream_exact_bytes_and_reject_unsatisfiable_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_root, blobs) = local_blobs(&dir);
+        let digest = blobs.put_slice(b"0123456789").await.unwrap();
+
+        let BlobRange {
+            total,
+            start,
+            length,
+            mut stream,
+        } = blobs.get_range_stream(&digest, 2..5).await.unwrap();
+        assert_eq!((total, start, length), (10, 2, 3));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(bytes, b"234");
+
+        let last = blobs.get_range_stream(&digest, 9..10).await.unwrap();
+        assert_eq!((last.start, last.length), (9, 1));
+
+        for (start, end) in [(0_u64, 0_u64), (5, 5), (10, 11), (8, 12), (6, 4)] {
+            let bad = start..end;
+            let error = blobs
+                .get_range_stream(&digest, bad.clone())
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{bad:?} must be refused"));
+            assert!(
+                matches!(error, BlobsError::RangeNotSatisfiable { total: 10 }),
+                "{bad:?}: {error}"
+            );
+            assert!(!error.is_missing());
+            assert!(!error.is_unavailable());
+        }
+
+        let empty = blobs.put_slice(b"").await.unwrap();
+        assert!(matches!(
+            blobs.get_range_stream(&empty, 0..0).await,
+            Err(BlobsError::RangeNotSatisfiable { total: 0 })
+        ));
+        let missing = blobs
+            .get_range_stream(&"00".repeat(32), 0..1)
+            .await
+            .err()
+            .expect("a missing object is an error");
+        assert!(missing.is_missing(), "{missing}");
+        assert!(matches!(
+            blobs.get_range_stream("not-a-digest", 0..1).await,
+            Err(BlobsError::MalformedDigest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn derived_objects_round_trip_overwrite_and_stay_inside_their_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Vision, "missing.jpg")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            !blobs
+                .derived_exists(DerivedKind::Vision, "missing.jpg")
+                .await
+                .unwrap()
+        );
+
+        blobs
+            .put_derived(DerivedKind::Vision, "abc.jpg", Bytes::from_static(b"one"))
+            .await
+            .unwrap();
+        assert!(
+            blobs
+                .derived_exists(DerivedKind::Vision, "abc.jpg")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Vision, "abc.jpg")
+                .await
+                .unwrap(),
+            Some(b"one".to_vec())
+        );
+
+        // A derived cache may be rebuilt: the newer bytes replace the old ones.
+        blobs
+            .put_derived(DerivedKind::Vision, "abc.jpg", Bytes::from_static(b"two"))
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Vision, "abc.jpg")
+                .await
+                .unwrap(),
+            Some(b"two".to_vec())
+        );
+        assert_eq!(
+            std::fs::read(root.join("derived").join("vision").join("abc.jpg")).unwrap(),
+            b"two"
+        );
+
+        blobs
+            .put_derived(DerivedKind::Text, "abc.txt.gz", Bytes::from_static(b"text"))
+            .await
+            .unwrap();
+        blobs
+            .put_derived(
+                DerivedKind::PagePreview,
+                "abc.png",
+                Bytes::from_static(b"png"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Text, "abc.txt.gz")
+                .await
+                .unwrap(),
+            Some(b"text".to_vec())
+        );
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "abc.png")
+                .await
+                .unwrap(),
+            Some(b"png".to_vec())
+        );
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Vision, "abc.png")
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn derived_names_reject_path_escape_and_out_of_shape_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_root, blobs) = local_blobs(&dir);
+        let mut bad = vec![
+            String::new(),
+            ".".to_owned(),
+            "..".to_owned(),
+            "a/b".to_owned(),
+            "../x".to_owned(),
+            "a..b".to_owned(),
+            "a b".to_owned(),
+            "a\\b".to_owned(),
+            "a\nb".to_owned(),
+            "café".to_owned(),
+            "a".repeat(super::MAX_DERIVED_NAME_BYTES + 1),
+        ];
+        for name in bad.drain(..) {
+            assert!(
+                matches!(
+                    blobs
+                        .put_derived(DerivedKind::Vision, &name, Bytes::new())
+                        .await,
+                    Err(BlobsError::InvalidDerivedName)
+                ),
+                "put {name:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.get_derived(DerivedKind::Vision, &name).await,
+                    Err(BlobsError::InvalidDerivedName)
+                ),
+                "get {name:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.derived_exists(DerivedKind::Vision, &name).await,
+                    Err(BlobsError::InvalidDerivedName)
+                ),
+                "exists {name:?}"
+            );
+        }
+
+        let longest = "a".repeat(super::MAX_DERIVED_NAME_BYTES);
+        blobs
+            .put_derived(DerivedKind::Text, &longest, Bytes::from_static(b"ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::Text, &longest)
+                .await
+                .unwrap(),
+            Some(b"ok".to_vec())
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_streamed_uploads_promote_through_staging_and_never_replace_content() {
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "stream".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            let payload: Vec<u8> = (0..3000).map(|index| (index % 251) as u8).collect();
+
+            let stored = blobs
+                .put_stream(stream_of(ok_chunks(&payload, 128)), 64 * 1024 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(stored.sha256, neha::blob::digest(&payload));
+            assert_eq!(stored.size, payload.len() as u64);
+            assert_eq!(blobs.get(&stored.sha256).await.unwrap(), payload);
+            {
+                let objects = store.objects.lock().unwrap();
+                assert_eq!(
+                    objects.keys().cloned().collect::<Vec<_>>(),
+                    [format!("stream/{}/{}", &stored.sha256[..2], stored.sha256)],
+                    "only the content object remains after promotion"
+                );
+            }
+
+            let duplicate = blobs
+                .put_stream(stream_of(ok_chunks(&payload, 512)), 64 * 1024 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(duplicate, stored);
+            assert_eq!(
+                store.objects.lock().unwrap().len(),
+                1,
+                "no staging object remains after a duplicate stream"
+            );
+
+            // Different bytes already sit under this digest; a streamed upload
+            // reuses the existing object instead of replacing it.
+            let seeded_key = format!("stream/{}/{}", &ABC[..2], ABC);
+            store
+                .objects
+                .lock()
+                .unwrap()
+                .insert(seeded_key.clone(), b"seeded".to_vec());
+            let saved = blobs
+                .put_stream(stream_of(ok_chunks(b"abc", 2)), 1024)
+                .await
+                .unwrap();
+            assert_eq!(saved.sha256, ABC);
+            assert_eq!(
+                store
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .get(&seeded_key)
+                    .map(Vec::as_slice),
+                Some(b"seeded".as_slice())
+            );
+            assert_eq!(store.objects.lock().unwrap().len(), 2);
+
+            let error = blobs
+                .put_stream(stream_of(ok_chunks(b"too many bytes", 4)), 8)
+                .await
+                .unwrap_err();
+            assert!(matches!(error, BlobsError::FileTooLarge), "{error}");
+            let objects = store.objects.lock().unwrap();
+            assert_eq!(objects.len(), 2, "an oversized stream stores nothing");
+            assert!(
+                objects.keys().all(|key| !key.contains("staging/")),
+                "an oversized stream removes its staging object"
+            );
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_streamed_upload_removes_staging_when_the_copy_fails() {
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "copyfail".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            store.set_copy_failure(true);
+
+            let error = blobs
+                .put_stream(stream_of(ok_chunks(b"abc", 2)), 1024)
+                .await
+                .unwrap_err();
+
+            assert!(matches!(error, BlobsError::Backend(_)), "{error}");
+            let objects = store.objects.lock().unwrap();
+            assert!(
+                objects.is_empty(),
+                "a failed promotion leaves neither content nor staging: {:?}",
+                objects.keys().collect::<Vec<_>>()
+            );
+            store.set_copy_failure(false);
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_ranges_and_derived_objects_round_trip() {
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "range".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            let payload: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
+            let digest = blobs
+                .put_stream(stream_of(ok_chunks(&payload, 257)), 64 * 1024 * 1024)
+                .await
+                .unwrap()
+                .sha256;
+
+            let BlobRange {
+                total,
+                start,
+                length,
+                mut stream,
+            } = blobs.get_range_stream(&digest, 100..250).await.unwrap();
+            assert_eq!((total, start, length), (4096, 100, 150));
+            let mut bytes = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                bytes.extend_from_slice(&chunk.unwrap());
+            }
+            assert_eq!(bytes, payload[100..250]);
+            let error = blobs
+                .get_range_stream(&digest, 4096..4097)
+                .await
+                .err()
+                .expect("a range past the end is refused");
+            assert!(
+                matches!(error, BlobsError::RangeNotSatisfiable { total: 4096 }),
+                "{error}"
+            );
+            let missing = blobs
+                .get_range_stream(&"00".repeat(32), 0..1)
+                .await
+                .err()
+                .expect("a missing object is an error");
+            assert!(missing.is_missing(), "{missing}");
+
+            assert_eq!(
+                blobs
+                    .get_derived(DerivedKind::Vision, "x.jpg")
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert!(
+                !blobs
+                    .derived_exists(DerivedKind::Vision, "x.jpg")
+                    .await
+                    .unwrap()
+            );
+            blobs
+                .put_derived(DerivedKind::Vision, "x.jpg", Bytes::from_static(b"one"))
+                .await
+                .unwrap();
+            blobs
+                .put_derived(DerivedKind::Vision, "x.jpg", Bytes::from_static(b"two"))
+                .await
+                .unwrap();
+            assert_eq!(
+                blobs
+                    .get_derived(DerivedKind::Vision, "x.jpg")
+                    .await
+                    .unwrap(),
+                Some(b"two".to_vec())
+            );
+            assert!(
+                blobs
+                    .derived_exists(DerivedKind::Vision, "x.jpg")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .objects
+                    .lock()
+                    .unwrap()
+                    .contains_key("range/derived/vision/x.jpg")
+            );
+            assert!(matches!(
+                blobs
+                    .put_derived(DerivedKind::Vision, "../escape.jpg", Bytes::new())
+                    .await,
+                Err(BlobsError::InvalidDerivedName)
             ));
         });
     }

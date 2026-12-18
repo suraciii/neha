@@ -6,22 +6,22 @@ This guide shows a file going to a Bot and a result coming back: a User sends a 
 
 A File is a file sent in a Chat: an image, a document, a spreadsheet, or anything else. The Space stores it, and it belongs to the Chat it was sent in.
 
-- A Message carries one File. Send two Messages for two files.
+- A Message carries up to 10 Files. Choose several at once in the browser, or repeat `--file` in the CLI, and send them together.
 - A File stays in the Chat when the Space restarts, and every client that reads the Message downloads the same File.
 - The size limit is in [Limits](#limits), and what a Bot does with a File is in [Let the Bot take and deliver](#let-the-bot-take-and-deliver).
 
-## Send a file from the CLI
+## Send files from the CLI
 
-`--file` sends a file with a Message and waits for the Bot's reply, as `chat send` does:
+`--file` sends a file with a Message and waits for the Bot's reply, as `chat send` does. Repeat `--file` to send up to 10 Files in one Message:
 
 ```bash
 printf 'remember the milk\n' > notes.txt
 target/debug/neha chat send --file notes.txt "Summarize this file."
 ```
 
-After the reply and the run, the CLI prints a `file` line with the id and name of the File you sent.
+After the reply and the run, the CLI prints a `file` line with the id and name of each File you sent.
 
-The text is optional. A Message can carry a File and no text:
+The text is optional. A Message can carry Files and no text:
 
 ```bash
 printf 'buy milk\n' > todo.txt
@@ -73,11 +73,15 @@ target/debug/neha file get "$FILE_ID" --out summary.md
 
 ## Send and download in the browser and desktop app
 
-Open the Chat. The + control at the left of the composer opens a file picker. The chosen file then shows as a chip above the input with its name and size; its × removes it.
+Open the Chat. The + control at the left of the composer opens a file picker. Choose several Files at once, drag several in, or paste several images. Each chosen File shows as a thumbnail or chip above the input; its × removes it. A Message holds up to 10 Files.
 
-Send the Message as usual, with or without text. A Message with a File shows a file card with the file's name and size. In a browser, every file card, image viewer, and Bot Library File row keeps its download link. In the Neha desktop app, a File card and a row-style File row (for example in a Board's Library) offer **Open** and **Save as…** instead of a download link; an image's card and its viewer offer them too.
+Send the Message as usual, with or without text. A Message with Files shows them in order: one image keeps its natural shape, several images form a grid, audio plays in place, a PDF opens in a preview, and any other File shows a file card with its name and size. In a browser, every file card, image viewer, audio player, PDF preview, and Bot Library File row keeps its download link. In the Neha desktop app, a File card and a row-style File row (for example in a Board's Library) offer **Open** and **Save as…** instead of a download link; an image's card, PDF preview, audio player, and image viewer offer them too.
 
-For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. Press **Esc** to return to the preview. If you use the keyboard, the outline follows the card. In a browser, press **Tab** to reach the download control; other file types download directly. In the Neha desktop app, the image card and the image viewer offer **Open** and **Save as…**.
+For PNG, JPEG, WebP, and GIF files, choose the preview to open the original image. A Message with several images opens them in one viewer: use the arrow keys or the on-screen arrows to move between them. Press **Esc** to close the viewer. If you use the keyboard, the outline follows the card. In a browser, press **Tab** to reach the download control; other file types download directly. In the Neha desktop app, the image card and the image viewer offer **Open** and **Save as…**.
+
+An audio attachment (MP3, M4A, WAV, OGG, WebM, or AAC) plays in the Chat. Play or pause, drag the progress bar, choose `1.0x`, `1.25x`, or `1.5x`, and download the original file. A PDF attachment opens in a preview beside the Chat, with its download and desktop-open controls, so you can read it without saving a copy first. When a Model does not read images, the composer says so beside image attachments before you send.
+
+The reply's Copy button copies formatted text for Word, WPS, and Feishu and clean text without Markdown marks for WeChat. Its menu keeps **Copy Markdown** when you want the source.
 
 **Open** opens the File in the system's default application. A File that could run, such as an executable, script, or installer, is never opened directly: the desktop app shows it in the file manager instead and says **Showed the file in the file manager**. **Save as…** opens a native save dialog and writes a copy where you choose; dismissing the dialog changes nothing. The browser keeps its download links and offers none of these actions.
 
@@ -98,7 +102,7 @@ The Bot works with Files through the `neha` command in its shell, not through Fi
 
 The Bot's prompt requires it to deliver finished work as a File or Page rather than sending you to a hidden folder under `~/.neha`. It writes directly into a directory you name only when you ask for that.
 
-A Message that carries a File includes a `[File id=<uuid> ...]` line; the Bot passes that id to `neha file get`. The Bot never prints or stores its token.
+A Message that carries Files includes one `[File id=<uuid> ...]` line per File; the Bot passes that id to `neha file get`. The Bot never prints or stores its token. When the Bot's Model reads images, an image attached to the latest Message is sent to the Model directly in a standard size, so the Bot does not need `neha file get` just to look at it; it downloads the original only to crop, convert, or otherwise process the file, or to look at an older image.
 
 Create a small file and send it with a request:
 
@@ -109,12 +113,12 @@ target/debug/neha chat send --file rows.csv "Count the rows in the attached file
 
 The Bot gets `rows.csv` into its own directory, writes `count.csv`, and sends it back with a Bot Message. The Chat then holds both Files; `neha chat files` lists them and `neha file get <file-id> --out count.csv` downloads the result.
 
-The shell commands go through the same approval gate as any other shell command, so a first use or an Ask rule for `shell` covers them. There is no separate File action to approve.
+The shell commands go through the same approval gate as any other shell command, so a first use or an Ask rule for `shell` covers them. There is no separate File action to approve, and an image the Model reads directly needs no shell action.
 
 ## Limits
 
 An action that breaks a limit returns an error to the Model instead of failing the whole run.
 
-- A File is at most 32 MiB. A larger file is refused before anything is recorded: the CLI stops with an error, the browser reports that the file was not sent, and a Bot's `chat send --file` fails.
+- A Message carries at most 10 Files, and a File is at most 32 MiB. A larger file is refused before anything is recorded: the CLI stops with an error, the browser reports that the file was not sent, and a Bot's `chat send --file` fails.
 - A Bot reaches only the Files of its own Chat. A File of another Chat is not found.
 - `file get` without `--out` writes inside the Bot's own directory inside its Computer's Workspace, whatever the shell's current directory; `--out` and `chat send --file` use paths the shell can already reach, so the shell's own approval and execution rules apply. A process-local Hosted shell reads the machine's system directories and the Computer's Workspace, and writes in that Workspace and the sandbox's own temporary folders. A worker-backed Hosted shell reads the worker image's files and the Computer's Workspace, and writes in that Workspace and the container's `/tmp`. A Local shell runs natively as the machine's user, so `--out` and `chat send --file` reach any path that user can, at any depth; the built-in file tools refuse only Neha's own configuration directories. [Computers](computer.md#the-local-computers-workspace) covers that range.

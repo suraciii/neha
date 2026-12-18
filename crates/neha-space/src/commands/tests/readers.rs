@@ -2767,6 +2767,7 @@ async fn search_contract(fixture: &Fixture) {
                 chat: base.chat,
                 text: "before\0after".to_owned(),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: Vec::new(),

@@ -3309,11 +3309,18 @@ impl<'de> Deserialize<'de> for BotComputer {
 pub struct MessageSend {
     /// The Chat to post in.
     pub chat: Id,
-    /// The Message text, empty only when the Message carries a File.
+    /// The Message text, empty only when the Message carries no File.
     pub text: String,
-    /// The File the Message carries.
+    /// The first File the Message carries, for Clients written before `files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<Id>,
+    /// Every File the Message carries, in order.
+    ///
+    /// The Space accepts this list and the legacy `file`; when both are given
+    /// they are merged into one canonical list with `file` first. A send that
+    /// names only `file` carries that single File.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Id>,
     /// The directory this run works in; absent means the Bot's Workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,

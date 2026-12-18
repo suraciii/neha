@@ -314,7 +314,7 @@ pub(super) fn project(
         ));
         // A picture is part of the result's body: a pruned result drops it
         // with the text, so an old screenshot costs nothing in the request.
-        projection[index].picture = None;
+        projection[index].pictures.clear();
         // A replacement after the anchored prefix keeps the Provider's count;
         // one inside it invalidates the anchor, and the candidate is counted
         // from zero again.

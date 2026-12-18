@@ -1007,7 +1007,9 @@ describe("App run activity", () => {
     await openCard(view);
     await waitFor(() => expect(view.container.querySelector(".activity .file-card")).toBeTruthy());
     expect(element(view, ".activity .file-card").textContent).toContain("report.pdf");
-    expect(element(view, ".activity .file-card").getAttribute("href")).toBe("/api/files/f1");
+    expect(element(view, ".activity .file-card__download").getAttribute("href")).toBe(
+      "/api/files/f1",
+    );
   });
 
   it("takes a newer word about an action the record already reported", async () => {

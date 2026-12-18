@@ -168,31 +168,37 @@ impl neha::model::Model for SpaceModel<'_> {
                         neha::model::Role::Assistant => ChatRole::Assistant,
                         neha::model::Role::Tool => ChatRole::Tool,
                     };
-                    let (content, image) = match (message.content, message.picture) {
-                        (content, Some(picture)) if self.reads_images => (
-                            content,
-                            Some(ChatImage {
-                                media_type: picture.media_type.to_owned(),
-                                bytes: picture.bytes,
-                            }),
-                        ),
-                        (content, Some(_)) => {
-                            let content = match content {
-                                Some(text) if !text.is_empty() => {
-                                    format!("{text}\n{NON_VISION_PICTURE_NOTE}")
-                                }
-                                _ => NON_VISION_PICTURE_NOTE.to_owned(),
-                            };
-                            (Some(content), None)
-                        }
-                        (content, None) => (content, None),
+                    let (content, images) = if message.pictures.is_empty() {
+                        (message.content, Vec::new())
+                    } else if self.reads_images {
+                        (
+                            message.content,
+                            message
+                                .pictures
+                                .into_iter()
+                                .map(|picture| ChatImage {
+                                    media_type: picture.media_type.to_owned(),
+                                    bytes: picture.bytes,
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        // Every dropped picture earns the same single note: a
+                        // turn with six pictures does not repeat it six times.
+                        let content = match message.content {
+                            Some(text) if !text.is_empty() => {
+                                Some(format!("{text}\n{NON_VISION_PICTURE_NOTE}"))
+                            }
+                            _ => Some(NON_VISION_PICTURE_NOTE.to_owned()),
+                        };
+                        (content, Vec::new())
                     };
                     ChatMessage {
                         role,
                         content,
                         tool_calls: calls,
                         tool_call_id: message.tool_call_id,
-                        image,
+                        images,
                     }
                 })
                 .collect();
@@ -405,6 +411,96 @@ mod tests {
                 !replayed
             );
         }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_non_vision_model_drops_every_picture_and_notes_once() {
+        let recorded = recorder();
+        let seen = Arc::clone(&recorded);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |body: Bytes| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    record(&seen, &body);
+                    event_stream(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let picture = || Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            width: 2,
+            height: 2,
+            display_width: 2,
+            display_height: 2,
+        };
+        let request = ModelRequest {
+            messages: vec![
+                Message::user("see these").with_pictures(vec![picture(), picture(), picture()]),
+                Message::assistant_with_calls(
+                    None,
+                    vec![ToolCall {
+                        id: "call-1".to_owned(),
+                        name: "screenshot".to_owned(),
+                        arguments: "{}".to_owned(),
+                    }],
+                ),
+                Message::tool_result_with_picture("call-1", "two shots", Some(picture()))
+                    .with_pictures(vec![picture(), picture()]),
+            ],
+            tools: Vec::new(),
+            max_output: 128,
+            thinking: None,
+            continuation: None,
+            allow_empty: false,
+            disable_tools: false,
+        };
+
+        for reads_images in [true, false] {
+            let model = SpaceModel::new(
+                &client,
+                &base,
+                "sk-test",
+                "test-model",
+                "test-provider",
+                ProviderProtocol::ChatCompletions,
+                None,
+            )
+            .with_reads_images(reads_images);
+            neha::model::Model::complete(&model, request.clone())
+                .await
+                .unwrap();
+        }
+
+        let requests = bodies(&recorded);
+        let vision = requests[0].to_string();
+        assert_eq!(
+            requests[0]["messages"][0]["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(requests[0]["messages"].as_array().unwrap().len(), 4);
+        assert!(vision.contains("image_url"), "{vision}");
+
+        let text_only = requests[1].to_string();
+        assert!(!text_only.contains("image_url"), "{text_only}");
+        assert_eq!(
+            requests[1]["messages"][0]["content"],
+            "see these\n[this Model does not read images; use shell tools to inspect it]",
+            "a turn with several pictures gets one note"
+        );
+        assert_eq!(
+            requests[1]["messages"][2]["content"],
+            "two shots\n[this Model does not read images; use shell tools to inspect it]"
+        );
         task.abort();
     }
 

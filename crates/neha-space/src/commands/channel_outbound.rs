@@ -5653,6 +5653,7 @@ mod tests {
             acting: Some(Id::new()),
             text: String::new(),
             file: None,
+            files: Vec::new(),
             card: Some(neha::record::CardData {
                 kind: kind.to_owned(),
                 file: None,

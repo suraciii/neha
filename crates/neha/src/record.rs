@@ -397,7 +397,9 @@ impl EventKind {
             // reader that predates either refuses the event as a newer version
             // instead of reporting its payload corrupt.
             // Version 4 adds the Automation a Message came from.
-            Self::MessageAdded => 4,
+            // Version 5 adds the ordered `files` list for a Message carrying
+            // several Files; `file` stays the first of them.
+            Self::MessageAdded => 5,
             // Version 2 added the schema-shaped fields to the three Vault
             // events: a template, a custom schema, non-secret values, a card's
             // defaults, and the one-off run an entry belongs to. A reader that
@@ -475,6 +477,11 @@ impl EventKind {
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
+            if version < 5 && message.is_some_and(|event| event.contains_key("files")) {
+                return Err(EventDataError::Data(
+                    "a Message with several Files requires version 5".to_owned(),
+                ));
+            }
             if version < 4 && message.is_some_and(|event| event.contains_key("automation")) {
                 return Err(EventDataError::Data(
                     "a Message with an Automation attribution requires version 4".to_owned(),
@@ -2414,6 +2421,9 @@ pub struct MessageAdded {
     /// The File it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<Id>,
+    /// Every File it carries, in order; the first is [`Self::file`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Id>,
     /// The run it belongs to.
     #[serde(default)]
     pub run: Option<Id>,
@@ -2448,6 +2458,29 @@ pub struct MessageAdded {
 impl MessageAdded {
     /// Checks the Card a Message carries fits what a Space accepts.
     pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.files.len() > MAX_MESSAGE_FILES {
+            return Err(EventDataError::Data(format!(
+                "a Message carries at most {MAX_MESSAGE_FILES} Files"
+            )));
+        }
+        if self
+            .files
+            .iter()
+            .enumerate()
+            .any(|(index, file)| self.files[..index].contains(file))
+        {
+            return Err(EventDataError::Data(
+                "a Message lists a File once".to_owned(),
+            ));
+        }
+        if let Some(file) = self.file
+            && !self.files.is_empty()
+            && self.files[0] != file
+        {
+            return Err(EventDataError::Data(
+                "a Message's file is its first listed File".to_owned(),
+            ));
+        }
         if let Some(card) = &self.card {
             card.validate()?;
         }
@@ -2468,6 +2501,32 @@ impl MessageAdded {
 
         Ok(())
     }
+}
+
+/// The most Files one Message carries.
+pub const MAX_MESSAGE_FILES: usize = 10;
+
+/// Returns the canonical ordered File list of a Message.
+///
+/// `files` is deduplicated in order; when it is empty the legacy `file` is the
+/// whole list; when `file` names a File absent from `files` it is placed first
+/// because `file` is always the first attachment. Writers store the result in
+/// both fields, with `file` set to its first element, so a reader that predates
+/// `files` still sees the first attachment.
+#[must_use]
+pub fn canonical_message_files(file: Option<Id>, files: &[Id]) -> Vec<Id> {
+    let mut canonical = Vec::with_capacity(files.len() + usize::from(file.is_some()));
+    for id in files {
+        if !canonical.contains(id) {
+            canonical.push(*id);
+        }
+    }
+    if let Some(file) = file
+        && !canonical.contains(&file)
+    {
+        canonical.insert(0, file);
+    }
+    canonical
 }
 
 /// The kind of Card an MCP tool's app makes.

@@ -630,6 +630,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
                     chat,
                     text: "hello".to_owned(),
                     file: None,
+                    files: Vec::new(),
 
                     cwd: None,
                     cwd_writable: None,
@@ -696,6 +697,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
             chat,
             text: "again".to_owned(),
             file: None,
+            files: Vec::new(),
 
             cwd: None,
             cwd_writable: None,
@@ -1013,6 +1015,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
                     chat,
                     text: "answer with a huge reply".to_owned(),
                     file: None,
+                    files: Vec::new(),
 
                     cwd: None,
                     cwd_writable: None,

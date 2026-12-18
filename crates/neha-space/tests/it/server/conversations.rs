@@ -360,6 +360,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             chat,
             text: "hello".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),
@@ -418,6 +419,7 @@ async fn a_chat_send_returns_the_target_receipt() {
             chat: group,
             text: "hello".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),
@@ -465,6 +467,7 @@ async fn a_message_send_replay_changes_nothing() {
         chat,
         text: "hello".to_owned(),
         file: None,
+        files: Vec::new(),
 
         cwd: None,
         cwd_writable: None,
@@ -538,6 +541,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
             chat,
             text: "hello".to_owned(),
             file: None,
+            files: Vec::new(),
 
             cwd: None,
             cwd_writable: None,
@@ -564,6 +568,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
                     chat,
                     text: "hello".to_owned(),
                     file: None,
+                    files: Vec::new(),
 
                     cwd: None,
                     cwd_writable: None,
@@ -998,5 +1003,360 @@ async fn large_message_chat_opens_with_bounded_frame() {
 
     socket.close(None).await.unwrap();
     paged.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task) = fake_provider().await;
+    command(&mut socket, Id::new(), provider_base(base)).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let first: Value = upload(
+        &running,
+        &token,
+        chat,
+        "first.png",
+        "image/png",
+        b"one".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let second: Value = upload(
+        &running,
+        &token,
+        chat,
+        "second.pdf",
+        "application/pdf",
+        b"two".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let first: Id = serde_json::from_value(first["id"].clone()).unwrap();
+    let second: Id = serde_json::from_value(second["id"].clone()).unwrap();
+
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "both".to_owned(),
+            file: None,
+            files: vec![first, second],
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    wait_run(&mut socket, run_of(&sent)).await;
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let carrier = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "both")
+        .expect("the multi-file Message");
+    assert_eq!(carrier["file"], json!(first));
+    assert_eq!(carrier["files"], json!([first, second]));
+
+    // A Client that predates `files` still sends its single `file`.
+    let legacy = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "legacy".to_owned(),
+            file: Some(second),
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    wait_run(&mut socket, run_of(&legacy)).await;
+    let messages = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let carrier = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "legacy")
+        .expect("the legacy Message");
+    assert_eq!(carrier["file"], json!(second));
+    assert_eq!(carrier["files"], json!([second]));
+
+    // A second Conversation's File cannot ride on this Chat's Message.
+    let other = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Writer".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+
+            instructions: None,
+        }),
+    )
+    .await;
+    let other_chat: Id = serde_json::from_value(other["chat"]["id"].clone()).unwrap();
+    let foreign: Value = upload(
+        &running,
+        &token,
+        other_chat,
+        "foreign.txt",
+        "text/plain",
+        b"foreign".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let foreign: Id = serde_json::from_value(foreign["id"].clone()).unwrap();
+    let error = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "bad".to_owned(),
+            file: None,
+            files: vec![first, foreign],
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.1.contains("File must belong to the Chat"),
+        "a foreign File must be refused: {error:?}"
+    );
+
+    // More Files than one Message carries are refused before any write.
+    let too_many: Vec<Id> = (0..=neha::record::MAX_MESSAGE_FILES)
+        .map(|_| Id::new())
+        .collect();
+    let error = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "too many".to_owned(),
+            file: None,
+            files: too_many,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.1.contains("at most 10 Files"),
+        "more than ten Files must be refused: {error:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_send_requires_every_file_to_belong_to_the_group() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Files".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    let first: Value = upload(
+        &running,
+        &token,
+        group,
+        "one.txt",
+        "text/plain",
+        b"one".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let second: Value = upload(
+        &running,
+        &token,
+        group,
+        "two.txt",
+        "text/plain",
+        b"two".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let first: Id = serde_json::from_value(first["id"].clone()).unwrap();
+    let second: Id = serde_json::from_value(second["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "both".to_owned(),
+            file: None,
+            files: vec![first, second],
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let history = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ConversationRead {
+            conversation: group,
+            from: None,
+            thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
+        },
+    )
+    .await;
+    let carrier = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "both")
+        .expect("the Group Message");
+    assert_eq!(carrier["file"], json!(first));
+    assert_eq!(carrier["files"], json!([first, second]));
+
+    let other_group = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "OtherFiles".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await;
+    let other_group: Id = serde_json::from_value(other_group["group"].clone()).unwrap();
+    let foreign: Value = upload(
+        &running,
+        &token,
+        other_group,
+        "foreign.txt",
+        "text/plain",
+        b"foreign".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let foreign: Id = serde_json::from_value(foreign["id"].clone()).unwrap();
+    let error = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "bad".to_owned(),
+            file: None,
+            files: vec![first, foreign],
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.1.contains("Group File must belong to the same Group"),
+        "a File from another Group must be refused: {error:?}"
+    );
+
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

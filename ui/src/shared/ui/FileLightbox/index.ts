@@ -1,1 +1,1 @@
-export { default } from "./FileLightbox";
+export { default, type FileLightboxImage } from "./FileLightbox";

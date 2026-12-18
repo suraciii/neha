@@ -397,6 +397,12 @@ fn changed_value<K: Eq + std::hash::Hash, V: Clone>(
 }
 
 fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializeError> {
+    let files = message.file_ids();
+    let files_json = if files.is_empty() {
+        None
+    } else {
+        Some(text(&files)?)
+    };
     Ok(MessageRow {
         message_id: message.id.to_string(),
         chat_id: message.chat.to_string(),
@@ -422,6 +428,7 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
             Author::Bot(bot) => Some(bot.to_string()),
             Author::User(_) => None,
         },
+        files_json,
     })
 }
 

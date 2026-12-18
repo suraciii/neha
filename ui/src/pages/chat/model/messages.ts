@@ -8,6 +8,16 @@ export { unpackMessagePage } from "@/shared/api";
 import { sameJson } from "@/shared/lib/same-json";
 import { compareSeq } from "@/shared/lib/seq";
 
+// A Message's Files: the multi-file projection when the Space sends it, and
+// the original single File for records written before `files` existed.
+type MessageWithFiles = Message & { files?: string[] | null };
+
+export function messageFiles(message: Message): string[] {
+  const files = (message as MessageWithFiles).files;
+  if (Array.isArray(files) && files.length > 0) return files;
+  return message.file ? [message.file] : [];
+}
+
 // Reads the handoff projection carried by a Bot Message. A malformed chain is
 // ignored rather than rendered as a route the Space never recorded.
 export function readHandoff(value: unknown): Handoff | null {
@@ -119,7 +129,7 @@ export function prependEarlierMessages(previous: Message[], earlier: Message[]):
 export function previewOf(message: Message): Preview {
   return {
     text: message.text,
-    file: message.file !== null,
+    file: messageFiles(message).length > 0,
     card: message.card != null,
     at: message.at,
   };

@@ -975,8 +975,11 @@ pub struct MessageView {
     pub acting: Option<Id>,
     /// Its text.
     pub text: String,
-    /// The File it carries.
+    /// The first File it carries, when any.
     pub file: Option<Id>,
+    /// Every File it carries, in order; the first is [`Self::file`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Id>,
     /// The Card it shows after its text, when a tool's answer carried one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardData>,
@@ -1037,6 +1040,17 @@ pub struct MessageView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub automation: Option<neha::record::AutomationRef>,
+}
+
+impl MessageView {
+    /// Returns every File this Message carries, in order.
+    ///
+    /// A row read from an older event or projection carries only the legacy
+    /// `file`; merging it with `files` keeps such a Message whole.
+    #[must_use]
+    pub fn file_ids(&self) -> Vec<Id> {
+        neha::record::canonical_message_files(self.file, &self.files)
+    }
 }
 
 /// One completed step of a run.

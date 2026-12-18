@@ -8,7 +8,8 @@ use serde_json::json;
 use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, ThinkingApi, ThinkingLevel, Usage, bodies, event_stream, mapping, provider,
-    record, recorder, request, screenshot_call, screenshot_result, sse_reply, tool_image, wire,
+    record, recorder, request, screenshot_call, screenshot_result, sse_reply, tool_image,
+    two_images, wire,
 };
 
 fn named_sse(events: &[(&str, serde_json::Value)]) -> String {
@@ -1345,6 +1346,96 @@ async fn anthropic_sends_a_tool_results_picture_as_an_image_block() {
     assert_eq!(blocks[1]["source"]["type"], "base64");
     assert_eq!(blocks[1]["source"]["media_type"], "image/jpeg");
     assert_eq!(blocks[1]["source"]["data"], STANDARD.encode(&image.bytes));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_user_turn_and_a_tool_result_send_every_image_in_order() {
+    use axum::body::Bytes;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let stream = named_sse(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_1", "type": "message", "role": "assistant",
+                "content": [], "usage": {"input_tokens": 1},
+            }}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "done"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 1}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let images = two_images();
+    let mut request = anthropic_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "look at both").with_images(images.clone()),
+        screenshot_call(),
+        ChatMessage::tool_result("call_1", "two shots").with_images(images.clone()),
+    ];
+    request.continuation = None;
+
+    client.chat(request).await.unwrap();
+
+    let body = bodies(&recorded).pop().unwrap();
+    let user = body["messages"][0]["content"]
+        .as_array()
+        .expect("the user turn is content blocks");
+    assert_eq!(user.len(), 3);
+    assert_eq!(user[0]["type"], "text");
+    assert_eq!(user[0]["text"], "look at both");
+    for (block, image) in user[1..].iter().zip(&images) {
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["source"]["type"], "base64");
+        assert_eq!(block["source"]["media_type"], image.media_type);
+        assert_eq!(block["source"]["data"], STANDARD.encode(&image.bytes));
+    }
+
+    let tool = body["messages"][2]["content"][0]["content"]
+        .as_array()
+        .expect("a tool result with pictures sends content blocks");
+    assert_eq!(tool.len(), 3);
+    assert_eq!(tool[0]["type"], "text");
+    assert_eq!(tool[0]["text"], "two shots");
+    for (block, image) in tool[1..].iter().zip(&images) {
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["source"]["media_type"], image.media_type);
+        assert_eq!(block["source"]["data"], STANDARD.encode(&image.bytes));
+    }
     task.abort();
 }
 

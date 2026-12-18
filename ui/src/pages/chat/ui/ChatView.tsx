@@ -63,6 +63,8 @@ import {
   type ComposerContextRevisions,
   type ComposerContextSlot,
   createComposer,
+  type PendingAttachment,
+  releasePendingAttachments,
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import type { GroupAction } from "./GroupActionDialog";
@@ -179,18 +181,31 @@ export default function ChatView(props: ChatViewProps) {
     const generation = ++threadComposerGeneration;
     const revision = ++threadComposerFieldRevision;
     const revisions: ComposerContextRevisions = {
-      ...(current?.revisions ?? { attachment: 0, mentions: 0, allBots: 0, reply: 0 }),
+      ...(current?.revisions ?? { attachments: 0, mentions: 0, allBots: 0, reply: 0 }),
       [field]: revision,
     };
     const previous: ComposerContext = current?.context ?? {
-      attachment: null,
+      attachments: [],
       mentions: [],
       allBots: false,
       reply: null,
     };
+    if (field === "attachments") {
+      const next = value as PendingAttachment[];
+      releasePendingAttachments(
+        previous.attachments.filter(
+          (attachment) => !next.some((incoming) => incoming.id === attachment.id),
+        ),
+      );
+    }
     const context = {
       ...previous,
-      [field]: field === "mentions" ? [...(value as string[])] : value,
+      [field]:
+        field === "mentions"
+          ? [...(value as string[])]
+          : field === "attachments"
+            ? [...(value as PendingAttachment[])]
+            : value,
     } as ComposerContext;
     threadComposerSlots.set(thread, {
       context,
@@ -200,6 +215,12 @@ export default function ChatView(props: ChatViewProps) {
     setThreadComposerEpoch((value) => value + 1);
     return { generation, revision };
   }
+  onCleanup(() => {
+    for (const slot of threadComposerSlots.values()) {
+      releasePendingAttachments(slot.context.attachments);
+    }
+    threadComposerSlots.clear();
+  });
   // Desktop-only Thread layout. false keeps the Group and Thread side by side;
   // true expands the Thread over the conversation with a narrow Group edge.
   const [threadWide, setThreadWide] = createSignal(false);
@@ -752,11 +773,11 @@ export default function ChatView(props: ChatViewProps) {
 
   function sendFromGroup(
     text: string,
-    file: File | null,
+    files: File[],
     route?: Parameters<ChatViewProps["onSend"]>[2],
     inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
   ) {
-    return props.onSend(text, file, route, inFlightMode, (sent) => {
+    return props.onSend(text, files, route, inFlightMode, (sent) => {
       if (props.group) {
         void loadThreads(props.group.id);
       }
@@ -765,13 +786,13 @@ export default function ChatView(props: ChatViewProps) {
 
   function sendFromView(
     text: string,
-    file: File | null,
+    files: File[],
     route?: Parameters<ChatViewProps["onSend"]>[2],
     inFlightMode?: Parameters<ChatViewProps["onSend"]>[3],
     onSent?: Parameters<ChatViewProps["onSend"]>[4],
   ) {
-    if (!props.group) return props.onSend(text, file, route, inFlightMode, onSent);
-    return sendFromGroup(text, file, route, inFlightMode);
+    if (!props.group) return props.onSend(text, files, route, inFlightMode, onSent);
+    return sendFromGroup(text, files, route, inFlightMode);
   }
 
   const modelReadiness = createMemo<BotModelReadiness>(() => {

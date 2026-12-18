@@ -3778,6 +3778,7 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
                 chat,
                 text: "read that terminal".to_owned(),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: vec![local.bot],

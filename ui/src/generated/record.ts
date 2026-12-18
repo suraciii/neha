@@ -1909,6 +1909,10 @@ text: string,
  */
 file?: string | null,
 /**
+ * Every File it carries, in order; the first is [`Self::file`].
+ */
+files?: Array<string>,
+/**
  * The run it belongs to.
  */
 run: string | null,

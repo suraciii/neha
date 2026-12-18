@@ -51,6 +51,21 @@ pub(crate) async fn message_send(
     fingerprint: String,
     arguments: MessageSend,
 ) -> Result<Outcome, ApiError> {
+    if arguments.files.len() > neha::record::MAX_MESSAGE_FILES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Message carries at most {} Files",
+            neha::record::MAX_MESSAGE_FILES
+        )));
+    }
+    let mut arguments = arguments;
+    arguments.files = neha::record::canonical_message_files(arguments.file, &arguments.files);
+    if arguments.files.len() > neha::record::MAX_MESSAGE_FILES {
+        return Err(ApiError::invalid_argument(format!(
+            "a Message carries at most {} Files",
+            neha::record::MAX_MESSAGE_FILES
+        )));
+    }
+    arguments.file = arguments.files.first().copied();
     if !context.delegated_member_active(account.id).await? {
         return Err(ApiError::forbidden(
             "the acting User is no longer a Member of this Space",
@@ -62,7 +77,7 @@ pub(crate) async fn message_send(
     if arguments.text.contains('\0') {
         return Err(ApiError::invalid_argument("a Message cannot contain NUL"));
     }
-    if arguments.file.is_none() && arguments.text.trim().is_empty() {
+    if arguments.files.is_empty() && arguments.text.trim().is_empty() {
         return Err(ApiError::invalid_argument("a Message needs text or a File"));
     }
     let is_group = context
@@ -87,7 +102,6 @@ pub(crate) async fn message_send(
         intended_thread,
         &lookups,
     )?;
-    let mut arguments = arguments;
     if !arguments.app_context.is_empty() {
         arguments.app_context =
             scrub_app_context(context, account.id, arguments.chat, &arguments.app_context).await?;
@@ -111,8 +125,8 @@ pub(crate) async fn message_send(
             context.state,
             arguments.chat,
             account.id,
-            arguments.file.is_some(),
-            lookups.file_in_scope,
+            !arguments.files.is_empty(),
+            lookups.files_in_scope,
         )?;
         vec![bot.id]
     };
@@ -168,8 +182,8 @@ pub(crate) async fn message_send(
             context.state,
             arguments.chat,
             account.id,
-            arguments.file.is_some(),
-            lookups.file_in_scope,
+            !arguments.files.is_empty(),
+            lookups.files_in_scope,
         )?;
         GroupRoute {
             bots: initial_bots.clone(),
@@ -197,7 +211,7 @@ pub(crate) async fn message_send(
             session,
             is_group,
             intended_thread,
-            file: lookups.file.as_ref(),
+            files: &lookups.files,
         },
         &route,
         cwd.as_deref(),
@@ -280,8 +294,8 @@ async fn answered_send(
 }
 
 struct SendLookups {
-    file: Option<crate::state::FileView>,
-    file_in_scope: bool,
+    files: Vec<crate::state::FileView>,
+    files_in_scope: bool,
     reply: Option<crate::state::MessageView>,
     reply_thread: Option<crate::state::ThreadView>,
     app_context_messages: std::collections::HashMap<Id, crate::state::MessageView>,
@@ -293,17 +307,20 @@ async fn load_send_lookups(
     is_group: bool,
 ) -> Result<SendLookups, ApiError> {
     let reader = store.reader();
-    let (file, file_in_scope) = match arguments.file {
-        Some(file_id) => {
-            let file = reader
-                .files_in_scope(arguments.chat, vec![file_id])
-                .await
-                .map_err(store_error)?
-                .remove(&file_id);
-            let present = file.is_some();
-            (file, present)
-        }
-        None => (None, true),
+    let (files, files_in_scope) = if arguments.files.is_empty() {
+        (Vec::new(), true)
+    } else {
+        let mut fetched = reader
+            .files_in_scope(arguments.chat, arguments.files.clone())
+            .await
+            .map_err(store_error)?;
+        let files: Vec<_> = arguments
+            .files
+            .iter()
+            .filter_map(|file| fetched.remove(file))
+            .collect();
+        let complete = files.len() == arguments.files.len();
+        (files, complete)
     };
     let mut message_ids = Vec::new();
     if let Some(reply) = arguments.reply_to {
@@ -338,8 +355,8 @@ async fn load_send_lookups(
         }
     }
     Ok(SendLookups {
-        file,
-        file_in_scope,
+        files,
+        files_in_scope,
         reply,
         reply_thread,
         app_context_messages,
@@ -385,8 +402,8 @@ fn check_send_rules(
             return Err(ApiError::forbidden("a Group reader cannot post"));
         }
     }
-    if is_group && arguments.file.is_some() {
-        require_group_file(lookups.file_in_scope)?;
+    if is_group && !arguments.files.is_empty() {
+        require_group_file(lookups.files_in_scope)?;
     }
     if !is_group && (!arguments.mentions.is_empty() || arguments.all_bots) {
         return Err(ApiError::invalid_argument(
@@ -965,7 +982,7 @@ struct SendInput<'a> {
     session: Id,
     is_group: bool,
     intended_thread: Option<Id>,
-    file: Option<&'a crate::state::FileView>,
+    files: &'a [crate::state::FileView],
 }
 
 /// What one send records, decided before anything is written.
@@ -996,7 +1013,7 @@ async fn plan_send(
         session,
         is_group,
         intended_thread,
-        file,
+        files,
     } = *input;
     let answer_bots: HashSet<Id> = question_candidates
         .iter()
@@ -1086,7 +1103,7 @@ async fn plan_send(
             question_expiries.push(due);
             continue;
         }
-        let answer_text = crate::state::format_message_text(&arguments.text, file);
+        let answer_text = crate::state::format_message_text(&arguments.text, files.iter());
         question_answers.push((question, run, answer_text));
     }
 
@@ -1156,9 +1173,7 @@ async fn plan_send(
             .mentions(route.mentions.clone())
             .all_bots(route.all_bots)
             .app_context(arguments.app_context.clone());
-    if let Some(file) = arguments.file {
-        message_draft = message_draft.file(file);
-    }
+    message_draft = message_draft.files(arguments.files.clone());
     if let Some(reply) = arguments.reply_to {
         message_draft = message_draft.reply_to(reply);
     }
@@ -1485,7 +1500,7 @@ pub(crate) async fn bot_handoff_message(
     )
     .target(target_run, to);
     if let Some(file) = file {
-        message_draft = message_draft.file(file);
+        message_draft = message_draft.files(vec![file]);
     }
     let allow_silent = false;
     let drafts = vec![

@@ -1950,25 +1950,60 @@
     font-size: var(--text-sm);
   }
 
-  /* A File the composer picked, shown above the pill as a small chip. */
+  /* The Files the composer picked, shown above the pill as one compact row
+     that scrolls sideways instead of growing the composer's height. */
 
-  .attachment {
+  .attachment-strip {
     display: flex;
     align-items: center;
     gap: var(--gap-cluster);
-    width: fit-content;
     max-width: calc(100% - 2 * var(--sp-1));
     margin: 0 var(--gap-detail) var(--gap-cluster);
-    padding: 3px 4px 3px 10px;
+    padding: 0;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    list-style: none;
+    scrollbar-width: thin;
+  }
+
+  .attachment {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+    max-width: 220px;
+    margin: 0;
+    padding: 3px;
     border: 1px solid var(--line);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-md);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
   }
 
+  .attachment__image {
+    display: block;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--r-sm);
+    object-fit: cover;
+  }
+
+  .attachment__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+  }
+
   .attachment__name {
+    flex: 1;
     min-width: 0;
+    padding-inline-start: var(--sp-1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1976,6 +2011,7 @@
 
   .attachment__size {
     flex: none;
+    padding-inline-end: var(--sp-1);
     color: var(--ink-4);
     font-size: var(--text-sm);
   }

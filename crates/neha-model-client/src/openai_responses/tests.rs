@@ -12,7 +12,7 @@ use super::image_data_url;
 use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, ThinkingLevel, Usage, bodies, event_stream, provider, record, recorder,
-    request, screenshot_call, screenshot_result, sse, sse_reply, tool_image, wire,
+    request, screenshot_call, screenshot_result, sse, sse_reply, tool_image, two_images, wire,
 };
 
 fn request_error(body: &serde_json::Value) -> ModelError {
@@ -733,6 +733,69 @@ async fn responses_sends_a_tool_results_picture_as_input_image() {
     assert_eq!(parts[0]["text"], "screenshot 1280x800 (4 bytes)");
     assert_eq!(parts[1]["type"], "input_image");
     assert_eq!(parts[1]["image_url"], image_data_url(&image));
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_user_turn_and_a_tool_result_send_every_image_in_order() {
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let reply = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "ok"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let reply = reply.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(reply)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let images = two_images();
+    let mut request = responses_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "look at both").with_images(images.clone()),
+        screenshot_call(),
+        ChatMessage::tool_result("call_1", "two shots").with_images(images.clone()),
+    ];
+
+    client.chat(request).await.unwrap();
+
+    let body = bodies(&recorded).pop().unwrap();
+    let user = body["input"][0]["content"]
+        .as_array()
+        .expect("a user turn with pictures sends content parts");
+    assert_eq!(user.len(), 3);
+    assert_eq!(user[0]["type"], "input_text");
+    assert_eq!(user[0]["text"], "look at both");
+    for (part, image) in user[1..].iter().zip(&images) {
+        assert_eq!(part["type"], "input_image");
+        assert_eq!(part["image_url"], image_data_url(image));
+    }
+
+    let output = &body["input"][2];
+    assert_eq!(output["type"], "function_call_output");
+    assert_eq!(output["call_id"], "call_1");
+    let parts = output["output"]
+        .as_array()
+        .expect("a tool result with pictures sends its output as parts");
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0]["type"], "input_text");
+    assert_eq!(parts[0]["text"], "two shots");
+    for (part, image) in parts[1..].iter().zip(&images) {
+        assert_eq!(part["type"], "input_image");
+        assert_eq!(part["image_url"], image_data_url(image));
+    }
     task.abort();
 }
 

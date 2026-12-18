@@ -1,0 +1,81 @@
+@layer pages {
+  /* A Message's Files: image grids, the inline audio player, and File cards
+     share one column with the Message's text. */
+  .message-files {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .chat__turn--user .message-files {
+    align-items: flex-end;
+  }
+
+  .message-files .file-card {
+    margin-top: 0;
+  }
+
+  .message-images {
+    display: grid;
+    gap: var(--gap-detail);
+    width: min(100%, 360px);
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .message-images[data-layout="single"] {
+    display: block;
+    width: auto;
+    max-width: min(100%, 420px);
+  }
+
+  .message-images[data-layout="two"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .message-images[data-layout="three"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .message-image {
+    display: block;
+    width: 100%;
+    min-width: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    cursor: zoom-in;
+  }
+
+  .message-image[data-pointer-return]:focus-visible {
+    outline: none;
+  }
+
+  .message-images[data-layout="single"] .message-image {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .message-image__img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: inherit;
+    object-fit: cover;
+  }
+
+  .message-images[data-layout="single"] .message-image__img {
+    width: auto;
+    max-width: 100%;
+    max-height: min(420px, 60vh);
+    aspect-ratio: auto;
+    object-fit: contain;
+  }
+}

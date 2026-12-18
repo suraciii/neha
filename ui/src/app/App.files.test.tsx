@@ -158,8 +158,10 @@ describe("App with Files", () => {
     });
     const view = await openChat();
 
-    const card = element<HTMLAnchorElement>(view, ".file-card");
-    expect(card.getAttribute("href")).toBe("/api/files/f9");
+    const download = element<HTMLAnchorElement>(view, ".file-card__download");
+    expect(download.getAttribute("href")).toBe("/api/files/f9");
+    expect(download.getAttribute("aria-label")).toBe("Download report.pdf");
+    const card = element<HTMLElement>(view, ".file-card");
     expect(card.textContent).toContain("report.pdf");
     expect(card.textContent).toContain("2.0 MiB");
     expect(view.baseElement.querySelector(".chat__text")?.textContent).toBe("Here it is.");
@@ -188,11 +190,11 @@ describe("App with Files", () => {
     });
     const view = await openChat();
 
-    const preview = element<HTMLImageElement>(view, ".file-card__image");
+    const preview = element<HTMLImageElement>(view, ".message-image__img");
     expect(preview.getAttribute("src")).toBe("/api/files/f10?inline=1");
     expect(preview.alt).toBe("diagram.png");
-    const trigger = element<HTMLButtonElement>(view, ".file-card__preview");
-    fireEvent.click(trigger);
+    const trigger = element<HTMLButtonElement>(view, ".message-image");
+    fireEvent.click(trigger, { detail: 1 });
     await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
     expect(element(view, ".file-lightbox__image").getAttribute("src")).toBe(
       "/api/files/f10?inline=1",
@@ -231,7 +233,7 @@ describe("App with Files", () => {
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
 
     expect(upload).toHaveBeenCalledWith("h1", file, "notes.txt", "text/plain");
-    expect(space.sent).toEqual([{ chat: "h1", text: "", file: "f1" }]);
+    expect(space.sent).toEqual([{ chat: "h1", text: "", file: "f1", files: ["f1"] }]);
     expect(space.asked.indexOf("upload")).toBeLessThan(space.asked.indexOf("message_send"));
     const card = element<HTMLAnchorElement>(view, ".file-card");
     expect(card.getAttribute("href")).toBe("/api/files/f1");
@@ -240,6 +242,72 @@ describe("App with Files", () => {
     // A File alone is a Message, without an empty text.
     expect(view.baseElement.querySelectorAll(".chat__text")).toHaveLength(0);
     expect(view.baseElement.querySelector(".attachment")).toBeNull();
+  });
+
+  it("uploads several Files in order and sends them together", async () => {
+    const view = await openChat();
+    const uploaded: FileSummary[] = [];
+    const upload = vi
+      .spyOn(api, "uploadFile")
+      .mockImplementation(async (_chat, _file, name, mediaType) => {
+        const summary = { ...notes, id: `f-${uploaded.length + 1}`, name, media_type: mediaType };
+        uploaded.push(summary);
+        space.files.push(summary);
+        return summary;
+      });
+    const input = element<HTMLInputElement>(view, 'input[type="file"]');
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["a"], "a.txt", { type: "text/plain" }),
+          new File(["b"], "b.txt", { type: "text/plain" }),
+        ],
+      },
+    });
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2));
+    type(view, "both");
+    submit(view);
+
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(space.sent[0]).toEqual({
+      chat: "h1",
+      text: "both",
+      file: "f-1",
+      files: ["f-1", "f-2"],
+    });
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(uploaded.map((file) => file.name)).toEqual(["a.txt", "b.txt"]);
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".file-card")).toHaveLength(2));
+    expect(view.baseElement.querySelector(".attachment")).toBeNull();
+  });
+
+  it("does not send when one of several uploads fails and keeps them for retry", async () => {
+    const view = await openChat();
+    let calls = 0;
+    vi.spyOn(api, "uploadFile").mockImplementation(async (_chat, _file, name, mediaType) => {
+      calls += 1;
+      if (calls === 2) throw new ApiError(413, "invalid_argument", "the File is too large");
+      return { ...notes, id: "f-1", name, media_type: mediaType };
+    });
+    const input = element<HTMLInputElement>(view, 'input[type="file"]');
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["a"], "a.txt", { type: "text/plain" }),
+          new File(["b"], "b.txt", { type: "text/plain" }),
+        ],
+      },
+    });
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2));
+    type(view, "retry");
+    submit(view);
+
+    await waitFor(() => expect(alertText(view)).toBe("b.txt is larger than 32 MiB."));
+    expect(space.sent).toEqual([]);
+    await waitFor(() => expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("retry"));
+    expect(view.baseElement.querySelectorAll(".attachment")).toHaveLength(2);
+    expect(view.baseElement.textContent).toContain("a.txt");
+    expect(view.baseElement.textContent).toContain("b.txt");
   });
 
   it("keeps the Message and says why when the Space refuses the upload", async () => {

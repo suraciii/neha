@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, header::CONTENT_TYPE};
 use axum::response::Response;
 use axum::routing::post;
@@ -10,7 +10,7 @@ use super::{image_data_url, tool_picture_text};
 use crate::{
     ChatMessage, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError, ThinkingApi,
     ThinkingLevel, Usage, bodies, event_stream, mapping, provider, record, recorder, request,
-    screenshot_call, screenshot_result, sse, tool_image,
+    screenshot_call, screenshot_result, sse, tool_image, two_images,
 };
 
 #[tokio::test]
@@ -607,6 +607,67 @@ async fn chat_completions_sends_a_tool_results_picture_as_a_user_message() {
         body["messages"].as_array().unwrap().len() == 4,
         "no picture sends no extra Message: {body}"
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_user_turn_and_a_tool_result_send_every_image_part_in_order() {
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            async move {
+                record(&seen, &body);
+                event_stream(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                )
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let images = two_images();
+    let mut carrying = request(&base, "sk-test");
+    carrying.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "look at both").with_images(images.clone()),
+        screenshot_call(),
+        ChatMessage::tool_result("call_1", "two shots").with_images(images.clone()),
+    ];
+
+    client.chat(carrying).await.unwrap();
+
+    let body = bodies(&recorded).pop().unwrap();
+    let user = body["messages"][1]["content"]
+        .as_array()
+        .expect("a user turn with pictures sends content parts");
+    assert_eq!(user.len(), 3);
+    assert_eq!(user[0]["type"], "text");
+    assert_eq!(user[0]["text"], "look at both");
+    for (part, image) in user[1..].iter().zip(&images) {
+        assert_eq!(part["type"], "image_url");
+        assert_eq!(part["image_url"]["url"], image_data_url(image));
+    }
+
+    // The tool message stays text only; all its pictures follow together in
+    // the caption Message that names the call.
+    let tool = &body["messages"][3];
+    assert_eq!(tool["role"], "tool");
+    assert_eq!(tool["content"], "two shots");
+    let pictures = &body["messages"][4];
+    assert_eq!(pictures["role"], "user");
+    let parts = pictures["content"]
+        .as_array()
+        .expect("the tool's pictures travel as content parts");
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0]["type"], "text");
+    assert_eq!(parts[0]["text"], tool_picture_text(Some("call_1")));
+    for (part, image) in parts[1..].iter().zip(&images) {
+        assert_eq!(part["type"], "image_url");
+        assert_eq!(part["image_url"]["url"], image_data_url(image));
+    }
     task.abort();
 }
 

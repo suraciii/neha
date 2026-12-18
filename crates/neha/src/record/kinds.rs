@@ -39,6 +39,7 @@ macro_rules! event_kinds {
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
         #[ts(export_to = "record.ts")]
         #[serde(tag = "kind", content = "data")]
+        #[allow(clippy::large_enum_variant)]
         pub enum EventData {
             $(
                 $(#[$variant_doc])*

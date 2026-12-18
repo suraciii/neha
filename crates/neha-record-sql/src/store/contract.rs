@@ -20,9 +20,9 @@ use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, Workspac
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::preload::PreloadRequest;
 use crate::store::read::{
-    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistorySearchRequest, HistoryWindowRequest,
-    PushNotificationRequest, RunListQuery, StandingBaselineRequest, SubagentQuery,
-    WakeupHydrationRequest,
+    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
+    HistoryWindowRequest, PushNotificationRequest, RunListQuery, StandingBaselineRequest,
+    SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
     AppendRequest, ContinuationWrite, InboundClaim, MemberQuotaWrite, QuotaPolicyWrite,
@@ -3368,6 +3368,170 @@ async fn billing_ledger_aggregates_and_quota_configuration<F: ContractFixture>()
     assert_eq!(fixture.store.member_quotas().await.unwrap(), vec![quota]);
     fixture.store.delete_member_quota(other_user).await.unwrap();
     assert!(fixture.store.member_quotas().await.unwrap().is_empty());
+}
+
+/// A Message's whole File list survives the projection and loads into one
+/// history snapshot, which is what the Model reads for that Message.
+async fn projection_reads_serve_every_file_of_a_message<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let command = Id::new();
+    let run = Id::new();
+    let first = Id::new();
+    let second = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "reads:message-files",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": first,
+                        "chat": chat,
+                        "name": "first.txt",
+                        "media_type": "text/plain",
+                        "size": 3,
+                        "sha256": sha,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": second,
+                        "chat": chat,
+                        "name": "second.pdf",
+                        "media_type": "application/pdf",
+                        "size": 4,
+                        "sha256": sha,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": message,
+                        "chat": chat,
+                        "text": "both",
+                        "file": first,
+                        "files": [first, second],
+                    }),
+                )
+                .at_version(5),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command,
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.store.rebuild_projections().await.unwrap();
+    let reader = fixture.store.reader();
+    let messages = reader
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].file, Some(first));
+    assert_eq!(messages[0].files, vec![first, second]);
+    let scoped = reader
+        .files_in_scope(chat, vec![first, second])
+        .await
+        .unwrap();
+    assert_eq!(
+        scoped.keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([first, second])
+    );
+
+    let cutoff = fixture.store.last_seq().await.unwrap();
+    let snapshot = reader
+        .history_snapshot(HistoryRequest {
+            run,
+            chat,
+            thread: None,
+            group: false,
+            bot,
+            acting: owner,
+            after: Seq::ZERO,
+            cutoff,
+            run_seq: cutoff,
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(snapshot.messages.len(), 1);
+    assert_eq!(snapshot.files.len(), 2);
+    assert_eq!(
+        snapshot.model_text(&snapshot.messages[0]),
+        format!(
+            "both\n\n\
+             [File id={first} name=\"first.txt\" type=text/plain size=3]\n\
+             [File id={second} name=\"second.pdf\" type=application/pdf size=4]"
+        )
+    );
 }
 
 /// Every core `ReadRequest` variant the client path uses returns the rows the
@@ -7343,6 +7507,8 @@ macro_rules! contract_tests {
             contract_case!(compute_ledger_merges_monthly_and_unsynced_spend);
 
             contract_case!(projection_reads_serve_the_recorded_corpus);
+
+            contract_case!(projection_reads_serve_every_file_of_a_message);
 
             contract_case!(search_messages_and_files_respect_escapes_and_filters);
 

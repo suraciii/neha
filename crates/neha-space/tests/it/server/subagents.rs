@@ -1022,6 +1022,7 @@ async fn one_wake_up_per_user_message(group: bool) {
             chat: conversation,
             text: "Research in the background.".to_owned(),
             file: None,
+            files: Vec::new(),
             reply_to: None,
             cwd: None,
             cwd_writable: None,

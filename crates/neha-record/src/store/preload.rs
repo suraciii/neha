@@ -296,7 +296,7 @@ impl PreloadRequest {
                 EventData::MessageAdded(added) => {
                     let is_group = base.is_threaded_container(added.chat)
                         || batch_groups.contains(&added.chat);
-                    if let Some(file) = added.file {
+                    for file in neha::record::canonical_message_files(added.file, &added.files) {
                         request.file(added.chat, file);
                     }
                     if let Some(file) = added.card.as_ref().and_then(|card| card.file) {

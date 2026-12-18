@@ -4484,6 +4484,7 @@ export class FakeCommands {
             chat: string;
             text: string;
             file?: string;
+            files?: string[];
             mentions?: string[];
             all_bots?: boolean;
             reply_to?: string;
@@ -4517,7 +4518,7 @@ export class FakeCommands {
               run: `r${space.sends}${index === 0 ? "" : `-${index + 1}`}`,
               position: index + 1,
             }));
-            const message: Message = {
+            const message: Message & { files?: string[] } = {
               id: `gm${space.groupMessages.length + 1}`,
               chat: containerId,
               author: { kind: "user", id: account.id },
@@ -4538,6 +4539,7 @@ export class FakeCommands {
                   }
                 : {}),
               file: sent.file ?? null,
+              files: sent.files ?? (sent.file ? [sent.file] : []),
             };
             space.groupMessages.push(message);
             recordGroupThread({ id: containerId }, message);
@@ -4551,6 +4553,7 @@ export class FakeCommands {
               message: message.id,
               text: message.text,
               file: message.file,
+              files: message.files,
               run: null,
               runs: message.runs,
               mentions: message.mentions,
@@ -4584,7 +4587,7 @@ export class FakeCommands {
             (known) => known.status === "queued" || known.status === "running",
           ).length;
           const position = steered ? null : active + 1;
-          const message: Message = {
+          const message: Message & { files?: string[] } = {
             id: `m${space.messages.length + 1}`,
             chat: sent.chat,
             author: { kind: "user", id: "u1" },
@@ -4597,6 +4600,7 @@ export class FakeCommands {
             mentions: [],
             all_bots: false,
             file: sent.file ?? null,
+            files: sent.files ?? (sent.file ? [sent.file] : []),
           };
           space.messages.push(message);
           if (run !== null && position !== null) {

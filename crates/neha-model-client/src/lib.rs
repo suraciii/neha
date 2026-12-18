@@ -50,7 +50,7 @@ pub use loop_model::SpaceModel;
 #[cfg(test)]
 use tests::{
     bodies, event_stream, mapping, provider, record, recorder, request, screenshot_call,
-    screenshot_result, sse, sse_reply, tool_image, wire,
+    screenshot_result, sse, sse_reply, tool_image, two_images, wire,
 };
 
 /// The role of a Message sent to a Model.
@@ -78,7 +78,7 @@ pub struct ChatToolCall {
     pub arguments: String,
 }
 
-/// An image a tool result carries for the Model to read.
+/// An image a Message carries for the Model to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatImage {
     /// The media type, such as `image/jpeg`.
@@ -98,8 +98,11 @@ pub struct ChatMessage {
     pub tool_calls: Vec<ChatToolCall>,
     /// The call a tool Message answers.
     pub tool_call_id: Option<String>,
-    /// The image a tool Message carries beside its text.
-    pub image: Option<ChatImage>,
+    /// The images a Message carries beside its text.
+    ///
+    /// A tool result carries at most one screenshot; a User Message carries
+    /// the pictures attached to the turn.
+    pub images: Vec<ChatImage>,
 }
 
 impl ChatMessage {
@@ -111,7 +114,7 @@ impl ChatMessage {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: None,
-            image: None,
+            images: Vec::new(),
         }
     }
 
@@ -123,7 +126,7 @@ impl ChatMessage {
             content,
             tool_calls,
             tool_call_id: None,
-            image: None,
+            images: Vec::new(),
         }
     }
 
@@ -135,7 +138,7 @@ impl ChatMessage {
             content: Some(content.into()),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
-            image: None,
+            images: Vec::new(),
         }
     }
 
@@ -147,9 +150,16 @@ impl ChatMessage {
         image: ChatImage,
     ) -> Self {
         Self {
-            image: Some(image),
+            images: vec![image],
             ..Self::tool_result(tool_call_id, content)
         }
+    }
+
+    /// Attaches images for the Model to read to this Message.
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ChatImage>) -> Self {
+        self.images = images;
+        self
     }
 }
 
@@ -755,9 +765,7 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
                 .saturating_add(call.name.len())
                 .saturating_add(call.arguments.len());
         }
-        if msg.image.is_some() {
-            chars = chars.saturating_add(4_000);
-        }
+        chars = chars.saturating_add(msg.images.len().saturating_mul(4_000));
     }
     for tool in &request.tools {
         chars = chars
@@ -2779,6 +2787,17 @@ mod tests {
             media_type: "image/jpeg".to_owned(),
             bytes: vec![0xff, 0xd8, 0xff, 0xd9],
         }
+    }
+
+    /// Two pictures with distinct media types and bytes for multi-image tests.
+    pub(super) fn two_images() -> Vec<ChatImage> {
+        vec![
+            tool_image(),
+            ChatImage {
+                media_type: "image/png".to_owned(),
+                bytes: vec![0x89, 0x50, 0x4e, 0x47],
+            },
+        ]
     }
 
     /// The tool result every golden request sends: its text and one picture.

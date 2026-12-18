@@ -2228,8 +2228,8 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
         "the screenshot's result ends the history"
     );
     let picture = messages[0]
-        .picture
-        .as_ref()
+        .pictures
+        .first()
         .expect("the replayed result carries the picture the record names");
     assert_eq!(picture.bytes, bytes);
     assert_eq!(
@@ -2265,7 +2265,10 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
         &pictures,
     )
     .expect("the record resumes");
-    assert!(messages[0].picture.is_none(), "no image reaches the Model");
+    assert!(
+        messages[0].pictures.is_empty(),
+        "no image reaches the Model"
+    );
     assert_eq!(
         messages[0].content.as_deref(),
         Some("ok"),
@@ -2306,7 +2309,10 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
         &pictures,
     )
     .expect("the record resumes");
-    assert!(messages[0].picture.is_none(), "no image reaches the Model");
+    assert!(
+        messages[0].pictures.is_empty(),
+        "no image reaches the Model"
+    );
 }
 
 /// Another real JPEG, different from [`test_jpeg`].

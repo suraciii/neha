@@ -167,7 +167,7 @@ async fn a_file_download_negotiates_cache_without_reading_missing_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn inline_download_only_accepts_safe_raster_images() {
+async fn inline_download_only_accepts_safe_images_audio_and_pdfs() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (_bot, chat, _computer) = create_bot(&mut socket).await;
@@ -192,6 +192,15 @@ async fn inline_download_only_accepts_safe_raster_images() {
         attachment.headers()[reqwest::header::CONTENT_DISPOSITION],
         "attachment; filename*=UTF-8''pixel.png"
     );
+    let pdf_policy = "default-src 'none'; sandbox";
+    assert_ne!(
+        attachment
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok()),
+        Some(pdf_policy),
+        "an attachment does not carry the PDF sandbox policy"
+    );
     for value in ["1", "true"] {
         let inline = client
             .get(&url)
@@ -209,11 +218,21 @@ async fn inline_download_only_accepts_safe_raster_images() {
             inline.headers()[reqwest::header::CONTENT_TYPE],
             "Image/PNG; charset=binary"
         );
+        assert_eq!(inline.headers()["x-content-type-options"], "nosniff");
+        assert_ne!(
+            inline
+                .headers()
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok()),
+            Some(pdf_policy),
+            "only a PDF inline needs the sandboxing policy"
+        );
     }
 
-    for (name, media_type) in [
-        ("report.pdf", "application/pdf"),
-        ("drawing.svg", "image/svg+xml"),
+    for (name, media_type, sandboxed) in [
+        ("clip.mp3", "audio/mpeg", false),
+        ("voice.m4a", "audio/x-m4a; charset=binary", false),
+        ("report.pdf", "application/pdf", true),
     ] {
         let uploaded: Value = upload(
             &running,
@@ -221,7 +240,49 @@ async fn inline_download_only_accepts_safe_raster_images() {
             chat,
             name,
             media_type,
-            b"not a raster image".to_vec(),
+            b"safe inline bytes".to_vec(),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+        let inline = client
+            .get(format!("{}/api/files/{file}", running.url()))
+            .bearer_auth(&token)
+            .query(&[("inline", "1")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inline.status(), reqwest::StatusCode::OK, "{name}");
+        assert_eq!(
+            inline.headers()[reqwest::header::CONTENT_DISPOSITION],
+            format!("inline; filename*=UTF-8''{name}")
+        );
+        assert_eq!(inline.headers()["x-content-type-options"], "nosniff");
+        let policy = inline
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok());
+        if sandboxed {
+            assert_eq!(policy, Some(pdf_policy), "{name}");
+        } else {
+            assert_ne!(policy, Some(pdf_policy), "{name}");
+        }
+    }
+
+    for (name, media_type) in [
+        ("drawing.svg", "image/svg+xml"),
+        ("page.html", "text/html"),
+        ("notes.txt", "text/plain"),
+    ] {
+        let uploaded: Value = upload(
+            &running,
+            &token,
+            chat,
+            name,
+            media_type,
+            b"active content".to_vec(),
         )
         .await
         .json()
@@ -235,10 +296,180 @@ async fn inline_download_only_accepts_safe_raster_images() {
             .send()
             .await
             .unwrap();
-        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST, "{name}");
         let body: Value = refused.json().await.unwrap();
         assert_eq!(body["code"], "invalid_argument");
+
+        // The same File still downloads as an attachment.
+        let attachment = client
+            .get(format!("{}/api/files/{file}", running.url()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(attachment.status(), reqwest::StatusCode::OK, "{name}");
+        assert_eq!(
+            attachment.headers()[reqwest::header::CONTENT_DISPOSITION],
+            format!("attachment; filename*=UTF-8''{name}")
+        );
     }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_download_serves_one_byte_range_and_validates_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    let uploaded: Value = upload(
+        &running,
+        &token,
+        chat,
+        "digits.txt",
+        "text/plain",
+        b"0123456789".to_vec(),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let file: Id = serde_json::from_value(uploaded["id"].clone()).unwrap();
+    let url = format!("{}/api/files/{file}", running.url());
+    let client = crate::server::http_client().clone();
+
+    let full = client.get(&url).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(full.status(), reqwest::StatusCode::OK);
+    assert_eq!(full.headers()["accept-ranges"], "bytes");
+    assert_eq!(full.headers()[reqwest::header::CONTENT_LENGTH], "10");
+    assert!(full.headers().get("content-range").is_none());
+    let etag = full.headers()[reqwest::header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(full.bytes().await.unwrap(), b"0123456789".as_slice());
+
+    for (range, start, end, body) in [
+        ("bytes=2-5", 2_u64, 5_u64, "2345"),
+        ("bytes=7-", 7, 9, "789"),
+        ("bytes=-3", 7, 9, "789"),
+        ("bytes=8-100", 8, 9, "89"),
+        ("bytes=0-0", 0, 0, "0"),
+        ("bytes=-100", 0, 9, "0123456789"),
+    ] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header("range", range)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::PARTIAL_CONTENT,
+            "{range}"
+        );
+        assert_eq!(
+            response.headers()["content-range"],
+            format!("bytes {start}-{end}/10"),
+            "{range}"
+        );
+        assert_eq!(
+            response.headers()[reqwest::header::CONTENT_LENGTH],
+            body.len().to_string(),
+            "{range}"
+        );
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_eq!(response.headers()[reqwest::header::ETAG], etag.as_str());
+        assert_eq!(
+            response.headers()[reqwest::header::CACHE_CONTROL],
+            "private, no-cache, no-transform"
+        );
+        assert_eq!(response.bytes().await.unwrap(), body.as_bytes(), "{range}");
+    }
+
+    for range in ["bytes=10-", "bytes=10-20", "bytes=-0"] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header("range", range)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE,
+            "{range}"
+        );
+        assert_eq!(response.headers()["content-range"], "bytes */10");
+        assert_eq!(response.headers()["accept-ranges"], "bytes");
+        assert_eq!(response.headers()[reqwest::header::ETAG], etag.as_str());
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+
+    // Unknown units, malformed syntax, and multi-range requests are ignored:
+    // RFC 9110 lets the server answer the whole representation.
+    for range in [
+        "bytes=5-4",
+        "bytes=0-1,3-4",
+        "items=0-1",
+        "bytes=abc-def",
+        "bytes=1-2-3",
+    ] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header("range", range)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{range}");
+        assert!(response.headers().get("content-range").is_none(), "{range}");
+        assert_eq!(response.headers()[reqwest::header::CONTENT_LENGTH], "10");
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            b"0123456789".as_slice(),
+            "{range}"
+        );
+    }
+
+    // A matching validator still wins over a range, even an unsatisfiable one.
+    for range in ["bytes=2-5", "bytes=10-"] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .header("range", range)
+            .header(reqwest::header::IF_NONE_MATCH, &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::NOT_MODIFIED,
+            "{range}"
+        );
+        assert!(response.headers().get("content-range").is_none());
+        assert_eq!(response.headers()[reqwest::header::ETAG], etag.as_str());
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+
+    // Authentication and missing-File behavior stay the same with a Range.
+    let missing = client
+        .get(format!("{}/api/files/{}", running.url(), Id::new()))
+        .bearer_auth(&token)
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+    let anonymous = client
+        .get(&url)
+        .header("range", "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -293,6 +524,7 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
                 chat: group,
                 text: "while the upload writes".to_owned(),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: Vec::new(),
@@ -668,7 +900,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
                 chat: helper_chat,
                 text: String::new(),
                 file: Some(file),
-
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: Vec::new(),
@@ -840,6 +1072,11 @@ async fn a_file_at_the_size_limit_is_kept_and_one_byte_more_is_refused() {
         .filter(|entry| entry.as_ref().unwrap().file_name() != "tmp")
         .count();
     assert_eq!(stored, 1, "the refused upload left no bytes behind");
+    let scratch = running.server_home().join("blobs").join("tmp");
+    assert!(
+        std::fs::read_dir(scratch).map_or(true, |mut entries| entries.next().is_none()),
+        "the refused upload left no scratch file"
+    );
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

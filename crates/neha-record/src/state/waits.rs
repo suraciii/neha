@@ -1727,6 +1727,7 @@ mod tests {
                 acting: Some(user),
                 text: "hi".to_owned(),
                 file: None,
+                files: Vec::new(),
                 card: None,
                 app_context: Vec::new(),
                 at: Timestamp::UNIX_EPOCH,

@@ -456,7 +456,7 @@ export default function ThreadView(props: ThreadViewProps) {
 
   async function send(
     text: string,
-    file: File | null,
+    files: File[],
     route?: MessageRoute,
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
@@ -471,7 +471,7 @@ export default function ThreadView(props: ThreadViewProps) {
     try {
       const outcome = await props.onSend(
         text,
-        file,
+        files,
         { ...route, replyTo: route?.replyTo ?? thread, thread },
         inFlightMode,
         onSent,

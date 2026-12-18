@@ -38,6 +38,7 @@ async fn send_to_group(socket: &mut Socket, group: Id, bot: Id, text: &str) -> I
             chat: group,
             text: text.to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: vec![bot],

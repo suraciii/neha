@@ -1840,6 +1840,7 @@ mod tests {
             "missing-v50",
             "missing-v51",
             "missing-v52",
+            "missing-v54",
             "missing-v14",
             "missing-v15",
             "missing-v16",
@@ -1892,6 +1893,17 @@ mod tests {
                         .await
                         .unwrap();
                     }
+                }
+                "missing-v54" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE proj_messages DROP COLUMN files_json")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
                 }
                 "missing-v46" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -2782,6 +2794,7 @@ mod tests {
             "DROP INDEX IF EXISTS proj_standing_firings_admitted".to_owned(),
             "ALTER TABLE proj_run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE proj_messages DROP COLUMN bot_id".to_owned(),
+            "ALTER TABLE proj_messages DROP COLUMN files_json".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut source)

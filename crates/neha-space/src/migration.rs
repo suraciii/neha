@@ -1423,9 +1423,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v50_schema_present(connection).await?
         || !postgres::v51_schema_present(connection).await?
         || !postgres::v52_schema_present(connection).await?
+        || !postgres::v54_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, or 52 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 53, or 54 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())

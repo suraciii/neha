@@ -2701,6 +2701,7 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
             chat: group,
             text: "run pwd".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: vec![local.bot],

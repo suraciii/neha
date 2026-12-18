@@ -31,7 +31,7 @@ pub use schema::{
     backfill_message_bot_ids, v37_tables_present, v38_tables_present, v40_tables_present,
     v42_tables_present, v44_tables_present, v45_tables_present, v46_schema_present,
     v48_schema_present, v49_schema_present, v50_schema_present, v51_schema_present,
-    v52_schema_present,
+    v52_schema_present, v54_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]

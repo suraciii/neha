@@ -204,7 +204,7 @@ const SPACE_SCHEMA: &[&str] = &[
 /// The additive schema 37 tables and indexes, also used by `--expand`
 /// (excluding `space_entities`, retired in schema 53).
 const V37_SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, bot_id TEXT, PRIMARY KEY(space_id, message_id))",
+    "CREATE TABLE IF NOT EXISTS proj_messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, bot_id TEXT, files_json TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq ON proj_messages(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq ON proj_messages(space_id, chat_id, thread_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(space_id, run_id, seq)",
@@ -1254,9 +1254,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v50_schema_present(connection).await?
         || !v51_schema_present(connection).await?
         || !v52_schema_present(connection).await?
+        || !v54_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, or 52 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 53, or 54 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1282,6 +1283,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v50_schema(connection).await?;
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
+    Box::pin(ensure_v54_schema(connection)).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1302,6 +1304,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v50_schema(connection).await?;
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
+    Box::pin(ensure_v54_schema(connection)).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1330,6 +1333,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v50_schema(connection).await?;
     ensure_v51_schema(connection).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
+    Box::pin(ensure_v54_schema(connection)).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -1795,6 +1799,19 @@ pub(super) async fn ensure_v52_schema(connection: &mut PgConnection) -> Result<(
             .await
             .map_err(crate::schema::schema_database)?;
     }
+    Ok(())
+}
+
+/// Adds `proj_messages.files_json` to an existing schema without changing a
+/// baseline. The column is nullable so N-1 readers keep reading older rows.
+pub(super) async fn ensure_v54_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "proj_messages").await? {
+        return Ok(());
+    }
+    sqlx::query("ALTER TABLE proj_messages ADD COLUMN IF NOT EXISTS files_json TEXT")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -3147,6 +3164,30 @@ pub async fn v52_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(question_columns == 3)
+}
+
+/// Checks for the additive schema 54 `proj_messages.files_json` column.
+pub async fn v54_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'proj_messages' \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND a.attname = 'files_json' \
+           AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
+           AND NOT a.attnotnull \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(present == 1)
 }
 
 pub async fn check_version(

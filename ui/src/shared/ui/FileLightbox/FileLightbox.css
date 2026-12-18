@@ -10,6 +10,7 @@
   }
 
   .file-lightbox__body {
+    position: relative;
     display: grid;
     flex: 1;
     place-items: center;
@@ -17,6 +18,42 @@
     padding: var(--sp-4);
     overflow: hidden;
     background: var(--ground);
+  }
+
+  .file-lightbox__nav {
+    position: absolute;
+    top: 50%;
+    z-index: 1;
+    background: var(--raised);
+    box-shadow: var(--elev-card);
+    transform: translateY(-50%);
+  }
+
+  .file-lightbox__nav--prev {
+    left: var(--sp-3);
+  }
+
+  .file-lightbox__nav--next {
+    right: var(--sp-3);
+  }
+
+  .file-lightbox__counter {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .file-lightbox__failed {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--gap-cluster);
+    max-width: 36ch;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-align: center;
   }
 
   .file-lightbox__image {

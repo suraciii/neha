@@ -130,3 +130,103 @@ describe("createCopyFeedback", () => {
     expect(await feedback.copy("after-dispose")).toBe("cancelled");
   });
 });
+
+class FakeClipboardItem {
+  static calls: Array<Record<string, Blob>> = [];
+  constructor(items: Record<string, Blob>) {
+    FakeClipboardItem.calls.push(items);
+  }
+}
+
+function setRichClipboard(write: ReturnType<typeof vi.fn>, writeText = vi.fn()) {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { write, writeText },
+  });
+}
+
+describe("copyRich", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    FakeClipboardItem.calls = [];
+  });
+
+  it("writes both MIME forms through the async clipboard", async () => {
+    FakeClipboardItem.calls = [];
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const write = vi.fn(async () => {});
+    const writeText = vi.fn(async () => {});
+    setRichClipboard(write, writeText);
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      const outcome = await feedback.copyRich("<p>Hello <strong>world</strong></p>", "Hello world");
+      expect(outcome).toBe("copied");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(writeText).not.toHaveBeenCalled();
+      const payload = FakeClipboardItem.calls[0];
+      expect(payload?.["text/html"]).toBeInstanceOf(Blob);
+      expect(payload?.["text/plain"]).toBeInstanceOf(Blob);
+      expect(await payload?.["text/html"]?.text()).toBe("<p>Hello <strong>world</strong></p>");
+      expect(await payload?.["text/plain"]?.text()).toBe("Hello world");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("falls back to clean plain text without ClipboardItem", async () => {
+    setRichClipboard(
+      vi.fn(),
+      vi.fn(async () => {}),
+    );
+    const writeText = navigator.clipboard.writeText as ReturnType<typeof vi.fn>;
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      const outcome = await feedback.copyRich("<p>Hello</p>", "Hello");
+      expect(outcome).toBe("copied");
+      expect(writeText).toHaveBeenCalledWith("Hello");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("reports failure when neither the rich nor the plain write lands", async () => {
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    setRichClipboard(
+      vi.fn(async () => {
+        throw new Error("denied");
+      }),
+      vi.fn(async () => {
+        throw new Error("denied");
+      }),
+    );
+
+    let dispose!: () => void;
+    let feedback!: ReturnType<typeof createCopyFeedback>;
+    createRoot((d) => {
+      dispose = d;
+      feedback = createCopyFeedback();
+    });
+
+    try {
+      const outcome = await feedback.copyRich("<p>Hello</p>", "Hello");
+      expect(outcome).toBe("failed");
+      expect(feedback.state()).toBe("failed");
+    } finally {
+      dispose();
+    }
+  });
+});

@@ -399,7 +399,7 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
          mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
          compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
-         bot_id TEXT, PRIMARY KEY (message_id))",
+         bot_id TEXT, files_json TEXT, PRIMARY KEY (message_id))",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
       ON proj_messages(chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq \
@@ -1115,6 +1115,14 @@ const VERSION_FIFTY_TWO_STATEMENTS: [&str; 0] = [];
 /// after [`ensure_v50_schema`], [`ensure_v51_schema`], and [`ensure_v52_schema`].
 const VERSION_FIFTY_THREE_STATEMENTS: [&str; 0] = [];
 
+/// Version 54 adds `proj_messages.files_json`, the ordered File list of a
+/// Message. Older rows keep NULL and their single `file_id` names the whole
+/// list.
+///
+/// Applied idempotently inside [`ensure_v54_schema`] from [`ensure_v37_columns`]
+/// so partial synthetic restore fixtures are handled safely.
+const VERSION_FIFTY_FOUR_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1176,6 +1184,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_ONE_STATEMENTS,
     &VERSION_FIFTY_TWO_STATEMENTS,
     &VERSION_FIFTY_THREE_STATEMENTS,
+    &VERSION_FIFTY_FOUR_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1365,6 +1374,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     Box::pin(ensure_v51_schema(connection)).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     ensure_v53_schema(connection).await?;
+    Box::pin(ensure_v54_schema(connection)).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -2481,6 +2491,31 @@ async fn ensure_v53_schema(connection: &mut SqliteConnection) -> Result<(), Sche
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+/// Adds `proj_messages.files_json` once the v37 baseline table exists.
+async fn ensure_v54_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_messages: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_messages == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    if !columns.iter().any(|column| column == "files_json") {
+        sqlx::query("ALTER TABLE proj_messages ADD COLUMN files_json TEXT")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
     Ok(())
 }
 

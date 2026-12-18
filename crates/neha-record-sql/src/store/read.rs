@@ -27,7 +27,7 @@ pub trait FromDbRow: Sized {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError>;
 }
 
-pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json, bot_id";
+pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json, bot_id, files_json";
 pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 pub const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
@@ -130,6 +130,7 @@ impl FromDbRow for MessageRow {
             compacted_summary: row.get_opt_str("compacted_summary")?,
             automation_json: row.get_opt_str("automation_json")?,
             bot_id: row.get_opt_str("bot_id")?,
+            files_json: row.get_opt_str("files_json")?,
         })
     }
 }

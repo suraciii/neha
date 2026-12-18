@@ -73,7 +73,7 @@ describe("FileCard", () => {
     },
   );
 
-  it.each(["image/svg+xml", "application/pdf", "image/pngx", "image/jpeg2000"])(
+  it.each(["image/svg+xml", "image/pngx", "image/jpeg2000"])(
     "keeps %s as a download-only card",
     (mediaType) => {
       const view = renderCard(fileOf({ name: "report.pdf", media_type: mediaType, size: 2048 }));
@@ -85,6 +85,36 @@ describe("FileCard", () => {
       expect(card.textContent).toContain("2.0 KiB");
     },
   );
+
+  it("opens a PDF from its card and closes the isolated preview", async () => {
+    const view = renderCard(fileOf({ name: "report.pdf", media_type: "application/pdf" }));
+    expect(view.container.querySelector("img")).toBeNull();
+    const trigger = element<HTMLButtonElement>(view.container, ".file-card__open");
+    expect(trigger.getAttribute("aria-label")).toBe("View PDF report.pdf");
+    fireEvent.click(trigger, { detail: 1 });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    const frame = element<HTMLIFrameElement>(dialog, "iframe");
+    expect(frame.getAttribute("src")).toBe("/api/files/f1?inline=1");
+    expect(frame.getAttribute("title")).toBe("report.pdf");
+    const download = element<HTMLAnchorElement>(dialog, "a[download]");
+    expect(download.getAttribute("href")).toBe("/api/files/f1");
+    expect(download.download).toBe("report.pdf");
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("offers the download fallback when a PDF preview fails", async () => {
+    const view = renderCard(fileOf({ name: "report.pdf", media_type: "application/pdf" }));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".file-card__open"), { detail: 1 });
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    flush(() => fireEvent.error(element<HTMLIFrameElement>(dialog, "iframe")));
+    expect(dialog.textContent).toContain("This preview cannot be shown");
+    expect(element<HTMLAnchorElement>(dialog, "a[download]").getAttribute("href")).toBe(
+      "/api/files/f1",
+    );
+  });
 
   it("keeps a download-only card while the File metadata is pending", () => {
     const view = renderCard(null);

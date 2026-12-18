@@ -173,6 +173,7 @@ impl RunSpace {
                 chat: self.chat,
                 text: text.to_owned(),
                 file: None,
+                files: Vec::new(),
                 cwd: None,
                 cwd_writable: None,
                 mentions: Vec::new(),

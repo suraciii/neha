@@ -86,6 +86,60 @@ fn a_message_file_belongs_to_the_message_chat() {
 }
 
 #[test]
+fn a_message_renders_every_file_it_carries_in_order() {
+    let (mut state, owner, _bot, chat) = vault_state();
+    let user = Author::User(owner);
+    let (first, second, stray) = (Id::new(), Id::new(), Id::new());
+    for (seq, file, name) in [(30, first, "first.txt"), (31, second, "second.txt")] {
+        let mut data = file_added(file, chat);
+        data["name"] = serde_json::json!(name);
+        state
+            .apply(&event(EventKind::FileAdded, user, data, seq))
+            .unwrap();
+    }
+    let message = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            user,
+            serde_json::json!({
+                "message": message,
+                "chat": chat,
+                "text": "look",
+                "file": first,
+                "files": [first, second],
+            }),
+            32,
+        ))
+        .unwrap();
+    let view = state.message(message, chat).unwrap();
+    assert_eq!(view.file, Some(first), "the legacy field is the first File");
+    assert_eq!(view.files, vec![first, second]);
+    assert_eq!(
+        state.model_text(view),
+        format!(
+            "look\n\n[File id={first} name=\"first.txt\" type=text/csv size=7]\n\
+             [File id={second} name=\"second.txt\" type=text/csv size=7]"
+        )
+    );
+
+    // Every listed File must belong to the Message's Conversation.
+    let refused = state.apply(&event(
+        EventKind::MessageAdded,
+        user,
+        serde_json::json!({
+            "message": Id::new(),
+            "chat": chat,
+            "text": "stray",
+            "file": first,
+            "files": [first, stray],
+        }),
+        33,
+    ));
+    assert!(refused.is_err());
+}
+
+#[test]
 fn a_card_file_belongs_to_the_message_chat() {
     let owner = Id::new();
     let user = Author::User(owner);
@@ -458,7 +512,7 @@ fn cross_chat_file_id_reuse_coexists_and_renders_per_chat() {
     direct.files.remove(&(file, chat_a));
     assert_eq!(direct.model_text(&message_a), "attached-a");
     assert_eq!(
-        direct.message_text(chat_a, "attached-a", Some(file)),
+        direct.message_text(chat_a, "attached-a", &[file]),
         "attached-a"
     );
     assert!(direct.file_of(chat_a, file).is_none());

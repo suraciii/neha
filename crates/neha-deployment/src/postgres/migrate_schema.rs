@@ -13,7 +13,7 @@ use neha_space::postgres::schema::{
     quote_pg_identifier, release_schema_session_lock, table_exists, v37_tables_present,
     v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
     v45_tables_present, v46_schema_present, v48_schema_present, v49_schema_present,
-    v50_schema_present, v51_schema_present, v52_schema_present,
+    v50_schema_present, v51_schema_present, v52_schema_present, v54_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -384,6 +384,7 @@ async fn verify_contract_objects_present(
         || !v50_schema_present(connection).await?
         || !v51_schema_present(connection).await?
         || !v52_schema_present(connection).await?
+        || !v54_schema_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
@@ -392,7 +393,7 @@ async fn verify_contract_objects_present(
         || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -2514,7 +2515,7 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(
-            expand_err.to_string().contains("Space 52 through 53"),
+            expand_err.to_string().contains("Space 52 through 54"),
             "expected v51 expand refusal: {expand_err}"
         );
         let contract_err =
@@ -2522,7 +2523,7 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(
-            contract_err.to_string().contains("Space 52 through 53"),
+            contract_err.to_string().contains("Space 52 through 54"),
             "expected v51 contract refusal: {contract_err}"
         );
 

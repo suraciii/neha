@@ -1404,7 +1404,7 @@ async fn an_event_that_does_not_fit_its_schema_is_rejected() {
     }
     assert!(matches!(
         store
-            .append(request(vec![draft(EventKind::MessageAdded).at_version(5)]))
+            .append(request(vec![draft(EventKind::MessageAdded).at_version(6)]))
             .await,
         Err(StoreError::UpgradeRequired { .. })
     ));
@@ -2138,5 +2138,96 @@ async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
         store.reader().standing_prompt_source(third).await.unwrap(),
         Some(("creation prompt".to_owned(), creator)),
         "a later rename does not replace the creation prompt"
+    );
+}
+
+#[tokio::test]
+async fn a_message_row_without_files_json_reads_its_single_file() {
+    let (_dir, home, store) = open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let file = Id::new();
+    let message = Id::new();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    store
+        .append(request(vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "managed",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "file": file,
+                    "chat": chat,
+                    "name": "notes.txt",
+                    "media_type": "text/plain",
+                    "size": 3,
+                    "sha256": sha,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "message": message,
+                    "chat": chat,
+                    "text": "legacy",
+                    "file": file,
+                }),
+            ),
+        ]))
+        .await
+        .unwrap();
+    store.rebuild_projections().await.unwrap();
+    let mut connection = connect_raw(&home).await;
+    sqlx::query("UPDATE proj_messages SET files_json = NULL WHERE message_id = ?")
+        .bind(message.to_string())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    drop(connection);
+
+    let messages = store
+        .reader()
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].file, Some(file));
+    assert_eq!(
+        messages[0].files,
+        vec![file],
+        "a NULL files_json falls back to the legacy file_id"
     );
 }

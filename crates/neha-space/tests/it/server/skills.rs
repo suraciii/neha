@@ -1058,6 +1058,7 @@ async fn a_group_bot_reads_the_collaboration_guide() {
             chat: group,
             text: "read the guide".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: Vec::new(),
