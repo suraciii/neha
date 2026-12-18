@@ -1051,6 +1051,7 @@ impl ProjectedStoreInner {
         let dual_write = crate::entities::DualWriteOptions {
             large_collections: !self.record.large_collections_sot_ready().await?,
             core_entities: !self.record.core_entities_sot_ready().await?,
+            config_entities: !self.record.config_entities_sot_ready().await?,
         };
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);

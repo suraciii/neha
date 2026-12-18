@@ -10,13 +10,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    ComputerSharing, GroupMemberRef, GroupRole, PlanEntry, RunReply, RunStatus, SkippedCall,
+    ComputerSharing, GroupMemberRef, GroupRole, McpScope, PlanEntry, RunStatus, SkillLibrary,
     SshComputerConfig,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::vault::VaultBots;
 
-use crate::projection::{HotProjectionRows, StoredEntityRow};
+use crate::projection::{ActiveRunEntryRow, HotProjectionRows, StoredEntityRow};
 use crate::state::{
     AccessView, ActionView, BoardView, BotView, ChatStatus, ChatView, ComputerView,
     GroupMemberView, GroupView, McpServerView, ModelView, PluginView, ProviderView, QuestionView,
@@ -25,7 +26,8 @@ use crate::state::{
 };
 
 use super::dto::{
-    ActionDto, ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind, StepDto,
+    ActionDto, ActiveRunDto, EntityKindName, ReplySeqDto, RunAnswerDto, RunAnswerKind, RunReplyDto,
+    RunSteerDto, StepDto, WaitSkipDto,
 };
 
 /// Builds the durable view one recorded Computer describes.
@@ -141,23 +143,6 @@ pub fn hydrate_hot_state_checked(
     };
 
     let mut state = State::default();
-    let mut settings_count = 0usize;
-    let mut roster_watermark: Option<neha::seq::Seq> = None;
-    let mut active_runs = BTreeSet::new();
-
-    // Vec-backed collections with explicit ordinals.
-    let mut rules: Vec<(u32, RuleView)> = Vec::new();
-    let mut skills: Vec<(u32, SkillView)> = Vec::new();
-    let mut mcps: Vec<(u32, McpServerView)> = Vec::new();
-    let mut plugins: Vec<(u32, PluginView)> = Vec::new();
-    let mut vault: Vec<(u32, VaultView)> = Vec::new();
-
-    // Run child collections assembled after all ActiveRuns are decoded so row
-    // order in `space_entities` never matters.
-    let mut run_replies: HashMap<Id, Vec<(u32, RunReply)>> = HashMap::new();
-    let mut run_steers: HashMap<Id, Vec<(u32, Id)>> = HashMap::new();
-    let mut wait_skips: HashMap<Id, Vec<(u32, SkippedCall)>> = HashMap::new();
-    let mut child_runs: Vec<(&StoredEntityRow, Id)> = Vec::new();
 
     for row in rows {
         if let Some(last_seq) = max_updated_seq
@@ -169,438 +154,25 @@ pub fn hydrate_hot_state_checked(
                 "updated_seq is ahead of projection_seq".to_owned(),
             ));
         }
-        // Retired hot collections and canonical Batch 1 core entities (hydrated
-        // from their dedicated SQL tables via `hot_projections`) remain ignored
-        // in `space_entities` so existing Spaces and N-1 rolling-upgrade
-        // writers hydrate cleanly without bumping the manifest version.
-        if matches!(
-            row.kind.as_str(),
-            "mcp_call"
-                | "standing_admission"
-                | "memory"
-                | "vault_request"
-                | "vault_use"
-                | "bot"
-                | "computer"
-                | "computer_grant"
-                | "chat"
-                | "group"
-                | "board"
-                | "standing_work"
-        ) {
-            continue;
-        }
-        let kind = EntityKindName::parse(&row.kind)
-            .ok_or_else(|| invalid(&row.kind, &row.entity_id, "unknown entity kind".to_owned()))?;
-        let version = u16::try_from(row.dto_version).map_err(|_| {
-            invalid(
-                &row.kind,
-                &row.entity_id,
-                "DTO version is out of range".to_owned(),
-            )
-        })?;
-        if version != ENTITY_DTO_VERSION {
+        // All 43 legacy `space_entities` kinds are retired and hydrated from
+        // their canonical SQL tables in `hot_projections`; any unrecognized
+        // kind still fails closed so corrupt rows trigger recovery.
+        if EntityKindName::parse(&row.kind).is_none() {
             return Err(invalid(
                 &row.kind,
                 &row.entity_id,
-                format!("DTO version {version} is not {ENTITY_DTO_VERSION}"),
-            ));
-        }
-        let payload = EntityPayload::decode(kind, &row.entity_id, version, &row.data_json)
-            .map_err(|error| invalid(&row.kind, &row.entity_id, error.to_string()))?;
-
-        match payload {
-            EntityPayload::SpaceSettings(dto) => {
-                settings_count += 1;
-                if let Some(seq) = neha::seq::Seq::from_i64(row.updated_seq)
-                    && seq > neha::seq::Seq::ZERO
-                {
-                    roster_watermark = Some(roster_watermark.map_or(seq, |cur| cur.max(seq)));
-                }
-                state.default_thinking = dto.default_thinking;
-                state.review_model = dto.review_model;
-                state.welcome_bot_setting = dto.welcome_bot_setting;
-                state.standing_work_paused = dto.standing_work_paused;
-                state.allow_personal_providers_setting = dto.allow_personal_providers_setting;
-                state.desktop_quotas = dto.desktop_quotas;
-                state.user_order = dto.user_order;
-                state.computer_order = dto.computer_order;
-                state.group_order = dto.group_order;
-            }
-            EntityPayload::User(dto) => {
-                if let Some(seq) = neha::seq::Seq::from_i64(row.updated_seq)
-                    && seq > neha::seq::Seq::ZERO
-                {
-                    roster_watermark = Some(roster_watermark.map_or(seq, |cur| cur.max(seq)));
-                }
-                let view = UserView::from(dto);
-                state.users.insert(view.id, view);
-            }
-            EntityPayload::Bot(_)
-            | EntityPayload::Computer(_)
-            | EntityPayload::Chat(_)
-            | EntityPayload::Group(_) => {}
-            EntityPayload::Provider(dto) => {
-                let view = ProviderView::from(dto);
-                state.providers.insert(view.id, view);
-            }
-            EntityPayload::Model(dto) => {
-                let view = ModelView::from(*dto);
-                state.models.insert(view.id, view);
-            }
-            EntityPayload::Rule(dto) => {
-                let ordinal = dto.ordinal;
-                rules.push((ordinal, RuleView::from(dto)));
-            }
-            EntityPayload::Skill(dto) => {
-                let ordinal = dto.ordinal;
-                skills.push((ordinal, SkillView::from(dto)));
-            }
-            EntityPayload::McpServer(dto) => {
-                let ordinal = dto.ordinal;
-                mcps.push((ordinal, McpServerView::from(dto)));
-            }
-            EntityPayload::Plugin(dto) => {
-                let ordinal = dto.ordinal;
-                plugins.push((ordinal, PluginView::from(dto)));
-            }
-            EntityPayload::VaultEntry(dto) => {
-                let ordinal = dto.ordinal;
-                vault.push((ordinal, VaultView::from(dto)));
-            }
-            EntityPayload::Memory(_) | EntityPayload::Board(_) => {}
-            EntityPayload::ActiveRun(dto) => {
-                if !dto.status.is_active() {
-                    return Err(invalid(
-                        &row.kind,
-                        &row.entity_id,
-                        "a terminal run is stored as active".to_owned(),
-                    ));
-                }
-                let run_id = dto.id;
-                active_runs.insert(run_id);
-                if let Some(note) = dto.resume_note {
-                    state.resume_notes.insert(run_id, note);
-                }
-                if dto.handoff {
-                    state.handoff_runs.insert(run_id);
-                }
-                if let Some(since) = dto.handoff_since {
-                    state.handoff_since.insert(run_id, since);
-                }
-                if dto.handoff_observed {
-                    state.handoff_observed.insert(run_id);
-                }
-                if let Some(observation) = dto.run_observation {
-                    state.insert_run_observation(run_id, observation);
-                }
-                if let Some(decision) = dto.run_decision {
-                    state.insert_run_decision(run_id, decision);
-                }
-                if dto.observation_required {
-                    state.insert_observation_required(run_id);
-                }
-                if dto.attended {
-                    state.attended_runs.insert(run_id);
-                }
-                if dto.handed_off {
-                    state.handed_off_runs.insert(run_id);
-                }
-                if dto.addressed_by_steer {
-                    state.addressed_by_steer_runs.insert(run_id);
-                }
-                if dto.usage_total.is_some()
-                    || !dto.usage_replies.is_empty()
-                    || !dto.usage_steps.is_empty()
-                {
-                    *state.run_usage_ledger_entry(run_id) = RunUsage {
-                        total: dto.usage_total.unwrap_or_default(),
-                        replies: dto.usage_replies.into_iter().collect(),
-                        steps: dto.usage_steps.into_iter().collect(),
-                    };
-                }
-                if let Some(context_seq) = dto.message_app_context_seq
-                    && !dto.message_app_context.is_empty()
-                {
-                    state
-                        .run_app_contexts
-                        .insert(run_id, (context_seq, dto.message_app_context));
-                }
-                if let Some(last_activity) = dto.last_activity {
-                    state.run_activity.insert(run_id, last_activity);
-                }
-                let view = RunView {
-                    id: dto.id,
-                    chat: dto.chat,
-                    bot: dto.bot,
-                    acting: dto.acting,
-                    command: dto.command,
-                    settles_command: dto.settles_command,
-                    allow_silent: dto.allow_silent,
-                    origin: dto.origin,
-                    standing_work: dto.standing_work,
-                    quiet: dto.quiet,
-                    standing_command: dto.standing_command,
-                    standing_interval: dto.standing_interval,
-                    standing_generation: dto.standing_generation,
-                    standing_scheduled_at: dto.standing_scheduled_at,
-                    standing_manual: dto.standing_manual,
-                    standing_instruction: dto.standing_instruction,
-                    session_time_zone: dto.session_time_zone,
-                    message: dto.message,
-                    thread_id: dto.thread_id,
-                    subagent: dto.subagent,
-                    subagent_title: dto.subagent_title,
-                    subagent_parent: dto.subagent_parent,
-                    input: dto.input,
-                    result: dto.result,
-                    delivered: dto.delivered,
-                    seq: dto.seq,
-                    started: dto.started,
-                    started_at: dto.started_at,
-                    finished_at: None,
-                    status: dto.status,
-                    budget_deadline: dto.budget_deadline,
-                    reply: dto.reply,
-                    usage: dto.usage,
-                    usage_seq: dto.usage_seq,
-                    error: dto.error,
-                    approval: dto.approval,
-                    vault_request: dto.vault_request,
-                    question: dto.question,
-                    cwd: dto.cwd,
-                    cwd_writable: dto.cwd_writable,
-                    cwd_configured: dto.cwd_configured,
-                    once_grant: dto.once_grant,
-                    once_read_grant: dto.once_read_grant,
-                    computer: dto.computer,
-                    access: dto.access.map(|access| AccessView {
-                        full_access: access.full_access,
-                        grants: access.grants,
-                        read_grants: access.read_grants,
-                        cwd_writable: access.cwd_writable,
-                        computers: access.computers,
-                    }),
-                    steps: Vec::new(),
-                    actions: Vec::new(),
-                    plan: dto.plan,
-                    tainted: dto.tainted,
-                    external_taint: dto.external_taint,
-                    waiting: dto.waiting,
-                };
-                if !view.quiet && view.subagent.is_none() {
-                    state.chat_runs.entry(view.chat).or_default().follow(
-                        view.id,
-                        view.seq,
-                        view.status,
-                    );
-                }
-                state.runs.insert(run_id, view);
-            }
-            EntityPayload::RunReply(dto) => {
-                child_runs.push((row, dto.run));
-                run_replies
-                    .entry(dto.run)
-                    .or_default()
-                    .push((dto.ordinal, dto.reply));
-            }
-            EntityPayload::RunSteer(dto) => {
-                child_runs.push((row, dto.run));
-                if let Some(seq) = dto.message_seq
-                    && !dto.app_context.is_empty()
-                {
-                    state
-                        .run_steer_contexts
-                        .insert((dto.run, dto.message), (seq, dto.app_context));
-                }
-                run_steers
-                    .entry(dto.run)
-                    .or_default()
-                    .push((dto.ordinal, dto.message));
-            }
-            EntityPayload::RunAnswer(dto) => {
-                child_runs.push((row, dto.run));
-                let key = (dto.run, dto.step, dto.call);
-                match dto.kind {
-                    RunAnswerKind::Vault => {
-                        let answer: String =
-                            serde_json::from_value(dto.value).map_err(|error| {
-                                invalid(&row.kind, &row.entity_id, error.to_string())
-                            })?;
-                        state.vault_answers.insert(key, answer);
-                    }
-                    RunAnswerKind::Memory => {
-                        let answer: String =
-                            serde_json::from_value(dto.value).map_err(|error| {
-                                invalid(&row.kind, &row.entity_id, error.to_string())
-                            })?;
-                        state.memory_answers.insert(key, answer);
-                    }
-                    RunAnswerKind::Plan => {
-                        let plan: Vec<PlanEntry> =
-                            serde_json::from_value(dto.value).map_err(|error| {
-                                invalid(&row.kind, &row.entity_id, error.to_string())
-                            })?;
-                        state.plan_writes.insert(key, plan);
-                    }
-                    RunAnswerKind::Subagent => {
-                        let answer: String =
-                            serde_json::from_value(dto.value).map_err(|error| {
-                                invalid(&row.kind, &row.entity_id, error.to_string())
-                            })?;
-                        state.subagent_answers.insert(key, answer);
-                    }
-                }
-            }
-            EntityPayload::ReplySeq(dto) => {
-                child_runs.push((row, dto.run));
-                state.insert_reply_seq((dto.run, dto.step), dto.seq);
-            }
-            EntityPayload::WaitSkip(dto) => {
-                child_runs.push((row, dto.run));
-                wait_skips
-                    .entry(dto.run)
-                    .or_default()
-                    .push((dto.ordinal, dto.skipped));
-            }
-            EntityPayload::Question(dto) => {
-                let answer_context = dto
-                    .answer_app_context_seq
-                    .map(|seq| (seq, dto.answer_app_context.clone()));
-                let view = QuestionView::from(dto);
-                if let (Some(answer_id), Some((seq, entries))) = (view.answer, answer_context)
-                    && !entries.is_empty()
-                {
-                    state
-                        .run_steer_contexts
-                        .insert((view.run, answer_id), (seq, entries));
-                }
-                state.questions.insert(view.question, view);
-            }
-            EntityPayload::VaultRequest(_) => {}
-            EntityPayload::NotificationMute(dto) => {
-                state
-                    .notification_mutes
-                    .insert((dto.user, dto.scope), dto.muted);
-            }
-            EntityPayload::InFlightMode(dto) => {
-                state.in_flight_modes.insert(dto.user, dto.mode);
-            }
-            EntityPayload::UserApprovalMode(dto) => {
-                state.approval_modes.insert(dto.user, dto.mode);
-            }
-            EntityPayload::PrimaryBot(dto) => {
-                state.primary_bots.insert(dto.user, dto.bot);
-            }
-            EntityPayload::PrimaryBotInitialized(dto) => {
-                state.primary_bot_initialized.insert(dto.user);
-            }
-            EntityPayload::VaultUse(_) => {}
-            EntityPayload::VaultLastUse(dto) => {
-                state.insert_vault_last_use(dto.entry, (dto.at, dto.bot));
-            }
-            EntityPayload::FirstUse(dto) => {
-                state
-                    .first_use_allowed
-                    .insert((dto.bot, dto.user, dto.computer));
-            }
-            EntityPayload::ComputerGrant(_) => {}
-            EntityPayload::ScriptRun(dto) => {
-                state
-                    .script_runs
-                    .insert((dto.bot, dto.user, dto.skill, dto.script));
-            }
-            EntityPayload::McpCall(_) | EntityPayload::StandingAdmission(_) => {}
-            EntityPayload::ScreenRun(dto) => {
-                state.screen_runs.insert(dto.run);
-            }
-            EntityPayload::AppControlRun(dto) => {
-                state.app_control_runs.insert((dto.run, dto.computer));
-            }
-            EntityPayload::OwnerComputer(dto) => {
-                state
-                    .owner_computer_allowed
-                    .insert((dto.owner, dto.computer));
-            }
-            EntityPayload::LocalRun(dto) => {
-                child_runs.push((row, dto.run));
-                state.local_runs.insert(dto.run);
-            }
-            EntityPayload::RunDeniedCalls(dto) => {
-                child_runs.push((row, dto.run));
-                state.run_denied_calls.insert(dto.run, dto.calls);
-            }
-            EntityPayload::ScreenGeneration(dto) => {
-                *state.screen_generation_entry_or_default((dto.computer, dto.bot)) = dto.generation;
-            }
-            EntityPayload::ScreenMove(dto) => {
-                state.insert_screen_moved_from(dto.bot, dto.from_computer);
-            }
-            EntityPayload::StandingWork(_) => {}
-        }
-    }
-
-    // `vault_run_grants` is hydrated directly from `hot_projections.vault_run_grants`
-    // in `hydrate_hot_projections` below so `State::vault_requests` stays empty.
-
-    if settings_count != 1 {
-        return Err(format!(
-            "required space_settings(singleton) row count is {settings_count}, expected 1"
-        ));
-    }
-    for (row, run) in child_runs {
-        if !active_runs.contains(&run) {
-            return Err(invalid(
-                &row.kind,
-                &row.entity_id,
-                format!("parent active_run {run} is missing"),
+                "unknown entity kind".to_owned(),
             ));
         }
     }
 
-    rules.sort_by_key(|(ordinal, _)| *ordinal);
-    state.rules = rules.into_iter().map(|(_, v)| v).collect();
+    hydrate_hot_projections(&mut state, hot_projections, max_updated_seq)?;
 
-    skills.sort_by_key(|(ordinal, _)| *ordinal);
-    state.skills = skills.into_iter().map(|(_, v)| v).collect();
-
-    mcps.sort_by_key(|(ordinal, _)| *ordinal);
-    state.mcps = mcps.into_iter().map(|(_, v)| v).collect();
-
-    plugins.sort_by_key(|(ordinal, _)| *ordinal);
-    state.plugins = plugins.into_iter().map(|(_, v)| v).collect();
-
-    vault.sort_by_key(|(ordinal, _)| *ordinal);
-    state.vault = vault.into_iter().map(|(_, v)| v).collect();
-
-    for (run_id, mut replies) in run_replies {
-        replies.sort_by_key(|(ordinal, _)| *ordinal);
-        state
-            .replies
-            .insert(run_id, replies.into_iter().map(|(_, r)| r).collect());
-    }
-    for (run_id, mut steers) in run_steers {
-        steers.sort_by_key(|(ordinal, _)| *ordinal);
-        state
-            .run_steers
-            .insert(run_id, steers.into_iter().map(|(_, m)| m).collect());
-    }
-    for (run_id, mut skips) in wait_skips {
-        skips.sort_by_key(|(ordinal, _)| *ordinal);
-        state
-            .wait_skips
-            .insert(run_id, skips.into_iter().map(|(_, s)| s).collect());
-    }
-
-    hydrate_hot_projections(&mut state, &active_runs, hot_projections, max_updated_seq)?;
-
-    state.roster_seq = roster_watermark;
     Ok(state)
 }
 
 fn hydrate_hot_projections(
     state: &mut State,
-    active_runs: &BTreeSet<Id>,
     hot_projections: &HotProjectionRows,
     max_updated_seq: Option<Seq>,
 ) -> Result<(), String> {
@@ -625,6 +197,444 @@ fn hydrate_hot_projections(
         }
         Ok(seq)
     };
+    let parse_scalar = |_table: &str, _row_id: &str, _field: &str, text: &str| {
+        serde_json::Value::String(text.to_owned())
+    };
+    let parse_timestamp = |table: &str, row_id: &str, field: &str, micros: i64| {
+        Timestamp::from_microseconds(micros)
+            .ok_or_else(|| invalid(table, row_id, format!("{field} is not a valid timestamp")))
+    };
+    let parse_bool = |table: &str, row_id: &str, field: &str, raw: i64| match raw {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(invalid(
+            table,
+            row_id,
+            format!("{field} has invalid boolean value {other}"),
+        )),
+    };
+    let parse_u32 = |table: &str, row_id: &str, field: &str, raw: i64| {
+        u32::try_from(raw)
+            .map_err(|_| invalid(table, row_id, format!("{field} {raw} is out of range")))
+    };
+
+    // 0. Active Runs (`active_runs` + `active_run_entries`), needed before
+    //    `proj_runs`, `proj_run_actions`, `vault_requests`, and `proj_questions`.
+    let mut active_runs = BTreeSet::new();
+    for row in &hot_projections.active_run_records {
+        let run_id = parse_id("active_runs", &row.run_id, "run_id", &row.run_id)?;
+        let chat_id = parse_id("active_runs", &row.run_id, "chat_id", &row.chat_id)?;
+        let bot_id = parse_id("active_runs", &row.run_id, "bot_id", &row.bot_id)?;
+        let status: RunStatus = serde_json::from_value(parse_scalar(
+            "active_runs",
+            &row.run_id,
+            "status",
+            &row.status,
+        ))
+        .map_err(|error| invalid("active_runs", &row.run_id, format!("status: {error}")))?;
+        let dto: ActiveRunDto = serde_json::from_str(&row.state_json)
+            .map_err(|error| invalid("active_runs", &row.run_id, format!("state_json: {error}")))?;
+        if !dto.status.is_active() || !status.is_active() {
+            return Err(invalid(
+                "active_runs",
+                &row.run_id,
+                "a terminal run is stored as active".to_owned(),
+            ));
+        }
+        if dto.id != run_id || dto.chat != chat_id || dto.bot != bot_id || dto.status != status {
+            return Err(invalid(
+                "active_runs",
+                &row.run_id,
+                "active_runs metadata columns disagree with state_json".to_owned(),
+            ));
+        }
+        if !active_runs.insert(run_id) {
+            return Err(invalid(
+                "active_runs",
+                &row.run_id,
+                "duplicate run_id".to_owned(),
+            ));
+        }
+        if let Some(note) = dto.resume_note {
+            state.resume_notes.insert(run_id, note);
+        }
+        if dto.handoff {
+            state.handoff_runs.insert(run_id);
+        }
+        if let Some(since) = dto.handoff_since {
+            state.handoff_since.insert(run_id, since);
+        }
+        if dto.handoff_observed {
+            state.handoff_observed.insert(run_id);
+        }
+        if let Some(observation) = dto.run_observation {
+            state.insert_run_observation(run_id, observation);
+        }
+        if let Some(decision) = dto.run_decision {
+            state.insert_run_decision(run_id, decision);
+        }
+        if dto.observation_required {
+            state.insert_observation_required(run_id);
+        }
+        if dto.attended {
+            state.attended_runs.insert(run_id);
+        }
+        if dto.handed_off {
+            state.handed_off_runs.insert(run_id);
+        }
+        if dto.addressed_by_steer {
+            state.addressed_by_steer_runs.insert(run_id);
+        }
+        if dto.usage_total.is_some() || !dto.usage_replies.is_empty() || !dto.usage_steps.is_empty()
+        {
+            *state.run_usage_ledger_entry(run_id) = RunUsage {
+                total: dto.usage_total.unwrap_or_default(),
+                replies: dto.usage_replies.into_iter().collect(),
+                steps: dto.usage_steps.into_iter().collect(),
+            };
+        }
+        if let Some(context_seq) = dto.message_app_context_seq
+            && !dto.message_app_context.is_empty()
+        {
+            state
+                .run_app_contexts
+                .insert(run_id, (context_seq, dto.message_app_context));
+        }
+        if let Some(last_activity) = dto.last_activity {
+            state.run_activity.insert(run_id, last_activity);
+        }
+        let view = RunView {
+            id: dto.id,
+            chat: dto.chat,
+            bot: dto.bot,
+            acting: dto.acting,
+            command: dto.command,
+            settles_command: dto.settles_command,
+            allow_silent: dto.allow_silent,
+            origin: dto.origin,
+            standing_work: dto.standing_work,
+            quiet: dto.quiet,
+            standing_command: dto.standing_command,
+            standing_interval: dto.standing_interval,
+            standing_generation: dto.standing_generation,
+            standing_scheduled_at: dto.standing_scheduled_at,
+            standing_manual: dto.standing_manual,
+            standing_instruction: dto.standing_instruction,
+            session_time_zone: dto.session_time_zone,
+            message: dto.message,
+            thread_id: dto.thread_id,
+            subagent: dto.subagent,
+            subagent_title: dto.subagent_title,
+            subagent_parent: dto.subagent_parent,
+            input: dto.input,
+            result: dto.result,
+            delivered: dto.delivered,
+            seq: dto.seq,
+            started: dto.started,
+            started_at: dto.started_at,
+            finished_at: None,
+            status: dto.status,
+            budget_deadline: dto.budget_deadline,
+            reply: dto.reply,
+            usage: dto.usage,
+            usage_seq: dto.usage_seq,
+            error: dto.error,
+            approval: dto.approval,
+            vault_request: dto.vault_request,
+            question: dto.question,
+            cwd: dto.cwd,
+            cwd_writable: dto.cwd_writable,
+            cwd_configured: dto.cwd_configured,
+            once_grant: dto.once_grant,
+            once_read_grant: dto.once_read_grant,
+            computer: dto.computer,
+            access: dto.access.map(|access| AccessView {
+                full_access: access.full_access,
+                grants: access.grants,
+                read_grants: access.read_grants,
+                cwd_writable: access.cwd_writable,
+                computers: access.computers,
+            }),
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: dto.plan,
+            tainted: dto.tainted,
+            external_taint: dto.external_taint,
+            waiting: dto.waiting,
+        };
+        if !view.quiet && view.subagent.is_none() {
+            state
+                .chat_runs
+                .entry(view.chat)
+                .or_default()
+                .follow(view.id, view.seq, view.status);
+        }
+        state.runs.insert(run_id, view);
+    }
+
+    let mut run_replies: HashMap<Id, Vec<(u32, neha::record::RunReply)>> = HashMap::new();
+    let mut run_steers: HashMap<Id, Vec<(u32, Id)>> = HashMap::new();
+    let mut wait_skips: HashMap<Id, Vec<(u32, neha::record::SkippedCall)>> = HashMap::new();
+    let mut seen_run_entries: HashSet<(Id, String, String)> = HashSet::new();
+    for row in &hot_projections.active_run_entries {
+        let entry_label = format!("{}:{}:{}", row.run_id, row.entry_kind, row.entry_key);
+        let run_id = parse_id("active_run_entries", &entry_label, "run_id", &row.run_id)?;
+        if !seen_run_entries.insert((run_id, row.entry_kind.clone(), row.entry_key.clone())) {
+            return Err(invalid(
+                "active_run_entries",
+                &entry_label,
+                "duplicate active_run_entries key".to_owned(),
+            ));
+        }
+        let require_parent = || {
+            if !active_runs.contains(&run_id) {
+                Err(invalid(
+                    "active_run_entries",
+                    &entry_label,
+                    format!("parent active_run {run_id} is missing"),
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        match row.entry_kind.as_str() {
+            ActiveRunEntryRow::KIND_REPLY => {
+                require_parent()?;
+                let ordinal: u32 = row.entry_key.parse().map_err(|_| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "reply entry_key is not a valid ordinal".to_owned(),
+                    )
+                })?;
+                let dto: RunReplyDto = serde_json::from_str(&row.data_json).map_err(|error| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        format!("run_reply: {error}"),
+                    )
+                })?;
+                if dto.run != run_id || dto.ordinal != ordinal || dto.reply.run != run_id {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "run_reply identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                run_replies
+                    .entry(run_id)
+                    .or_default()
+                    .push((ordinal, dto.reply));
+            }
+            ActiveRunEntryRow::KIND_STEER => {
+                require_parent()?;
+                let ordinal: u32 = row.entry_key.parse().map_err(|_| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "steer entry_key is not a valid ordinal".to_owned(),
+                    )
+                })?;
+                let dto: RunSteerDto = serde_json::from_str(&row.data_json).map_err(|error| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        format!("run_steer: {error}"),
+                    )
+                })?;
+                if dto.run != run_id || dto.ordinal != ordinal {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "run_steer identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                if let Some(seq) = dto.message_seq
+                    && !dto.app_context.is_empty()
+                {
+                    state
+                        .run_steer_contexts
+                        .insert((run_id, dto.message), (seq, dto.app_context));
+                }
+                run_steers
+                    .entry(run_id)
+                    .or_default()
+                    .push((ordinal, dto.message));
+            }
+            ActiveRunEntryRow::KIND_ANSWER => {
+                require_parent()?;
+                let dto: RunAnswerDto = serde_json::from_str(&row.data_json).map_err(|error| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        format!("run_answer: {error}"),
+                    )
+                })?;
+                if dto.run != run_id
+                    || row.entry_key != ActiveRunEntryRow::answer_key(dto.step, &dto.call)
+                {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "run_answer identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                let key = (dto.run, dto.step, dto.call);
+                match dto.kind {
+                    RunAnswerKind::Vault => {
+                        let answer: String =
+                            serde_json::from_value(dto.value).map_err(|error| {
+                                invalid(
+                                    "active_run_entries",
+                                    &entry_label,
+                                    format!("run_answer: {error}"),
+                                )
+                            })?;
+                        state.vault_answers.insert(key, answer);
+                    }
+                    RunAnswerKind::Memory => {
+                        let answer: String =
+                            serde_json::from_value(dto.value).map_err(|error| {
+                                invalid(
+                                    "active_run_entries",
+                                    &entry_label,
+                                    format!("run_answer: {error}"),
+                                )
+                            })?;
+                        state.memory_answers.insert(key, answer);
+                    }
+                    RunAnswerKind::Plan => {
+                        let plan: Vec<PlanEntry> =
+                            serde_json::from_value(dto.value).map_err(|error| {
+                                invalid(
+                                    "active_run_entries",
+                                    &entry_label,
+                                    format!("run_answer: {error}"),
+                                )
+                            })?;
+                        state.plan_writes.insert(key, plan);
+                    }
+                    RunAnswerKind::Subagent => {
+                        let answer: String =
+                            serde_json::from_value(dto.value).map_err(|error| {
+                                invalid(
+                                    "active_run_entries",
+                                    &entry_label,
+                                    format!("run_answer: {error}"),
+                                )
+                            })?;
+                        state.subagent_answers.insert(key, answer);
+                    }
+                }
+            }
+            ActiveRunEntryRow::KIND_REPLY_SEQ => {
+                require_parent()?;
+                let step: u32 = row.entry_key.parse().map_err(|_| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "reply_seq entry_key is not a valid step".to_owned(),
+                    )
+                })?;
+                let dto: ReplySeqDto = serde_json::from_str(&row.data_json).map_err(|error| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        format!("reply_seq: {error}"),
+                    )
+                })?;
+                if dto.run != run_id || dto.step != step {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "reply_seq identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                state.insert_reply_seq((dto.run, dto.step), dto.seq);
+            }
+            ActiveRunEntryRow::KIND_WAIT_SKIP => {
+                require_parent()?;
+                let ordinal: u32 = row.entry_key.parse().map_err(|_| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "wait_skip entry_key is not a valid ordinal".to_owned(),
+                    )
+                })?;
+                let dto: WaitSkipDto = serde_json::from_str(&row.data_json).map_err(|error| {
+                    invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        format!("wait_skip: {error}"),
+                    )
+                })?;
+                if dto.run != run_id || dto.ordinal != ordinal {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "wait_skip identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                wait_skips
+                    .entry(run_id)
+                    .or_default()
+                    .push((ordinal, dto.skipped));
+            }
+            ActiveRunEntryRow::KIND_LOCAL_RUN => {
+                require_parent()?;
+                state.local_runs.insert(run_id);
+            }
+            ActiveRunEntryRow::KIND_RUN_DENIED_CALLS => {
+                require_parent()?;
+                let calls: Vec<crate::state::DeniedCallKey> = serde_json::from_str(&row.data_json)
+                    .map_err(|error| {
+                        invalid(
+                            "active_run_entries",
+                            &entry_label,
+                            format!("run_denied_calls: {error}"),
+                        )
+                    })?;
+                state.run_denied_calls.insert(run_id, calls);
+            }
+            ActiveRunEntryRow::KIND_SCREEN_RUN => {
+                state.screen_runs.insert(run_id);
+            }
+            ActiveRunEntryRow::KIND_APP_CONTROL_RUN => {
+                let computer_id = parse_id(
+                    "active_run_entries",
+                    &entry_label,
+                    "entry_key",
+                    &row.entry_key,
+                )?;
+                state.app_control_runs.insert((run_id, computer_id));
+            }
+            other => {
+                return Err(invalid(
+                    "active_run_entries",
+                    &entry_label,
+                    format!("unknown active_run_entries kind {other}"),
+                ));
+            }
+        }
+    }
+    for (run_id, mut replies) in run_replies {
+        replies.sort_by_key(|(ordinal, _)| *ordinal);
+        state
+            .replies
+            .insert(run_id, replies.into_iter().map(|(_, r)| r).collect());
+    }
+    for (run_id, mut steers) in run_steers {
+        steers.sort_by_key(|(ordinal, _)| *ordinal);
+        state
+            .run_steers
+            .insert(run_id, steers.into_iter().map(|(_, m)| m).collect());
+    }
+    for (run_id, mut skips) in wait_skips {
+        skips.sort_by_key(|(ordinal, _)| *ordinal);
+        state
+            .wait_skips
+            .insert(run_id, skips.into_iter().map(|(_, s)| s).collect());
+    }
 
     // 1. Active Run steps (from proj_runs) and actions + screenshot generations
     //    (authoritatively from proj_run_actions, with legacy fallback to
@@ -790,7 +800,7 @@ fn hydrate_hot_projections(
         run.steps = steps;
         run.actions = actions;
     }
-    if seen_proj_runs != *active_runs {
+    if seen_proj_runs != active_runs {
         let missing = active_runs
             .difference(&seen_proj_runs)
             .next()
@@ -816,22 +826,6 @@ fn hydrate_hot_projections(
         }
     }
 
-    let parse_scalar = |_table: &str, _row_id: &str, _field: &str, text: &str| {
-        serde_json::Value::String(text.to_owned())
-    };
-    let parse_timestamp = |table: &str, row_id: &str, field: &str, micros: i64| {
-        Timestamp::from_microseconds(micros)
-            .ok_or_else(|| invalid(table, row_id, format!("{field} is not a valid timestamp")))
-    };
-    let parse_bool = |table: &str, row_id: &str, field: &str, raw: i64| match raw {
-        0 => Ok(false),
-        1 => Ok(true),
-        other => Err(invalid(
-            table,
-            row_id,
-            format!("{field} has invalid boolean value {other}"),
-        )),
-    };
     let parse_member = |table: &str,
                         parent_id: &str,
                         kind: &str,
@@ -1418,6 +1412,1031 @@ fn hydrate_hot_projections(
         }
     }
 
+    // 4. Batch 2 canonical config, security, preference, consent, screen, and
+    //    question tables.
+    if hot_projections.space_settings.len() != 1 {
+        return Err(format!(
+            "required space_settings(singleton) row count is {}, expected 1",
+            hot_projections.space_settings.len()
+        ));
+    }
+    let mut roster_watermark: Option<Seq> = None;
+    {
+        let row = &hot_projections.space_settings[0];
+        if row.singleton != "singleton" {
+            return Err(invalid(
+                "space_settings",
+                &row.singleton,
+                "singleton key must be 'singleton'".to_owned(),
+            ));
+        }
+        let updated_seq = check_seq(
+            "space_settings",
+            &row.singleton,
+            "updated_seq",
+            row.updated_seq,
+        )?;
+        if updated_seq > Seq::ZERO {
+            roster_watermark =
+                Some(roster_watermark.map_or(updated_seq, |cur| cur.max(updated_seq)));
+        }
+        state.default_thinking = row
+            .default_thinking
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "space_settings",
+                    &row.singleton,
+                    "default_thinking",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid(
+                        "space_settings",
+                        &row.singleton,
+                        format!("default_thinking: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        state.review_model = row
+            .review_model_id
+            .as_deref()
+            .map(|text| parse_id("space_settings", &row.singleton, "review_model_id", text))
+            .transpose()?;
+        state.welcome_bot_setting = row
+            .welcome_bot_setting
+            .map(|raw| parse_bool("space_settings", &row.singleton, "welcome_bot_setting", raw))
+            .transpose()?;
+        state.standing_work_paused = parse_bool(
+            "space_settings",
+            &row.singleton,
+            "standing_work_paused",
+            row.standing_work_paused,
+        )?;
+        state.allow_personal_providers_setting = row
+            .allow_personal_providers_setting
+            .map(|raw| {
+                parse_bool(
+                    "space_settings",
+                    &row.singleton,
+                    "allow_personal_providers_setting",
+                    raw,
+                )
+            })
+            .transpose()?;
+        state.desktop_quotas = row
+            .desktop_quotas_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "space_settings",
+                        &row.singleton,
+                        format!("desktop_quotas_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        state.user_order = serde_json::from_str(&row.user_order_json).map_err(|error| {
+            invalid(
+                "space_settings",
+                &row.singleton,
+                format!("user_order_json: {error}"),
+            )
+        })?;
+        state.computer_order = serde_json::from_str(&row.computer_order_json).map_err(|error| {
+            invalid(
+                "space_settings",
+                &row.singleton,
+                format!("computer_order_json: {error}"),
+            )
+        })?;
+        state.group_order = serde_json::from_str(&row.group_order_json).map_err(|error| {
+            invalid(
+                "space_settings",
+                &row.singleton,
+                format!("group_order_json: {error}"),
+            )
+        })?;
+    }
+
+    for row in &hot_projections.space_users {
+        let id = parse_id("space_users", &row.user_id, "user_id", &row.user_id)?;
+        let role =
+            serde_json::from_value(parse_scalar("space_users", &row.user_id, "role", &row.role))
+                .map_err(|error| invalid("space_users", &row.user_id, format!("role: {error}")))?;
+        let updated_seq = check_seq("space_users", &row.user_id, "updated_seq", row.updated_seq)?;
+        if updated_seq > Seq::ZERO {
+            roster_watermark =
+                Some(roster_watermark.map_or(updated_seq, |cur| cur.max(updated_seq)));
+        }
+        let view = UserView {
+            id,
+            display_name: row.display_name.clone(),
+            role,
+            authenticator: parse_bool(
+                "space_users",
+                &row.user_id,
+                "authenticator",
+                row.authenticator,
+            )?,
+        };
+        if state.users.insert(id, view).is_some() {
+            return Err(invalid(
+                "space_users",
+                &row.user_id,
+                "duplicate user_id".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.providers {
+        let id = parse_id(
+            "providers",
+            &row.provider_id,
+            "provider_id",
+            &row.provider_id,
+        )?;
+        let discovery_mode = row
+            .discovery_mode
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "providers",
+                    &row.provider_id,
+                    "discovery_mode",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid(
+                        "providers",
+                        &row.provider_id,
+                        format!("discovery_mode: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let owner = row
+            .owner_id
+            .as_deref()
+            .map(|text| parse_id("providers", &row.provider_id, "owner_id", text))
+            .transpose()?;
+        let scope = serde_json::from_value(parse_scalar(
+            "providers",
+            &row.provider_id,
+            "scope",
+            &row.scope,
+        ))
+        .map_err(|error| invalid("providers", &row.provider_id, format!("scope: {error}")))?;
+        let enabled = row
+            .enabled
+            .map(|raw| parse_bool("providers", &row.provider_id, "enabled", raw))
+            .transpose()?;
+        let view = ProviderView {
+            id,
+            protocol: row.protocol.clone(),
+            base_url: row.base_url.clone(),
+            vendor: row.vendor.clone(),
+            metadata_vendor: row.metadata_vendor.clone(),
+            discovery_mode,
+            owner,
+            scope,
+            name: row.name.clone(),
+            enabled,
+        };
+        if state.providers.insert(id, view).is_some() {
+            return Err(invalid(
+                "providers",
+                &row.provider_id,
+                "duplicate provider_id".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.models {
+        let id = parse_id("models", &row.model_id, "model_id", &row.model_id)?;
+        let provider = parse_id("models", &row.model_id, "provider_id", &row.provider_id)?;
+        let context_limit = parse_u32("models", &row.model_id, "context_limit", row.context_limit)?;
+        let max_output = parse_u32("models", &row.model_id, "max_output", row.max_output)?;
+        let thinking = row
+            .thinking_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("models", &row.model_id, format!("thinking_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let thinking_levels = serde_json::from_str(&row.thinking_levels_json).map_err(|error| {
+            invalid(
+                "models",
+                &row.model_id,
+                format!("thinking_levels_json: {error}"),
+            )
+        })?;
+        let source = row
+            .source_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("models", &row.model_id, format!("source_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let overrides = row
+            .overrides_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("models", &row.model_id, format!("overrides_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let metadata_unavailable = row
+            .metadata_unavailable
+            .map(|raw| parse_bool("models", &row.model_id, "metadata_unavailable", raw))
+            .transpose()?;
+        let field_sources = row
+            .field_sources_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "models",
+                        &row.model_id,
+                        format!("field_sources_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let pricing = row
+            .pricing_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid("models", &row.model_id, format!("pricing_json: {error}"))
+                })
+            })
+            .transpose()?;
+        let scope =
+            serde_json::from_value(parse_scalar("models", &row.model_id, "scope", &row.scope))
+                .map_err(|error| invalid("models", &row.model_id, format!("scope: {error}")))?;
+        let view = ModelView {
+            id,
+            provider,
+            name: row.name.clone(),
+            context_limit,
+            max_output,
+            reads_images: parse_bool("models", &row.model_id, "reads_images", row.reads_images)?,
+            thinks: parse_bool("models", &row.model_id, "thinks", row.thinks)?,
+            tools: parse_bool("models", &row.model_id, "tools", row.tools)?,
+            thinking,
+            thinking_levels,
+            source,
+            overrides,
+            display_name: row.display_name.clone(),
+            status: row.status.clone(),
+            release_date: row.release_date.clone(),
+            metadata_unavailable,
+            field_sources,
+            pricing,
+            scope,
+            is_default: parse_bool("models", &row.model_id, "is_default", row.is_default)?,
+        };
+        if state.models.insert(id, view).is_some() {
+            return Err(invalid(
+                "models",
+                &row.model_id,
+                "duplicate model_id".to_owned(),
+            ));
+        }
+    }
+
+    let mut rules: Vec<(u32, RuleView)> = Vec::with_capacity(hot_projections.approval_rules.len());
+    let mut seen_rule_ids = HashSet::new();
+    for row in &hot_projections.approval_rules {
+        let rule = parse_id("approval_rules", &row.rule_id, "rule_id", &row.rule_id)?;
+        if !seen_rule_ids.insert(rule) {
+            return Err(invalid(
+                "approval_rules",
+                &row.rule_id,
+                "duplicate rule_id".to_owned(),
+            ));
+        }
+        let bot = parse_id("approval_rules", &row.rule_id, "bot_id", &row.bot_id)?;
+        let user = parse_id("approval_rules", &row.rule_id, "user_id", &row.user_id)?;
+        let effect = serde_json::from_value(parse_scalar(
+            "approval_rules",
+            &row.rule_id,
+            "effect",
+            &row.effect,
+        ))
+        .map_err(|error| invalid("approval_rules", &row.rule_id, format!("effect: {error}")))?;
+        let server = row
+            .server_id
+            .as_deref()
+            .map(|text| parse_id("approval_rules", &row.rule_id, "server_id", text))
+            .transpose()?;
+        let skill = row
+            .skill_id
+            .as_deref()
+            .map(|text| parse_id("approval_rules", &row.rule_id, "skill_id", text))
+            .transpose()?;
+        let app_computer = row
+            .app_computer_id
+            .as_deref()
+            .map(|text| parse_id("approval_rules", &row.rule_id, "app_computer_id", text))
+            .transpose()?;
+        let computer = row
+            .computer_id
+            .as_deref()
+            .map(|text| parse_id("approval_rules", &row.rule_id, "computer_id", text))
+            .transpose()?;
+        let seq = check_seq("approval_rules", &row.rule_id, "seq", row.seq)?;
+        let ordinal = parse_u32("approval_rules", &row.rule_id, "ordinal", row.ordinal)?;
+        rules.push((
+            ordinal,
+            RuleView {
+                rule,
+                bot,
+                user,
+                effect,
+                tool: row.tool.clone(),
+                command_prefix: row.command_prefix.clone(),
+                path_prefix: row.path_prefix.clone(),
+                server,
+                skill,
+                script: row.script.clone(),
+                screen: parse_bool("approval_rules", &row.rule_id, "screen", row.screen)?,
+                app_computer,
+                computer,
+                seq,
+            },
+        ));
+    }
+    rules.sort_by_key(|(ordinal, _)| *ordinal);
+    state.rules = rules.into_iter().map(|(_, v)| v).collect();
+
+    let mut skills: Vec<(u32, SkillView)> = Vec::with_capacity(hot_projections.skills.len());
+    let mut seen_skill_ids = HashSet::new();
+    for row in &hot_projections.skills {
+        let id = parse_id("skills", &row.skill_id, "skill_id", &row.skill_id)?;
+        if !seen_skill_ids.insert(id) {
+            return Err(invalid(
+                "skills",
+                &row.skill_id,
+                "duplicate skill_id".to_owned(),
+            ));
+        }
+        let library: SkillLibrary = serde_json::from_value(parse_scalar(
+            "skills",
+            &row.skill_id,
+            "library",
+            &row.library,
+        ))
+        .map_err(|error| invalid("skills", &row.skill_id, format!("library: {error}")))?;
+        let bot = row
+            .bot_id
+            .as_deref()
+            .map(|text| parse_id("skills", &row.skill_id, "bot_id", text))
+            .transpose()?;
+        match library {
+            SkillLibrary::Space if bot.is_none() => {}
+            SkillLibrary::Bot if bot.is_some() => {}
+            _ => {
+                return Err(invalid(
+                    "skills",
+                    &row.skill_id,
+                    "a Skill library and Bot identity must agree".to_owned(),
+                ));
+            }
+        }
+        let scripts = serde_json::from_str(&row.scripts_json)
+            .map_err(|error| invalid("skills", &row.skill_id, format!("scripts_json: {error}")))?;
+        let references = serde_json::from_str(&row.references_json).map_err(|error| {
+            invalid("skills", &row.skill_id, format!("references_json: {error}"))
+        })?;
+        let assets = serde_json::from_str(&row.assets_json)
+            .map_err(|error| invalid("skills", &row.skill_id, format!("assets_json: {error}")))?;
+        let by = parse_id("skills", &row.skill_id, "by_user_id", &row.by_user_id)?;
+        let plugin = row
+            .plugin_id
+            .as_deref()
+            .map(|text| parse_id("skills", &row.skill_id, "plugin_id", text))
+            .transpose()?;
+        let seq = check_seq("skills", &row.skill_id, "seq", row.seq)?;
+        let ordinal = parse_u32("skills", &row.skill_id, "ordinal", row.ordinal)?;
+        skills.push((
+            ordinal,
+            SkillView {
+                id,
+                library,
+                bot,
+                name: row.name.clone(),
+                description: row.description.clone(),
+                body: row.body.clone(),
+                scripts,
+                references,
+                assets,
+                by,
+                plugin,
+                seq,
+            },
+        ));
+    }
+    skills.sort_by_key(|(ordinal, _)| *ordinal);
+    state.skills = skills.into_iter().map(|(_, v)| v).collect();
+
+    let mut mcps: Vec<(u32, McpServerView)> = Vec::with_capacity(hot_projections.mcps.len());
+    let mut seen_mcp_ids = HashSet::new();
+    for row in &hot_projections.mcps {
+        let server = parse_id("mcps", &row.server_id, "server_id", &row.server_id)?;
+        if !seen_mcp_ids.insert(server) {
+            return Err(invalid(
+                "mcps",
+                &row.server_id,
+                "duplicate server_id".to_owned(),
+            ));
+        }
+        let args = serde_json::from_str(&row.args_json)
+            .map_err(|error| invalid("mcps", &row.server_id, format!("args_json: {error}")))?;
+        let env = serde_json::from_str(&row.env_json)
+            .map_err(|error| invalid("mcps", &row.server_id, format!("env_json: {error}")))?;
+        let scope: McpScope =
+            serde_json::from_value(parse_scalar("mcps", &row.server_id, "scope", &row.scope))
+                .map_err(|error| invalid("mcps", &row.server_id, format!("scope: {error}")))?;
+        let user = row
+            .user_id
+            .as_deref()
+            .map(|text| parse_id("mcps", &row.server_id, "user_id", text))
+            .transpose()?;
+        let scope_ok = match scope {
+            McpScope::Space => user.is_none(),
+            McpScope::User => user.is_some(),
+        };
+        if !scope_ok {
+            return Err(invalid(
+                "mcps",
+                &row.server_id,
+                "an MCP scope and User identity must agree".to_owned(),
+            ));
+        }
+        let by = parse_id("mcps", &row.server_id, "by_user_id", &row.by_user_id)?;
+        let plugin = row
+            .plugin_id
+            .as_deref()
+            .map(|text| parse_id("mcps", &row.server_id, "plugin_id", text))
+            .transpose()?;
+        let headers = serde_json::from_str(&row.headers_json)
+            .map_err(|error| invalid("mcps", &row.server_id, format!("headers_json: {error}")))?;
+        let oauth_client = row
+            .oauth_client_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "mcps",
+                        &row.server_id,
+                        format!("oauth_client_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let seq = check_seq("mcps", &row.server_id, "seq", row.seq)?;
+        let ordinal = parse_u32("mcps", &row.server_id, "ordinal", row.ordinal)?;
+        mcps.push((
+            ordinal,
+            McpServerView {
+                server,
+                name: row.name.clone(),
+                url: row.url.clone(),
+                command: row.command.clone(),
+                args,
+                env,
+                cwd: row.cwd.clone(),
+                data_cwd: parse_bool("mcps", &row.server_id, "data_cwd", row.data_cwd)?,
+                scope,
+                user,
+                by,
+                plugin,
+                headers,
+                oauth_client,
+                auth_required: parse_bool(
+                    "mcps",
+                    &row.server_id,
+                    "auth_required",
+                    row.auth_required,
+                )?,
+                seq,
+            },
+        ));
+    }
+    mcps.sort_by_key(|(ordinal, _)| *ordinal);
+    state.mcps = mcps.into_iter().map(|(_, v)| v).collect();
+
+    let mut plugins: Vec<(u32, PluginView)> = Vec::with_capacity(hot_projections.plugins.len());
+    let mut seen_plugin_ids = HashSet::new();
+    for row in &hot_projections.plugins {
+        let plugin = parse_id("plugins", &row.plugin_id, "plugin_id", &row.plugin_id)?;
+        if !seen_plugin_ids.insert(plugin) {
+            return Err(invalid(
+                "plugins",
+                &row.plugin_id,
+                "duplicate plugin_id".to_owned(),
+            ));
+        }
+        let servers = serde_json::from_str(&row.servers_json).map_err(|error| {
+            invalid("plugins", &row.plugin_id, format!("servers_json: {error}"))
+        })?;
+        let skills = serde_json::from_str(&row.skills_json)
+            .map_err(|error| invalid("plugins", &row.plugin_id, format!("skills_json: {error}")))?;
+        let skipped = serde_json::from_str(&row.skipped_json).map_err(|error| {
+            invalid("plugins", &row.plugin_id, format!("skipped_json: {error}"))
+        })?;
+        let seq = check_seq("plugins", &row.plugin_id, "seq", row.seq)?;
+        let ordinal = parse_u32("plugins", &row.plugin_id, "ordinal", row.ordinal)?;
+        plugins.push((
+            ordinal,
+            PluginView {
+                plugin,
+                name: row.name.clone(),
+                version: row.version.clone(),
+                digest: row.digest.clone(),
+                commit: row.commit_sha.clone(),
+                source: row.source.clone(),
+                source_identity: row.source_identity.clone(),
+                enabled: parse_bool("plugins", &row.plugin_id, "enabled", row.enabled)?,
+                servers,
+                skills,
+                skipped,
+                seq,
+            },
+        ));
+    }
+    plugins.sort_by_key(|(ordinal, _)| *ordinal);
+    state.plugins = plugins.into_iter().map(|(_, v)| v).collect();
+
+    let mut vault: Vec<(u32, VaultView)> = Vec::with_capacity(hot_projections.vault_entries.len());
+    let mut seen_vault_ids = HashSet::new();
+    for row in &hot_projections.vault_entries {
+        let entry = parse_id("vault_entries", &row.entry_id, "entry_id", &row.entry_id)?;
+        if !seen_vault_ids.insert(entry) {
+            return Err(invalid(
+                "vault_entries",
+                &row.entry_id,
+                "duplicate entry_id".to_owned(),
+            ));
+        }
+        let owner = parse_id("vault_entries", &row.entry_id, "owner_id", &row.owner_id)?;
+        let kind = serde_json::from_value(parse_scalar(
+            "vault_entries",
+            &row.entry_id,
+            "kind",
+            &row.kind,
+        ))
+        .map_err(|error| invalid("vault_entries", &row.entry_id, format!("kind: {error}")))?;
+        let bots: VaultBots = serde_json::from_str(&row.bots_json).map_err(|error| {
+            invalid(
+                "vault_entries",
+                &row.entry_id,
+                format!("bots_json: {error}"),
+            )
+        })?;
+        if let VaultBots::Chosen(chosen) = &bots
+            && (chosen.len() > 64
+                || chosen.iter().copied().collect::<BTreeSet<_>>().len() != chosen.len())
+        {
+            return Err(invalid(
+                "vault_entries",
+                &row.entry_id,
+                "a Vault entry must allow all Bots or a unique list of at most 64".to_owned(),
+            ));
+        }
+        let template = row
+            .template
+            .as_deref()
+            .map(|text| {
+                serde_json::from_value(parse_scalar(
+                    "vault_entries",
+                    &row.entry_id,
+                    "template",
+                    text,
+                ))
+                .map_err(|error| {
+                    invalid("vault_entries", &row.entry_id, format!("template: {error}"))
+                })
+            })
+            .transpose()?;
+        let schema = row
+            .schema_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "vault_entries",
+                        &row.entry_id,
+                        format!("schema_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let values = row
+            .values_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "vault_entries",
+                        &row.entry_id,
+                        format!("values_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let ephemeral_run = row
+            .ephemeral_run_id
+            .as_deref()
+            .map(|text| parse_id("vault_entries", &row.entry_id, "ephemeral_run_id", text))
+            .transpose()?;
+        let sealed = row
+            .sealed_id
+            .as_deref()
+            .map(|text| parse_id("vault_entries", &row.entry_id, "sealed_id", text))
+            .transpose()?;
+        let seq = check_seq("vault_entries", &row.entry_id, "seq", row.seq)?;
+        let ordinal = parse_u32("vault_entries", &row.entry_id, "ordinal", row.ordinal)?;
+        match (row.last_used_at, row.last_used_by_bot_id.as_deref()) {
+            (Some(micros), Some(bot_text)) => {
+                let at = parse_timestamp("vault_entries", &row.entry_id, "last_used_at", micros)?;
+                let bot = parse_id(
+                    "vault_entries",
+                    &row.entry_id,
+                    "last_used_by_bot_id",
+                    bot_text,
+                )?;
+                state.insert_vault_last_use(entry, (at, bot));
+            }
+            (None, None) => {}
+            _ => {
+                return Err(invalid(
+                    "vault_entries",
+                    &row.entry_id,
+                    "last_used_at and last_used_by_bot_id must both be present or both null"
+                        .to_owned(),
+                ));
+            }
+        }
+        vault.push((
+            ordinal,
+            VaultView {
+                entry,
+                owner,
+                kind,
+                name: row.name.clone(),
+                label: row.label.clone(),
+                hint: row.hint.clone(),
+                bots,
+                template,
+                schema,
+                values,
+                ephemeral_run,
+                sealed,
+                seq,
+            },
+        ));
+    }
+    vault.sort_by_key(|(ordinal, _)| *ordinal);
+    state.vault = vault.into_iter().map(|(_, v)| v).collect();
+
+    let mut seen_pref_users = HashSet::new();
+    for row in &hot_projections.user_preferences {
+        let user = parse_id("user_preferences", &row.user_id, "user_id", &row.user_id)?;
+        if !seen_pref_users.insert(user) {
+            return Err(invalid(
+                "user_preferences",
+                &row.user_id,
+                "duplicate user_id".to_owned(),
+            ));
+        }
+        if let Some(mode_text) = row.in_flight_mode.as_deref() {
+            let mode = serde_json::from_value(parse_scalar(
+                "user_preferences",
+                &row.user_id,
+                "in_flight_mode",
+                mode_text,
+            ))
+            .map_err(|error| {
+                invalid(
+                    "user_preferences",
+                    &row.user_id,
+                    format!("in_flight_mode: {error}"),
+                )
+            })?;
+            state.in_flight_modes.insert(user, mode);
+        }
+        if let Some(mode_text) = row.approval_mode.as_deref() {
+            let mode = serde_json::from_value(parse_scalar(
+                "user_preferences",
+                &row.user_id,
+                "approval_mode",
+                mode_text,
+            ))
+            .map_err(|error| {
+                invalid(
+                    "user_preferences",
+                    &row.user_id,
+                    format!("approval_mode: {error}"),
+                )
+            })?;
+            state.approval_modes.insert(user, mode);
+        }
+        if let Some(bot_text) = row.primary_bot_id.as_deref() {
+            let bot = parse_id("user_preferences", &row.user_id, "primary_bot_id", bot_text)?;
+            state.primary_bots.insert(user, bot);
+        }
+        if parse_bool(
+            "user_preferences",
+            &row.user_id,
+            "primary_bot_initialized",
+            row.primary_bot_initialized,
+        )? {
+            state.primary_bot_initialized.insert(user);
+        }
+    }
+
+    for row in &hot_projections.notification_mutes {
+        let user = parse_id("notification_mutes", &row.user_id, "user_id", &row.user_id)?;
+        let scope = serde_json::from_str(&row.scope_json).map_err(|error| {
+            invalid(
+                "notification_mutes",
+                &row.user_id,
+                format!("scope_json: {error}"),
+            )
+        })?;
+        let muted = parse_bool("notification_mutes", &row.user_id, "muted", row.muted)?;
+        if state
+            .notification_mutes
+            .insert((user, scope), muted)
+            .is_some()
+        {
+            return Err(invalid(
+                "notification_mutes",
+                &row.user_id,
+                "duplicate notification mute".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.first_use_consents {
+        let bot = parse_id("first_use_consents", &row.bot_id, "bot_id", &row.bot_id)?;
+        let user = parse_id("first_use_consents", &row.user_id, "user_id", &row.user_id)?;
+        let computer = parse_id(
+            "first_use_consents",
+            &row.computer_id,
+            "computer_id",
+            &row.computer_id,
+        )?;
+        if !state.first_use_allowed.insert((bot, user, computer)) {
+            return Err(invalid(
+                "first_use_consents",
+                &format!("{bot}:{user}:{computer}"),
+                "duplicate first_use consent".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.script_run_consents {
+        let bot = parse_id("script_run_consents", &row.bot_id, "bot_id", &row.bot_id)?;
+        let user = parse_id("script_run_consents", &row.user_id, "user_id", &row.user_id)?;
+        let skill = parse_id(
+            "script_run_consents",
+            &row.skill_id,
+            "skill_id",
+            &row.skill_id,
+        )?;
+        if !state
+            .script_runs
+            .insert((bot, user, skill, row.script.clone()))
+        {
+            return Err(invalid(
+                "script_run_consents",
+                &format!("{bot}:{user}:{skill}:{}", row.script),
+                "duplicate script_run consent".to_owned(),
+            ));
+        }
+    }
+
+    for row in &hot_projections.owner_computer_consents {
+        let owner = parse_id(
+            "owner_computer_consents",
+            &row.owner_id,
+            "owner_id",
+            &row.owner_id,
+        )?;
+        let computer = parse_id(
+            "owner_computer_consents",
+            &row.computer_id,
+            "computer_id",
+            &row.computer_id,
+        )?;
+        if !state.owner_computer_allowed.insert((owner, computer)) {
+            return Err(invalid(
+                "owner_computer_consents",
+                &format!("{owner}:{computer}"),
+                "duplicate owner_computer consent".to_owned(),
+            ));
+        }
+    }
+
+    let mut seen_screen_gens = HashSet::new();
+    for row in &hot_projections.screen_generations {
+        let computer = parse_id(
+            "screen_generations",
+            &row.computer_id,
+            "computer_id",
+            &row.computer_id,
+        )?;
+        let bot = if row.bot_key.is_empty() {
+            None
+        } else {
+            Some(parse_id(
+                "screen_generations",
+                &row.computer_id,
+                "bot_key",
+                &row.bot_key,
+            )?)
+        };
+        let generation = u64::try_from(row.generation).map_err(|_| {
+            invalid(
+                "screen_generations",
+                &row.computer_id,
+                format!("generation {} is negative", row.generation),
+            )
+        })?;
+        if !seen_screen_gens.insert((computer, bot)) {
+            return Err(invalid(
+                "screen_generations",
+                &row.computer_id,
+                "duplicate screen_generation key".to_owned(),
+            ));
+        }
+        *state.screen_generation_entry_or_default((computer, bot)) = generation;
+    }
+
+    let mut seen_screen_moves = HashSet::new();
+    for row in &hot_projections.screen_moves {
+        let bot = parse_id("screen_moves", &row.bot_id, "bot_id", &row.bot_id)?;
+        let from_computer = parse_id(
+            "screen_moves",
+            &row.bot_id,
+            "from_computer_id",
+            &row.from_computer_id,
+        )?;
+        if !seen_screen_moves.insert(bot) {
+            return Err(invalid(
+                "screen_moves",
+                &row.bot_id,
+                "duplicate bot_id".to_owned(),
+            ));
+        }
+        state.insert_screen_moved_from(bot, from_computer);
+    }
+
+    for row in &hot_projections.active_questions {
+        let question = parse_id(
+            "proj_questions",
+            &row.question_id,
+            "question_id",
+            &row.question_id,
+        )?;
+        let message = parse_id(
+            "proj_questions",
+            &row.question_id,
+            "message_id",
+            row.message_id.as_deref().ok_or_else(|| {
+                invalid(
+                    "proj_questions",
+                    &row.question_id,
+                    "message_id is missing".to_owned(),
+                )
+            })?,
+        )?;
+        let run = parse_id("proj_questions", &row.question_id, "run_id", &row.run_id)?;
+        let chat = parse_id("proj_questions", &row.question_id, "chat_id", &row.chat_id)?;
+        let bot = parse_id("proj_questions", &row.question_id, "bot_id", &row.bot_id)?;
+        let acting = parse_id(
+            "proj_questions",
+            &row.question_id,
+            "acting_id",
+            &row.acting_id,
+        )?;
+        let step = parse_u32("proj_questions", &row.question_id, "step", row.step)?;
+        let index = parse_u32(
+            "proj_questions",
+            &row.question_id,
+            "call_index",
+            row.call_index,
+        )?;
+        let input = serde_json::from_str(&row.input_json).map_err(|error| {
+            invalid(
+                "proj_questions",
+                &row.question_id,
+                format!("input_json: {error}"),
+            )
+        })?;
+        let decision = row
+            .decision_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "proj_questions",
+                        &row.question_id,
+                        format!("decision_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?;
+        let answer = row
+            .answer_id
+            .as_deref()
+            .map(|text| parse_id("proj_questions", &row.question_id, "answer_id", text))
+            .transpose()?;
+        let expired = parse_bool("proj_questions", &row.question_id, "expired", row.expired)?;
+        let closed = parse_bool("proj_questions", &row.question_id, "closed", row.closed)?;
+        let expires_at = row
+            .expires_at
+            .map(|micros| parse_timestamp("proj_questions", &row.question_id, "expires_at", micros))
+            .transpose()?;
+        let seq = check_seq("proj_questions", &row.question_id, "seq", row.seq)?;
+        let answer_app_context_seq = row
+            .answer_app_context_seq
+            .map(|raw| {
+                check_seq(
+                    "proj_questions",
+                    &row.question_id,
+                    "answer_app_context_seq",
+                    raw,
+                )
+            })
+            .transpose()?;
+        let answer_app_context: Vec<neha::record::AppContextEntry> = row
+            .answer_app_context_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str(text).map_err(|error| {
+                    invalid(
+                        "proj_questions",
+                        &row.question_id,
+                        format!("answer_app_context_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let view = QuestionView {
+            question,
+            message,
+            run,
+            chat,
+            bot,
+            acting,
+            step,
+            index,
+            call: row.call.clone(),
+            input,
+            decision,
+            answer,
+            expired,
+            closed,
+            expires_at,
+            seq,
+        };
+        if !view.pending() && !active_runs.contains(&view.run) {
+            return Err(invalid(
+                "proj_questions",
+                &row.question_id,
+                "terminal question for inactive run returned by active_questions query".to_owned(),
+            ));
+        }
+        if let (Some(answer_id), Some(ctx_seq)) = (view.answer, answer_app_context_seq)
+            && !answer_app_context.is_empty()
+        {
+            state
+                .run_steer_contexts
+                .insert((view.run, answer_id), (ctx_seq, answer_app_context));
+        }
+        if state.questions.insert(question, view).is_some() {
+            return Err(invalid(
+                "proj_questions",
+                &row.question_id,
+                "duplicate question_id".to_owned(),
+            ));
+        }
+    }
+
+    state.roster_seq = roster_watermark;
     Ok(())
 }
 

@@ -120,6 +120,10 @@ struct PlanProjectionBase<'a> {
 }
 
 impl ProjectionBase for PlanProjectionBase<'_> {
+    fn state(&self) -> &State {
+        self.state
+    }
+
     fn run(&self, id: &Id) -> Option<&RunView> {
         self.state
             .runs
@@ -447,6 +451,7 @@ impl CommitPlan {
                     message: error.to_string(),
                 })?;
         if expected_seq == Seq::ZERO
+            && dual_write.config_entities
             && !entity_mutations
                 .iter()
                 .any(|mutation| mutation.kind == crate::entities::EntityKindName::SpaceSettings)
@@ -461,7 +466,7 @@ impl CommitPlan {
             state: base,
             preload: preloaded.as_ref(),
         };
-        let projection_mutations = ProjectionPlanner::mutations_with_options(
+        let mut projection_mutations = ProjectionPlanner::mutations_with_options(
             &projection_base,
             &state_delta,
             &events,
@@ -471,6 +476,19 @@ impl CommitPlan {
         .map_err(|error| CommitPlanError::Projection {
             message: error.to_string(),
         })?;
+        if expected_seq == Seq::ZERO
+            && !projection_mutations
+                .iter()
+                .any(|mutation| matches!(mutation, ProjectionMutation::SpaceSettingsUpsert(_)))
+        {
+            projection_mutations.push(ProjectionMutation::SpaceSettingsUpsert(Box::new(
+                crate::projection::SpaceSettingsRow::from_state(base, Seq::ZERO).map_err(
+                    |error| CommitPlanError::Projection {
+                        message: error.to_string(),
+                    },
+                )?,
+            )));
+        }
         Ok(Self {
             expected_seq,
             events: events.into(),
@@ -1132,7 +1150,7 @@ mod tests {
             Timestamp::UNIX_EPOCH,
         )
         .unwrap_err();
-        assert!(matches!(error, CommitPlanError::Entity { .. }));
+        assert!(matches!(error, CommitPlanError::Projection { .. }));
         assert_eq!(direct.mcps.len(), 2);
         assert_eq!(base, State::default());
     }

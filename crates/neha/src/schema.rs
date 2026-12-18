@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 51;
+pub const SCHEMA_VERSION: i64 = 52;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -78,6 +78,21 @@ pub const LARGE_COLLECTIONS_SOT_SCHEMA_VERSION: i64 = 50;
 /// reading fresh entity rows throughout a rolling upgrade.
 pub const CORE_ENTITIES_SOT_SCHEMA_VERSION: i64 = 51;
 
+/// Space schema version that promoted all remaining configuration, security,
+/// preference, consent, screen-state, and active-run execution entities out of
+/// `space_entities` into 18 canonical tables plus `proj_questions` columns
+/// (`space_settings`, `space_users`, `providers`, `models`, `approval_rules`,
+/// `skills`, `mcps`, `plugins`, `vault_entries`, `user_preferences`,
+/// `notification_mutes`, `first_use_consents`, `script_run_consents`,
+/// `owner_computer_consents`, `screen_generations`, `screen_moves`,
+/// `active_runs`, `active_run_entries`).
+///
+/// Stopping dual-writes of these remaining entity kinds into `space_entities`
+/// is gated on this fixed baseline, not on [`SCHEMA_VERSION`], so N-1 schema
+/// 51 pods keep reading fresh entity rows throughout a rolling upgrade. Once
+/// contracted at `52/52`, `space_entities` receives zero live writes or reads.
+pub const CONFIG_ENTITIES_SOT_SCHEMA_VERSION: i64 = 52;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -86,6 +101,7 @@ const _: () = assert!(COMMAND_TTL_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(RUN_ACTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LARGE_COLLECTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CORE_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(CONFIG_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

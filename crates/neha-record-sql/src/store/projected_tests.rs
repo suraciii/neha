@@ -221,46 +221,42 @@ async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
     );
     projected.append(request.clone()).await.unwrap();
 
-    let rows = sqlx::query(
-        "SELECT kind, entity_id, dto_version, data_json, updated_seq FROM space_entities \
-             ORDER BY kind, entity_id",
+    let user_rows = sqlx::query(
+        "SELECT user_id, display_name, role, updated_seq FROM space_users ORDER BY user_id",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(rows.len(), 2);
-    let user_row = rows
-        .iter()
-        .find(|row| row.get::<String, _>("kind") == "user")
-        .unwrap();
-    assert_eq!(user_row.get::<String, _>("entity_id"), user.to_string());
-    assert_eq!(user_row.get::<i64, _>("dto_version"), 1);
-    assert_eq!(user_row.get::<i64, _>("updated_seq"), 1);
-    let payload = crate::entities::EntityPayload::decode(
-        crate::entities::EntityKindName::User,
-        &user.to_string(),
-        1,
-        user_row.get::<String, _>("data_json").as_str(),
-    )
-    .unwrap();
-    assert!(matches!(payload, crate::entities::EntityPayload::User(_)));
-    let settings = rows
-        .iter()
-        .find(|row| row.get::<String, _>("kind") == "space_settings")
-        .unwrap();
-    assert_eq!(settings.get::<String, _>("entity_id"), "singleton");
-
-    let repeated = projected.append(request).await.unwrap();
-    assert!(repeated.existing);
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    assert_eq!(user_rows.len(), 1);
+    assert_eq!(user_rows[0].get::<String, _>("user_id"), user.to_string());
+    assert_eq!(user_rows[0].get::<String, _>("display_name"), "Ada");
+    assert_eq!(user_rows[0].get::<i64, _>("updated_seq"), 1);
+    let settings_singleton: String =
+        sqlx::query_scalar("SELECT singleton FROM space_settings WHERE singleton = 'singleton'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(settings_singleton, "singleton");
+    let legacy_entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(
+        legacy_entities, 0,
+        "schema 52 SQLite writes must not dual-write into space_entities"
+    );
+
+    let repeated = projected.append(request).await.unwrap();
+    assert!(repeated.existing);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
 
     let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     sqlx::query(
-        "CREATE TRIGGER reject_entity_write BEFORE INSERT ON space_entities \
+        "CREATE TRIGGER reject_entity_write BEFORE INSERT ON space_users \
              BEGIN SELECT RAISE(ABORT, 'injected entity failure'); END",
     )
     .execute(&pool)
@@ -277,17 +273,13 @@ async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
         serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         before_state
     );
-    for table in ["events", "commands", "space_entities"] {
+    for table in ["events", "commands", "space_users", "space_settings"] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let expected = match table {
-            "events" | "commands" => 1,
-            _ => 2,
-        };
-        assert_eq!(count, expected, "{table} changed across rollback");
+        assert_eq!(count, 1, "{table} changed across rollback");
     }
     sqlx::query("DROP TRIGGER reject_entity_write")
         .execute(&pool)
@@ -295,11 +287,11 @@ async fn sqlite_append_writes_entities_atomically_and_retries_are_noops() {
         .unwrap();
     let appended = projected.append(failing).await.unwrap();
     assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(count, 2);
     pool.close().await;
 }
 
@@ -429,13 +421,13 @@ async fn sqlite_entity_writer_chunks_at_the_bind_limit() {
         .connect(&url)
         .await
         .unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count, 251);
+    assert_eq!(count, 250);
     let settings_seq: i64 =
-        sqlx::query_scalar("SELECT updated_seq FROM space_entities WHERE kind = 'space_settings'")
+        sqlx::query_scalar("SELECT updated_seq FROM space_settings WHERE singleton = 'singleton'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -477,7 +469,7 @@ async fn sqlite_entity_delete_failure_rolls_back_the_whole_append() {
         .unwrap();
     let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     sqlx::query(
-        "CREATE TRIGGER reject_entity_delete BEFORE DELETE ON space_entities \
+        "CREATE TRIGGER reject_entity_delete BEFORE DELETE ON skills \
              BEGIN SELECT RAISE(ABORT, 'injected entity delete failure'); END",
     )
     .execute(&pool)
@@ -498,17 +490,12 @@ async fn sqlite_entity_delete_failure_rolls_back_the_whole_append() {
         serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         before_state
     );
-    for table in ["events", "commands", "space_entities"] {
+    for (table, expected) in [("events", 2), ("commands", 1), ("skills", 1)] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let expected = match table {
-            "events" => 2,
-            "commands" => 1,
-            _ => 3,
-        };
         assert_eq!(count, expected, "{table} changed across delete rollback");
     }
     sqlx::query("DROP TRIGGER reject_entity_delete")
@@ -517,13 +504,11 @@ async fn sqlite_entity_delete_failure_rolls_back_the_whole_append() {
         .unwrap();
     let appended = projected.append(failing).await.unwrap();
     assert_eq!(appended.events[0].seq, Seq::from_i64(3).unwrap());
-    let skill_rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM space_entities WHERE kind = 'skill' AND entity_id = ?",
-    )
-    .bind(skill.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let skill_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skills WHERE skill_id = ?")
+        .bind(skill.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(skill_rows, 0);
     pool.close().await;
 }
@@ -601,7 +586,7 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
     };
     assert_eq!(table_count(pool.clone(), "bots").await, 1);
     assert_eq!(table_count(pool.clone(), "chats").await, 1);
-    assert_eq!(count(&pool, "skill").await, 1);
+    assert_eq!(table_count(pool.clone(), "skills").await, 1);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -616,7 +601,7 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
         .unwrap();
     assert_eq!(table_count(pool.clone(), "bots").await, 0);
     assert_eq!(table_count(pool.clone(), "chats").await, 0);
-    assert_eq!(count(&pool, "skill").await, 0);
+    assert_eq!(table_count(pool.clone(), "skills").await, 0);
     assert_eq!(table_count(pool.clone(), "computers").await, 1);
 
     let member = Id::new();
@@ -646,10 +631,10 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
             ))
             .await
             .unwrap();
-    assert_eq!(count(&pool, "user").await, 2);
+    assert_eq!(table_count(pool.clone(), "space_users").await, 2);
     assert_eq!(table_count(pool.clone(), "computers").await, 2);
-    assert_eq!(count(&pool, "notification_mute").await, 1);
-    assert_eq!(count(&pool, "in_flight_mode").await, 1);
+    assert_eq!(table_count(pool.clone(), "notification_mutes").await, 1);
+    assert_eq!(table_count(pool.clone(), "user_preferences").await, 1);
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -710,10 +695,10 @@ async fn sqlite_bot_user_and_group_deletes_cascade_entity_rows() {
         ))
         .await
         .unwrap();
-    assert_eq!(count(&pool, "user").await, 1);
+    assert_eq!(table_count(pool.clone(), "space_users").await, 1);
     assert_eq!(table_count(pool.clone(), "computers").await, 1);
-    assert_eq!(count(&pool, "notification_mute").await, 0);
-    assert_eq!(count(&pool, "in_flight_mode").await, 0);
+    assert_eq!(table_count(pool.clone(), "notification_mutes").await, 0);
+    assert_eq!(table_count(pool.clone(), "user_preferences").await, 0);
     assert_eq!(table_count(pool.clone(), "groups").await, 0);
     assert_eq!(table_count(pool.clone(), "group_members").await, 0);
     assert_eq!(count(&pool, "task").await, 0);
@@ -901,37 +886,48 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
             })
         }
     }
-    let row: CountRow = {
+    let (users, settings, legacy_entities): (i64, i64, i64) = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        sqlx::query_as("SELECT COUNT(*) AS count FROM space_entities")
+        let u = sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
             .fetch_one(tx.conn_mut())
             .await
-            .unwrap()
+            .unwrap();
+        let s = sqlx::query_scalar("SELECT COUNT(*) FROM space_settings")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        let e = sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+        (u, s, e)
     };
-    assert_eq!(row.count, 2);
+    assert_eq!(users, 1);
+    assert_eq!(settings, 1);
+    assert_eq!(legacy_entities, 0);
     let wrong_space: i64 = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, Id::new())
             .await
             .unwrap();
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_entities")
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_users")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap()
     };
-    assert_eq!(wrong_space, 0, "RLS must hide another Space's entities");
+    assert_eq!(wrong_space, 0, "RLS must hide another Space's users");
     assert!(projected.append(request).await.unwrap().existing);
     let row: CountRow = {
         let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
             .await
             .unwrap();
-        sqlx::query_as("SELECT COUNT(*) AS count FROM space_entities")
+        sqlx::query_as("SELECT COUNT(*) AS count FROM space_users")
             .fetch_one(tx.conn_mut())
             .await
             .unwrap()
     };
-    assert_eq!(row.count, 2);
+    assert_eq!(row.count, 1);
 
     let before_state = serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap();
     let before_wakeup = projected.wakeup();
@@ -943,7 +939,7 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
     .await
     .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(
-        "CREATE TRIGGER reject_entity_write BEFORE INSERT OR UPDATE ON space_entities \
+        "CREATE TRIGGER reject_entity_write BEFORE INSERT OR UPDATE ON space_users \
              FOR EACH ROW EXECUTE FUNCTION reject_entity_write()",
     ))
     .execute(&admin)
@@ -961,7 +957,13 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
         serde_json::to_value(&*projected.shared_state().read().unwrap()).unwrap(),
         before_state
     );
-    for table in ["events", "commands", "space_entities"] {
+    for (table, expected) in [
+        ("events", 1),
+        ("commands", 1),
+        ("space_users", 1),
+        ("space_settings", 1),
+        ("space_entities", 0),
+    ] {
         let count: i64 = {
             let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
                 .await
@@ -971,13 +973,9 @@ async fn postgres_entity_writes_are_atomic_and_rls_scoped() {
                 .await
                 .unwrap()
         };
-        let expected = match table {
-            "events" | "commands" => 1,
-            _ => 2,
-        };
         assert_eq!(count, expected, "{table} changed across rollback");
     }
-    sqlx::query("DROP TRIGGER reject_entity_write ON space_entities")
+    sqlx::query("DROP TRIGGER reject_entity_write ON space_users")
         .execute(&admin)
         .await
         .unwrap();
@@ -1002,6 +1000,12 @@ async fn postgres_run_finished_deletes_children_under_non_c_collation() {
     };
     let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    // Pre-contract 51/51 rolling upgrade enables dual-writing active-run child
+    // rows into `space_entities` alongside canonical `active_run_entries`.
+    sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
+        .execute(&admin)
         .await
         .unwrap();
     let space = Id::new();

@@ -2265,7 +2265,7 @@ impl DeploymentRuntime {
             default_reservation_pause: std::sync::Mutex::new(None),
         });
         hosting.install_space_control();
-        hosting.serve(listener, addr).await
+        Box::pin(hosting.serve(listener, addr)).await
     }
 
     /// Refuses a permanent File store failure but tolerates a temporary outage.
@@ -2317,7 +2317,7 @@ impl DeploymentRuntime {
         let initialized = self.cp.store.has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
         self.publish_deployment_capabilities().await?;
-        if let Err(error) = self.maintenance_round().await {
+        if let Err(error) = Box::pin(self.maintenance_round()).await {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space.maintenance_failed",
@@ -2700,7 +2700,7 @@ impl DeploymentRuntime {
             default_reservation_pause: std::sync::Mutex::new(None),
         });
         hosting.install_space_control();
-        hosting.serve(listener, addr).await
+        Box::pin(hosting.serve(listener, addr)).await
     }
 
     async fn prepare_operator_token(&self) -> Result<Option<String>, HostingError> {

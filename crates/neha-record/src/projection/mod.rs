@@ -104,10 +104,28 @@ pub enum ProjectionTable {
     Boards,
     BoardGrants,
     StandingWorks,
+    SpaceSettings,
+    SpaceUsers,
+    Providers,
+    Models,
+    ApprovalRules,
+    Skills,
+    Mcps,
+    Plugins,
+    VaultEntries,
+    UserPreferences,
+    NotificationMutes,
+    FirstUseConsents,
+    ScriptRunConsents,
+    OwnerComputerConsents,
+    ScreenGenerations,
+    ScreenMoves,
+    ActiveRuns,
+    ActiveRunEntries,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 44] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -134,6 +152,24 @@ impl ProjectionTable {
         Self::Boards,
         Self::BoardGrants,
         Self::StandingWorks,
+        Self::SpaceSettings,
+        Self::SpaceUsers,
+        Self::Providers,
+        Self::Models,
+        Self::ApprovalRules,
+        Self::Skills,
+        Self::Mcps,
+        Self::Plugins,
+        Self::VaultEntries,
+        Self::UserPreferences,
+        Self::NotificationMutes,
+        Self::FirstUseConsents,
+        Self::ScriptRunConsents,
+        Self::OwnerComputerConsents,
+        Self::ScreenGenerations,
+        Self::ScreenMoves,
+        Self::ActiveRuns,
+        Self::ActiveRunEntries,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -164,6 +200,24 @@ impl ProjectionTable {
             Self::Boards => "boards",
             Self::BoardGrants => "board_grants",
             Self::StandingWorks => "standing_works",
+            Self::SpaceSettings => "space_settings",
+            Self::SpaceUsers => "space_users",
+            Self::Providers => "providers",
+            Self::Models => "models",
+            Self::ApprovalRules => "approval_rules",
+            Self::Skills => "skills",
+            Self::Mcps => "mcps",
+            Self::Plugins => "plugins",
+            Self::VaultEntries => "vault_entries",
+            Self::UserPreferences => "user_preferences",
+            Self::NotificationMutes => "notification_mutes",
+            Self::FirstUseConsents => "first_use_consents",
+            Self::ScriptRunConsents => "script_run_consents",
+            Self::OwnerComputerConsents => "owner_computer_consents",
+            Self::ScreenGenerations => "screen_generations",
+            Self::ScreenMoves => "screen_moves",
+            Self::ActiveRuns => "active_runs",
+            Self::ActiveRunEntries => "active_run_entries",
         }
     }
 
@@ -175,7 +229,11 @@ impl ProjectionTable {
     pub const fn child_first(self) -> bool {
         matches!(
             self,
-            Self::Actions | Self::PageVersions | Self::GroupMembers | Self::BoardGrants
+            Self::Actions
+                | Self::PageVersions
+                | Self::GroupMembers
+                | Self::BoardGrants
+                | Self::ActiveRunEntries
         )
     }
 
@@ -225,6 +283,24 @@ impl ProjectionTable {
             Self::Boards => &["board_id"],
             Self::BoardGrants => &["board_id", "principal_kind", "principal_id"],
             Self::StandingWorks => &["work_id"],
+            Self::SpaceSettings => &["singleton"],
+            Self::SpaceUsers => &["user_id"],
+            Self::Providers => &["provider_id"],
+            Self::Models => &["model_id"],
+            Self::ApprovalRules => &["rule_id"],
+            Self::Skills => &["skill_id"],
+            Self::Mcps => &["server_id"],
+            Self::Plugins => &["plugin_id"],
+            Self::VaultEntries => &["entry_id"],
+            Self::UserPreferences => &["user_id"],
+            Self::NotificationMutes => &["user_id", "scope_json"],
+            Self::FirstUseConsents => &["bot_id", "user_id", "computer_id"],
+            Self::ScriptRunConsents => &["bot_id", "user_id", "skill_id", "script"],
+            Self::OwnerComputerConsents => &["owner_id", "computer_id"],
+            Self::ScreenGenerations => &["computer_id", "bot_key"],
+            Self::ScreenMoves => &["bot_id"],
+            Self::ActiveRuns => &["run_id"],
+            Self::ActiveRunEntries => &["run_id", "entry_kind", "entry_key"],
         }
     }
 
@@ -269,9 +345,16 @@ impl ProjectionTable {
                 column,
                 "decided" | "expired" | "expires_at" | "seq" | "handoff"
             ),
-            Self::Questions => {
-                matches!(column, "step" | "expired" | "closed" | "expires_at" | "seq")
-            }
+            Self::Questions => matches!(
+                column,
+                "step"
+                    | "call_index"
+                    | "expired"
+                    | "closed"
+                    | "expires_at"
+                    | "seq"
+                    | "answer_app_context_seq"
+            ),
             Self::Pages => matches!(
                 column,
                 "read_only" | "current_version" | "size" | "created" | "updated" | "seq"
@@ -295,7 +378,14 @@ impl ProjectionTable {
                     | "expires_at"
                     | "seq"
             ),
-            Self::VaultUses | Self::ComputerGrants => false,
+            Self::VaultUses
+            | Self::ComputerGrants
+            | Self::FirstUseConsents
+            | Self::ScriptRunConsents
+            | Self::OwnerComputerConsents
+            | Self::ScreenMoves
+            | Self::ActiveRuns
+            | Self::ActiveRunEntries => false,
             Self::Bots => matches!(column, "manage_bots" | "created" | "full_access"),
             Self::Computers => matches!(column, "is_space"),
             Self::Chats => matches!(column, "failed"),
@@ -306,6 +396,33 @@ impl ProjectionTable {
                 column,
                 "paused" | "done" | "next_due" | "failures" | "seq" | "trigger_generation"
             ),
+            Self::SpaceSettings => matches!(
+                column,
+                "welcome_bot_setting"
+                    | "standing_work_paused"
+                    | "allow_personal_providers_setting"
+                    | "updated_seq"
+            ),
+            Self::SpaceUsers => matches!(column, "authenticator" | "updated_seq"),
+            Self::Providers => matches!(column, "enabled"),
+            Self::Models => matches!(
+                column,
+                "context_limit"
+                    | "max_output"
+                    | "reads_images"
+                    | "thinks"
+                    | "tools"
+                    | "metadata_unavailable"
+                    | "is_default"
+            ),
+            Self::ApprovalRules => matches!(column, "screen" | "seq" | "ordinal"),
+            Self::Skills => matches!(column, "seq" | "ordinal"),
+            Self::Mcps => matches!(column, "data_cwd" | "auth_required" | "seq" | "ordinal"),
+            Self::Plugins => matches!(column, "enabled" | "seq" | "ordinal"),
+            Self::VaultEntries => matches!(column, "seq" | "ordinal" | "last_used_at"),
+            Self::UserPreferences => matches!(column, "primary_bot_initialized"),
+            Self::NotificationMutes => matches!(column, "muted"),
+            Self::ScreenGenerations => matches!(column, "generation"),
         }
     }
 }
@@ -856,6 +973,7 @@ pub struct QuestionRow {
     pub bot_id: String,
     pub acting_id: String,
     pub step: i64,
+    pub call_index: i64,
     pub call: String,
     pub input_json: String,
     pub decision_json: Option<String>,
@@ -864,6 +982,8 @@ pub struct QuestionRow {
     pub closed: i64,
     pub expires_at: Option<i64>,
     pub seq: i64,
+    pub answer_app_context_seq: Option<i64>,
+    pub answer_app_context_json: Option<String>,
 }
 projection_row!(
     QuestionRow,
@@ -877,6 +997,7 @@ projection_row!(
         bot_id,
         acting_id,
         step,
+        call_index,
         call,
         input_json,
         decision_json,
@@ -884,9 +1005,44 @@ projection_row!(
         expired,
         closed,
         expires_at,
-        seq
+        seq,
+        answer_app_context_seq,
+        answer_app_context_json
     ]
 );
+
+impl QuestionRow {
+    pub fn from_dto(
+        dto: &crate::entities::dto::QuestionDto,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let answer_app_context_json =
+            if dto.answer_app_context.is_empty() && dto.answer_app_context_seq.is_none() {
+                None
+            } else {
+                Some(encode_sorted_json(&dto.answer_app_context)?)
+            };
+        Ok(Self {
+            question_id: dto.question.to_string(),
+            message_id: Some(dto.message.to_string()),
+            run_id: dto.run.to_string(),
+            chat_id: dto.chat.to_string(),
+            bot_id: dto.bot.to_string(),
+            acting_id: dto.acting.to_string(),
+            step: i64::from(dto.step),
+            call_index: i64::from(dto.index),
+            call: dto.call.clone(),
+            input_json: encode_json(&dto.input)?,
+            decision_json: dto.decision.as_ref().map(encode_json).transpose()?,
+            answer_id: dto.answer.map(|id| id.to_string()),
+            expired: i64::from(dto.expired),
+            closed: i64::from(dto.closed),
+            expires_at: dto.expires_at.map(|ts| ts.as_microseconds()),
+            seq: dto.seq.as_i64(),
+            answer_app_context_seq: dto.answer_app_context_seq.map(Seq::as_i64),
+            answer_app_context_json,
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PageRow {
@@ -1750,6 +1906,840 @@ impl StandingWorkRow {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SpaceSettingsRow {
+    pub singleton: String,
+    pub default_thinking: Option<String>,
+    pub review_model_id: Option<String>,
+    pub welcome_bot_setting: Option<i64>,
+    pub standing_work_paused: i64,
+    pub allow_personal_providers_setting: Option<i64>,
+    pub desktop_quotas_json: Option<String>,
+    pub user_order_json: String,
+    pub computer_order_json: String,
+    pub group_order_json: String,
+    pub updated_seq: i64,
+}
+projection_row!(
+    SpaceSettingsRow,
+    SpaceSettings,
+    SpaceSettingsUpsert,
+    [
+        singleton,
+        default_thinking,
+        review_model_id,
+        welcome_bot_setting,
+        standing_work_paused,
+        allow_personal_providers_setting,
+        desktop_quotas_json,
+        user_order_json,
+        computer_order_json,
+        group_order_json,
+        updated_seq
+    ]
+);
+
+impl SpaceSettingsRow {
+    pub fn from_state(
+        state: &crate::state::State,
+        updated_seq: Seq,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            singleton: "singleton".to_owned(),
+            default_thinking: state
+                .default_thinking
+                .as_ref()
+                .map(scalar_str)
+                .transpose()?,
+            review_model_id: state.review_model.map(|id| id.to_string()),
+            welcome_bot_setting: state.welcome_bot_setting.map(i64::from),
+            standing_work_paused: i64::from(state.standing_work_paused),
+            allow_personal_providers_setting: state.allow_personal_providers_setting.map(i64::from),
+            desktop_quotas_json: state.desktop_quotas.as_ref().map(encode_json).transpose()?,
+            user_order_json: encode_json(&state.user_order)?,
+            computer_order_json: encode_json(&state.computer_order)?,
+            group_order_json: encode_json(&state.group_order)?,
+            updated_seq: updated_seq.as_i64(),
+        })
+    }
+
+    pub fn from_dto(
+        dto: &crate::entities::dto::SpaceSettingsDto,
+        updated_seq: Seq,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            singleton: "singleton".to_owned(),
+            default_thinking: dto.default_thinking.as_ref().map(scalar_str).transpose()?,
+            review_model_id: dto.review_model.map(|id| id.to_string()),
+            welcome_bot_setting: dto.welcome_bot_setting.map(i64::from),
+            standing_work_paused: i64::from(dto.standing_work_paused),
+            allow_personal_providers_setting: dto.allow_personal_providers_setting.map(i64::from),
+            desktop_quotas_json: dto.desktop_quotas.as_ref().map(encode_json).transpose()?,
+            user_order_json: encode_json(&dto.user_order)?,
+            computer_order_json: encode_json(&dto.computer_order)?,
+            group_order_json: encode_json(&dto.group_order)?,
+            updated_seq: updated_seq.as_i64(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SpaceUserRow {
+    pub user_id: String,
+    pub display_name: String,
+    pub role: String,
+    pub authenticator: i64,
+    pub updated_seq: i64,
+}
+projection_row!(
+    SpaceUserRow,
+    SpaceUsers,
+    SpaceUserUpsert,
+    [user_id, display_name, role, authenticator, updated_seq]
+);
+
+impl SpaceUserRow {
+    pub fn from_view(
+        view: &crate::state::UserView,
+        updated_seq: Seq,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            user_id: view.id.to_string(),
+            display_name: view.display_name.clone(),
+            role: scalar_str(&view.role)?,
+            authenticator: i64::from(view.authenticator),
+            updated_seq: updated_seq.as_i64(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ProviderRow {
+    pub provider_id: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub vendor: Option<String>,
+    pub metadata_vendor: Option<String>,
+    pub discovery_mode: Option<String>,
+    pub owner_id: Option<String>,
+    pub scope: String,
+    pub name: Option<String>,
+    pub enabled: Option<i64>,
+}
+projection_row!(
+    ProviderRow,
+    Providers,
+    ProviderUpsert,
+    [
+        provider_id,
+        protocol,
+        base_url,
+        vendor,
+        metadata_vendor,
+        discovery_mode,
+        owner_id,
+        scope,
+        name,
+        enabled
+    ]
+);
+
+impl ProviderRow {
+    pub fn from_view(
+        view: &crate::state::ProviderView,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            provider_id: view.id.to_string(),
+            protocol: view.protocol.clone(),
+            base_url: view.base_url.clone(),
+            vendor: view.vendor.clone(),
+            metadata_vendor: view.metadata_vendor.clone(),
+            discovery_mode: view.discovery_mode.as_ref().map(scalar_str).transpose()?,
+            owner_id: view.owner.map(|id| id.to_string()),
+            scope: scalar_str(&view.scope)?,
+            name: view.name.clone(),
+            enabled: view.enabled.map(i64::from),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelRow {
+    pub model_id: String,
+    pub provider_id: String,
+    pub name: String,
+    pub context_limit: i64,
+    pub max_output: i64,
+    pub reads_images: i64,
+    pub thinks: i64,
+    pub tools: i64,
+    pub thinking_json: Option<String>,
+    pub thinking_levels_json: String,
+    pub source_json: Option<String>,
+    pub overrides_json: Option<String>,
+    pub display_name: Option<String>,
+    pub status: Option<String>,
+    pub release_date: Option<String>,
+    pub metadata_unavailable: Option<i64>,
+    pub field_sources_json: Option<String>,
+    pub pricing_json: Option<String>,
+    pub scope: String,
+    pub is_default: i64,
+}
+projection_row!(
+    ModelRow,
+    Models,
+    ModelUpsert,
+    [
+        model_id,
+        provider_id,
+        name,
+        context_limit,
+        max_output,
+        reads_images,
+        thinks,
+        tools,
+        thinking_json,
+        thinking_levels_json,
+        source_json,
+        overrides_json,
+        display_name,
+        status,
+        release_date,
+        metadata_unavailable,
+        field_sources_json,
+        pricing_json,
+        scope,
+        is_default
+    ]
+);
+
+impl ModelRow {
+    pub fn from_view(view: &crate::state::ModelView) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            model_id: view.id.to_string(),
+            provider_id: view.provider.to_string(),
+            name: view.name.clone(),
+            context_limit: i64::from(view.context_limit),
+            max_output: i64::from(view.max_output),
+            reads_images: i64::from(view.reads_images),
+            thinks: i64::from(view.thinks),
+            tools: i64::from(view.tools),
+            thinking_json: view.thinking.as_ref().map(encode_sorted_json).transpose()?,
+            thinking_levels_json: encode_sorted_json(&view.thinking_levels)?,
+            source_json: view.source.as_ref().map(encode_sorted_json).transpose()?,
+            overrides_json: view
+                .overrides
+                .as_ref()
+                .map(encode_sorted_json)
+                .transpose()?,
+            display_name: view.display_name.clone(),
+            status: view.status.clone(),
+            release_date: view.release_date.clone(),
+            metadata_unavailable: view.metadata_unavailable.map(i64::from),
+            field_sources_json: view
+                .field_sources
+                .as_ref()
+                .map(encode_sorted_json)
+                .transpose()?,
+            pricing_json: view.pricing.as_ref().map(encode_sorted_json).transpose()?,
+            scope: scalar_str(&view.scope)?,
+            is_default: i64::from(view.is_default),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ApprovalRuleRow {
+    pub rule_id: String,
+    pub bot_id: String,
+    pub user_id: String,
+    pub effect: String,
+    pub tool: String,
+    pub command_prefix: Option<String>,
+    pub path_prefix: Option<String>,
+    pub server_id: Option<String>,
+    pub skill_id: Option<String>,
+    pub script: Option<String>,
+    pub screen: i64,
+    pub app_computer_id: Option<String>,
+    pub computer_id: Option<String>,
+    pub seq: i64,
+    pub ordinal: i64,
+}
+projection_row!(
+    ApprovalRuleRow,
+    ApprovalRules,
+    ApprovalRuleUpsert,
+    [
+        rule_id,
+        bot_id,
+        user_id,
+        effect,
+        tool,
+        command_prefix,
+        path_prefix,
+        server_id,
+        skill_id,
+        script,
+        screen,
+        app_computer_id,
+        computer_id,
+        seq,
+        ordinal
+    ]
+);
+
+impl ApprovalRuleRow {
+    pub fn from_view(
+        view: &crate::state::RuleView,
+        ordinal: u32,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            rule_id: view.rule.to_string(),
+            bot_id: view.bot.to_string(),
+            user_id: view.user.to_string(),
+            effect: scalar_str(&view.effect)?,
+            tool: view.tool.clone(),
+            command_prefix: view.command_prefix.clone(),
+            path_prefix: view.path_prefix.clone(),
+            server_id: view.server.map(|id| id.to_string()),
+            skill_id: view.skill.map(|id| id.to_string()),
+            script: view.script.clone(),
+            screen: i64::from(view.screen),
+            app_computer_id: view.app_computer.map(|id| id.to_string()),
+            computer_id: view.computer.map(|id| id.to_string()),
+            seq: view.seq.as_i64(),
+            ordinal: i64::from(ordinal),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SkillRow {
+    pub skill_id: String,
+    pub library: String,
+    pub bot_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub scripts_json: String,
+    pub references_json: String,
+    pub assets_json: String,
+    pub by_user_id: String,
+    pub plugin_id: Option<String>,
+    pub seq: i64,
+    pub ordinal: i64,
+}
+projection_row!(
+    SkillRow,
+    Skills,
+    SkillUpsert,
+    [
+        skill_id,
+        library,
+        bot_id,
+        name,
+        description,
+        body,
+        scripts_json,
+        references_json,
+        assets_json,
+        by_user_id,
+        plugin_id,
+        seq,
+        ordinal
+    ]
+);
+
+impl SkillRow {
+    pub fn from_view(
+        view: &crate::state::SkillView,
+        ordinal: u32,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            skill_id: view.id.to_string(),
+            library: scalar_str(&view.library)?,
+            bot_id: view.bot.map(|id| id.to_string()),
+            name: view.name.clone(),
+            description: view.description.clone(),
+            body: view.body.clone(),
+            scripts_json: encode_sorted_json(&view.scripts)?,
+            references_json: encode_sorted_json(&view.references)?,
+            assets_json: encode_sorted_json(&view.assets)?,
+            by_user_id: view.by.to_string(),
+            plugin_id: view.plugin.map(|id| id.to_string()),
+            seq: view.seq.as_i64(),
+            ordinal: i64::from(ordinal),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct McpRow {
+    pub server_id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args_json: String,
+    pub env_json: String,
+    pub cwd: Option<String>,
+    pub data_cwd: i64,
+    pub scope: String,
+    pub user_id: Option<String>,
+    pub by_user_id: String,
+    pub plugin_id: Option<String>,
+    pub headers_json: String,
+    pub oauth_client_json: Option<String>,
+    pub auth_required: i64,
+    pub seq: i64,
+    pub ordinal: i64,
+}
+projection_row!(
+    McpRow,
+    Mcps,
+    McpUpsert,
+    [
+        server_id,
+        name,
+        url,
+        command,
+        args_json,
+        env_json,
+        cwd,
+        data_cwd,
+        scope,
+        user_id,
+        by_user_id,
+        plugin_id,
+        headers_json,
+        oauth_client_json,
+        auth_required,
+        seq,
+        ordinal
+    ]
+);
+
+impl McpRow {
+    pub fn from_view(
+        view: &crate::state::McpServerView,
+        ordinal: u32,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            server_id: view.server.to_string(),
+            name: view.name.clone(),
+            url: view.url.clone(),
+            command: view.command.clone(),
+            args_json: encode_sorted_json(&view.args)?,
+            env_json: encode_sorted_json(&view.env)?,
+            cwd: view.cwd.clone(),
+            data_cwd: i64::from(view.data_cwd),
+            scope: scalar_str(&view.scope)?,
+            user_id: view.user.map(|id| id.to_string()),
+            by_user_id: view.by.to_string(),
+            plugin_id: view.plugin.map(|id| id.to_string()),
+            headers_json: encode_sorted_json(&view.headers)?,
+            oauth_client_json: view
+                .oauth_client
+                .as_ref()
+                .map(encode_sorted_json)
+                .transpose()?,
+            auth_required: i64::from(view.auth_required),
+            seq: view.seq.as_i64(),
+            ordinal: i64::from(ordinal),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PluginRow {
+    pub plugin_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub digest: String,
+    pub commit_sha: Option<String>,
+    pub source: String,
+    pub source_identity: Option<String>,
+    pub enabled: i64,
+    pub servers_json: String,
+    pub skills_json: String,
+    pub skipped_json: String,
+    pub seq: i64,
+    pub ordinal: i64,
+}
+projection_row!(
+    PluginRow,
+    Plugins,
+    PluginUpsert,
+    [
+        plugin_id,
+        name,
+        version,
+        digest,
+        commit_sha,
+        source,
+        source_identity,
+        enabled,
+        servers_json,
+        skills_json,
+        skipped_json,
+        seq,
+        ordinal
+    ]
+);
+
+impl PluginRow {
+    pub fn from_view(
+        view: &crate::state::PluginView,
+        ordinal: u32,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            plugin_id: view.plugin.to_string(),
+            name: view.name.clone(),
+            version: view.version.clone(),
+            digest: view.digest.clone(),
+            commit_sha: view.commit.clone(),
+            source: view.source.clone(),
+            source_identity: view.source_identity.clone(),
+            enabled: i64::from(view.enabled),
+            servers_json: encode_sorted_json(&view.servers)?,
+            skills_json: encode_sorted_json(&view.skills)?,
+            skipped_json: encode_sorted_json(&view.skipped)?,
+            seq: view.seq.as_i64(),
+            ordinal: i64::from(ordinal),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VaultEntryRow {
+    pub entry_id: String,
+    pub owner_id: String,
+    pub kind: String,
+    pub name: String,
+    pub label: String,
+    pub hint: String,
+    pub bots_json: String,
+    pub template: Option<String>,
+    pub schema_json: Option<String>,
+    pub values_json: Option<String>,
+    pub ephemeral_run_id: Option<String>,
+    pub sealed_id: Option<String>,
+    pub seq: i64,
+    pub ordinal: i64,
+    pub last_used_at: Option<i64>,
+    pub last_used_by_bot_id: Option<String>,
+}
+projection_row!(
+    VaultEntryRow,
+    VaultEntries,
+    VaultEntryUpsert,
+    [
+        entry_id,
+        owner_id,
+        kind,
+        name,
+        label,
+        hint,
+        bots_json,
+        template,
+        schema_json,
+        values_json,
+        ephemeral_run_id,
+        sealed_id,
+        seq,
+        ordinal,
+        last_used_at,
+        last_used_by_bot_id
+    ]
+);
+
+impl VaultEntryRow {
+    pub fn from_view(
+        view: &crate::state::VaultView,
+        ordinal: u32,
+        last_use: Option<(neha::time::Timestamp, Id)>,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            entry_id: view.entry.to_string(),
+            owner_id: view.owner.to_string(),
+            kind: scalar_str(&view.kind)?,
+            name: view.name.clone(),
+            label: view.label.clone(),
+            hint: view.hint.clone(),
+            bots_json: encode_sorted_json(&view.bots)?,
+            template: view.template.as_ref().map(scalar_str).transpose()?,
+            schema_json: view.schema.as_ref().map(encode_sorted_json).transpose()?,
+            values_json: view.values.as_ref().map(encode_sorted_json).transpose()?,
+            ephemeral_run_id: view.ephemeral_run.map(|id| id.to_string()),
+            sealed_id: view.sealed.map(|id| id.to_string()),
+            seq: view.seq.as_i64(),
+            ordinal: i64::from(ordinal),
+            last_used_at: last_use.map(|(at, _)| at.as_microseconds()),
+            last_used_by_bot_id: last_use.map(|(_, bot)| bot.to_string()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UserPreferenceRow {
+    pub user_id: String,
+    pub in_flight_mode: Option<String>,
+    pub approval_mode: Option<String>,
+    pub primary_bot_id: Option<String>,
+    pub primary_bot_initialized: i64,
+}
+projection_row!(
+    UserPreferenceRow,
+    UserPreferences,
+    UserPreferenceUpsert,
+    [
+        user_id,
+        in_flight_mode,
+        approval_mode,
+        primary_bot_id,
+        primary_bot_initialized
+    ]
+);
+
+impl UserPreferenceRow {
+    pub fn from_parts(
+        user: Id,
+        in_flight_mode: Option<neha::record::InFlightMode>,
+        approval_mode: Option<neha::record::ApprovalMode>,
+        primary_bot: Option<Id>,
+        primary_bot_initialized: bool,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            user_id: user.to_string(),
+            in_flight_mode: in_flight_mode.as_ref().map(scalar_str).transpose()?,
+            approval_mode: approval_mode.as_ref().map(scalar_str).transpose()?,
+            primary_bot_id: primary_bot.map(|id| id.to_string()),
+            primary_bot_initialized: i64::from(primary_bot_initialized),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NotificationMuteRow {
+    pub user_id: String,
+    pub scope_json: String,
+    pub muted: i64,
+}
+projection_row!(
+    NotificationMuteRow,
+    NotificationMutes,
+    NotificationMuteUpsert,
+    [user_id, scope_json, muted]
+);
+
+impl NotificationMuteRow {
+    pub fn from_parts(
+        user: Id,
+        scope: neha::record::NotificationScope,
+        muted: bool,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            user_id: user.to_string(),
+            scope_json: encode_sorted_json(&scope)?,
+            muted: i64::from(muted),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FirstUseConsentRow {
+    pub bot_id: String,
+    pub user_id: String,
+    pub computer_id: String,
+}
+projection_row!(
+    FirstUseConsentRow,
+    FirstUseConsents,
+    FirstUseConsentUpsert,
+    [bot_id, user_id, computer_id]
+);
+
+impl FirstUseConsentRow {
+    pub fn from_triple(bot: Id, user: Id, computer: Id) -> Self {
+        Self {
+            bot_id: bot.to_string(),
+            user_id: user.to_string(),
+            computer_id: computer.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ScriptRunConsentRow {
+    pub bot_id: String,
+    pub user_id: String,
+    pub skill_id: String,
+    pub script: String,
+}
+projection_row!(
+    ScriptRunConsentRow,
+    ScriptRunConsents,
+    ScriptRunConsentUpsert,
+    [bot_id, user_id, skill_id, script]
+);
+
+impl ScriptRunConsentRow {
+    pub fn from_parts(bot: Id, user: Id, skill: Id, script: String) -> Self {
+        Self {
+            bot_id: bot.to_string(),
+            user_id: user.to_string(),
+            skill_id: skill.to_string(),
+            script,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OwnerComputerConsentRow {
+    pub owner_id: String,
+    pub computer_id: String,
+}
+projection_row!(
+    OwnerComputerConsentRow,
+    OwnerComputerConsents,
+    OwnerComputerConsentUpsert,
+    [owner_id, computer_id]
+);
+
+impl OwnerComputerConsentRow {
+    pub fn from_pair(owner: Id, computer: Id) -> Self {
+        Self {
+            owner_id: owner.to_string(),
+            computer_id: computer.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ScreenGenerationRow {
+    pub computer_id: String,
+    pub bot_key: String,
+    pub generation: i64,
+}
+projection_row!(
+    ScreenGenerationRow,
+    ScreenGenerations,
+    ScreenGenerationUpsert,
+    [computer_id, bot_key, generation]
+);
+
+impl ScreenGenerationRow {
+    pub fn from_parts(
+        computer: Id,
+        bot: Option<Id>,
+        generation: u64,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        let generation = i64::try_from(generation)
+            .map_err(|_| ProjectionMaterializeError::Integer { value: generation })?;
+        Ok(Self {
+            computer_id: computer.to_string(),
+            bot_key: bot.map(|id| id.to_string()).unwrap_or_default(),
+            generation,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ScreenMoveRow {
+    pub bot_id: String,
+    pub from_computer_id: String,
+}
+projection_row!(
+    ScreenMoveRow,
+    ScreenMoves,
+    ScreenMoveUpsert,
+    [bot_id, from_computer_id]
+);
+
+impl ScreenMoveRow {
+    pub fn from_pair(bot: Id, from_computer: Id) -> Self {
+        Self {
+            bot_id: bot.to_string(),
+            from_computer_id: from_computer.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ActiveRunRow {
+    pub run_id: String,
+    pub chat_id: String,
+    pub bot_id: String,
+    pub status: String,
+    pub state_json: String,
+}
+projection_row!(
+    ActiveRunRow,
+    ActiveRuns,
+    ActiveRunUpsert,
+    [run_id, chat_id, bot_id, status, state_json]
+);
+
+impl ActiveRunRow {
+    pub fn from_dto(
+        dto: &crate::entities::dto::ActiveRunDto,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            run_id: dto.id.to_string(),
+            chat_id: dto.chat.to_string(),
+            bot_id: dto.bot.to_string(),
+            status: scalar_str(&dto.status)?,
+            state_json: encode_sorted_json(dto)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ActiveRunEntryRow {
+    pub run_id: String,
+    pub entry_kind: String,
+    pub entry_key: String,
+    pub data_json: String,
+}
+projection_row!(
+    ActiveRunEntryRow,
+    ActiveRunEntries,
+    ActiveRunEntryUpsert,
+    [run_id, entry_kind, entry_key, data_json]
+);
+
+impl ActiveRunEntryRow {
+    pub const KIND_REPLY: &'static str = "reply";
+    pub const KIND_STEER: &'static str = "steer";
+    pub const KIND_ANSWER: &'static str = "answer";
+    pub const KIND_REPLY_SEQ: &'static str = "reply_seq";
+    pub const KIND_WAIT_SKIP: &'static str = "wait_skip";
+    pub const KIND_LOCAL_RUN: &'static str = "local_run";
+    pub const KIND_RUN_DENIED_CALLS: &'static str = "run_denied_calls";
+    pub const KIND_SCREEN_RUN: &'static str = "screen_run";
+    pub const KIND_APP_CONTROL_RUN: &'static str = "app_control_run";
+
+    /// Authoritative `entry_key` for `KIND_ANSWER` rows (`[step, call]`).
+    pub fn answer_key(step: u32, call: &str) -> String {
+        serde_json::to_string(&(step, call)).expect("answer key serializes")
+    }
+
+    pub fn from_payload(
+        run_id: Id,
+        entry_kind: &'static str,
+        entry_key: String,
+        value: &impl Serialize,
+    ) -> Result<Self, ProjectionMaterializeError> {
+        Ok(Self {
+            run_id: run_id.to_string(),
+            entry_kind: entry_kind.to_owned(),
+            entry_key,
+            data_json: encode_sorted_json(value)?,
+        })
+    }
+}
+
 /// One coalesced backend-neutral projection change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectionMutation {
@@ -1913,6 +2903,76 @@ pub enum ProjectionMutation {
     },
     StandingWorkUpsert(Box<StandingWorkRow>),
     StandingWorkDelete(Id),
+    SpaceSettingsUpsert(Box<SpaceSettingsRow>),
+    SpaceUserUpsert(Box<SpaceUserRow>),
+    SpaceUserDelete(Id),
+    ProviderUpsert(Box<ProviderRow>),
+    ProviderDelete(Id),
+    ModelUpsert(Box<ModelRow>),
+    ModelDelete(Id),
+    ApprovalRuleUpsert(Box<ApprovalRuleRow>),
+    ApprovalRuleDelete(Id),
+    SkillUpsert(Box<SkillRow>),
+    SkillDelete(Id),
+    McpUpsert(Box<McpRow>),
+    McpDelete(Id),
+    PluginUpsert(Box<PluginRow>),
+    PluginDelete(Id),
+    VaultEntryUpsert(Box<VaultEntryRow>),
+    VaultEntryDelete(Id),
+    UserPreferenceUpsert(Box<UserPreferenceRow>),
+    UserPreferenceDelete(Id),
+    NotificationMuteUpsert(Box<NotificationMuteRow>),
+    NotificationMuteDelete {
+        user_id: Id,
+        scope_json: String,
+    },
+    FirstUseConsentUpsert(Box<FirstUseConsentRow>),
+    FirstUseConsentDelete {
+        bot_id: Id,
+        user_id: Id,
+        computer_id: Id,
+    },
+    ScriptRunConsentUpsert(Box<ScriptRunConsentRow>),
+    ScriptRunConsentDelete {
+        bot_id: Id,
+        user_id: Id,
+        skill_id: Id,
+        script: String,
+    },
+    OwnerComputerConsentUpsert(Box<OwnerComputerConsentRow>),
+    OwnerComputerConsentDelete {
+        owner_id: Id,
+        computer_id: Id,
+    },
+    ScreenGenerationUpsert(Box<ScreenGenerationRow>),
+    ScreenGenerationDelete {
+        computer_id: Id,
+        bot_key: String,
+    },
+    ScreenMoveUpsert(Box<ScreenMoveRow>),
+    ScreenMoveDelete(Id),
+    ActiveRunUpsert(Box<ActiveRunRow>),
+    ActiveRunDelete(Id),
+    /// Deletes every `active_runs` row covered by a cascade scope.
+    ActiveRunScopeDelete {
+        scope: RunScope,
+    },
+    ActiveRunEntryUpsert(Box<ActiveRunEntryRow>),
+    ActiveRunEntryDelete {
+        run_id: Id,
+        entry_kind: &'static str,
+        entry_key: String,
+    },
+    /// Deletes every `active_run_entries` row belonging to one finished Run.
+    ActiveRunEntriesDelete {
+        run_id: Id,
+    },
+    /// Deletes every `active_run_entries` row belonging to active Runs covered
+    /// by a cascade scope (runs before `ActiveRunScopeDelete`).
+    ActiveRunEntriesScopeDelete {
+        scope: RunScope,
+    },
 }
 
 impl ProjectionMutation {
@@ -1955,6 +3015,26 @@ impl ProjectionMutation {
                 | Self::BoardDelete(_)
                 | Self::BoardGrantsDelete { .. }
                 | Self::StandingWorkDelete(_)
+                | Self::SpaceUserDelete(_)
+                | Self::ProviderDelete(_)
+                | Self::ModelDelete(_)
+                | Self::ApprovalRuleDelete(_)
+                | Self::SkillDelete(_)
+                | Self::McpDelete(_)
+                | Self::PluginDelete(_)
+                | Self::VaultEntryDelete(_)
+                | Self::UserPreferenceDelete(_)
+                | Self::NotificationMuteDelete { .. }
+                | Self::FirstUseConsentDelete { .. }
+                | Self::ScriptRunConsentDelete { .. }
+                | Self::OwnerComputerConsentDelete { .. }
+                | Self::ScreenGenerationDelete { .. }
+                | Self::ScreenMoveDelete(_)
+                | Self::ActiveRunDelete(_)
+                | Self::ActiveRunScopeDelete { .. }
+                | Self::ActiveRunEntryDelete { .. }
+                | Self::ActiveRunEntriesDelete { .. }
+                | Self::ActiveRunEntriesScopeDelete { .. }
         )
     }
 
@@ -2124,6 +3204,121 @@ impl ProjectionMutation {
             Self::StandingWorkDelete(id) => {
                 ProjectionRowKey::text(ProjectionTable::StandingWorks, *id)
             }
+            Self::SpaceSettingsUpsert(row) => row.key(),
+            Self::SpaceUserUpsert(row) => row.key(),
+            Self::SpaceUserDelete(id) => ProjectionRowKey::text(ProjectionTable::SpaceUsers, *id),
+            Self::ProviderUpsert(row) => row.key(),
+            Self::ProviderDelete(id) => ProjectionRowKey::text(ProjectionTable::Providers, *id),
+            Self::ModelUpsert(row) => row.key(),
+            Self::ModelDelete(id) => ProjectionRowKey::text(ProjectionTable::Models, *id),
+            Self::ApprovalRuleUpsert(row) => row.key(),
+            Self::ApprovalRuleDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::ApprovalRules, *id)
+            }
+            Self::SkillUpsert(row) => row.key(),
+            Self::SkillDelete(id) => ProjectionRowKey::text(ProjectionTable::Skills, *id),
+            Self::McpUpsert(row) => row.key(),
+            Self::McpDelete(id) => ProjectionRowKey::text(ProjectionTable::Mcps, *id),
+            Self::PluginUpsert(row) => row.key(),
+            Self::PluginDelete(id) => ProjectionRowKey::text(ProjectionTable::Plugins, *id),
+            Self::VaultEntryUpsert(row) => row.key(),
+            Self::VaultEntryDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::VaultEntries, *id)
+            }
+            Self::UserPreferenceUpsert(row) => row.key(),
+            Self::UserPreferenceDelete(id) => {
+                ProjectionRowKey::text(ProjectionTable::UserPreferences, *id)
+            }
+            Self::NotificationMuteUpsert(row) => row.key(),
+            Self::NotificationMuteDelete {
+                user_id,
+                scope_json,
+            } => ProjectionRowKey {
+                table: ProjectionTable::NotificationMutes,
+                parts: vec![
+                    ProjectionKey::Text(user_id.to_string()),
+                    ProjectionKey::Text(scope_json.clone()),
+                ],
+            },
+            Self::FirstUseConsentUpsert(row) => row.key(),
+            Self::FirstUseConsentDelete {
+                bot_id,
+                user_id,
+                computer_id,
+            } => ProjectionRowKey {
+                table: ProjectionTable::FirstUseConsents,
+                parts: vec![
+                    ProjectionKey::Text(bot_id.to_string()),
+                    ProjectionKey::Text(user_id.to_string()),
+                    ProjectionKey::Text(computer_id.to_string()),
+                ],
+            },
+            Self::ScriptRunConsentUpsert(row) => row.key(),
+            Self::ScriptRunConsentDelete {
+                bot_id,
+                user_id,
+                skill_id,
+                script,
+            } => ProjectionRowKey {
+                table: ProjectionTable::ScriptRunConsents,
+                parts: vec![
+                    ProjectionKey::Text(bot_id.to_string()),
+                    ProjectionKey::Text(user_id.to_string()),
+                    ProjectionKey::Text(skill_id.to_string()),
+                    ProjectionKey::Text(script.clone()),
+                ],
+            },
+            Self::OwnerComputerConsentUpsert(row) => row.key(),
+            Self::OwnerComputerConsentDelete {
+                owner_id,
+                computer_id,
+            } => ProjectionRowKey {
+                table: ProjectionTable::OwnerComputerConsents,
+                parts: vec![
+                    ProjectionKey::Text(owner_id.to_string()),
+                    ProjectionKey::Text(computer_id.to_string()),
+                ],
+            },
+            Self::ScreenGenerationUpsert(row) => row.key(),
+            Self::ScreenGenerationDelete {
+                computer_id,
+                bot_key,
+            } => ProjectionRowKey {
+                table: ProjectionTable::ScreenGenerations,
+                parts: vec![
+                    ProjectionKey::Text(computer_id.to_string()),
+                    ProjectionKey::Text(bot_key.clone()),
+                ],
+            },
+            Self::ScreenMoveUpsert(row) => row.key(),
+            Self::ScreenMoveDelete(id) => ProjectionRowKey::text(ProjectionTable::ScreenMoves, *id),
+            Self::ActiveRunUpsert(row) => row.key(),
+            Self::ActiveRunDelete(id) => ProjectionRowKey::text(ProjectionTable::ActiveRuns, *id),
+            Self::ActiveRunScopeDelete { scope } => ProjectionRowKey {
+                table: ProjectionTable::ActiveRuns,
+                parts: vec![ProjectionKey::Reconcile(scope.key())],
+            },
+            Self::ActiveRunEntryUpsert(row) => row.key(),
+            Self::ActiveRunEntryDelete {
+                run_id,
+                entry_kind,
+                entry_key,
+            } => ProjectionRowKey {
+                table: ProjectionTable::ActiveRunEntries,
+                parts: vec![
+                    ProjectionKey::Text(run_id.to_string()),
+                    ProjectionKey::Text((*entry_kind).to_owned()),
+                    ProjectionKey::Text(entry_key.clone()),
+                ],
+            },
+            Self::ActiveRunEntriesDelete { run_id } => ProjectionRowKey {
+                table: ProjectionTable::ActiveRunEntries,
+                parts: vec![ProjectionKey::Reconcile(format!("run:{run_id}"))],
+            },
+            Self::ActiveRunEntriesScopeDelete { scope } => ProjectionRowKey {
+                table: ProjectionTable::ActiveRunEntries,
+                parts: vec![ProjectionKey::Reconcile(format!("scope:{}", scope.key()))],
+            },
         }
     }
 
@@ -2155,6 +3350,24 @@ impl ProjectionMutation {
             Self::BoardUpsert(row) => Some(row.as_ref()),
             Self::BoardGrantUpsert(row) => Some(row.as_ref()),
             Self::StandingWorkUpsert(row) => Some(row.as_ref()),
+            Self::SpaceSettingsUpsert(row) => Some(row.as_ref()),
+            Self::SpaceUserUpsert(row) => Some(row.as_ref()),
+            Self::ProviderUpsert(row) => Some(row.as_ref()),
+            Self::ModelUpsert(row) => Some(row.as_ref()),
+            Self::ApprovalRuleUpsert(row) => Some(row.as_ref()),
+            Self::SkillUpsert(row) => Some(row.as_ref()),
+            Self::McpUpsert(row) => Some(row.as_ref()),
+            Self::PluginUpsert(row) => Some(row.as_ref()),
+            Self::VaultEntryUpsert(row) => Some(row.as_ref()),
+            Self::UserPreferenceUpsert(row) => Some(row.as_ref()),
+            Self::NotificationMuteUpsert(row) => Some(row.as_ref()),
+            Self::FirstUseConsentUpsert(row) => Some(row.as_ref()),
+            Self::ScriptRunConsentUpsert(row) => Some(row.as_ref()),
+            Self::OwnerComputerConsentUpsert(row) => Some(row.as_ref()),
+            Self::ScreenGenerationUpsert(row) => Some(row.as_ref()),
+            Self::ScreenMoveUpsert(row) => Some(row.as_ref()),
+            Self::ActiveRunUpsert(row) => Some(row.as_ref()),
+            Self::ActiveRunEntryUpsert(row) => Some(row.as_ref()),
             _ => None,
         }
     }
@@ -2162,6 +3375,26 @@ impl ProjectionMutation {
 
 pub fn encode_json(value: &impl Serialize) -> Result<String, ProjectionMaterializeError> {
     serde_json::to_string(value)
+        .map_err(|error| ProjectionMaterializeError::Json(error.to_string()))
+}
+
+fn sort_json(value: Value) -> Value {
+    match value {
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, value)| (key, sort_json(value)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.into_iter().map(sort_json).collect()),
+        other => other,
+    }
+}
+
+pub fn encode_sorted_json(value: &impl Serialize) -> Result<String, ProjectionMaterializeError> {
+    let raw = serde_json::to_value(value)
+        .map_err(|error| ProjectionMaterializeError::Json(error.to_string()))?;
+    serde_json::to_string(&sort_json(raw))
         .map_err(|error| ProjectionMaterializeError::Json(error.to_string()))
 }
 

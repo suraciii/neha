@@ -117,9 +117,14 @@ fn apply_both(
             );
         }
         Err(error) => {
-            if let CommitPlanError::Entity { message } = &error
-                && message.contains("duplicate entity id")
-            {
+            if matches!(
+                &error,
+                CommitPlanError::Entity { message } if message.contains("duplicate entity id")
+            ) || matches!(
+                &error,
+                CommitPlanError::Projection { message }
+                    if message.contains("duplicate projection primary key")
+            ) {
                 assert!(overlay_result.is_ok());
             } else {
                 assert!(

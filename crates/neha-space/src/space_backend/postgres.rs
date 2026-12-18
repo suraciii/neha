@@ -152,10 +152,19 @@ const ROSTER_WATERMARK_SQL: &str = "SELECT \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') AS projection_seq, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
        (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
-       GREATEST( \
-         COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
-         COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
-       ) AS roster_seq \
+       CASE \
+         WHEN COALESCE((SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1), 0) >= 52 \
+           OR (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'v52_tables_seq') \
+              = (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'projection_seq') \
+         THEN GREATEST( \
+           COALESCE((SELECT MAX(updated_seq) FROM space_users WHERE space_id = c.space_id), 0), \
+           COALESCE((SELECT MAX(updated_seq) FROM space_settings WHERE space_id = c.space_id AND singleton = 'singleton'), 0) \
+         ) \
+         ELSE GREATEST( \
+           COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'user'), 0), \
+           COALESCE((SELECT MAX(updated_seq) FROM space_entities WHERE space_id = c.space_id AND kind = 'space_settings'), 0) \
+         ) \
+       END AS roster_seq \
      FROM space_cursors c \
      WHERE c.space_id = $1";
 
@@ -301,24 +310,63 @@ impl PgSpaceBackend {
             let Some(projection_seq) = offline_marker_seq(&metadata) else {
                 return Ok(None);
             };
-            let rows = sqlx::query(
-                "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                 FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
+            let min_reader: Option<i64> = sqlx::query_scalar(
+                "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
             )
-            .bind(*space_id.as_uuid())
-            .bind(["user", "space_settings"])
-            .fetch_all(tx.conn_mut())
-            .await.map_err(crate::space_backend::database)?;
-            let Some(entity_rows) = rows
-                .iter()
-                .map(pg_row_to_stored_entity)
-                .collect::<Option<Vec<_>>>()
-            else {
-                return Ok(None);
+            .fetch_optional(tx.conn_mut())
+            .await
+            .map_err(crate::space_backend::database)?;
+            let v52_authoritative = if min_reader
+                .is_some_and(|min| min >= crate::schema::CONFIG_ENTITIES_SOT_SCHEMA_VERSION)
+            {
+                true
+            } else {
+                let v52_seq: Option<String> = sqlx::query_scalar(
+                    "SELECT value FROM meta WHERE space_id = $1 AND key = 'v52_tables_seq'",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                v52_seq.as_deref() == metadata.projection_seq.as_deref()
             };
-            let Some((mut roster, roster_seq)) =
+            let Some((mut roster, roster_seq)) = (if v52_authoritative {
+                let users: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT user_id, role, updated_seq FROM space_users \
+                     WHERE space_id = $1 ORDER BY user_id",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                let settings: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT user_order_json, updated_seq FROM space_settings \
+                     WHERE space_id = $1 AND singleton = 'singleton'",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                OfflineRoster::from_canonical_rows(&users, &settings, projection_seq)
+            } else {
+                let rows = sqlx::query(
+                    "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+                     FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(["user", "space_settings"])
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                let Some(entity_rows) = rows
+                    .iter()
+                    .map(pg_row_to_stored_entity)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Ok(None);
+                };
                 OfflineRoster::from_entity_rows(&entity_rows, projection_seq)
-            else {
+            }) else {
                 return Ok(None);
             };
             let mut cursor = projection_seq;
@@ -1168,9 +1216,7 @@ mod cold_provision_pause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projection::{
-        HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, StoredEntityRow,
-    };
+    use crate::projection::{HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION};
     use crate::store::AppendRequest;
     use serde_json::json;
 
@@ -1575,6 +1621,8 @@ mod tests {
                'lease', (SELECT to_jsonb(l) FROM space_leases l WHERE l.space_id = $1), \
                'event_count', (SELECT count(*) FROM events WHERE space_id = $1), \
                'entities', (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.kind, e.entity_id) FROM space_entities e WHERE e.space_id = $1), \
+               'space_users', (SELECT jsonb_agg(to_jsonb(u) ORDER BY u.user_id) FROM space_users u WHERE u.space_id = $1), \
+               'space_settings', (SELECT to_jsonb(s) FROM space_settings s WHERE s.space_id = $1), \
                'pages', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.page_id) FROM proj_pages p WHERE p.space_id = $1) \
              )::text",
         )
@@ -1616,51 +1664,139 @@ mod tests {
         .unwrap();
     }
 
-    async fn roster_rows(pool: &PgPool, space: Id) -> Vec<StoredEntityRow> {
-        scoped_query(
+    type SpaceSettingsSnapshotRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        i32,
+        Option<i32>,
+        Option<String>,
+        String,
+        String,
+        String,
+        i64,
+    );
+
+    struct RosterSnapshot {
+        users: Vec<(String, String, String, i32, i64)>,
+        settings: Vec<SpaceSettingsSnapshotRow>,
+    }
+
+    async fn roster_rows(pool: &PgPool, space: Id) -> RosterSnapshot {
+        let users = scoped_query(
             space,
-            "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-             FROM space_entities WHERE space_id = $1 AND kind = ANY($2) ORDER BY kind, entity_id",
+            "SELECT user_id, display_name, role, authenticator, updated_seq \
+             FROM space_users WHERE space_id = $1 ORDER BY user_id",
         )
         .bind(*space.as_uuid())
-        .bind(["user", "space_settings"])
         .fetch_all(pool)
         .await
         .unwrap()
         .iter()
-        .map(|row| StoredEntityRow {
-            kind: row.try_get("kind").unwrap(),
-            entity_id: row.try_get("entity_id").unwrap(),
-            dto_version: i64::from(row.try_get::<i32, _>("dto_version").unwrap()),
-            data_json: row.try_get("data_json").unwrap(),
-            updated_seq: row.try_get("updated_seq").unwrap(),
+        .map(|row| {
+            (
+                row.try_get("user_id").unwrap(),
+                row.try_get("display_name").unwrap(),
+                row.try_get("role").unwrap(),
+                row.try_get("authenticator").unwrap(),
+                row.try_get("updated_seq").unwrap(),
+            )
         })
-        .collect()
-    }
-
-    async fn restore_roster_rows(pool: &PgPool, space: Id, rows: &[StoredEntityRow]) {
-        scoped_query(
+        .collect();
+        let settings = scoped_query(
             space,
-            "DELETE FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
+            "SELECT singleton, default_thinking, review_model_id, welcome_bot_setting, \
+                    standing_work_paused, allow_personal_providers_setting, desktop_quotas_json, \
+                    user_order_json, computer_order_json, group_order_json, updated_seq \
+             FROM space_settings WHERE space_id = $1 ORDER BY singleton",
         )
         .bind(*space.as_uuid())
-        .bind(["user", "space_settings"])
-        .execute(pool)
+        .fetch_all(pool)
         .await
-        .unwrap();
-        for row in rows {
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row.try_get("singleton").unwrap(),
+                row.try_get("default_thinking").unwrap(),
+                row.try_get("review_model_id").unwrap(),
+                row.try_get("welcome_bot_setting").unwrap(),
+                row.try_get("standing_work_paused").unwrap(),
+                row.try_get("allow_personal_providers_setting").unwrap(),
+                row.try_get("desktop_quotas_json").unwrap(),
+                row.try_get("user_order_json").unwrap(),
+                row.try_get("computer_order_json").unwrap(),
+                row.try_get("group_order_json").unwrap(),
+                row.try_get("updated_seq").unwrap(),
+            )
+        })
+        .collect();
+        RosterSnapshot { users, settings }
+    }
+
+    async fn restore_roster_rows(pool: &PgPool, space: Id, snapshot: &RosterSnapshot) {
+        scoped_query(space, "DELETE FROM space_users WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+        scoped_query(space, "DELETE FROM space_settings WHERE space_id = $1")
+            .bind(*space.as_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+        for (user_id, display_name, role, authenticator, updated_seq) in &snapshot.users {
             scoped_query(
                 space,
-                "INSERT INTO space_entities \
-                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+                "INSERT INTO space_users \
+                 (space_id, user_id, display_name, role, authenticator, updated_seq) \
                  VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(*space.as_uuid())
-            .bind(row.kind.clone())
-            .bind(row.entity_id.clone())
-            .bind(i32::try_from(row.dto_version).unwrap())
-            .bind(row.data_json.clone())
-            .bind(row.updated_seq)
+            .bind(user_id.clone())
+            .bind(display_name.clone())
+            .bind(role.clone())
+            .bind(*authenticator)
+            .bind(*updated_seq)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        for (
+            singleton,
+            default_thinking,
+            review_model_id,
+            welcome_bot_setting,
+            standing_work_paused,
+            allow_personal_providers_setting,
+            desktop_quotas_json,
+            user_order_json,
+            computer_order_json,
+            group_order_json,
+            updated_seq,
+        ) in &snapshot.settings
+        {
+            scoped_query(
+                space,
+                "INSERT INTO space_settings \
+                 (space_id, singleton, default_thinking, review_model_id, welcome_bot_setting, \
+                  standing_work_paused, allow_personal_providers_setting, desktop_quotas_json, \
+                  user_order_json, computer_order_json, group_order_json, updated_seq) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            )
+            .bind(*space.as_uuid())
+            .bind(singleton.clone())
+            .bind(default_thinking.clone())
+            .bind(review_model_id.clone())
+            .bind(*welcome_bot_setting)
+            .bind(*standing_work_paused)
+            .bind(*allow_personal_providers_setting)
+            .bind(desktop_quotas_json.clone())
+            .bind(user_order_json.clone())
+            .bind(computer_order_json.clone())
+            .bind(group_order_json.clone())
+            .bind(*updated_seq)
             .execute(pool)
             .await
             .unwrap();
@@ -1818,13 +1954,13 @@ mod tests {
         assert_eq!(leaked_accounts, 0, "RLS must hide another Space's Subject");
         let leaked: i64 = scoped_query(
             wrong_space,
-            "SELECT count(*) FROM space_entities WHERE space_id = $1 AND kind = 'user'",
+            "SELECT count(*) FROM space_users WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
         .fetch_scalar_one(&fixture.pool)
         .await
         .unwrap();
-        assert_eq!(leaked, 0, "RLS must hide another Space's entity rows");
+        assert_eq!(leaked, 0, "RLS must hide another Space's user rows");
         let leaked_pages: i64 = scoped_query(
             wrong_space,
             "SELECT count(*) FROM proj_pages WHERE space_id = $1",
@@ -1862,13 +1998,12 @@ mod tests {
             "missing_authority",
             "malformed_authority",
             "negative_authority",
-            "bad_dto",
-            "bad_identity",
-            "unknown_version",
+            "bad_role",
+            "bad_user_id",
             "updated_seq_ahead",
             "missing_user",
             "missing_settings",
-            "missing_user_order",
+            "bad_user_order",
             "extra_user_order",
             "duplicate_user_order",
         ] {
@@ -1940,37 +2075,24 @@ mod tests {
                     )
                     .await;
                 }
-                "bad_dto" => {
+                "bad_role" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities SET data_json = '{' \
-                         WHERE space_id = $1 AND kind = 'user'",
+                        "UPDATE space_users SET role = 'not-a-role' WHERE space_id = $1",
                     )
                     .bind(*fixture.space.as_uuid())
                     .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
-                "bad_identity" => {
+                "bad_user_id" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities SET data_json = $2 \
-                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
+                        "UPDATE space_users SET user_id = 'not-a-uuid' \
+                         WHERE space_id = $1 AND user_id = $2",
                     )
                     .bind(*fixture.space.as_uuid())
-                    .bind(json!({"entity":"user","id":Id::new()}).to_string())
                     .bind(fixture.member.to_string())
-                    .execute(&fixture.pool)
-                    .await
-                    .unwrap();
-                }
-                "unknown_version" => {
-                    scoped_query(
-                        fixture.space,
-                        "UPDATE space_entities SET dto_version = 999 \
-                         WHERE space_id = $1 AND kind = 'user'",
-                    )
-                    .bind(*fixture.space.as_uuid())
                     .execute(&fixture.pool)
                     .await
                     .unwrap();
@@ -1978,8 +2100,8 @@ mod tests {
                 "updated_seq_ahead" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities SET updated_seq = $2 \
-                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $3",
+                        "UPDATE space_users SET updated_seq = $2 \
+                         WHERE space_id = $1 AND user_id = $3",
                     )
                     .bind(*fixture.space.as_uuid())
                     .bind(last_seq + 1)
@@ -1991,8 +2113,7 @@ mod tests {
                 "missing_user" => {
                     scoped_query(
                         fixture.space,
-                        "DELETE FROM space_entities \
-                         WHERE space_id = $1 AND kind = 'user' AND entity_id = $2",
+                        "DELETE FROM space_users WHERE space_id = $1 AND user_id = $2",
                     )
                     .bind(*fixture.space.as_uuid())
                     .bind(fixture.member.to_string())
@@ -2003,20 +2124,17 @@ mod tests {
                 "missing_settings" => {
                     scoped_query(
                         fixture.space,
-                        "DELETE FROM space_entities \
-                         WHERE space_id = $1 AND kind = 'space_settings'",
+                        "DELETE FROM space_settings WHERE space_id = $1",
                     )
                     .bind(*fixture.space.as_uuid())
                     .execute(&fixture.pool)
                     .await
                     .unwrap();
                 }
-                "missing_user_order" => {
+                "bad_user_order" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities \
-                         SET data_json = (data_json::jsonb - 'user_order')::text \
-                         WHERE space_id = $1 AND kind = 'space_settings'",
+                        "UPDATE space_settings SET user_order_json = '{' WHERE space_id = $1",
                     )
                     .bind(*fixture.space.as_uuid())
                     .execute(&fixture.pool)
@@ -2026,12 +2144,9 @@ mod tests {
                 "extra_user_order" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities \
-                         SET data_json = jsonb_set( \
-                           data_json::jsonb, '{user_order}', \
-                           (data_json::jsonb->'user_order') || to_jsonb($2::text) \
-                         )::text \
-                         WHERE space_id = $1 AND kind = 'space_settings'",
+                        "UPDATE space_settings \
+                         SET user_order_json = ((user_order_json::jsonb) || to_jsonb($2::text))::text \
+                         WHERE space_id = $1",
                     )
                     .bind(*fixture.space.as_uuid())
                     .bind(Id::new().to_string())
@@ -2042,13 +2157,10 @@ mod tests {
                 "duplicate_user_order" => {
                     scoped_query(
                         fixture.space,
-                        "UPDATE space_entities \
-                         SET data_json = jsonb_set( \
-                           data_json::jsonb, '{user_order}', \
-                           (data_json::jsonb->'user_order') || \
-                             jsonb_build_array(data_json::jsonb->'user_order'->0) \
-                         )::text \
-                         WHERE space_id = $1 AND kind = 'space_settings'",
+                        "UPDATE space_settings \
+                         SET user_order_json = ((user_order_json::jsonb) || \
+                           jsonb_build_array((user_order_json::jsonb)->0))::text \
+                         WHERE space_id = $1",
                     )
                     .bind(*fixture.space.as_uuid())
                     .execute(&fixture.pool)
@@ -2424,6 +2536,134 @@ mod tests {
                 groups_needing_successor: 0,
             },
             "pre-contract lagging v51_tables_seq must fall back to space_entities"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_directory_reads_v52_tables_and_falls_back_when_pre_contract_lagging()
+    {
+        let Some(fixture) = isolated_fixture().await else {
+            return;
+        };
+        let last_seq = fixture.projected.seq();
+
+        // 1. At contracted 52/52, `space_entities` has 0 user/settings rows and
+        //    both `read_directory` and `roster_watermark` read canonical
+        //    `space_users` + `space_settings` directly without replaying events.
+        let legacy_count: i64 = scoped_query(
+            fixture.space,
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('user', 'space_settings')",
+        )
+        .bind(*fixture.space.as_uuid())
+        .fetch_scalar_one(&fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            legacy_count, 0,
+            "contracted 52/52 must not retain user/space_settings in space_entities"
+        );
+        break_history_before_marker(&fixture.admin, fixture.space).await;
+        let directory = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(
+            sorted_roles(directory.roles),
+            sorted_roles(vec![
+                (fixture.owner, Role::Owner),
+                (fixture.member, Role::Member),
+            ])
+        );
+        assert_eq!(directory.roster_seq, Some(last_seq));
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            Some(last_seq)
+        );
+
+        // 2. Simulate pre-contract rolling upgrade (`neha_schema = 51/51`) where
+        //    an N-1 pod updated the roster in `space_entities` without updating
+        //    `space_users`/`space_settings` or `v52_tables_seq`.
+        sqlx::query("UPDATE neha_schema SET version = 51, min_reader_version = 51")
+            .execute(&fixture.admin)
+            .await
+            .unwrap();
+        scoped_query(fixture.space, "DELETE FROM space_users WHERE space_id = $1")
+            .bind(*fixture.space.as_uuid())
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        scoped_query(
+            fixture.space,
+            "DELETE FROM space_settings WHERE space_id = $1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        let promoted_seq = last_seq.as_i64();
+        let owner_json = json!({
+            "entity": "user",
+            "id": fixture.owner,
+            "display_name": "Ada",
+            "role": "owner",
+            "authenticator": false,
+        })
+        .to_string();
+        let member_json = json!({
+            "entity": "user",
+            "id": fixture.member,
+            "display_name": "Grace",
+            "role": "admin",
+            "authenticator": false,
+        })
+        .to_string();
+        let settings_json = json!({
+            "entity": "space_settings",
+            "standing_work_paused": false,
+            "user_order": [fixture.owner, fixture.member],
+            "computer_order": [],
+            "group_order": [],
+        })
+        .to_string();
+        for (kind, entity_id, data) in [
+            ("user", fixture.owner.to_string(), owner_json),
+            ("user", fixture.member.to_string(), member_json),
+            ("space_settings", "singleton".to_owned(), settings_json),
+        ] {
+            scoped_query(
+                fixture.space,
+                "INSERT INTO space_entities \
+                 (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+                 VALUES ($1, $2, $3, 1, $4, $5)",
+            )
+            .bind(*fixture.space.as_uuid())
+            .bind(kind)
+            .bind(entity_id)
+            .bind(data)
+            .bind(promoted_seq)
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        }
+        let fallback_dir = fixture.backend.read_directory(fixture.space).await.unwrap();
+        assert_eq!(
+            sorted_roles(fallback_dir.roles),
+            sorted_roles(vec![
+                (fixture.owner, Role::Owner),
+                (fixture.member, Role::Admin),
+            ]),
+            "pre-contract lagging v52_tables_seq must fall back to space_entities"
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .roster_watermark(fixture.space)
+                .await
+                .unwrap(),
+            Some(last_seq)
         );
         fixture.close().await;
     }
