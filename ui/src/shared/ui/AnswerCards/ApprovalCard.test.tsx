@@ -714,6 +714,72 @@ describe("ApprovalCard", () => {
     expect(once.container.querySelector(".approval__actions .btn--quiet")).toBeNull();
   });
 
+  it("keeps an unknown first-use Computer identifier out of the card", () => {
+    const uuid = "0195a3c4-7b1e-7000-8000-000000000001";
+    const view = card({ ...firstUse, computer: uuid });
+    expect(element(view.container, ".approval__head h2").textContent).toBe(
+      "Allow Scout to use this computer?",
+    );
+    expect(view.container.textContent).not.toContain(uuid);
+  });
+
+  it("names a Home record through the Computer naming rule in the reader's language", async () => {
+    const base = computers.find((known) => known.id === "c4") ?? ({} as Computer);
+    const record: Computer = {
+      ...base,
+      id: "c1",
+      name: "This computer",
+      space: true,
+    };
+    const view = card({ ...firstUse, computer: "c1" }, false, true, [], {
+      homeComputer: "c1",
+      computer: record,
+    });
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(element(view.container, ".approval__head h2").textContent).toBe(
+        "允许 Scout 使用 默认电脑？",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("This computer");
+    view.unmount();
+
+    const unnamedRecord: Computer = { ...record, id: "c2", name: "" };
+    const unnamed = card({ ...firstUse, computer: "c2" }, false, true, [], {
+      homeComputer: "c2",
+      computer: unnamedRecord,
+    });
+    await waitFor(() =>
+      expect(element(unnamed.container, ".approval__head h2").textContent).toBe(
+        "允许 Scout 使用这台电脑？",
+      ),
+    );
+  });
+
+  it("uses 电脑 in the Chinese unnamed first-use copy", async () => {
+    const scope = { local_computer: { computer: "c1" } };
+    const view = card({
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    });
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(element(view.container, ".approval__head h2").textContent).toBe(
+        "允许 Scout 使用这台电脑？",
+      ),
+    );
+    expect(element(view.container, ".approval__reason").textContent).toBe(
+      "Scout 会在该电脑上直接读写文件和运行命令。",
+    );
+    expect(buttons(view.container).map((item) => item.textContent)).toEqual([
+      "仅允许 Scout",
+      "允许所有 Bot 使用该电脑",
+      "拒绝",
+    ]);
+    expect(view.container.textContent).not.toContain("计算机");
+  });
+
   it("names the target machine in every part of a first-use card", () => {
     const scope = { local_computer: { computer: "c4" } };
     const named: Approval = {

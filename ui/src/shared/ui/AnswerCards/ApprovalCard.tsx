@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Approval, ApprovalScope, BotPicture, Caution, Computer } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "@/shared/lib/approvals";
-import { computerNameOf } from "@/shared/lib/computerIdentity";
+import { computerDisplayName, computerNameOf } from "@/shared/lib/computerIdentity";
 import { computerKind } from "@/shared/lib/computerKind";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
@@ -173,14 +173,33 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return home && home.id === props.approval.computer ? home : null;
   };
   const targetName = () => {
-    if (!props.approval.computer) return null;
+    const computer = props.approval.computer;
+    if (!computer) return null;
     // The Home record names its own machine when the Chat's list omits it: a
     // Bot shared with a reader does not list a Computer that reader cannot see.
-    const home = targetComputer();
-    if (home && !props.computers?.some((computer) => computer.id === home.id)) {
-      return home.name;
+    // It still goes through the one naming rule so a factory default or empty
+    // record name reads in the reader's language.
+    const known = targetComputer();
+    if (known) {
+      // An unnamed record has no readable machine name to weave into the
+      // first-use sentence; the card keeps its nameless wording instead of
+      // printing the generic "Computer" placeholder.
+      if (known.name.trim() === "") {
+        return firstUse() ? null : computerNameOf(computer, props.computers, props.computerNames);
+      }
+      const name = computerDisplayName(
+        known,
+        props.computers?.length ? props.computers : [known],
+      ).trim();
+      return name || null;
     }
-    return computerNameOf(props.approval.computer, props.computers, props.computerNames);
+    const named = props.computerNames?.[computer]?.trim();
+    if (named) return named;
+    // A first-use headline, reason, and button weave the machine into a
+    // sentence. An unknown identifier is not a readable name, so that card
+    // falls back to its nameless wording rather than exposing the raw id.
+    if (firstUse()) return null;
+    return computerNameOf(computer, props.computers, props.computerNames);
   };
   const targetKind = () => {
     const known = targetComputer();

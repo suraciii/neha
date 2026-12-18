@@ -63,12 +63,14 @@ pub const SPACE_GRANT_COMPUTER: &str = "space_grant_computer";
 pub const SPACE_UNGRANT_COMPUTER: &str = "space_ungrant_computer";
 /// Moves a Bot to another Home Computer.
 pub const SPACE_MOVE_BOT: &str = "space_move_bot";
+/// Summarizes what waits for the acting User and their recent Task outcomes.
+pub const SPACE_ATTENTION_SUMMARY: &str = "space_attention_summary";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 27] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 28] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -96,6 +98,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 27] = [
     SPACE_GRANT_COMPUTER,
     SPACE_UNGRANT_COMPUTER,
     SPACE_MOVE_BOT,
+    SPACE_ATTENTION_SUMMARY,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -117,6 +120,7 @@ pub fn is_space_management_read(name: &str) -> bool {
             | SPACE_READ_CONTEXT
             | SPACE_LIST_CAPABILITIES
             | SPACE_INFO
+            | SPACE_ATTENTION_SUMMARY
     )
 }
 
@@ -143,6 +147,7 @@ impl SpaceManagementCall {
             Self::ReadContext(_) => SPACE_READ_CONTEXT,
             Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
             Self::Info => SPACE_INFO,
+            Self::AttentionSummary => SPACE_ATTENTION_SUMMARY,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
@@ -178,6 +183,7 @@ impl SpaceManagementCall {
                 | Self::ReadContext(_)
                 | Self::ListCapabilities
                 | Self::Info
+                | Self::AttentionSummary
         )
     }
 
@@ -250,6 +256,7 @@ impl SpaceManagementCall {
             | Self::ReadContext(_)
             | Self::ListCapabilities
             | Self::Info
+            | Self::AttentionSummary
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. }
@@ -368,6 +375,8 @@ fn boundary_call_always_asks(call: &SpaceManagementCall) -> bool {
 /// their own Computer without a card when that target will ask before it runs
 /// anything. A new Bot or binding that lands on an Allow Local Computer asks
 /// once, so creating a Bot never silently gives it unattended execution.
+/// Creating a Bot with initial instructions takes that shortcut only in the
+/// same clean private Chat; outside it those instructions are a hard boundary.
 ///
 /// The call is the decoded one the write will run, so a representation the
 /// parser refuses can never be classified as a different action here.
@@ -421,15 +430,18 @@ pub fn space_management_risk(
 /// and removing a Bot's access to a Computer are boundary actions too: every
 /// one of them asks the User on a card, unattended or not.
 ///
-/// In a clean, attended private Chat two boundaries take their scope from
+/// In a clean, attended private Chat a few boundaries take their scope from
 /// [`SpaceManagementApproval`]: granting or moving the acting User's own Bot
 /// onto their own Computer that will ask before it runs anything is routine,
 /// while a target set to Allow keeps its one non-persistable confirmation
-/// card; and a newly created Bot's first instructions are its initial setting
-/// just like the CreateBot call's `instructions`. Creating a Bot onto a
-/// Computer that already runs the owner's Bots directly always keeps that one
-/// confirmation card, whatever the context. Everything else keeps the card
-/// whatever the context says.
+/// card; and a newly created Bot's first instructions are its initial setting,
+/// just like the CreateBot call's `instructions`, so they run without a card
+/// only in that Chat and only onto an owned Computer that will still ask.
+/// Outside that Chat, creating a Bot with initial instructions is a hard
+/// boundary. Creating any Bot onto a Computer that already runs the owner's
+/// Bots directly, or that belongs to someone else, keeps its one confirmation
+/// card whatever the context. Everything else keeps the card whatever the
+/// context says.
 #[must_use]
 pub fn space_management_always_asks(
     call: &SpaceManagementCall,
@@ -439,9 +451,10 @@ pub fn space_management_always_asks(
         SpaceManagementCall::GrantComputer(_) | SpaceManagementCall::MoveBot(_) => {
             return !binding_shortcut(approval);
         }
-        SpaceManagementCall::CreateBot(_) => {
+        SpaceManagementCall::CreateBot(arguments) => {
             return approval.target_executes_without_asking
-                || (approval.clean_attended_private_chat() && !approval.all_named_computers_owned);
+                || !approval.all_named_computers_owned
+                || (arguments.instructions.is_some() && !approval.clean_attended_private_chat());
         }
         SpaceManagementCall::UpdateBot(arguments) => {
             let instruction_change =
@@ -508,6 +521,7 @@ pub fn space_management_rule_may_cover(
         return false;
     }
     match call {
+        SpaceManagementCall::CreateBot(arguments) if arguments.instructions.is_some() => false,
         SpaceManagementCall::UpdateBot(arguments)
             if arguments.model.is_some()
                 || arguments.thinking.is_some()
@@ -528,10 +542,18 @@ pub fn space_management_rule_may_cover(
 /// Deletion, Model or thinking changes, instructions, Group or Board grants,
 /// adding or removing a human, and granting, moving, or removing a Computer
 /// binding always ask once or offer only a one-shot card. Every other write
-/// may become a tool-wide Allow rule. Read calls never ask and have no scope.
+/// may become a tool-wide Allow rule. Creating a Bot with initial instructions
+/// offers no lasting answer either, so the card that previews those
+/// instructions cannot become standing consent. Read calls never ask and have
+/// no scope.
 #[must_use]
 pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<ApprovalScope> {
     if call.is_read() || boundary_call_always_asks(call) {
+        return None;
+    }
+    if let SpaceManagementCall::CreateBot(arguments) = call
+        && arguments.instructions.is_some()
+    {
         return None;
     }
     if matches!(
@@ -572,6 +594,8 @@ pub enum SpaceManagementCall {
     ListCapabilities,
     /// Reports this Space's name, external origin, and supported Computers.
     Info,
+    /// Summarizes the acting User's waiting requests and recent Task outcomes.
+    AttentionSummary,
     /// Creates a Bot with management off on the owner's Space Computer.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's name, Model, or thinking level.
@@ -1387,6 +1411,12 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SPACE_ATTENTION_SUMMARY.to_owned(),
+            description: "Summarize what waits for you and your recent finished or failed Board Tasks: waiting Approvals, Questions, credential requests, and takeovers, plus outcomes with bounded titles, hints, File names, and Page titles. Read-only; never exposes another User's work or Vault values."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
     ]
 }
 
@@ -1416,7 +1446,8 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         | SPACE_LIST_GROUPS
         | SPACE_LIST_BOARDS
         | SPACE_LIST_CAPABILITIES
-        | SPACE_INFO => {
+        | SPACE_INFO
+        | SPACE_ATTENTION_SUMMARY => {
             parse_value::<super::EmptyArguments>(arguments)?;
             return Ok(match name {
                 SPACE_LIST_BOTS => SpaceManagementCall::ListBots,
@@ -1424,6 +1455,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
                 SPACE_LIST_GROUPS => SpaceManagementCall::ListGroups,
                 SPACE_LIST_BOARDS => SpaceManagementCall::ListBoards,
                 SPACE_LIST_CAPABILITIES => SpaceManagementCall::ListCapabilities,
+                SPACE_ATTENTION_SUMMARY => SpaceManagementCall::AttentionSummary,
                 _ => SpaceManagementCall::Info,
             });
         }
@@ -2190,6 +2222,7 @@ mod tests {
                 SPACE_GRANT_COMPUTER,
                 SPACE_UNGRANT_COMPUTER,
                 SPACE_MOVE_BOT,
+                SPACE_ATTENTION_SUMMARY,
             ]
         );
     }
@@ -2648,6 +2681,10 @@ mod tests {
                 SPACE_UPDATE_BOT,
                 json!({"bot": bot, "instructions": "Keep it short."}),
             ),
+            (
+                SPACE_CREATE_BOT,
+                json!({"name": "Scout", "instructions": "Watch disk usage."}),
+            ),
             (SPACE_DELETE_BOT, json!({"bot": bot})),
             (
                 SPACE_SET_GROUP_GRANT,
@@ -2686,7 +2723,11 @@ mod tests {
         let bot = Id::new();
         let computer = Id::new();
         let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
-        let create = call(
+        let create_plain = call(
+            SPACE_CREATE_BOT,
+            json!({"name": "Bob", "computer": computer}),
+        );
+        let create_with_instructions = call(
             SPACE_CREATE_BOT,
             json!({"name": "Bob", "computer": computer, "instructions": "Watch disk usage."}),
         );
@@ -2730,8 +2771,10 @@ mod tests {
         };
 
         // A new Bot or a binding onto a Computer that still asks runs without
-        // a card in a clean private Chat.
-        for call in [&create, &grant, &move_bot] {
+        // a card in a clean private Chat. A plain create offers a lasting
+        // scope, while a create with initial instructions previews a hard
+        // boundary the User must answer once.
+        for call in [&create_plain, &create_with_instructions, &grant, &move_bot] {
             assert_eq!(
                 space_management_risk(call, clean),
                 SpaceManagementRisk::Allow,
@@ -2744,7 +2787,13 @@ mod tests {
                 call.name()
             );
         }
-        assert!(space_management_rule_may_cover(&create, clean));
+        assert!(space_management_rule_may_cover(&create_plain, clean));
+        assert!(space_management_lasting_scope(&create_plain).is_some());
+        assert!(!space_management_rule_may_cover(
+            &create_with_instructions,
+            clean
+        ));
+        assert!(space_management_lasting_scope(&create_with_instructions).is_none());
         assert!(!space_management_rule_may_cover(&grant, clean));
         assert!(!space_management_rule_may_cover(&move_bot, clean));
         assert!(space_management_lasting_scope(&grant).is_none());
@@ -2752,12 +2801,41 @@ mod tests {
 
         // Both ends belong to the acting User; another User's object keeps the
         // card and never becomes routine.
-        for call in [&create, &grant, &move_bot] {
+        for call in [&create_plain, &create_with_instructions, &grant, &move_bot] {
             assert!(space_management_always_asks(call, foreign_computer));
             assert_eq!(
                 space_management_risk(call, foreign_computer),
                 SpaceManagementRisk::Ask
             );
+        }
+        // A foreign or unknown target is a hard boundary in every context,
+        // including a Group or a tainted Run.
+        for call in [&create_plain, &create_with_instructions] {
+            for context in [
+                foreign_computer,
+                SpaceManagementApproval {
+                    private_chat: false,
+                    ..foreign_computer
+                },
+                SpaceManagementApproval {
+                    tainted: true,
+                    ..foreign_computer
+                },
+                SpaceManagementApproval {
+                    attended: false,
+                    ..foreign_computer
+                },
+            ] {
+                assert!(
+                    space_management_always_asks(call, context),
+                    "a foreign or unknown Computer always asks"
+                );
+                assert!(!space_management_rule_may_cover(call, context));
+                assert_eq!(
+                    space_management_risk(call, context),
+                    SpaceManagementRisk::Ask
+                );
+            }
         }
         for call in [&grant, &move_bot] {
             assert!(space_management_always_asks(call, foreign_bot));
@@ -2769,7 +2847,7 @@ mod tests {
 
         // A target already set to Allow keeps one confirmation card and never
         // a lasting answer or rule.
-        for call in [&create, &grant, &move_bot] {
+        for call in [&create_plain, &create_with_instructions, &grant, &move_bot] {
             assert_eq!(
                 space_management_risk(call, allowing),
                 SpaceManagementRisk::Ask,
@@ -2799,14 +2877,16 @@ mod tests {
                 ..allowing
             },
         ] {
-            assert!(
-                space_management_always_asks(&create, context),
-                "creating a Bot onto an Allow Local Computer always asks"
-            );
-            assert_eq!(
-                space_management_risk(&create, context),
-                SpaceManagementRisk::Ask
-            );
+            for call in [&create_plain, &create_with_instructions] {
+                assert!(
+                    space_management_always_asks(call, context),
+                    "creating a Bot onto an Allow Local Computer always asks"
+                );
+                assert_eq!(
+                    space_management_risk(call, context),
+                    SpaceManagementRisk::Ask
+                );
+            }
         }
         assert!(space_management_lasting_scope(&grant).is_none());
         assert!(space_management_lasting_scope(&move_bot).is_none());
@@ -2826,18 +2906,39 @@ mod tests {
                 );
             }
         }
-        // Creating a Bot is routine organization outside a clean private Chat;
-        // the Run raises its card there through the Chat and taint gates.
-        assert!(!space_management_always_asks(&create, tainted));
-        assert!(!space_management_always_asks(&create, group));
+        // A plain create is routine organization outside a clean private Chat,
+        // so a tool-wide Allow rule may cover it; the Run still raises its card
+        // there through the Chat and taint gates. A create with initial
+        // instructions is a hard boundary outside that Chat, never covered by
+        // a rule and never offering a lasting answer.
+        assert!(!space_management_always_asks(&create_plain, tainted));
+        assert!(!space_management_always_asks(&create_plain, group));
+        assert!(space_management_rule_may_cover(&create_plain, tainted));
+        assert!(space_management_rule_may_cover(&create_plain, group));
+        assert!(space_management_lasting_scope(&create_plain).is_some());
         assert_eq!(
-            space_management_risk(&create, tainted),
+            space_management_risk(&create_plain, tainted),
             SpaceManagementRisk::Allow
         );
         assert_eq!(
-            space_management_risk(&create, unattended()),
+            space_management_risk(&create_plain, unattended()),
             SpaceManagementRisk::Ask
         );
+        for context in [group, tainted, unattended()] {
+            assert!(
+                space_management_always_asks(&create_with_instructions, context),
+                "a create with initial instructions asks outside a clean Chat"
+            );
+            assert!(!space_management_rule_may_cover(
+                &create_with_instructions,
+                context
+            ));
+            assert!(space_management_lasting_scope(&create_with_instructions).is_none());
+            assert_eq!(
+                space_management_risk(&create_with_instructions, context),
+                SpaceManagementRisk::Ask
+            );
+        }
 
         // A new Bot's first instructions are its initial setting only while
         // the Bot is new, has none, and the call does not clear them.
@@ -2945,5 +3046,36 @@ mod tests {
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert_eq!(spec.parameters.get("required"), None);
         assert!(spec.description.contains("read-only"));
+    }
+
+    #[test]
+    fn space_attention_summary_is_a_read_that_never_asks() {
+        let call = parse(SPACE_ATTENTION_SUMMARY, "{}").expect("the summary takes an empty object");
+        assert_eq!(call, SpaceManagementCall::AttentionSummary);
+        assert_eq!(call.name(), SPACE_ATTENTION_SUMMARY);
+        assert!(call.is_read());
+        assert!(call.named_bots().is_empty());
+        assert!(is_space_management_read(SPACE_ATTENTION_SUMMARY));
+        assert!(!space_management_always_asks(
+            &call,
+            SpaceManagementApproval::default()
+        ));
+        assert_eq!(
+            space_management_risk(&call, SpaceManagementApproval::default()),
+            SpaceManagementRisk::Allow
+        );
+        assert!(space_management_lasting_scope(&call).is_none());
+        assert!(
+            parse(SPACE_ATTENTION_SUMMARY, r#"{"query":"waiting"}"#).is_err(),
+            "the tool takes no arguments"
+        );
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_ATTENTION_SUMMARY)
+            .expect("the attention summary tool has a schema");
+        assert_eq!(spec.parameters["properties"], json!({}));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(spec.parameters.get("required"), None);
+        assert!(spec.description.contains("Read-only"));
     }
 }

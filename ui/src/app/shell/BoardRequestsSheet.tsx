@@ -12,6 +12,7 @@ import type {
   Group,
   QuestionDecision,
   QuestionView,
+  TakeoverDecision,
   User,
   VaultEntry,
 } from "@/shared/api";
@@ -45,6 +46,7 @@ const FOCUSABLE =
 interface SettledRow {
   key: string;
   source: string;
+  label: string;
   title: string;
 }
 
@@ -76,6 +78,16 @@ interface BoardRequestsSheetProps {
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
   // Asks the page to reread the authoritative attention list.
   onChanged: () => void;
+  // Marks the recent outcomes the sheet showed seen.
+  onMarkSeen?: () => void;
+  // Hands a takeover answer to the page's own screen-claim flow. It rejects
+  // when the Space no longer holds the request or the Chat cannot be opened.
+  onTakeover?: (
+    bot: string,
+    run: string,
+    request: string,
+    decision: TakeoverDecision,
+  ) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -217,7 +229,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   }
 
   function outcomeKey(outcome: BoardTaskOutcome): string {
-    return `task:${outcome.task}`;
+    return `task:${outcome.task}:${outcome.seq}`;
   }
 
   function liveEntries(): AttentionEntry[] {
@@ -259,7 +271,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     }
     for (const row of settled()) {
       if (!sections.has(row.source)) {
-        const source = sourceForKey(row.source, row.title);
+        const source = sourceForKey(row.source, row.label);
         sections.set(row.source, {
           key: row.source,
           label: source.label,
@@ -287,29 +299,34 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   const isWaitingEmpty = () => sources().length === 0;
   const isRecentEmpty = () => completedGroups().length === 0;
 
-  function settle(entryKey: string, source: string, title: string) {
+  function settle(entryKey: string, source: string, label: string, title: string) {
     const items = [...(root?.querySelectorAll<HTMLElement>("[data-attention-item]") ?? [])];
     const index = items.findIndex((item) => item.dataset.attentionItem === entryKey);
     const next = items[index + 1] ?? items[index - 1] ?? null;
     setAnswered((current) => ({ ...current, [entryKey]: true }));
     setSettled((current) => [
       ...current.filter((row) => row.key !== entryKey),
-      { key: entryKey, source, title },
+      { key: entryKey, source, label, title },
     ]);
     const timer = window.setTimeout(() => {
       timers.delete(timer);
       const remaining = settled().filter((row) => row.key !== entryKey);
       setSettled(remaining);
       queueMicrotask(() => {
-        if (liveActionableCount() === 0 && settled().length === 0) props.onClose();
+        // Unread completed outcomes keep the sheet open so the User can read
+        // them or mark them seen instead of losing them to an auto-close.
+        if (
+          liveActionableCount() === 0 &&
+          settled().length === 0 &&
+          completedOutcomes().length === 0
+        ) {
+          props.onClose();
+        }
       });
     }, SETTLED_MS);
     timers.add(timer);
     queueMicrotask(() => {
-      const target = next?.isConnected
-        ? (next.querySelector<HTMLElement>(FOCUSABLE) ?? next)
-        : null;
-      target?.focus({ preventScroll: true });
+      focusRow(next?.isConnected ? next : null);
     });
   }
 
@@ -373,7 +390,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         allow,
         lasting: sentLasting,
       });
-      settle(key, sourceOf(entry).key, entryTitle(entry));
+      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -396,7 +413,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         allow,
         lasting: false,
       });
-      settle(key, sourceOf(entry).key, entryTitle(entry));
+      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -418,7 +435,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         question: question.question,
         decision,
       });
-      settle(key, sourceOf(entry).key, entryTitle(entry));
+      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -433,7 +450,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     setError(null);
     try {
       await run();
-      settle(key, sourceOf(entry).key, entryTitle(entry));
+      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -446,17 +463,42 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     if (entry.kind !== "takeover") return;
     const wait = entry.wait;
     const key = attentionId(entry);
+    const request = wait.request ?? null;
+    const botId =
+      entry.bot ??
+      (entry.conversation !== null && !("members" in entry.conversation)
+        ? entry.conversation.bot
+        : null);
+    if (request === null || botId === null) {
+      // A wait recorded before requests had an identity cannot be answered.
+      // Refuse it here as stale instead of inventing the Run as its request,
+      // then reread the authoritative list.
+      setError(t("chat.takeover.stale"));
+      setAnswered((current) => ({ ...current, [key]: true }));
+      props.onChanged();
+      return;
+    }
     setPending(key, true);
     setError(null);
     try {
-      await props.commands.command("takeover_decide", {
+      const decision = await props.commands.command("takeover_decide", {
         run: entry.run,
-        request: wait.request ?? entry.run,
+        request,
         take_control: takeControl,
       });
-      settle(key, sourceOf(entry).key, entryTitle(entry));
+      if (takeControl) {
+        if (!props.onTakeover) throw new Error(t("chat.takeover.unavailable"));
+        // Taking control is a real handoff: the page validates the Space's
+        // decision, opens the Bot's Chat, and enters the same screen-claim
+        // state its own Takeover Card uses. A stale answer stays in the sheet.
+        await props.onTakeover(botId, entry.run, request, decision);
+        props.onChanged();
+        return;
+      }
+      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
+      if (takeControl) props.onChanged();
       fail(reason);
     } finally {
       setPending(key, false);
@@ -469,7 +511,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     setError(null);
     try {
       await props.commands.command("task_reopen", { task: outcome.task });
-      settle(key, sourceForOutcome(outcome).key, outcome.title ?? outcome.board_name);
+      const source = sourceForOutcome(outcome);
+      settle(key, source.key, source.label, outcome.title ?? outcome.board_name);
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -497,8 +540,28 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     return computerCanControl(computer, bot, props.account.id, localComputer());
   }
 
+  // The inline answer control leads a row: the row's top "Open task" link is
+  // the detail path, not the first action a keyboard reader came for.
+  function preferredFocusable(item: HTMLElement | null): HTMLElement | null {
+    if (item === null) return null;
+    const candidates = [...item.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    return (
+      candidates.find((candidate) => candidate.dataset.openTask !== "true") ?? candidates[0] ?? item
+    );
+  }
+
+  function focusRow(item: HTMLElement | null) {
+    const target = preferredFocusable(item);
+    if (target === null) return;
+    target.focus({ preventScroll: true });
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target as HTMLElement | null;
     if (
       target !== null &&
@@ -519,9 +582,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
           : items.length - 1
         : Math.min(items.length - 1, Math.max(0, current + (event.key === "ArrowDown" ? 1 : -1)));
     event.preventDefault();
-    const item = items[next];
-    if (!item) return;
-    (item.querySelector<HTMLElement>(FOCUSABLE) ?? item).focus({ preventScroll: true });
+    focusRow(items[next] ?? null);
   }
 
   function settledRowsIn(source: string): SettledRow[] {
@@ -534,7 +595,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
       closeLabel={t("common.close")}
       size="md"
       initialFocus={() =>
-        root?.querySelector<HTMLElement>(`[data-attention-item] ${FOCUSABLE}`) ?? undefined
+        preferredFocusable(root?.querySelector<HTMLElement>("[data-attention-item]") ?? null) ??
+        undefined
       }
       onClose={props.onClose}
     >
@@ -596,6 +658,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                       variant="quiet"
                                       size="sm"
                                       data-board-request={key()}
+                                      data-open-task="true"
                                       onClick={() => props.onOpen(boardId(), key())}
                                     >
                                       {t("attention.openTask")}
@@ -610,7 +673,12 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                     text={question().input.text}
                                     viewer={props.account.id}
                                     canAnswer={true}
-                                    actingName={entry.botName || t("group.member")}
+                                    closed={question().closed}
+                                    actingName={
+                                      userName(question().acting) ??
+                                      userName(entry.waitingOn) ??
+                                      t("group.member")
+                                    }
                                     pending={pending()}
                                     onDecide={(card, decision) =>
                                       void decideQuestion(entry, card, decision)
@@ -746,6 +814,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                   variant="quiet"
                                   size="sm"
                                   data-open-outcome={outcome.task}
+                                  data-open-task="true"
                                   onClick={() => props.onOpenOutcome(outcome)}
                                 >
                                   {t("attention.openTask")}
@@ -780,7 +849,19 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
               class="board-requests-sheet__section"
               aria-label={t("attention.section.recent")}
             >
-              <h2 class="board-requests-sheet__section-title">{t("attention.section.recent")}</h2>
+              <div class="board-requests-sheet__section-head">
+                <h2 class="board-requests-sheet__section-title">{t("attention.section.recent")}</h2>
+                <Show when={props.onMarkSeen}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    data-mark-seen
+                    onClick={() => props.onMarkSeen?.()}
+                  >
+                    {t("attention.markSeen")}
+                  </Button>
+                </Show>
+              </div>
               <For each={completedGroups()}>
                 {(group) => (
                   <section class="board-requests-sheet__group" aria-label={group.label}>
@@ -788,7 +869,12 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                     <ul class="board-requests-sheet__list">
                       <For each={group.rows}>
                         {(outcome) => (
-                          <li class="board-requests-sheet__item" data-completed-task={outcome.task}>
+                          <li
+                            class="board-requests-sheet__item"
+                            data-attention-item={`completed:${outcome.task}:${outcome.seq}`}
+                            data-completed-task={outcome.task}
+                            tabindex={-1}
+                          >
                             <div class="board-requests-sheet__item-head">
                               <span class="board-requests-sheet__meta">
                                 <strong>{outcome.title ?? outcome.board_name}</strong>

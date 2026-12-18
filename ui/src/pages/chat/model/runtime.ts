@@ -21,6 +21,7 @@ import type {
   ResponseMode,
   RunStatus,
   StandingWorkView,
+  TakeoverDecision,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
@@ -28,8 +29,8 @@ import type {
 import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation } from "@/shared/lib/approvals";
-import { compareBotIds, orderBots } from "@/shared/lib/domain";
-import { providerWriteError } from "@/shared/lib/errors";
+import { attentionId, compareBotIds, orderBots } from "@/shared/lib/domain";
+import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
 import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
@@ -175,7 +176,7 @@ export interface ChatRuntimeDeps {
   // feed is read through a getter so construction order stays one way.
   record: () => RecordPort;
   readComputers: () => Promise<Computer[] | null>;
-  remember: (screen: ChatRouteScreen, force?: boolean) => void;
+  remember: (screen: ChatRouteScreen, force?: boolean, replace?: boolean) => void;
   screenOf: (written: unknown) => WrittenScreen;
   setChatState: StoreSetter<ChatState>;
   setLibraryEvents: Setter<number>;
@@ -353,6 +354,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   commands.onConnectionChange = (connected) => {
     presence.connectionChanged(connected);
     if (connected && mutesLoaded) void notifications.loadMutes();
+    digestRuntime?.connectionChanged(connected);
   };
   commands.onComputerChanged = (computer) => {
     computerChangeGeneration += 1;
@@ -784,6 +786,65 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList,
     closeChat,
   } = conversation;
+
+  // Withdraws a takeover acceptance when the page cannot reach the Bot's
+  // Chat, so the Run resumes instead of waiting for a claim this page cannot
+  // make. A failed withdrawal is reported by the caller's own error.
+  async function withdrawSheetTakeover(run: string, request: string): Promise<void> {
+    try {
+      const decision = await commands.command("takeover_decide", {
+        run,
+        request,
+        take_control: false,
+      });
+      takeover.applyTakeoverState(run, decision);
+    } catch {
+      // The handoff error below is the one the User can act on.
+    }
+  }
+
+  // Completes an acceptance the attention sheet already sent: only a request
+  // the Space still held for control can hand the page to the Bot's Chat and
+  // enter the Chat's own screen-claim state. A stale or already-resolved
+  // answer changes nothing here; a failed handoff withdraws the acceptance so
+  // the Run does not stay waiting for a claim the page never made.
+  async function openTakeover(
+    botId: string,
+    run: string,
+    request: string,
+    decision: TakeoverDecision,
+  ): Promise<void> {
+    if (decision.run !== run || decision.status !== "taking_control") {
+      takeover.applyTakeoverState(run, decision);
+      const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+      throw { key: stale ? "chat.takeover.stale" : "chat.takeover.unavailable" };
+    }
+    const bot = chatState.bots.find((known) => known.id === botId);
+    if (!bot) {
+      await withdrawSheetTakeover(run, request);
+      throw { key: "chat.takeover.unavailable" };
+    }
+    let opened = false;
+    try {
+      // Replace the sheet's history entry on a phone: Back from the claimed
+      // Chat must not land on the waiting sheet the User just answered.
+      await openBotChat(bot, { replace: true });
+      // A failed read leaves the Chat selected and reports it in the shell
+      // error; treat that as a failed handoff rather than claiming its screen.
+      opened = chatState.activeChat?.bot === bot.id && errorText() === null;
+    } catch (reason) {
+      await withdrawSheetTakeover(run, request);
+      throw reason instanceof Error ? reason : { key: "chat.takeover.unavailable" };
+    }
+    if (!opened) {
+      await withdrawSheetTakeover(run, request);
+      throw { key: "chat.takeover.unavailable" };
+    }
+    takeover.setTakeoverIntent({ run, request });
+    takeover.applyTakeoverState(run, decision);
+    takeover.setTakeoverClaim(true);
+    takeover.setScreenOpen(true);
+  }
 
   const calibration = createCalibrationRuntime({
     commands,
@@ -1534,39 +1595,46 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   // One card refreshes in place when the backlog it describes moves; a card
   // whose backlog fell below two leaves the view and the roster with no trace.
-  // The signature keeps an answer whose counts mismatch the page from looping
-  // a refresh on every answer.
+  // The composition signature catches a same-count swap (answering one request
+  // while one Task finishes, or a full page of new Tasks pushing old ones out)
+  // that a total alone would miss, and keeps an answer whose counts mismatch
+  // the page from looping a refresh on every answer.
   createEffect(
     () => {
       const current = chatState.digest;
-      return current === null || !chatState.attentionLoaded
-        ? null
-        : {
-            current,
-            backlog: attentionEntries().length + chatState.recentOutcomes.length,
-            shown: current.waiting + current.unreadOutcomes,
-            tasks: chatState.recentOutcomes.map((outcome) => outcome.task).join(","),
-          };
+      if (current === null || !chatState.attentionLoaded) return null;
+      const entries = attentionEntries();
+      const outcomes = chatState.recentOutcomes;
+      return {
+        current,
+        backlog: entries.length + outcomes.length,
+        shown: current.waiting + current.unreadOutcomes,
+        signature:
+          entries.map(attentionId).join(",") +
+          "|" +
+          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      };
     },
     (value) => {
       if (value === null) {
         digestSignature = "";
         return;
       }
-      const signature = `${value.backlog}|${value.tasks}`;
-      if (signature === digestSignature) return;
-      digestSignature = signature;
+      if (value.signature === digestSignature) return;
+      const first = digestSignature === "";
+      digestSignature = value.signature;
       if (value.backlog < 2) {
         updateChat({ digest: null });
         return;
       }
-      if (value.backlog !== value.shown) {
-        // Run after this effect so the refresh reads the store outside the
-        // tracking scope the diagnostics guard.
-        queueMicrotask(() => {
-          void digestRuntime?.refresh("refresh");
-        });
-      }
+      // A freshly opened card already describes the snapshot its own counts
+      // came from; only a disagreement with the page asks for a re-read.
+      if (first && value.backlog === value.shown) return;
+      // Run after this effect so the refresh reads the store outside the
+      // tracking scope the diagnostics guard.
+      queueMicrotask(() => {
+        void digestRuntime?.refresh("refresh");
+      });
     },
   );
 
@@ -1783,6 +1851,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationMuted: notifications.muted,
     setNotificationMuted: notifications.setMuted,
     openBotChat,
+    openTakeover,
     openBotPanel,
     pageBotId,
     pageEvents,
@@ -1796,7 +1865,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
     removeRules: botPage.removeRules,
-    removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
     saveBotDescription,

@@ -10,6 +10,7 @@ import {
   type CreatedSpaceInvitation,
   type DeploymentConfig,
   ProtocolError,
+  type Rule,
   type SpaceBootstrap,
   type SpaceInvitation,
   type SpaceMember,
@@ -75,6 +76,28 @@ const invitation: SpaceInvitation = {
   use_count: 0,
 };
 
+function savedRule(rule: string, seq: string): Rule {
+  return {
+    rule,
+    bot: "b1",
+    user: "u1",
+    effect: "allow",
+    tool: "shell",
+    command_prefix: "cargo",
+    path_prefix: null,
+    screen: false,
+    seq,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
 const disposers: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
@@ -120,6 +143,7 @@ function harness(
   const [openSignal, setOpen] = createSignal(false);
   const [sectionSignal, setSection] = createSignal<SettingsSection | null>(null);
   const [soloSignal, setSolo] = createSignal(options.soloLocal === true);
+  const [ruleEventsSignal, setRuleEvents] = createSignal(0);
   const readInFlightMode = vi.fn(async () => {});
   const readApprovalMode = vi.fn(async () => {});
   let settings!: ReturnType<typeof createSettings>;
@@ -137,7 +161,7 @@ function harness(
       peopleEvents: () => 0,
       providerEvents: () => 0,
       computerEvents: () => 0,
-      ruleEvents: () => 0,
+      ruleEvents: ruleEventsSignal,
       loadMutes: vi.fn(async () => {}),
       readInFlightMode,
       writeInFlightMode: vi.fn(async () => {}),
@@ -166,6 +190,7 @@ function harness(
     setOpen,
     setSection,
     setSolo,
+    setRuleEvents,
   };
 }
 
@@ -998,6 +1023,72 @@ describe("Saved rule removal", () => {
     expect(state.rulesStatus).toBe("ready");
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeNull();
+  });
+
+  it("skips the rule event's reread until a batch of removals ends", async () => {
+    const saved = [savedRule("r1", "1"), savedRule("r2", "2"), savedRule("r3", "3")];
+    const remaining = [saved[2]];
+    const removed: string[] = [];
+    const during: { rules: string[]; rulesStatus: string; managing: boolean }[] = [];
+    let ruleListReads = 0;
+    let h!: ReturnType<typeof harness>;
+    h = harness(account, config, (name, args) => {
+      if (name === "rule_list") {
+        ruleListReads += 1;
+        return ruleListReads === 1 ? saved : remaining;
+      }
+      if (name === "rule_remove") {
+        removed.push((args as { rule: string }).rule);
+        // Every removal raises neha.rule.removed, which reaches the open list.
+        h.setRuleEvents((count) => count + 1);
+        flush();
+        during.push({
+          rules: h.state.rules.map((known) => known.rule),
+          rulesStatus: h.state.rulesStatus,
+          managing: h.state.managing,
+        });
+        return {};
+      }
+      return undefined;
+    });
+    h.route.open = true;
+    h.route.section = "approvals";
+    flush();
+    await h.settings.refreshRules();
+
+    expect(await h.settings.removeRules(["r1", "r2", "r3"])).toBe(true);
+
+    expect(removed).toEqual(["r1", "r2", "r3"]);
+    expect(during).toEqual([
+      { rules: ["r1", "r2", "r3"], rulesStatus: "ready", managing: true },
+      { rules: ["r1", "r2", "r3"], rulesStatus: "ready", managing: true },
+      { rules: ["r1", "r2", "r3"], rulesStatus: "ready", managing: true },
+    ]);
+    expect(ruleListReads).toBe(2);
+    expect(h.state.rules).toEqual(remaining);
+    expect(h.state.rulesStatus).toBe("ready");
+    expect(h.state.managing).toBe(false);
+    expect(h.state.manageError).toBeNull();
+  });
+
+  it("keeps the newest rules read when an older read answers later", async () => {
+    const older = deferred<unknown>();
+    const latest = [savedRule("r2", "2")];
+    const stale = [savedRule("r1", "1")];
+    let reads = 0;
+    const { settings, state } = harness(account, config, (name) => {
+      if (name !== "rule_list") return undefined;
+      reads += 1;
+      return reads === 1 ? older.promise : latest;
+    });
+
+    const early = settings.refreshRules();
+    await settings.refreshRules();
+    older.resolve(stale);
+    await early;
+
+    expect(state.rules).toEqual(latest);
+    expect(state.rulesStatus).toBe("ready");
   });
 
   it("refreshes after a partial failure and reports it", async () => {

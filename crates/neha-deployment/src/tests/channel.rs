@@ -15,7 +15,8 @@ use axum::response::IntoResponse;
 use axum::{Json, Router};
 use neha::id::Id;
 use neha::surface::{
-    BotCreate, CommandCall, ModelDeclaration, ModelOverrides, ProviderAdd, ProviderProtocol,
+    BotCreate, CommandCall, GroupCreate, MessageSend, ModelDeclaration, ModelOverrides,
+    ProviderAdd, ProviderProtocol,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -1013,6 +1014,248 @@ async fn a_wechat_question_card_is_answered_in_place() {
             .iter()
             .any(|text| text.contains("Picked US and finished.")),
         "the result follows the in-place answer"
+    );
+
+    provider_task.abort();
+    mock_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the_chat() {
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
+    let (ilink, mock_server) = start_mock_ilink().await;
+    let (provider_base, provider_task) = question_provider().await;
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("a default Space")
+        .expect("the default Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the Space");
+    let host_account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await
+        .expect("the owner row")
+        .expect("the owner");
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("the default Space is open");
+    let subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(space_id, host_account.id);
+    let owner = server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Owner identity")
+        .expect("the Owner joined the default Space");
+
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Scripted".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: provider_base,
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            declarations: vec![ModelDeclaration {
+                name: "fake-model".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            default_model: Some("fake-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await
+    .expect("the scripted Provider");
+    let created = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Group Question Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+    let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
+    )
+    .await
+    .expect("the Primary Bot");
+    let connection = bind_confirmed_connection(&fixture, &cookie, &server).await;
+
+    // An inbound /help opens the 24-hour window, so a shared Group card can
+    // reach the phone proactively once its four-second batch window closes.
+    ilink.push_batch(vec![json!({
+        "seq": 1,
+        "message_id": "message-help",
+        "from_user_id": "wx-user",
+        "message_type": 1,
+        "context_token": "context-help",
+        "create_time_ms": 1_700_000_000_000u64,
+        "item_list": [{"type": 1, "text_item": {"text": "/help"}}],
+    })]);
+    let help = wait_for_sent_where(&ilink, Duration::from_secs(25), |text| {
+        text.contains("你可以这样回复")
+    })
+    .await;
+    assert!(
+        help.iter().any(|text| text.contains("你可以这样回复")),
+        "the channel loop answered /help: {help:?}"
+    );
+    assert!(
+        server.channels.delivered_cards(connection).is_empty(),
+        "a help reply delivers no waiting card"
+    );
+
+    // A shared Group with the Bot asks one Question through the real tool
+    // path. The owner may answer it in the Group, so its card reaches WeChat.
+    let group: Id = serde_json::from_value(
+        execute_test_command(
+            &server,
+            &owner,
+            CommandCall::GroupCreate(GroupCreate {
+                description: None,
+                name: "Team".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await
+        .expect("the Group")["group"]
+            .clone(),
+    )
+    .expect("a Group id");
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "Ask the group".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .expect("the Group message");
+    // A direct command execution bypasses the socket wake; the Run starts once
+    // the Space is woken as a browser or inbound Message would do.
+    neha_space::server::test_support::wake_runtime_for_test(&server);
+    let card = wait_for_sent_where(&ilink, Duration::from_secs(30), |text| {
+        text.contains("Which region?")
+    })
+    .await;
+    assert!(
+        card.iter().any(|text| text.contains("Which region?")),
+        "the shared Group Question card reached WeChat: {card:?}"
+    );
+
+    // A WeChat bare reply is an ordinary private Chat message: it must never
+    // answer the shared Group Question and must never enter the Group.
+    ilink.push_batch(vec![json!({
+        "seq": 2,
+        "message_id": "message-private-bare",
+        "from_user_id": "wx-user",
+        "message_type": 1,
+        "context_token": "context-private",
+        "create_time_ms": 1_700_000_000_001u64,
+        "item_list": [{"type": 1, "text_item": {"text": "hello from wechat"}}],
+    })]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let private_message = loop {
+        let messages = server
+            .store
+            .reader()
+            .messages_after(chat, None, neha::seq::Seq::ZERO, None)
+            .await
+            .expect("the Chat Messages");
+        if let Some(message) = messages
+            .into_iter()
+            .find(|message| message.text == "hello from wechat")
+        {
+            break message;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("the bare WeChat reply never became an ordinary private Chat message");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(private_message.chat, chat);
+
+    let listed = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::QuestionList {
+            conversation: group,
+        },
+    )
+    .await
+    .expect("the Group Question list");
+    let questions = listed.as_array().expect("a Question list array");
+    assert!(
+        !questions.is_empty(),
+        "the Group Question is still recorded: {listed}"
+    );
+    assert!(
+        questions.iter().all(|view| view["decision"].is_null()),
+        "the bare private reply never answered the shared Group Question: {listed}"
+    );
+    let group_messages = server
+        .store
+        .reader()
+        .messages_after(group, None, neha::seq::Seq::ZERO, None)
+        .await
+        .expect("the Group Messages");
+    assert!(
+        !group_messages
+            .iter()
+            .any(|message| message.text == "hello from wechat"),
+        "the private WeChat message never entered the shared Group"
     );
 
     provider_task.abort();

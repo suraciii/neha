@@ -468,10 +468,10 @@ export function createRoute(deps: RouteDeps) {
   // the browser kept is already the one on the stack. Moving between Chats
   // replaces the entry rather than stacking one per Chat, because the Chats are
   // one surface. A screen the entry already names writes nothing either.
-  function remember(next: Screen, force = false) {
+  function remember(next: Screen, force = false, replace = false) {
     if (!force && !isMobile()) return;
     const entry = screenOf(history.state);
-    if (sameScreen(entry, next)) return;
+    if (!replace && sameScreen(entry, next)) return;
     // Moving between Chats replaces the entry rather than stacking one per Chat:
     // the Chats are one surface. A dialog or a details panel over the Chat is a
     // step of its own, so it pushes.
@@ -485,7 +485,7 @@ export function createRoute(deps: RouteDeps) {
       !next.search &&
       entry.bot === null &&
       next.bot === null;
-    if (swapping) history.replaceState(next, "");
+    if (replace || swapping) history.replaceState(next, "");
     else history.pushState(next, "");
   }
 

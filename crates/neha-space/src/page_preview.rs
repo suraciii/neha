@@ -5,8 +5,8 @@
 //! module records a pending request; the Desktop shell's Local Space poller
 //! fetches the Page's HTML with its own session cookie, renders it in a
 //! hidden sandboxed Electron window, and POSTs the PNG back here. Results
-//! live only in memory, keyed by the Page and its current version, and are
-//! bounded in count and bytes.
+//! live only in memory, keyed by the Page, its current version, and the
+//! requester, and are bounded in count and bytes.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -61,10 +61,10 @@ impl PagePreviews {
     ///
     /// A cached preview returns immediately. Otherwise the request is made
     /// pending for the Desktop shell and this call waits up to six seconds for
-    /// the POST that completes it. The pending request belongs to `requester`,
-    /// and only that signed-in account can list or complete it, so a reader
-    /// who cannot deliver the Page cannot poison its preview. Several callers
-    /// waiting for one version share the cached result.
+    /// the POST that completes it. Both the pending request and its cached
+    /// result belong to `requester`, and only that signed-in account can list,
+    /// complete, or read them, so a reader who cannot deliver the Page cannot
+    /// poison another member's preview.
     pub(crate) async fn preview(
         &self,
         server: &crate::server::SpaceServer,
@@ -75,7 +75,7 @@ impl PagePreviews {
             Ok(Some(view)) => view,
             Ok(None) | Err(_) => return None,
         };
-        let key = (page, view.current_version);
+        let key = (page, view.current_version, requester);
         let receiver = {
             let mut inner = self.inner();
             if let Some(bytes) = inner.cache.get(&key) {
@@ -102,7 +102,7 @@ impl PagePreviews {
     async fn wait_for(
         &self,
         pending_key: (Id, u32, Id),
-        cache_key: (Id, u32),
+        cache_key: (Id, u32, Id),
         mut receiver: watch::Receiver<PreviewState>,
         timeout: Duration,
     ) -> Option<Bytes> {
@@ -168,14 +168,14 @@ impl PagePreviews {
         let Some(pending) = inner.pending.remove(&pending_key) else {
             return false;
         };
-        inner.cache_insert((page, version), bytes.clone());
+        inner.cache_insert((page, version, requester), bytes.clone());
         pending.state.send_replace(PreviewState::Ready(bytes));
         true
     }
 
     #[cfg(test)]
-    fn cached(&self, page: Id, version: u32) -> Option<Bytes> {
-        self.inner().cache.get(&(page, version)).cloned()
+    fn cached(&self, page: Id, version: u32, requester: Id) -> Option<Bytes> {
+        self.inner().cache.get(&(page, version, requester)).cloned()
     }
 }
 
@@ -236,9 +236,9 @@ impl Pending {
 #[derive(Default)]
 struct Inner {
     pending: HashMap<(Id, u32, Id), Pending>,
-    cache: HashMap<(Id, u32), Bytes>,
+    cache: HashMap<(Id, u32, Id), Bytes>,
     /// Cache insertion order, oldest first.
-    order: VecDeque<(Id, u32)>,
+    order: VecDeque<(Id, u32, Id)>,
     cached_bytes: usize,
 }
 
@@ -288,7 +288,7 @@ impl Inner {
         }
     }
 
-    fn cache_insert(&mut self, key: (Id, u32), bytes: Bytes) {
+    fn cache_insert(&mut self, key: (Id, u32, Id), bytes: Bytes) {
         if let Some(previous) = self.cache.insert(key, bytes.clone()) {
             self.cached_bytes -= previous.len();
             self.order.retain(|entry| *entry != key);
@@ -446,8 +446,51 @@ mod tests {
         );
         assert!(previews.complete_pending(page, 3, requester, Bytes::from_static(PNG)));
         assert!(previews.pending_for(requester).is_empty());
-        assert_eq!(previews.cached(page, 3), Some(Bytes::from_static(PNG)));
+        assert_eq!(
+            previews.cached(page, 3, requester),
+            Some(Bytes::from_static(PNG))
+        );
         assert_eq!(ready(&receiver), Some(Bytes::from_static(PNG)));
+    }
+
+    #[test]
+    fn another_members_preview_never_reads_the_first_members_cache() {
+        let previews = PagePreviews::new();
+        let page = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let _receiver = previews
+            .inner()
+            .request_pending(page, 1, "Report".to_owned(), first);
+        assert!(previews.complete_pending(page, 1, first, Bytes::from_static(PNG)));
+        assert_eq!(
+            previews.cached(page, 1, first),
+            Some(Bytes::from_static(PNG))
+        );
+        assert!(
+            previews.cached(page, 1, second).is_none(),
+            "member B never reads the preview member A uploaded for the same Page version"
+        );
+        // Member B requests the same version and renders a different image:
+        // it waits for its own pending request and caches under its own key.
+        let second_receiver =
+            previews
+                .inner()
+                .request_pending(page, 1, "Report".to_owned(), second);
+        assert_eq!(previews.pending_for(second).len(), 1);
+        const OTHER: &[u8] = b"\x89PNG\r\n\x1a\nother";
+        assert!(previews.complete_pending(page, 1, second, Bytes::from_static(OTHER)));
+        assert_eq!(
+            previews.cached(page, 1, first),
+            Some(Bytes::from_static(PNG)),
+            "member A's cached image is untouched by B's upload"
+        );
+        assert_eq!(
+            previews.cached(page, 1, second),
+            Some(Bytes::from_static(OTHER)),
+            "member B keeps its own rendered image"
+        );
+        assert_eq!(ready(&second_receiver), Some(Bytes::from_static(OTHER)));
     }
 
     #[test]
@@ -465,7 +508,7 @@ mod tests {
             "another account cannot fulfill someone else's pending preview"
         );
         assert_eq!(previews.pending_for(requester).len(), 1);
-        assert!(previews.cached(page, 1).is_none());
+        assert!(previews.cached(page, 1, requester).is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -482,7 +525,7 @@ mod tests {
         assert_eq!(previews.pending_for(requester).len(), 1);
         assert!(previews.complete_pending(page, 1, requester, Bytes::from_static(PNG)));
         let pending_key = (page, 1, requester);
-        let cache_key = (page, 1);
+        let cache_key = (page, 1, requester);
         assert_eq!(
             previews
                 .wait_for(pending_key, cache_key, first, PREVIEW_TIMEOUT)
@@ -508,7 +551,7 @@ mod tests {
         let result = previews
             .wait_for(
                 (page, 1, requester),
-                (page, 1),
+                (page, 1, requester),
                 receiver,
                 Duration::from_millis(10),
             )
@@ -552,9 +595,9 @@ mod tests {
                     .request_pending(page, version, "Report".to_owned(), requester);
             assert!(previews.complete_pending(page, version, requester, Bytes::from_static(PNG)));
         }
-        assert_eq!(previews.cached(page, 0), None);
+        assert_eq!(previews.cached(page, 0, requester), None);
         assert_eq!(
-            previews.cached(page, versions - 1),
+            previews.cached(page, versions - 1, requester),
             Some(Bytes::from_static(PNG))
         );
 
@@ -568,8 +611,11 @@ mod tests {
                     .request_pending(large, version, "Large".to_owned(), requester);
             assert!(previews.complete_pending(large, version, requester, big.clone()));
         }
-        assert_eq!(previews.cached(large, 0), None);
-        assert_eq!(previews.cached(large, large_versions - 1), Some(big));
+        assert_eq!(previews.cached(large, 0, requester), None);
+        assert_eq!(
+            previews.cached(large, large_versions - 1, requester),
+            Some(big)
+        );
     }
 
     #[test]
@@ -582,7 +628,7 @@ mod tests {
             .request_pending(page, 1, "One".to_owned(), requester);
         let bytes = Bytes::from(vec![0u8; MAX_PREVIEW_BYTES + 1]);
         assert!(!previews.complete_pending(page, 1, requester, bytes));
-        assert_eq!(previews.cached(page, 1), None);
+        assert_eq!(previews.cached(page, 1, requester), None);
         assert_eq!(previews.pending_for(requester).len(), 1);
     }
 

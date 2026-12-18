@@ -13,7 +13,8 @@ use neha_loop::tools::{
     SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
     SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
-    SPACE_ROUTE_TO_BOARD, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD, SPACE_UPDATE_GROUP,
+    SPACE_ROUTE_TO_BOARD, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
+    SPACE_UPDATE_GROUP,
 };
 use neha_space::test_support::ssh::MockSshServer;
 use serde_json::{Value, json};
@@ -72,6 +73,7 @@ struct Fixture {
     provider_task: tokio::task::JoinHandle<()>,
     gates: Vec<Gate>,
     recorded: Arc<Mutex<Vec<Value>>>,
+    script: Arc<Mutex<Vec<ScriptedReply>>>,
 }
 
 impl Fixture {
@@ -97,7 +99,8 @@ impl Fixture {
         let running = crate::start(test_home(directory.path()), 0).await.unwrap();
         let invite = String::new();
         let (mut socket, _token) = admin(&running, &invite).await;
-        let (base, provider_task, gates, recorded) = gated_provider(with_loader_step(script)).await;
+        let (base, provider_task, gates, recorded, script) =
+            gated_provider_with_script(with_loader_step(script)).await;
         if review {
             command(&mut socket, Id::new(), provider_add_review(base)).await;
         } else {
@@ -120,6 +123,7 @@ impl Fixture {
             provider_task,
             gates,
             recorded,
+            script,
         }
     }
 
@@ -173,7 +177,8 @@ impl Fixture {
 
     async fn reprovide(&mut self, script: Vec<ScriptedReply>) {
         self.provider_task.abort();
-        let (base, provider_task, gates, recorded) = gated_provider(with_loader_step(script)).await;
+        let (base, provider_task, gates, recorded, script) =
+            gated_provider_with_script(with_loader_step(script)).await;
         let added = command(&mut self.socket, Id::new(), provider_add(base)).await;
         let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
         command(
@@ -215,6 +220,7 @@ impl Fixture {
         self.provider_task = provider_task;
         self.gates = gates;
         self.recorded = recorded;
+        self.script = script;
     }
 
     async fn restart(mut self) -> Self {
@@ -236,6 +242,7 @@ impl Fixture {
             provider_task: self.provider_task,
             gates: self.gates,
             recorded: self.recorded,
+            script: self.script,
         }
     }
 
@@ -261,6 +268,7 @@ impl Fixture {
             provider_task: self.provider_task,
             gates: self.gates,
             recorded: self.recorded,
+            script: self.script,
         }
     }
 
@@ -921,6 +929,160 @@ async fn revoking_management_refuses_a_waiting_write() {
     fixture.shutdown().await;
 }
 
+/// A clean private Chat lets a new Bot's first instructions set without a card
+/// in the same Run, even after the create is recovered across a restart. A
+/// second write is a rewrite and asks, while an older Bot never gains the
+/// new Bot's initial-instruction shortcut.
+#[tokio::test(flavor = "multi_thread")]
+async fn created_bot_instructions_run_unasked_once_and_restart_keeps_older_bots_guarded() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_CREATE_BOT, json!({"name": "Researcher"})),
+        hold_tool(
+            SPACE_UPDATE_BOT,
+            json!({"bot": Id::new(), "instructions": "Watch disk usage."}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "make a researcher and set its instructions",
+            None,
+        )
+        .await,
+    );
+    // The create has committed and the Run is waiting for its next instruction
+    // write, so the restart resumes from a finished create Action.
+    wait_for_requests(&fixture.recorded, 4).await;
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BotCreated && event.data["name"] == json!("Researcher")
+        })
+        .expect("the create committed before the restart");
+    let new_bot: Id = serde_json::from_value(created.data["bot"].clone()).unwrap();
+    {
+        let mut script = fixture.script.lock().unwrap();
+        // The held reply is index 3. After the restart, the next Provider
+        // request resumes at index 4 with the new Bot's first instruction
+        // write, then the loader and the rewrite.
+        script.truncate(4);
+        script.push(tool(
+            SPACE_UPDATE_BOT,
+            json!({"bot": new_bot, "instructions": "Watch disk usage."}),
+        ));
+        script.extend(with_loader_step(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot": new_bot, "instructions": "Watch disk and memory."}),
+            ),
+            text("done"),
+        ]));
+    }
+    let mut fixture = fixture.restart().await;
+
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "a rewrite must not become standing consent"
+    );
+    assert!(
+        approval["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Watch disk and memory."),
+        "the card previews the rewrite: {approval}"
+    );
+    let events = fixture.events().await;
+    let asked: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(run)
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "only the second instruction write asks");
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    let current = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(new_bot))
+        .expect("the created Bot exists");
+    assert_eq!(
+        current["instructions"],
+        json!("Watch disk usage."),
+        "the first write ran without a card"
+    );
+
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    let current = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(new_bot))
+        .expect("the created Bot exists");
+    assert_eq!(current["instructions"], json!("Watch disk and memory."));
+    assert_eq!(
+        fixture.reply_summary(run).await["created_bots"],
+        json!([{"bot": new_bot, "instructions_failed": false}])
+    );
+
+    // The older Bot that existed before the Run never inherits the shortcut.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOT,
+                json!({"bot": fixture.bot, "instructions": "Rewrite the old Bot."}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let old_run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "rewrite the old Bot",
+            None,
+        )
+        .await,
+    );
+    let old_approval = approval_for_run(&mut fixture.socket, old_run).await;
+    assert_eq!(old_approval["reason"], "space_management");
+    assert_eq!(
+        old_approval["lasting_scope"],
+        Value::Null,
+        "an old Bot's instruction rewrite keeps its one-shot card"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&old_approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, old_run).await["status"],
+        "succeeded"
+    );
+    fixture.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_management_approval_survives_restart_and_executes_once() {
     let mut fixture = Fixture::new(vec![
@@ -1576,6 +1738,75 @@ async fn a_tainted_private_chat_creates_and_routes_only_through_review() {
     )
     .await;
     assert_eq!(shown["canvas"]["content"], "tainted note");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_bot_with_instructions_stays_human_in_a_tainted_run_under_auto_review() {
+    let mut fixture = Fixture::with_review(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            SPACE_CREATE_BOT,
+            json!({"name": "Researcher", "instructions": "Cite sources."}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read something then create a researcher",
+            None,
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "a tainted create with instructions offers no lasting answer"
+    );
+    assert!(
+        approval["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Cite sources."),
+        "the card previews the initial instructions: {approval}"
+    );
+    assert_eq!(
+        review_requests(&fixture.recorded),
+        0,
+        "initial instructions are a hard boundary Auto review must not judge"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BotCreated && event.data["name"] == json!("Researcher")
+        })
+        .expect("the allowed write creates the Bot");
+    assert_eq!(created.data["instructions"], json!("Cite sources."));
     fixture.shutdown().await;
 }
 
@@ -3339,6 +3570,102 @@ async fn a_group_raises_the_routine_create_bot_card() {
             .any(|bot| bot["name"] == "Researcher"),
         "the allowed write creates the Bot"
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_bot_with_instructions_asks_in_a_group_under_a_tool_wide_allow_rule() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_CREATE_BOT,
+            json!({"name": "Researcher", "instructions": "Cite sources."}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        add_rule(
+            fixture.bot,
+            neha::record::RuleEffect::Allow,
+            SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                description: None,
+                name: "Work".to_owned(),
+                users: Vec::new(),
+                bots: vec![fixture.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let run = run_of(
+        &command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "make Researcher".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![fixture.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a Group keeps the create-with-instructions card under an Allow rule"
+    );
+    assert_eq!(
+        approval["lasting_scope"],
+        Value::Null,
+        "the Group card offers no lasting answer"
+    );
+    assert!(
+        approval["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Cite sources."),
+        "the card previews the initial instructions: {approval}"
+    );
+    decide_approval(
+        &mut fixture.socket,
+        id_of(&approval["approval"]),
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::BotCreated && event.data["name"] == json!("Researcher")
+        })
+        .expect("the allowed write creates the Bot");
+    assert_eq!(created.data["instructions"], json!("Cite sources."));
     fixture.shutdown().await;
 }
 

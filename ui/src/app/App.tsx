@@ -673,6 +673,7 @@ export default function App() {
     setFullAccess,
     setResponseMode,
     setScreenOpen,
+    openTakeover,
     selectGroup,
   } = chatRuntime;
 
@@ -1535,18 +1536,23 @@ export default function App() {
     shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
   // A Task opened from anywhere: a Group Task opens its Group and Thread; a
   // standalone Board Task opens its Board and then the Task's Thread.
-  async function openTaskTarget(groupId: string, taskId: string, thread: string) {
+  async function openTaskTarget(
+    groupId: string,
+    taskId: string,
+    thread: string,
+    options: { replace?: boolean } = {},
+  ) {
     const group = chatState.groups.find((known) => known.id === groupId);
     if (!group) {
       // A standalone Board's Task opens in its Board first, then the Task's
       // Thread as a second phone step. Back returns to the Board's Tasks, not
       // all the way to the All Tasks list.
-      openBoard(groupId);
-      openBoardTask(taskId);
+      openBoard(groupId, { replace: options.replace });
+      openBoardTask(taskId, { replace: options.replace });
       return;
     }
     setView("chats");
-    remember({
+    const next: Parameters<typeof remember>[0] = {
       chat: group.id,
       view: "chats",
       settings: false,
@@ -1554,7 +1560,14 @@ export default function App() {
       section: null,
       bot: null,
       board: null,
-    });
+    };
+    if (options.replace === true && isMobile()) {
+      // A surface change replaces the dialog's entry instead of stacking a
+      // step over the marker Back would reopen.
+      history.replaceState(next, "");
+    } else {
+      remember(next);
+    }
     await selectGroup(group);
     openGroupThread(group.id, thread);
   }
@@ -1622,7 +1635,13 @@ export default function App() {
     });
   }
 
-  const boardInbox = createHistoryDialog({ isMobile, key: "BoardInbox" });
+  const boardInbox = createHistoryDialog({
+    isMobile,
+    key: "BoardInbox",
+    onClose: () => {
+      void digestAck();
+    },
+  });
 
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
@@ -1893,12 +1912,20 @@ export default function App() {
                             }}
                             onOpenOutcome={(outcome) => {
                               boardInbox.dismiss();
-                              void openTaskTarget(outcome.board, outcome.task, outcome.thread);
+                              void openTaskTarget(outcome.board, outcome.task, outcome.thread, {
+                                replace: true,
+                              });
                             }}
                             onChanged={() => refreshAttention()}
+                            onMarkSeen={() => void digestAck()}
+                            onTakeover={async (bot, run, request, decision) => {
+                              await openTakeover(bot, run, request, decision);
+                              // The Chat replaced the phone's sheet entry, so
+                              // hiding the sheet leaves no Back marker behind.
+                              boardInbox.dismiss();
+                            }}
                             onClose={() => {
                               boardInbox.close();
-                              void digestAck();
                             }}
                           />
                         </Show>

@@ -4139,11 +4139,11 @@ mod tests {
                     result_type("chat_suggestions").expect("the map answers chat_suggestions");
                     "chat_suggestions"
                 }
-                CommandCall::DigestSnapshot => {
+                CommandCall::DigestSnapshot { .. } => {
                     result_type("digest_snapshot").expect("the map answers digest_snapshot");
                     "digest_snapshot"
                 }
-                CommandCall::DigestAck => {
+                CommandCall::DigestAck { .. } => {
                     result_type("digest_ack").expect("the map answers digest_ack");
                     "digest_ack"
                 }
@@ -4432,8 +4432,11 @@ mod tests {
             (&CommandCall::GroupList, "group_list"),
             (&CommandCall::BoardList { archived: false }, "board_list"),
             (&CommandCall::AttentionList, "attention_list"),
-            (&CommandCall::DigestSnapshot, "digest_snapshot"),
-            (&CommandCall::DigestAck, "digest_ack"),
+            (
+                &CommandCall::DigestSnapshot { locale: None },
+                "digest_snapshot",
+            ),
+            (&CommandCall::DigestAck { up_to_seq: None }, "digest_ack"),
             (&CommandCall::McpList, "mcp_list"),
             (&CommandCall::PluginList, "plugin_list"),
             (&CommandCall::UserList, "user_list"),

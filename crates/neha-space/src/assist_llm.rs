@@ -42,6 +42,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use neha::billing::UsageMeter as _;
 use neha::id::Id;
 use neha::surface::ThinkingLevel;
 use sha2::{Digest as _, Sha256};
@@ -103,6 +104,9 @@ pub(crate) struct AssistPrompt {
     /// Requested output ceiling; [`Assist::complete`] clamps it to
     /// [`ASSIST_MAX_OUTPUT`].
     pub max_output: u32,
+    /// The Bot the usage row is attributed to; absent means the acting User's
+    /// Primary Bot, the historical default.
+    pub attribution_bot: Option<Id>,
 }
 
 impl AssistPrompt {
@@ -113,7 +117,15 @@ impl AssistPrompt {
             system,
             input,
             max_output: ASSIST_MAX_OUTPUT,
+            attribution_bot: None,
         }
+    }
+
+    /// Attributes this call's usage row to one specific Bot instead of the
+    /// acting User's Primary Bot.
+    pub(crate) fn with_attribution_bot(mut self, bot: Id) -> Self {
+        self.attribution_bot = Some(bot);
+        self
     }
 }
 
@@ -211,6 +223,79 @@ impl AssistCache {
     }
 }
 
+/// A usage meter whose completed attempts are persisted after the assist
+/// deadline instead of inside it.
+///
+/// The Model client calls `record_attempt` the instant a Provider reply lands.
+/// Awaited inside the four-second budget, a slow ledger write could be
+/// cancelled after the Provider already answered and bill without a row; this
+/// wrapper only buffers the record, and [`Assist::complete_with`] drains it
+/// outside the timeout.
+struct DeferredMeter {
+    inner: Mutex<Option<Arc<RunUsageMeter>>>,
+    records: Mutex<Vec<(u32, neha::usage::Usage, Option<u64>)>>,
+}
+
+impl DeferredMeter {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+            records: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set_inner(&self, meter: Arc<RunUsageMeter>) {
+        if let Ok(mut slot) = self.inner.lock() {
+            *slot = Some(meter);
+        }
+    }
+
+    fn inner(&self) -> Option<Arc<RunUsageMeter>> {
+        self.inner.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn take(&self) -> Vec<(u32, neha::usage::Usage, Option<u64>)> {
+        self.records
+            .lock()
+            .map(|mut records| std::mem::take(&mut *records))
+            .unwrap_or_default()
+    }
+}
+
+impl neha::billing::UsageMeter for DeferredMeter {
+    fn scope(&self) -> neha::usage::ProviderScope {
+        self.inner()
+            .map(|meter| neha::billing::UsageMeter::scope(meter.as_ref()))
+            .unwrap_or(neha::usage::ProviderScope::Space)
+    }
+
+    fn begin_attempt(
+        &self,
+        estimate: neha::billing::CallEstimate,
+    ) -> neha::billing::BoxMeterFuture<'_, Result<Option<neha::billing::ReservationGuard>, String>>
+    {
+        let inner = self.inner();
+        Box::pin(async move {
+            match inner {
+                Some(meter) => meter.begin_attempt(estimate).await,
+                None => Err("the assist meter is not ready".to_owned()),
+            }
+        })
+    }
+
+    fn record_attempt(
+        &self,
+        attempt: u32,
+        usage: neha::usage::Usage,
+        reported_cost_micro_usd: Option<u64>,
+    ) -> neha::billing::BoxMeterFuture<'_, ()> {
+        if let Ok(mut records) = self.records.lock() {
+            records.push((attempt, usage, reported_cost_micro_usd));
+        }
+        Box::pin(async {})
+    }
+}
+
 /// The shared lightweight read-only LLM helper held on the command plane.
 pub(crate) struct Assist {
     client: Arc<ModelClient>,
@@ -289,15 +374,19 @@ impl Assist {
             system,
             input,
             max_output,
+            attribution_bot,
         } = prompt;
         if cache_reply && let Some(cached) = self.cached(acting, kind, system, &input) {
             return Some(cached);
         }
         // One budget covers the whole call, including Model resolution (the
         // Deployment catalog, quota policy, and Provider key reads), meter
-        // construction, and the upstream Provider request. Only the local cache
-        // lookup above stays outside it.
-        let reply = tokio::time::timeout(self.timeout, async {
+        // construction, and the upstream Provider request. Accounting a reply
+        // that already arrived runs after the timeout instead, so a slow
+        // ledger write can never cancel the usage row or turn a delivered
+        // answer into a fallback.
+        let deferred = Arc::new(DeferredMeter::new());
+        let result = tokio::time::timeout(self.timeout, async {
             let source = plane.review_source();
             let target = source.resolve(acting).await.target?;
             let (space_id, delegated_models) = match plane.delegated_models() {
@@ -307,7 +396,7 @@ impl Assist {
                 None => (plane.space_id.parse::<Id>().ok(), None),
             };
             let bot = plane.state.read().ok().and_then(|state| {
-                let bot = state.primary_bot(acting)?;
+                let bot = attribution_bot.or_else(|| state.primary_bot(acting))?;
                 let name = state.bots.get(&bot)?.name.clone();
                 Some((bot, name))
             });
@@ -351,13 +440,22 @@ impl Assist {
                 cache_key: None,
                 disable_tools: false,
             };
+            deferred.set_inner(Arc::clone(&meter));
             self.client
-                .chat_with_controls(request, None, Some(meter.as_ref()))
+                .chat_with_controls(request, None, Some(deferred.as_ref()))
                 .await
                 .ok()
         })
-        .await
-        .ok()??;
+        .await;
+        // Persist every attempt the Provider already finished, outside the
+        // deadline. The answer (or the timeout fallback) is then decided.
+        let inner = deferred.inner();
+        for (attempt, usage, cost) in deferred.take() {
+            if let Some(meter) = inner.as_ref() {
+                meter.record_attempt(attempt, usage, cost).await;
+            }
+        }
+        let reply = result.ok()??;
         let output = reply.text.trim();
         if output.is_empty() {
             return None;
@@ -1112,10 +1210,12 @@ mod tests {
                     .unwrap(),
             ),
             secrets: Arc::clone(&secrets),
+            channels: None,
             assist: Assist::new(Arc::new(
                 ModelClient::new(SecurityPolicy::default()).unwrap(),
             )),
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
+            digests: crate::commands::attention::DigestCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
             ssh: crate::ssh::SshPool::new(
