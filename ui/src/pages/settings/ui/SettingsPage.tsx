@@ -10,6 +10,7 @@ import type {
   Bot,
   Commands,
   Computer,
+  HostMe,
   InFlightMode,
   Model,
   Provider,
@@ -75,6 +76,16 @@ export interface SettingsPageProps {
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
   writeReviewModel: (model: string | null) => Promise<void>;
   onSpaceRenamed?: (name: string) => void;
+  // The shell's one solo-Local derivation and Member count, so the dialog and
+  // its reads never derive a second, conflicting posture from its own state.
+  soloLocal: boolean;
+  memberCount: number;
+  // The Host identity the shell read for the signed-in Account, and the writer
+  // that keeps it current after a credential change.
+  hostIdentity: HostMe | null;
+  onHostIdentityChange: (identity: HostMe | null) => void;
+  // Whether signing out this Desktop client would lock the User out.
+  lockedOutIfSignedOut: boolean;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -121,6 +132,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSpaceRenamed: props.onSpaceRenamed,
     open,
     section,
+    soloLocal: () => props.soloLocal,
   });
 
   // The parent callbacks stay live getters; everything the model owns is
@@ -401,6 +413,11 @@ export default function SettingsPage(props: SettingsPageProps) {
         onSection={props.onSection}
         mobile={mobile()}
         devicePush={devicePush}
+        soloLocal={props.soloLocal}
+        memberCount={props.memberCount}
+        hostIdentity={props.hostIdentity}
+        onHostIdentityChange={props.onHostIdentityChange}
+        lockedOutIfSignedOut={props.lockedOutIfSignedOut}
       />
     </Show>
   );

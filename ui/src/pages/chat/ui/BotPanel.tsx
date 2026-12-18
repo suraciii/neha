@@ -1747,6 +1747,7 @@ export default function BotPanel(props: BotPanelProps) {
                     <BotStandingWork
                       bot={bot()}
                       account={props.account}
+                      soloLocal={props.soloLocal}
                       users={props.users}
                       standing={props.standing}
                       onLoad={props.onStandingLoad}

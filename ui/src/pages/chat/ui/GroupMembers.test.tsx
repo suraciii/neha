@@ -391,4 +391,52 @@ describe("GroupMembers", () => {
     expect(document.getElementById("group-members-everyone")).toBeTruthy();
     full.unmount();
   });
+
+  it("hides the owner note and Post badge and says Remove in a personal Local Deployment", () => {
+    const withBot: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        {
+          member: { kind: "bot", id: "bot-1" },
+          role: "post",
+          added_by: "u1",
+        } as Group["members"][number],
+      ],
+    } as Group;
+    const bots = [botOf("bot-1", "Scout")];
+    const renderMembers = (soloLocal?: boolean) =>
+      render(() => (
+        <GroupMembers
+          account={account}
+          soloLocal={soloLocal}
+          group={withBot}
+          users={users}
+          bots={bots}
+          computers={[localComputer]}
+          onChange={async () => null}
+          onChangeGrant={async () => null}
+          onChangeSubscription={async () => null}
+          onOpenThreads={() => undefined}
+          onClose={() => {}}
+        />
+      ));
+
+    const solo = renderMembers(true);
+    const soloSection = document.getElementById("group-members-bots")?.closest("section");
+    expect(soloSection?.textContent).not.toContain(t("group.members.addedBy", { name: "Ada" }));
+    expect(soloSection?.textContent).not.toContain(t("group.role.post"));
+    // The owner is the Bot's manager, yet the personal edition offers Remove.
+    expect(soloSection?.textContent).toContain(t("common.remove"));
+    expect(soloSection?.textContent).not.toContain(t("group.members.revoke"));
+    solo.unmount();
+
+    const shared = renderMembers();
+    const sharedSection = document.getElementById("group-members-bots")?.closest("section");
+    expect(sharedSection?.textContent).toContain(t("group.members.addedBy", { name: "Ada" }));
+    expect(sharedSection?.textContent).toContain(t("group.role.post"));
+    expect(sharedSection?.textContent).toContain(t("group.members.revoke"));
+    expect(sharedSection?.textContent).not.toContain(t("common.remove"));
+    shared.unmount();
+  });
 });

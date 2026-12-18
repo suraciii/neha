@@ -444,6 +444,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_at_sign_username_resolves_after_the_email_miss() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path()).await.expect("a store");
+        let token_hash = [9; 32];
+        store
+            .create_operator_token(
+                &token_hash,
+                neha::time::Timestamp::now().as_microseconds() + 600_000_000,
+            )
+            .await
+            .expect("a setup token");
+        let owner = store
+            .claim_local_operator(&token_hash, "alice@contoso.com", "Alice", "", 1)
+            .await
+            .expect("the Local Owner");
+        let found = store
+            .account_by_identifier("alice@contoso.com")
+            .await
+            .expect("a lookup")
+            .expect("the Local Owner by username");
+        assert_eq!(found.id, owner.id);
+
+        // An email Account still resolves by email first.
+        let emailed = store
+            .create_account("bob@example.com", "Bob", "", false, 1)
+            .await
+            .expect("an email Account");
+        let found = store
+            .account_by_identifier("bob@example.com")
+            .await
+            .expect("a lookup")
+            .expect("the email Account");
+        assert_eq!(found.id, emailed.id);
+    }
+
+    #[tokio::test]
     async fn a_link_is_the_last_way_in_only_when_no_other_way_works() {
         // An Account that signed in through its provider stores no password.
         let (store, _directory, account) = account_with_one_link("").await;

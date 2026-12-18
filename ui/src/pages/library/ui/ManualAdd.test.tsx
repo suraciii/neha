@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
@@ -52,5 +52,47 @@ describe("ManualAdd name limits", () => {
   it("keeps the Skill name limit unchanged", () => {
     const view = renderManual({ kind: "skill" });
     expect(element<HTMLInputElement>(view, 'input[name="skill_name"]').maxLength).toBe(64);
+  });
+});
+
+describe("ManualAdd credential scope", () => {
+  it("hides the scope choice and adds a personal server in a personal Local Deployment", async () => {
+    const onAddIntegration = vi.fn(async () => true);
+    const view = renderManual({ soloLocal: true, onAddIntegration });
+    expect(view.container.textContent).not.toContain("Only me");
+    expect(view.container.textContent).not.toContain("Everyone in this Space");
+
+    const form = element<HTMLFormElement>(view, 'form[data-form="mcp-add"]');
+    flush(() => fireEvent.input(nameInput(view, "mcp-add"), { target: { value: "Search" } }));
+    flush(() =>
+      fireEvent.input(
+        element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_url"]'),
+        { target: { value: "https://mcp.example.com/search" } },
+      ),
+    );
+    flush(() =>
+      fireEvent.input(
+        element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_token"]'),
+        { target: { value: "secret" } },
+      ),
+    );
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(onAddIntegration).toHaveBeenCalledWith({
+        name: "Search",
+        url: "https://mcp.example.com/search",
+        scope: "user",
+        token: "secret",
+      }),
+    );
+  });
+
+  it("keeps the Admin scope choice with a Space default outside a personal Local Deployment", () => {
+    const view = renderManual({ isAdmin: true, members: 1 });
+    expect(button(view, "Only me")).toBeTruthy();
+    // An Admin outside solo Local still starts with a Space package preview.
+    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
+    flush(() => fireEvent.click(button(view, "Only me")));
+    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeTruthy();
   });
 });

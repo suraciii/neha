@@ -167,7 +167,7 @@ A Bot can also write files, read them back, and run shell commands in its own fo
 
 ## A Bot does one thing at a time
 
-A Bot works on one request at a time. A Message that arrives while the Bot works joins that request at its next step, so the Bot reads it and carries on with the same work. To start a new request after the current one, choose **Queue for later** in Settings → Personal → Preferences → While a Bot is working, use `neha preference set queue`, or queue one Message. A Message that arrives while the Bot waits for your approval or credential answer queues behind the active Runs. Sending never stops the earlier request.
+A Bot works on one request at a time. A Message that arrives while the Bot works joins that request at its next step, so the Bot reads it and carries on with the same work. To start a new request after the current one, choose **Queue for later** in Settings → Preferences → While a Bot is working, use `neha preference set queue`, or queue one Message. A Message that arrives while the Bot waits for your approval or credential answer queues behind the active Runs. Sending never stops the earlier request.
 
 A Message that answers an open Question settles it instead, and the same run continues.
 
@@ -213,7 +213,7 @@ The Space runs in one terminal. Open another terminal and pair this machine. A S
 target/debug/neha computer pair
 ```
 
-Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal → Personal Computers, choose **Add a computer → Add another computer or server (command line)** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
+Answer `y`. It prints `Paired Computer <id> with <url>.`; the Computer belongs to you. A machine on another network, or a Space behind a proxy or in a container, pairs differently: pass `--space <url>` and the command prints an eight-letter Pairing code, shown as `XXXX-XXXX`, that expires after fifteen minutes. In Settings → Personal Computers (or Settings → Personal → Personal Computers on a multi-member or Hosted Space), choose **Add a computer → Add another computer or server (command line)** and enter the pairing code, or run `neha computer add <code>`. [Computers](computer.md#pair-another-machine) covers both paths.
 
 Then start the daemon and keep this terminal open:
 
@@ -253,7 +253,7 @@ Select the Bot's name in the Chat header to open its overview. On wide screens i
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
-**Settings → Personal → Preferences** groups theme, language and time zone for this browser separately from sending choices that follow you across devices. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
+**Settings → Preferences** groups theme, language and time zone for this browser separately from sending choices that follow you across devices. On a personal Local Space the Settings list is flat (Preferences, Models, Computers, Approvals, Channels, Vault, Notifications, Usage, Devices & security); a multi-member Local Space and every Hosted Deployment keep the Personal and Space groups and the Members page. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
 
 The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
@@ -272,17 +272,17 @@ Choose another Model or thinking level in **Model** or from the Model control be
 
 For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Bot's folder in the Computer's Workspace, the Computer's execution policy with a link to **Settings → Approvals**, and the Computers the Bot may use; current native Local Computers no longer show the older folder-grant or full-access controls. **Settings → Approvals** holds the approval mode, the review Model, and the execution policy of each Local Computer you own. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
-**Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
+**Settings → Models** shows the default Model and connected Providers (under **Space → Models** on a multi-member or Hosted Space). Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 
-**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots, permissions, and working directory. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox starts this machine with its Local Space and keeps every Space you added this computer to online in the background; a dropped daemon retries on its own, and quitting Neha takes this computer offline.
+**Settings → Personal Computers** lists your current machines (under **Personal** on a multi-member or Hosted Space), including paired machines that are offline. Open one to manage its Bots, permissions, and working directory. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox starts this machine with its Local Space and keeps every Space you added this computer to online in the background; a dropped daemon retries on its own, and quitting Neha takes this computer offline.
 
-Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
+Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 
 Desktop activity can skip push notifications while you use a desktop client. [Notifications](notifications.md) explains which notices are skipped and which still arrive.
 
-On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal → Personal Computers, choosing its name and whether it is shared or exclusive. Open its details to rename it or open a Bot's Chat and Screen. An Admin also sets the per-member and per-Space Hosted Computer limits in Settings → Space → Space Computers. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Space → Models.
+On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Personal Computers, choosing its name and whether it is shared or exclusive. Open its details to rename it or open a Bot's Chat and Screen. An Admin also sets the per-member and per-Space Hosted Computer limits in Settings → Space → Space Computers on a multi-member or Hosted Space. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Models.
 
-A Hosted Computer you created offers a reset in Settings → Personal → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
+A Hosted Computer you created offers a reset in Settings → Personal Computers; it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 
@@ -297,7 +297,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin opens Settings → Space → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+On a multi-member Local Space or a Hosted Deployment, an Admin opens Settings → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. A personal Local Space hides Members and invitations; use the CLI to create the invitation, after which the Space becomes multi-member and the full collaboration Settings returns. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
@@ -314,9 +314,9 @@ target/debug/neha invitation revoke <invitation-id>
 
 The invited person opens the link in an app or a browser, chooses a username and password, and joins as a Member. An existing Account signs in and accepts the invitation. A used or revoked Space invitation admits no one. In a Local Space, the link works only from a device that can reach the machine that runs the Space.
 
-On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its settings page, or with `neha bot rename`. The Space Owner or an Admin can turn off **Create a Bot for new Members** in Settings → Space → General, so joining creates no Bot.
+On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its settings page, or with `neha bot rename`. The Space Owner or an Admin can turn off **Create a Bot for new Members** in Settings → General (on a multi-member Local Space or Hosted Space), so joining creates no Bot.
 
-The Space Owner can make the new Member an Admin in Settings → Space → Members & invitations. Open that Member's actions and confirm the role change, or use the CLI:
+The Space Owner can make the new Member an Admin in Settings → Members & invitations (on a multi-member Local Space or Hosted Space). Open that Member's actions and confirm the role change, or use the CLI:
 
 ```bash
 target/debug/neha user list
@@ -431,13 +431,13 @@ target/debug/neha login --url http://neha-<hash>.localhost:7337 --name Ada
 
 When the Deployment has a new root origin, or the saved credential is gone, pass `--url` with the root origin the CLI prints. Then read the old Chat again; it contains every recorded Message.
 
-On a terminal with no password prompt, sign in with a device code instead. Open terminal sign-in under **Account & security**—in the Console on a Hosted Deployment, or under Settings → Personal on a Local Deployment—to copy the command for this Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
+On a terminal with no password prompt, sign in with a device code instead. Open terminal sign-in under **Devices & security** in a personal Local Space, under **Account & security** in the Console on a Hosted Deployment, or under Settings → Personal → Account & security on a multi-member Local Space, to copy the command for this Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
 
 ```bash
 target/debug/neha login --url http://neha-<hash>.localhost:7337 --device-code
 ```
 
-The terminal's session lasts until it signs out; closing the terminal does not end it. End it from **Account & security**—in the Console on a Hosted Deployment, or under Settings → Personal on a Local Deployment—when you no longer need it, and keep its credential private.
+The terminal's session lasts until it signs out; closing the terminal does not end it. End it from the same place—**Devices & security** in a personal Local Space, **Account & security** in the Console on a Hosted Deployment, or Settings → Personal → Account & security on a multi-member Local Space—when you no longer need it, and keep its credential private.
 
 Signing in saves the Deployment credential on this machine, so a second terminal does not sign in again. `neha space list` names the reachable Spaces, and `neha space use <address>` picks one without a new code. `neha whoami` prints the live Account and selected Space Membership; `neha logout` ends the Host Session and removes the credential.
 

@@ -18,6 +18,9 @@ import type { createAccountSectionState, ReadStatus } from "./state";
 export default function AccountPasskeys(props: {
   state: ReturnType<typeof createAccountSectionState>;
   onSessionExpired: () => void;
+  // Reports a changed passkey set so the Account section can re-read the
+  // Host identity that says whether a passkey now exists.
+  onChanged?: () => void;
 }) {
   const { armedPasskeyRemove, setArmedPasskeyRemove } = props.state;
   const [keys, setKeys] = createSignal<Awaited<ReturnType<typeof api.passkeys>> | null>(null);
@@ -111,6 +114,7 @@ export default function AccountPasskeys(props: {
       setNewName("");
       setStatus(t("settings.account.passkeys.added"));
       await load();
+      props.onChanged?.();
     } catch (reason) {
       if (sessionExpired(reason)) return;
       setError(message(reason));
@@ -218,6 +222,7 @@ export default function AccountPasskeys(props: {
       setArmedPasskeyRemove(null);
       setStatus(t("settings.account.passkeys.removed"));
       await load();
+      props.onChanged?.();
     } catch (reason) {
       if (sessionExpired(reason)) return;
       setError(message(reason));

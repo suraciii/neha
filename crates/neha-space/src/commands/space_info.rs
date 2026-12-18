@@ -6,6 +6,15 @@ use crate::commands::{CommandContext, Outcome};
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
 
+/// Returns whether a Space is a personal Local deployment.
+///
+/// Only a Local deployment with at most one User is personal: a second Member
+/// turns the Space back into a collaborative one. The member count reads the
+/// same projection as the User list.
+pub(crate) fn is_solo_local(deployment: DeploymentMode, state: &crate::state::State) -> bool {
+    deployment == DeploymentMode::Local && super::accounts::members(state).len() <= 1
+}
+
 /// Reads the Space's name, authoritative origin, and Computer support.
 ///
 /// The answer is one authority for both the Bot tool and the CLI command:
@@ -34,12 +43,12 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
         .trim_end_matches('/')
         .to_owned();
     let refusal_reason = context.ssh.dial_refusal().map(str::to_owned);
-    let member_count = {
+    let solo_local = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        super::accounts::members(&state).len()
+        is_solo_local(context.deployment, &state)
     };
     let deployment = context.deployment;
     Ok(SpaceInfoResult {
@@ -58,7 +67,7 @@ pub(crate) async fn space_info(context: &CommandContext<'_>) -> Result<SpaceInfo
             },
         },
         deployment_mode: Some(deployment),
-        solo_local: deployment == DeploymentMode::Local && member_count <= 1,
+        solo_local,
     })
 }
 

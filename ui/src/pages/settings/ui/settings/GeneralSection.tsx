@@ -1,7 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { type Account, type DeploymentConfig, isLocalDeployment } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
 import { Input } from "@/shared/ui/Field";
@@ -105,17 +104,6 @@ export default function GeneralSection(props: {
       <section class="settings-section settings-general" ref={sectionElement}>
         <h2 class="settings-section__title">{t("settings.section.general")}</h2>
 
-        <Show when={props.status === "error"}>
-          <Banner
-            tone="error"
-            retryLabel={t("common.retry")}
-            retryDisabled={props.status === "loading"}
-            onRetry={() => void props.onRefresh()}
-          >
-            {t("settings.read.error")}
-          </Banner>
-        </Show>
-
         <Show when={currentSpaceName() !== null}>
           <div class="settings-group">
             <Show
@@ -201,6 +189,7 @@ export default function GeneralSection(props: {
               status={props.status}
               canManage={props.canManage}
               busy={props.busy}
+              onRefresh={props.onRefresh}
               onStandingWorkPaused={props.onStandingWorkPaused}
             />
             <Show when={showMultiMemberPolicies()}>

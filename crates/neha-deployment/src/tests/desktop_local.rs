@@ -3,7 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use data_encoding::BASE32_NOPAD;
 use neha_host::control_plane::desktop::{BROWSER_HANDOFF_KIND, DESKTOP_SESSION_TICKET_KIND};
+use webauthn_authenticator_rs::AuthenticatorBackend;
+use webauthn_authenticator_rs::prelude::{CreationChallengeResponse, Url};
+use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 
 use super::single_origin::SingleFixture;
 use super::*;
@@ -158,6 +162,126 @@ impl Drop for TicketCleanup {
 fn read_ticket_file(path: &Path) -> Value {
     let body = std::fs::read(path).expect("the desktop-session ticket file");
     serde_json::from_slice(&body).expect("the ticket JSON")
+}
+
+/// Returns the current RFC 6238 code for one base32 seed.
+fn totp_code(secret: &str) -> String {
+    let seed = BASE32_NOPAD
+        .decode(secret.as_bytes())
+        .expect("a base32 seed");
+    neha_host::authenticator::code(&seed, neha_host::authenticator::unix_now())
+}
+
+/// Registers one passkey through the real Control Plane routes.
+async fn register_passkey(fixture: &SingleFixture, cookie: &str) {
+    let mut authenticator = SoftPasskey::new(true);
+    let started = post(
+        fixture,
+        "/api/host/passkeys/register/start",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("registration options");
+    let options: CreationChallengeResponse =
+        serde_json::from_value(started["options"].clone()).expect("WebAuthn options");
+    let credential = authenticator
+        .perform_register(
+            Url::parse(&fixture.origin).expect("the origin"),
+            options.public_key,
+            60_000,
+        )
+        .expect("the software authenticator registers");
+    let finished = post(
+        fixture,
+        "/api/host/passkeys/register/finish",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(cookie),
+        Some(json!({
+            "challenge": started["challenge"],
+            "credential": credential,
+            "name": "Phone",
+        })),
+    )
+    .await;
+    assert_eq!(finished.status(), StatusCode::OK);
+}
+
+/// Starts and confirms one Authenticator through the real Control Plane routes.
+async fn enable_authenticator(fixture: &SingleFixture, cookie: &str) {
+    let started = post(
+        fixture,
+        "/api/host/authenticator/start",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("Authenticator setup");
+    let secret = started["secret"]
+        .as_str()
+        .expect("the one-time seed")
+        .to_owned();
+    let confirmed = post(
+        fixture,
+        "/api/host/authenticator/confirm",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(cookie),
+        Some(json!({"code": totp_code(&secret)})),
+    )
+    .await;
+    assert_eq!(confirmed.status(), StatusCode::NO_CONTENT);
+}
+
+/// Joins a second Member to the default Space through the real invitation
+/// acceptance path.
+async fn join_second_member(fixture: &SingleFixture, space_id: Id, owner: Id) -> HostAccount {
+    let cp = &fixture._running.hosting.cp;
+    let owner_account = cp
+        .store()
+        .account(owner)
+        .await
+        .expect("the Owner lookup")
+        .expect("the Owner Account");
+    let (url, _invitation) = cp
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .await
+        .expect("a Space invitation");
+    let token = reqwest::Url::parse(url.as_deref().expect("an invitation URL"))
+        .expect("an invitation URL")
+        .fragment()
+        .expect("the invitation token")
+        .to_owned();
+    let member = cp
+        .store()
+        .create_local_account("member", "Member", "unused-password-hash", false, 1)
+        .await
+        .expect("the second Account");
+    let session = cp
+        .store()
+        .create_session(
+            member.id,
+            "browser",
+            "",
+            &neha_host::store::hash_token("second-member-session"),
+        )
+        .await
+        .expect("the second Member session");
+    cp.accept_space_invitation(&member, &session, &token, None)
+        .await
+        .expect("the invitation is accepted");
+    member
 }
 
 #[tokio::test]
@@ -650,6 +774,10 @@ async fn a_local_desktop_session_ticket_is_private_one_use_and_one_use_only() {
     )
     .await;
     assert_eq!(redeemed.status(), StatusCode::OK);
+    assert!(
+        !ticket_path.exists(),
+        "a redeemed ticket is removed from disk"
+    );
     let header = session_cookie_header(&redeemed);
     assert!(header.contains("HttpOnly"), "{header}");
     let session_cookie_value = session_cookie(&redeemed, "neha_host");
@@ -755,15 +883,11 @@ async fn a_second_member_withdraws_the_desktop_session_ticket() {
         .expect("a ticket refresh")
         .expect("a fresh ticket");
 
-    let member = cp
-        .store()
-        .create_local_account("member", "Member", "unused-password-hash", false, 1)
-        .await
-        .expect("the second Account");
-    cp.store()
-        .ensure_space_member(space_id, member.id, "member")
-        .await
-        .expect("the second Membership");
+    let _member = join_second_member(&fixture, space_id, owner).await;
+    assert!(
+        !ticket_path.exists(),
+        "the second Member's join removes the ticket file promptly"
+    );
 
     // The outstanding ticket is refused and consumed.
     let refused = desktop_post(
@@ -836,6 +960,10 @@ async fn setting_a_password_withdraws_the_desktop_session_ticket() {
     cp.change_password(owner, caller.id, "", "correct horse battery")
         .await
         .expect("the new password");
+    assert!(
+        !ticket_path.exists(),
+        "setting a password removes the ticket file promptly"
+    );
 
     // The caller stays signed in and now has a password.
     let me = fixture
@@ -853,6 +981,34 @@ async fn setting_a_password_withdraws_the_desktop_session_ticket() {
         )
         .await;
     assert_eq!(login.status(), StatusCode::OK);
+
+    // Browser handoff remains an explicit way in after a password is set.
+    let created = post(
+        &fixture,
+        "/api/host/session/browser-handoff",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let code = created.json::<Value>().await.expect("the handoff")["code"]
+        .as_str()
+        .expect("a code")
+        .to_owned();
+    let handed = post(
+        &fixture,
+        "/api/host/session/browser-handoff/redeem",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        None,
+        Some(json!({"code": code})),
+    )
+    .await;
+    assert_eq!(handed.status(), StatusCode::OK);
 
     // The outstanding ticket is refused and consumed; no new one is issued.
     let refused = desktop_post(
@@ -1057,5 +1213,367 @@ async fn a_browser_handoff_signs_in_once_with_60_seconds_and_browser_kind() {
             .await
             .expect("the handoff state")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_owner_cannot_redeem_the_desktop_session_ticket() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, account) = desktop_setup(&fixture, "Owner").await;
+    let owner: Id = serde_json::from_value(account["id"].clone()).expect("an Owner id");
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let ticket = read_ticket_file(&ticket_path)["ticket"]
+        .as_str()
+        .expect("a ticket")
+        .to_owned();
+    let cp = &fixture._running.hosting.cp;
+    cp.store()
+        .disable_account(owner)
+        .await
+        .expect("the disabled Owner");
+
+    let refused = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": ticket}),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        cp.refresh_desktop_session_ticket(space_id, owner)
+            .await
+            .expect("a ticket refresh")
+            .is_none(),
+        "a disabled Account never receives a fresh Desktop ticket"
+    );
+}
+
+#[tokio::test]
+async fn a_cross_origin_request_is_refused_on_every_desktop_route() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, _account) = desktop_setup(&fixture, "Owner").await;
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let ticket = read_ticket_file(&ticket_path)["ticket"]
+        .as_str()
+        .expect("a ticket")
+        .to_owned();
+    let created = post(
+        &fixture,
+        "/api/host/session/browser-handoff",
+        &fixture.authority,
+        Some(&fixture.origin),
+        &[],
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let code = created.json::<Value>().await.expect("the handoff")["code"]
+        .as_str()
+        .expect("a code")
+        .to_owned();
+
+    for (path, cookie, body) in [
+        (
+            "/api/host/setup/desktop",
+            None,
+            Some(json!({"token": "A".repeat(43), "username": "Owner"})),
+        ),
+        (
+            "/api/host/session/desktop",
+            None,
+            Some(json!({"ticket": ticket.clone()})),
+        ),
+        (
+            "/api/host/session/browser-handoff",
+            Some(cookie.as_str()),
+            None,
+        ),
+        (
+            "/api/host/session/browser-handoff/redeem",
+            None,
+            Some(json!({"code": code.clone()})),
+        ),
+    ] {
+        let refused = post(
+            &fixture,
+            path,
+            &fixture.authority,
+            Some("https://attacker.example"),
+            &[],
+            cookie,
+            body,
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // The refusals spent neither credential: the Desktop ticket still redeems.
+    let redeemed = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": ticket}),
+    )
+    .await;
+    assert_eq!(redeemed.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn require_origin_fails_closed_on_repeated_or_unreadable_origin_headers() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let cp = &fixture._running.hosting.cp;
+    let hosts = |map: &mut axum::http::HeaderMap| {
+        map.insert(
+            axum::http::header::HOST,
+            fixture.authority.parse().expect("the Host header"),
+        );
+    };
+    let require = neha_host::control_plane::routes::require_origin;
+
+    let mut absent = axum::http::HeaderMap::new();
+    hosts(&mut absent);
+    assert!(require(&absent, cp).is_ok(), "no Origin is a plain request");
+    let mut valid = axum::http::HeaderMap::new();
+    hosts(&mut valid);
+    valid.insert(
+        axum::http::header::ORIGIN,
+        fixture.origin.parse().expect("the Origin header"),
+    );
+    assert!(
+        require(&valid, cp).is_ok(),
+        "the deployment's own Origin passes"
+    );
+    let mut repeated = axum::http::HeaderMap::new();
+    hosts(&mut repeated);
+    repeated.append(
+        axum::http::header::ORIGIN,
+        fixture.origin.parse().expect("an Origin header"),
+    );
+    repeated.append(
+        axum::http::header::ORIGIN,
+        "https://attacker.example"
+            .parse()
+            .expect("a foreign Origin"),
+    );
+    assert!(
+        require(&repeated, cp).is_err(),
+        "a repeated Origin fails closed instead of looking absent"
+    );
+    let mut unreadable = axum::http::HeaderMap::new();
+    hosts(&mut unreadable);
+    unreadable.append(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_bytes(b"\xff\xfe").expect("an opaque header value"),
+    );
+    assert!(
+        require(&unreadable, cp).is_err(),
+        "a non-UTF-8 Origin fails closed instead of looking absent"
+    );
+}
+
+#[tokio::test]
+async fn a_multi_space_or_email_required_deployment_refuses_desktop_credentials() {
+    // A multi-Space deployment resolves a multi-Space, email-required policy.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the host store");
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let cp = &hosting.cp;
+    let token = "A".repeat(43);
+    assert!(
+        matches!(
+            cp.setup_local_desktop_operator(&token, "owner", "Owner")
+                .await,
+            Err(neha_host::HostingError::Forbidden(_))
+        ),
+        "a multi-Space deployment never issues a passwordless Local Owner"
+    );
+    assert!(
+        cp.refresh_desktop_session_ticket(Id::new(), Id::new())
+            .await
+            .expect("a ticket refresh")
+            .is_none()
+    );
+    assert!(cp.redeem_browser_handoff(&token).await.is_err());
+
+    // A Local policy that requires an email address refuses the same routes.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = HostStore::open(directory.path())
+        .await
+        .expect("the host store");
+    let mut policy = neha_space::config::DeploymentPolicy::resolve(
+        neha_space::config::DeploymentMode::Local,
+        false,
+        Some(DOMAIN),
+        false,
+        false,
+        None,
+    )
+    .expect("a Local policy");
+    policy.security.require_email = true;
+    let hosting = Hosting::for_test_with_policy(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+        policy,
+    );
+    assert!(matches!(
+        hosting
+            .cp
+            .setup_local_desktop_operator(&token, "owner", "Owner")
+            .await,
+        Err(neha_host::HostingError::Forbidden(_))
+    ));
+    assert!(
+        hosting
+            .cp
+            .refresh_desktop_session_ticket(Id::new(), Id::new())
+            .await
+            .expect("a ticket refresh")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_passkey_alone_withdraws_the_desktop_session_ticket_and_file() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, account) = desktop_setup(&fixture, "Owner").await;
+    let owner: Id = serde_json::from_value(account["id"].clone()).expect("an Owner id");
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let cp = &fixture._running.hosting.cp;
+    let outstanding = cp
+        .refresh_desktop_session_ticket(space_id, owner)
+        .await
+        .expect("a ticket refresh")
+        .expect("a fresh ticket");
+
+    register_passkey(&fixture, &cookie).await;
+
+    let me = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the signed-in Account");
+    assert_eq!(me["has_password"], json!(false));
+    assert_eq!(me["has_passkey"], json!(true));
+    assert_eq!(me["has_authenticator"], json!(false));
+    assert!(
+        !ticket_path.exists(),
+        "binding a passkey removes the ticket file promptly"
+    );
+    assert!(
+        cp.auth_state
+            .entries(DESKTOP_SESSION_TICKET_KIND)
+            .await
+            .expect("the ticket state")
+            .is_empty(),
+        "binding a passkey clears every live ticket"
+    );
+    let refused = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": outstanding}),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        cp.refresh_desktop_session_ticket(space_id, owner)
+            .await
+            .expect("a ticket refresh")
+            .is_none(),
+        "a passkey alone withdraws automatic Desktop restore"
+    );
+}
+
+#[tokio::test]
+async fn an_authenticator_alone_withdraws_the_desktop_session_ticket_and_file() {
+    let fixture =
+        SingleFixture::start_with_desktop(neha_space::config::DeploymentMode::Local, false).await;
+    let (cookie, account) = desktop_setup(&fixture, "Owner").await;
+    let owner: Id = serde_json::from_value(account["id"].clone()).expect("an Owner id");
+    let space_id = default_space_id(&fixture, &cookie).await;
+    let ticket_path = desktop_ticket_path(&fixture, space_id);
+    let _cleanup = TicketCleanup(ticket_path.clone());
+    let cp = &fixture._running.hosting.cp;
+    let outstanding = cp
+        .refresh_desktop_session_ticket(space_id, owner)
+        .await
+        .expect("a ticket refresh")
+        .expect("a fresh ticket");
+
+    enable_authenticator(&fixture, &cookie).await;
+
+    let me = fixture
+        .get("/api/host/me", Some(&cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("the signed-in Account");
+    assert_eq!(me["has_password"], json!(false));
+    assert_eq!(me["has_authenticator"], json!(true));
+    assert_eq!(me["has_passkey"], json!(false));
+    assert!(
+        !ticket_path.exists(),
+        "confirming an Authenticator removes the ticket file promptly"
+    );
+    assert!(
+        cp.auth_state
+            .entries(DESKTOP_SESSION_TICKET_KIND)
+            .await
+            .expect("the ticket state")
+            .is_empty(),
+        "confirming an Authenticator clears every live ticket"
+    );
+    let refused = desktop_post(
+        &fixture,
+        "/api/host/session/desktop",
+        None,
+        json!({"ticket": outstanding}),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        cp.refresh_desktop_session_ticket(space_id, owner)
+            .await
+            .expect("a ticket refresh")
+            .is_none(),
+        "a confirmed Authenticator alone withdraws automatic Desktop restore"
     );
 }

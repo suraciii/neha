@@ -57,6 +57,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
+import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/account";
 import {
   ApiError,
   api,
@@ -70,6 +71,7 @@ import {
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
   type Group,
+  type HostMe,
   isLocalDeployment,
   isSoloLocal,
   type ProviderPreviewResult,
@@ -311,6 +313,11 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
+  // The signed-in Account's Host identity: which explicit sign-in factors the
+  // Space holds. It decides whether the Desktop client may sign out without
+  // locking a passwordless personal Local Space out, and the Account pane
+  // reads the same identity instead of keeping a second copy.
+  const [hostIdentity, setHostIdentity] = createSignal<HostMe | null>(null);
   // The Local desktop edition is one person's own Space: its views drop the
   // multi-human collaboration shell while keeping multi-Bot Groups and Boards.
   // A historical Local Space with other members, and every Hosted Deployment,
@@ -322,6 +329,28 @@ export default function App() {
       ? settingsState.users.length
       : Math.max(chatState.users.length, settingsState.users.length);
   const soloLocal = () => isSoloLocal(deployment(), memberCount());
+  // Signing out a no-password, no-passkey personal Local Space in the Desktop
+  // app would leave no way back in; an external browser tab can still sign out
+  // because the Desktop app reopens it.
+  const lockedOutIfSignedOut = () =>
+    lockedOutRule({
+      soloLocal: soloLocal(),
+      isDesktopClient: spacePageBridge() !== null,
+      hasPassword: hostIdentity()?.has_password,
+      hasPasskey: hostIdentity()?.has_passkey,
+    });
+  let hostIdentityRead = 0;
+  async function readHostIdentity(): Promise<void> {
+    const read = ++hostIdentityRead;
+    try {
+      const identity = await api.hostMe();
+      if (read !== hostIdentityRead) return;
+      setHostIdentity(identity);
+    } catch {
+      if (read !== hostIdentityRead) return;
+      setHostIdentity(null);
+    }
+  }
   // The root fallback loads the Console lazily on demand, keeping it out
   // of the Space entry bundle.
   const [hostFallback, setHostFallback] = createSignal(false);
@@ -374,6 +403,7 @@ export default function App() {
     hostedSpaceName: () =>
       hostedSpace()?.name ??
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
+    soloLocal,
     ready: () => session?.ready() ?? false,
   });
   const {
@@ -1009,13 +1039,16 @@ export default function App() {
         // A read that started for the Account that just left must not answer
         // for the next one.
         hostedSpaceRead += 1;
+        hostIdentityRead += 1;
         setHostedSpace(null);
+        setHostIdentity(null);
         // The reader belongs to the Account that opened it; signing out or an
         // expired session drops it before another Account can see it.
         runDetails.reset();
         return;
       }
       void readHostedSpace();
+      void readHostIdentity();
     },
   );
 
@@ -1687,6 +1720,7 @@ export default function App() {
                         <Roster
                           account={account()}
                           soloLocal={soloLocal()}
+                          lockedOutIfSignedOut={lockedOutIfSignedOut()}
                           homeBanner={homeConnectBanner()}
                           bots={chatState.bots}
                           users={chatState.users}
@@ -1997,7 +2031,8 @@ export default function App() {
                             account={account}
                             isAdmin={isAdmin}
                             bots={() => chatState.bots}
-                            members={chatState.users.length}
+                            members={memberCount()}
+                            soloLocal={soloLocal()}
                             setBots={(listed) => updateChat({ bots: listed })}
                             events={libraryEvents}
                             openings={libraryOpenings}
@@ -2053,6 +2088,7 @@ export default function App() {
                                 onRefresh={refreshVault}
                                 onOpenPlugins={manageMcpCredentials}
                                 onHead={setVaultHead}
+                                soloLocal={soloLocal()}
                               />
                             )}
                             onOpenDesktop={(bot) => void openDesktop(bot)}
@@ -2071,6 +2107,11 @@ export default function App() {
                             writeApprovalMode={writeApprovalMode}
                             writeReviewModel={writeReviewModel}
                             onSpaceRenamed={handleSpaceRenamed}
+                            soloLocal={soloLocal()}
+                            memberCount={memberCount()}
+                            hostIdentity={hostIdentity()}
+                            onHostIdentityChange={(identity) => setHostIdentity(identity)}
+                            lockedOutIfSignedOut={lockedOutIfSignedOut()}
                           />
                         </FaultBoundary>
                       </div>

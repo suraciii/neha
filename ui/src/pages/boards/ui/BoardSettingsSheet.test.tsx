@@ -170,6 +170,13 @@ describe("BoardSettingsSheet", () => {
     expect(names).toHaveLength(2);
     expect(names.every((name) => name.includes("Scout"))).toBe(true);
     expect(new Set(names).size).toBe(2);
+    // A shared Space keeps the Bot's Post role Badge.
+    const grants = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")];
+    expect(
+      grants
+        .filter((row) => !row.classList.contains("board-settings__grant--owner"))
+        .every((row) => row.textContent?.includes(t("group.role.post"))),
+    ).toBe(true);
 
     const labels = removals.map((button) => button.getAttribute("aria-label"));
     expect(labels.every((label) => label?.includes("Scout"))).toBe(true);
@@ -300,6 +307,8 @@ describe("BoardSettingsSheet", () => {
     const grants = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")];
     expect(grants).toHaveLength(1);
     expect(grants[0]?.textContent).toContain("Scout");
+    // A personal Local Deployment drops the Bot's redundant Post role Badge.
+    expect(grants[0]?.textContent).not.toContain(t("group.role.post"));
     expect(document.body.textContent).not.toContain("Everyone");
     expect(document.body.textContent).not.toContain("Linus");
     expect(

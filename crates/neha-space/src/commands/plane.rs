@@ -193,6 +193,16 @@ impl CommandPlane {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Returns whether this Space is a personal Local deployment.
+    ///
+    /// The answer is the same one `space_info` reports, so the management
+    /// prompt and the `space_info` tool never disagree about `solo_local`.
+    pub(crate) fn solo_local(&self) -> bool {
+        self.state
+            .read()
+            .is_ok_and(|state| crate::commands::space_info::is_solo_local(self.deployment, &state))
+    }
+
     /// Returns whether a local Account still belongs to this delegated Space.
     pub(crate) async fn delegated_member_active(&self, account: Id) -> Result<bool, ApiError> {
         member_active(

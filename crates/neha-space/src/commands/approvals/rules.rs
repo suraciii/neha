@@ -389,6 +389,10 @@ async fn discover_unnamed_tool(
     if !owned {
         return Ok(());
     }
+    let solo_local = context
+        .state
+        .read()
+        .is_ok_and(|state| crate::commands::space_info::is_solo_local(context.deployment, &state));
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state,
@@ -401,6 +405,7 @@ async fn discover_unnamed_tool(
         bot,
         account,
         false,
+        solo_local,
         neha_bot::run::ScreenOffer::None,
         None,
         None,
@@ -464,6 +469,10 @@ async fn discover_server_tool(
             "the Bot cannot call this server, so a rule about it would never match",
         ));
     }
+    let solo_local = context
+        .state
+        .read()
+        .is_ok_and(|state| crate::commands::space_info::is_solo_local(context.deployment, &state));
     let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state,
@@ -476,6 +485,7 @@ async fn discover_server_tool(
         bot,
         account,
         false,
+        solo_local,
         neha_bot::run::ScreenOffer::None,
         None,
         None,

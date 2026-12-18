@@ -44,6 +44,8 @@ export interface AddedViewProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  // A one-person Local Deployment never offers a Space credential scope.
+  soloLocal?: boolean;
   bots: Bot[];
   packages: InstalledPackage[];
   servers: McpServer[];
@@ -428,6 +430,7 @@ export default function AddedView(props: AddedViewProps) {
               accountId={props.accountId}
               isAdmin={props.isAdmin}
               members={props.members}
+              soloLocal={props.soloLocal}
               busy={props.busy}
               scope={props.scope}
               onScopeChange={props.onScopeChange}

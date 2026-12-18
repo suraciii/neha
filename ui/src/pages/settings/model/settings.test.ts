@@ -1,4 +1,4 @@
-import { createRoot, createStore, flush } from "solid-js";
+import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Account,
@@ -15,7 +15,12 @@ import {
   type SpaceMember,
   type UsageSummaryResult,
 } from "@/shared/api";
-import { createSettings, type SettingsDeps, type SettingsSection } from "./settings";
+import {
+  createSettings,
+  effectiveSettingsSection,
+  type SettingsDeps,
+  type SettingsSection,
+} from "./settings";
 import { emptySettingsState } from "./store";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
@@ -81,6 +86,7 @@ function harness(
   deploymentConfig: DeploymentConfig = config,
   answer?: (name: string, args: unknown) => unknown,
   bootstrap?: SpaceBootstrap,
+  options: { soloLocal?: boolean; reactiveRoute?: boolean } = {},
 ) {
   const spaceBootstrap = vi.spyOn(api, "spaceBootstrap").mockResolvedValue(
     bootstrap ?? {
@@ -111,6 +117,11 @@ function harness(
   );
   const commands = { command, subscribe: vi.fn(async () => {}) } as unknown as Commands;
   const route: { open: boolean; section: SettingsSection | null } = { open: false, section: null };
+  const [openSignal, setOpen] = createSignal(false);
+  const [sectionSignal, setSection] = createSignal<SettingsSection | null>(null);
+  const [soloSignal, setSolo] = createSignal(options.soloLocal === true);
+  const readInFlightMode = vi.fn(async () => {});
+  const readApprovalMode = vi.fn(async () => {});
   let settings!: ReturnType<typeof createSettings>;
   const dispose = createRoot((end) => {
     settings = createSettings({
@@ -128,13 +139,14 @@ function harness(
       computerEvents: () => 0,
       ruleEvents: () => 0,
       loadMutes: vi.fn(async () => {}),
-      readInFlightMode: vi.fn(async () => {}),
+      readInFlightMode,
       writeInFlightMode: vi.fn(async () => {}),
-      readApprovalMode: vi.fn(async () => {}),
+      readApprovalMode,
       writeApprovalMode: vi.fn(async () => {}),
       writeReviewModel: vi.fn(async () => {}),
-      open: () => route.open,
-      section: () => route.section,
+      open: options.reactiveRoute ? openSignal : () => route.open,
+      section: options.reactiveRoute ? sectionSignal : () => route.section,
+      soloLocal: options.reactiveRoute ? soloSignal : () => options.soloLocal === true,
     } satisfies SettingsDeps);
     return () => end();
   });
@@ -148,8 +160,99 @@ function harness(
     onComputerUpdated,
     hostConfig,
     spaceBootstrap,
+    route,
+    readInFlightMode,
+    readApprovalMode,
+    setOpen,
+    setSection,
+    setSolo,
   };
 }
+
+describe("Solo Local settings section authority", () => {
+  it("folds hidden sections onto Preferences only for a personal Local Space", () => {
+    for (const section of [
+      "general",
+      "members",
+      "invitations",
+      "space-usage",
+      "space-computers",
+    ] as const) {
+      expect(effectiveSettingsSection(section, true)).toBe("preferences");
+    }
+    expect(effectiveSettingsSection(null, true)).toBeNull();
+    expect(effectiveSettingsSection("preferences", true)).toBe("preferences");
+    expect(effectiveSettingsSection("computers", true)).toBe("computers");
+    expect(effectiveSettingsSection("account", true)).toBe("account");
+
+    expect(effectiveSettingsSection("invitations", false)).toBe("members");
+    expect(effectiveSettingsSection("general", false)).toBe("general");
+    expect(effectiveSettingsSection("members", false)).toBe("members");
+    expect(effectiveSettingsSection("space-usage", false)).toBe("space-usage");
+    expect(effectiveSettingsSection(null, false)).toBeNull();
+  });
+
+  it("reads Preferences and skips the hidden reads when a solo Local address names a folded section", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    const spaceInvitations = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const local = { ...config, deployment_mode: "local" as const };
+    const h = harness(account, local, undefined, undefined, {
+      soloLocal: true,
+      reactiveRoute: true,
+    });
+
+    h.setOpen(true);
+    h.setSection("general");
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.readInFlightMode).toHaveBeenCalledOnce();
+    expect(h.readApprovalMode).toHaveBeenCalledOnce();
+    expect(spaceInvitations).not.toHaveBeenCalled();
+
+    // A folded Members/Usage/Computers address resolves to the same Preferences
+    // read and never reaches those sections' endpoints.
+    for (const folded of ["members", "space-usage", "space-computers"] as const) {
+      h.setSection(folded);
+      flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(spaceInvitations).not.toHaveBeenCalled();
+    const names = h.command.mock.calls.map(([name]) => name);
+    expect(names).not.toContain("computer_admin_inventory");
+    expect(names).not.toContain("space_quota_get");
+    const spaceUsage = h.command.mock.calls.filter(
+      ([name, args]) =>
+        name === "usage_summary" && (args as { scope?: string } | undefined)?.scope === "space",
+    );
+    expect(spaceUsage).toEqual([]);
+  });
+
+  it("keeps the Members and Space Usage reads for a shared Local Space", async () => {
+    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
+    const spaceInvitations = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const local = { ...config, deployment_mode: "local" as const };
+    const h = harness(account, local, undefined, undefined, {
+      reactiveRoute: true,
+    });
+
+    h.setOpen(true);
+    h.setSection("members");
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(spaceInvitations).toHaveBeenCalled();
+    expect(h.readInFlightMode).not.toHaveBeenCalled();
+
+    h.setSection("space-usage");
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    const names = h.command.mock.calls.map(([name]) => name);
+    expect(names).toContain("space_quota_get");
+  });
+});
 
 describe("Usage reads", () => {
   function usageSummary(scope: "me" | "space"): UsageSummaryResult {

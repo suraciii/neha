@@ -250,4 +250,13 @@ describe("SidebarSchedule", () => {
     expect(pauseFailed.container.textContent).toContain("Could not update scheduled tasks.");
     expect(pauseFailed.container.textContent).not.toContain("standing_work_update");
   });
+
+  it("speaks in the personal voice when a personal Local Deployment pauses Automations", () => {
+    const paused = view({
+      soloLocal: true,
+      standing: standing({ spacePaused: true, rows: [work()] }),
+    });
+    expect(paused.container.textContent).toContain("All Automations are paused.");
+    expect(paused.container.textContent).not.toContain("An admin has paused all Automations");
+  });
 });

@@ -72,6 +72,7 @@ pub(crate) async fn resume_run(
     let links: &ComputerLinks = &plane.links;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
+    let solo_local = plane.solo_local();
     if !plane.delegated_member_active(run.acting).await? {
         return Err(ApiError::forbidden(
             "the acting User is no longer a Member of this Space",
@@ -187,6 +188,7 @@ pub(crate) async fn resume_run(
             run.bot,
             run.acting,
             instructions_only,
+            solo_local,
             screens_for_run,
             Some(run.chat),
             Some(run.id),
@@ -278,6 +280,7 @@ pub(crate) async fn resume_run(
         run.bot,
         run.acting,
         instructions_only,
+        solo_local,
         screens_for_run,
         Some(run.chat),
         Some(run.id),

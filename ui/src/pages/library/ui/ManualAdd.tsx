@@ -11,6 +11,9 @@ export interface ManualAddProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  // A one-person Local Deployment has nobody to share an MCP server with, so
+  // its manual add always uses the reader's own credentials.
+  soloLocal?: boolean;
   /** Whether the Deployment allows a Space Admin to add a custom MCP URL. */
   allowCustomMcpUrls: boolean;
   bots: Bot[];
@@ -53,6 +56,7 @@ interface ScriptDraft {
 
 function CustomMcp(props: {
   isAdmin: boolean;
+  soloLocal: boolean;
   busy: boolean;
   allowCustomMcpUrls: boolean;
   onAdd: ManualAddProps["onAddIntegration"];
@@ -63,10 +67,12 @@ function CustomMcp(props: {
   const [url, setUrl] = createSignal("");
   const [scope, setScope] = createSignal<"space" | "user" | null>(null);
   const [token, setToken] = createSignal("");
-  // An Admin adds a Space package by default, in a one-member Space too; a
-  // Member's own server stays personal. The server enforces the same scope
-  // rules, so this only states the choice the Space would make.
-  const chosenScope = (): "space" | "user" => (props.isAdmin ? (scope() ?? "space") : "user");
+  // An Admin adds a Space package by default, in a one-member Hosted Space too;
+  // a Member's own server stays personal, and a one-person Local Deployment has
+  // no Space choice at all. The server enforces the same scope rules, so this
+  // only states the choice the Space would make.
+  const chosenScope = (): "space" | "user" =>
+    props.soloLocal || !props.isAdmin ? "user" : (scope() ?? "space");
   const spacePackage = () => props.isAdmin && chosenScope() === "space";
   const ready = () => name().trim() !== "" && url().trim() !== "";
   const urlReady = () => url().trim() !== "";
@@ -119,7 +125,7 @@ function CustomMcp(props: {
         </p>
       }
     >
-      <Show when={props.isAdmin}>
+      <Show when={props.isAdmin && !props.soloLocal}>
         <div class="field">
           <span class="field__label">{t("plugins.connection.scope")}</span>
           <SegmentedControl<"space" | "user">
@@ -435,6 +441,7 @@ export default function ManualAdd(props: ManualAddProps) {
       <Show when={kind() === "mcp"}>
         <CustomMcp
           isAdmin={props.isAdmin}
+          soloLocal={props.soloLocal === true}
           busy={props.busy}
           allowCustomMcpUrls={props.allowCustomMcpUrls}
           onAdd={props.onAddIntegration}

@@ -1256,6 +1256,15 @@ describe("SettingsDialog section boundaries", () => {
       loopbackView.baseElement.querySelector('.settings__item[data-section="account"]')
         ?.textContent,
     ).toContain("Devices & security");
+    // A personal Local Space names its own machine and usage without the
+    // multi-member qualifiers.
+    expect(
+      loopbackView.baseElement.querySelector('.settings__item[data-section="computers"]')
+        ?.textContent,
+    ).toBe("Computers");
+    expect(
+      loopbackView.baseElement.querySelector('.settings__item[data-section="usage"]')?.textContent,
+    ).toBe("Usage");
     // A deep link to the folded-away General section lands on Preferences, where
     // the one surviving Space switch now lives.
     expect(
@@ -1330,6 +1339,10 @@ describe("SettingsDialog section boundaries", () => {
     expect(
       multiLocalView.baseElement.querySelector('.settings__item[data-section="members"]'),
     ).toBeTruthy();
+    expect(
+      multiLocalView.baseElement.querySelector('.settings__item[data-section="computers"]')
+        ?.textContent,
+    ).toBe("Personal Computers");
     expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeTruthy();
     expect(
       multiLocalView.baseElement.querySelector('[name="allow_personal_providers"]'),
@@ -1372,6 +1385,54 @@ describe("SettingsDialog section boundaries", () => {
     expect(fold?.open).toBe(true);
     expect(fold?.textContent).toContain("Manage passkeys");
     expect(fold?.textContent).toContain("Password");
+  });
+
+  it("uses the shell's solo posture and member count when they are provided", () => {
+    const local: DeploymentConfig = { ...deployment, deployment_mode: "local" };
+    const solo = renderDialog("general", {
+      soloLocal: true,
+      memberCount: 1,
+      state: { deployment: local, users, members },
+    });
+    expect(solo.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Preferences",
+    );
+    expect(solo.baseElement.querySelector('[data-section="members"]')).toBeNull();
+    solo.unmount();
+
+    // The shell's posture holds while the People read is still loading, so the
+    // dialog never flashes the personal layout over a shared Local Space.
+    const shared = renderDialog("general", {
+      soloLocal: false,
+      memberCount: 2,
+      state: {
+        deployment: local,
+        users: [],
+        members: [],
+        usersStatus: "loading",
+      },
+    });
+    expect(shared.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "General",
+    );
+    expect(shared.baseElement.querySelector('[data-section="members"]')).toBeTruthy();
+  });
+
+  it("wires the Automations read failure to the Policies Retry in a solo Local Space", () => {
+    const onRefreshPolicies = vi.fn(async () => {});
+    const view = renderDialog("preferences", {
+      state: {
+        deployment: { ...deployment, deployment_mode: "local" },
+        users: [users[0] as User],
+        members: [members[0] as SpaceMember],
+        policiesStatus: "error",
+        spaceSettingsLoaded: false,
+      },
+      actions: { onRefreshPolicies },
+    });
+    expect(view.baseElement.textContent).toContain("This could not be read.");
+    fireEvent.click(button(view.baseElement, "Try again"));
+    expect(onRefreshPolicies).toHaveBeenCalledOnce();
   });
 
   it("marks sibling workspace elements inert while open and restores them on unmount", async () => {

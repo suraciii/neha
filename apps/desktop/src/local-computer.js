@@ -157,6 +157,8 @@ function pairingEnv(overrides) {
   const env = { ...process.env, ...overrides };
   delete env.NEHA_RELAY_URL;
   delete env.NEHA_RELAY_TOKEN;
+  // The desktop-hosted sign-in channels belong to the Local Space child only.
+  delete env.NEHA_DESKTOP_LOCAL_AUTH;
   return env;
 }
 

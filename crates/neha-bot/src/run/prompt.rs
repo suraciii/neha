@@ -272,6 +272,13 @@ const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for
 /// guide remains the one authority for the routing rules and approval boundary.
 const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
 
+/// The read-only fact appended after the management guidance in a personal
+/// Local Space.
+///
+/// It stays out of [`SPACE_MANAGEMENT_PROMPT`] so a Hosted or multi-member
+/// prompt is byte-for-byte unchanged and the static anchor stays short.
+const SOLO_LOCAL_SPACE_PROMPT: &str = " This is a personal Local Space (single-user); do not offer multi-user sharing or invitations—read the primary-bot guide before answering collaboration requests.";
+
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
@@ -1919,6 +1926,7 @@ pub fn run_tools_and_skills(
     bot: Id,
     acting: Id,
     instructions_only: bool,
+    solo_local: bool,
     screens: super::ScreenOffer,
     run: Option<Id>,
     chat: Option<Id>,
@@ -2023,6 +2031,9 @@ pub fn run_tools_and_skills(
     }
     if manages_space {
         text.push_str(SPACE_MANAGEMENT_PROMPT);
+        if solo_local {
+            text.push_str(SOLO_LOCAL_SPACE_PROMPT);
+        }
     }
     (tools, text)
 }
@@ -2299,6 +2310,7 @@ mod tests {
             fixture.bot,
             fixture.owner,
             false,
+            false,
             crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
@@ -2334,6 +2346,118 @@ mod tests {
     }
 
     #[test]
+    fn the_solo_local_note_follows_the_management_prompt_only_in_a_personal_space() {
+        let mut fixture = fixture(true, false);
+        fixture
+            .state
+            .primary_bots
+            .insert(fixture.owner, fixture.bot);
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let text = |solo_local| {
+            run_tools_and_skills(
+                &state,
+                fixture.bot,
+                fixture.owner,
+                false,
+                solo_local,
+                crate::run::ScreenOffer::None,
+                Some(fixture.run),
+                Some(fixture.chat),
+                None,
+            )
+            .1
+        };
+        let personal = text(true);
+        assert!(
+            personal.contains(&format!(
+                "{SPACE_MANAGEMENT_PROMPT}{SOLO_LOCAL_SPACE_PROMPT}"
+            )),
+            "a Primary Bot in a personal Space reads the note right after the anchor: {personal}"
+        );
+        let shared = text(false);
+        assert!(
+            !shared.contains(SOLO_LOCAL_SPACE_PROMPT),
+            "a Hosted or multi-member Space gains no personal note: {shared}"
+        );
+        assert!(
+            shared.ends_with(SPACE_MANAGEMENT_PROMPT),
+            "the management anchor stays the last block: {shared}"
+        );
+        assert_eq!(
+            personal,
+            format!("{shared}{SOLO_LOCAL_SPACE_PROMPT}"),
+            "the note is the only byte a personal Space adds"
+        );
+    }
+
+    #[test]
+    fn a_non_management_bot_never_reads_the_solo_local_note() {
+        let mut fixture = fixture(true, false);
+        // Give the owner another Primary Bot so the first one is an ordinary
+        // non-management Bot.
+        let other_computer = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::ComputerCreated,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "computer": other_computer,
+                "owner": fixture.owner,
+                "kind": "hosted",
+                "workspace": "/tmp/other-workspace",
+                "sharing": "exclusive",
+            }),
+            8,
+        );
+        let other = Id::new();
+        apply(
+            &mut fixture.state,
+            EventKind::BotCreated,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "bot": other,
+                "owner": fixture.owner,
+                "name": "Other",
+                "computer": other_computer,
+                "chat": fixture.chat,
+            }),
+            9,
+        );
+        fixture.state.primary_bots.insert(fixture.owner, other);
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let text = |solo_local| {
+            run_tools_and_skills(
+                &state,
+                fixture.bot,
+                fixture.owner,
+                false,
+                solo_local,
+                crate::run::ScreenOffer::None,
+                Some(fixture.run),
+                Some(fixture.chat),
+                None,
+            )
+            .1
+        };
+        let personal = text(true);
+        assert!(
+            !personal.contains(SOLO_LOCAL_SPACE_PROMPT),
+            "an ordinary Bot never learns the management note: {personal}"
+        );
+        assert!(
+            !personal.contains(SPACE_MANAGEMENT_PROMPT),
+            "an ordinary Bot gains no management guidance: {personal}"
+        );
+        assert_eq!(
+            personal,
+            text(false),
+            "a non-management Bot's prompt is byte-for-byte independent of solo_local"
+        );
+    }
+
+    #[test]
     fn a_primary_bot_is_not_statically_offered_the_space_tools() {
         let mut fixture = fixture(true, false);
         fixture
@@ -2345,6 +2469,7 @@ mod tests {
             &state,
             fixture.bot,
             fixture.owner,
+            false,
             false,
             crate::run::ScreenOffer::None,
             Some(fixture.run),
@@ -2375,6 +2500,7 @@ mod tests {
                 &state,
                 fixture.bot,
                 fixture.owner,
+                false,
                 false,
                 crate::run::ScreenOffer::Hosted {
                     takeover: false,
@@ -2497,6 +2623,7 @@ mod tests {
             &state,
             fixture.bot,
             fixture.owner,
+            false,
             false,
             crate::run::ScreenOffer::None,
             Some(fixture.run),
@@ -4072,6 +4199,7 @@ mod tests {
             local.bot,
             local.owner,
             false,
+            false,
             crate::run::ScreenOffer::None,
             Some(local.run),
             Some(local.chat),
@@ -4183,6 +4311,7 @@ mod tests {
             local.bot,
             local.owner,
             false,
+            false,
             crate::run::ScreenOffer::None,
             Some(local.run),
             Some(local.chat),
@@ -4240,6 +4369,7 @@ mod tests {
             fixture.bot,
             fixture.owner,
             false,
+            false,
             crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
@@ -4274,6 +4404,7 @@ mod tests {
                 &state,
                 fixture.bot,
                 fixture.owner,
+                false,
                 false,
                 crate::run::ScreenOffer::Local {
                     app_tools,
@@ -4339,6 +4470,7 @@ mod tests {
             &state,
             fixture.bot,
             fixture.owner,
+            false,
             false,
             crate::run::ScreenOffer::Local {
                 app_tools: crate::run::AppToolsOffer::Legacy,

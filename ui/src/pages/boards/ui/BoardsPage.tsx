@@ -271,8 +271,10 @@ function BoardsIndex(props: {
                         )}
                       </Show>
                       <span class="boards-page__row-meta">
-                        {t("boards.owner")}: {ownerName(board.owner)}
-                        <span aria-hidden="true"> · </span>
+                        <Show when={!props.soloLocal}>
+                          {t("boards.owner")}: {ownerName(board.owner)}
+                          <span aria-hidden="true"> · </span>
+                        </Show>
                         {t("boards.created", { when: dateTimeLabel(board.created) })}
                       </span>
                       <Show when={board.tags.length > 0}>

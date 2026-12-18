@@ -249,6 +249,8 @@ pub struct HostMe {
     pub account: HostAccount,
     pub has_authenticator: bool,
     pub has_password: bool,
+    #[serde(default)]
+    pub has_passkey: bool,
 }
 
 /// The one-time Authenticator enrollment a client scans or types.

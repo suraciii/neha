@@ -18,6 +18,9 @@ export interface PluginConnectionProps {
   accountId: string;
   isAdmin: boolean;
   members: number;
+  // A one-person Local Deployment has no Space to share a credential with, so
+  // its connections always use the reader's own credentials.
+  soloLocal?: boolean;
   busy: boolean;
   scope: "space" | "user";
   onScopeChange: (scope: "space" | "user") => void;
@@ -47,9 +50,10 @@ function authMethodLabel(method: OAuthAuthMethod): string {
 }
 
 // A package's MCP connections. Every signed-in member may attach their own
-// credential; only an Admin in a multi-member Space chooses Space access. The
-// OAuth client an HTTP server signs in with is Admin-only, and it stays folded
-// so the one-button sign-in remains the surface everyone reads.
+// credential; only an Admin in a multi-member Space chooses Space access, and a
+// one-person Local Deployment never offers that choice. The OAuth client an
+// HTTP server signs in with is Admin-only, and it stays folded so the
+// one-button sign-in remains the surface everyone reads.
 export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
@@ -68,7 +72,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [clearArmed, setClearArmed] = createSignal(false);
   let redirectCode: HTMLElement | undefined;
   const canChooseScope = () =>
-    props.isAdmin && props.servers.some((server) => server.scope === "space");
+    !props.soloLocal && props.isAdmin && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
     server.scope === "space" && canChooseScope() ? props.scope : "user";
   const personal = (server: McpServer) =>
