@@ -37,10 +37,12 @@ export interface BotPageRead {
   memories: MemoryList;
 }
 
-// The memory read's place in the order reads were started. An answer about an
-// older record never replaces one the page has already adopted.
+// The memory and rule reads' places in the order reads were started. An answer
+// about an older record or rule list never replaces one the page has already
+// adopted.
 export interface BotPageSnapshot extends BotPageRead {
   memoryRead: number;
+  ruleRead: number;
 }
 
 // One client-side memory write: add an entry, or replace the entry it names.
@@ -111,13 +113,17 @@ export function createBotPage(deps: BotPageDeps) {
   // more when it lands rather than racing it with a second read.
   let memoryReading = false;
   // The newest rules read a Bot page asked for. A rule event's read can
-  // overlap a write's, and the answers may land in any order; only the newest
-  // may replace the list.
+  // overlap a write's or a full-page read, and the answers may land in any
+  // order; only the newest may replace the list. Full-page reads carry the
+  // Bot's rules too, so they take a place in this order as they start.
   let ruleReads = 0;
   // A batch removal raises a rule event for every rule it removes. While the
   // batch runs, that event's read would show the half-removed list; the read
-  // after the loop covers every removal.
-  let batchRemovingRules = false;
+  // after the loop covers every removal. The count belongs to the Bot being
+  // removed from, so opening another Bot during the batch still reads the
+  // opened Bot's rules, and overlapping batches for one Bot keep suppressing
+  // its events until the last one ends.
+  const batchRemovingRules = new Map<string, number>();
 
   // Applies one memory answer when it is newer than the one the page shows. A
   // read that lost the race answers about an older record, so its answer is
@@ -131,20 +137,24 @@ export function createBotPage(deps: BotPageDeps) {
   // Everything one Bot's page shows, read together so the Bot, its Computer,
   // the Computers it may move to, its Models, its rules, and its memory are one
   // answer rather than reads that can disagree with each other. The memory
-  // answer takes its place in the order memory answers are started, so an
+  // and rule answers take their places in the order reads are started, so an
   // event's read that leaves later can land first without being overwritten.
   async function readPage(id: string): Promise<BotPageSnapshot> {
     const memoryRead = ++memoryReads;
+    const ruleRead = ++ruleReads;
     const read = await commands.read(id);
-    return { ...read, memoryRead };
+    return { ...read, memoryRead, ruleRead };
   }
 
   // Adopts one complete page answer. The generation is checked by the caller
   // both before and after this read; only the model publication differs by the
-  // action that asked for it.
+  // action that asked for it. The snapshot's rules are published only when no
+  // newer rule read has started since it did; otherwise the newer read owns
+  // the list and this answer still adopts every other page field.
   function adopt(read: BotPageSnapshot, models: ModelPublication) {
-    const { models: readModels, ...page } = read.page;
-    updateChat(models === "page" ? read.page : page);
+    const { models: readModels, rules: readRules, ...page } = read.page;
+    const published = models === "page" ? { ...page, models: readModels } : page;
+    updateChat(read.ruleRead === ruleReads ? { ...published, rules: readRules } : published);
     // A Bot another User owns hides its Space's Models from this reader. The
     // catalog the roster and Settings read is the Space's own answer, so a
     // shared Bot's empty list does not replace it.
@@ -313,9 +323,11 @@ export function createBotPage(deps: BotPageDeps) {
   // Reads one Bot's rules again, so a change shows without a page reload. A
   // read that lands after the User opened another Bot is dropped.
   async function refreshRules() {
-    if (batchRemovingRules) return;
     const id = pageBot()?.id;
     if (!id) return;
+    // Only the Bot whose rules are being removed suppresses its own event
+    // reads: another Bot opened during the batch still refreshes its list.
+    if (batchRemovingRules.has(id)) return;
     const gen = pageGen;
     const req = ++ruleReads;
     try {
@@ -398,7 +410,7 @@ export function createBotPage(deps: BotPageDeps) {
     updateSettings({ managing: true, manageError: null });
     let failed = false;
     let failure: unknown = null;
-    batchRemovingRules = true;
+    batchRemovingRules.set(id, (batchRemovingRules.get(id) ?? 0) + 1);
     try {
       for (const rule of ruleIds) {
         try {
@@ -409,7 +421,9 @@ export function createBotPage(deps: BotPageDeps) {
         }
       }
     } finally {
-      batchRemovingRules = false;
+      const remaining = (batchRemovingRules.get(id) ?? 0) - 1;
+      if (remaining > 0) batchRemovingRules.set(id, remaining);
+      else batchRemovingRules.delete(id);
     }
     if (gen !== pageGen) return false;
     const req = ++ruleReads;
