@@ -18,19 +18,7 @@ use super::MAX_TOOL_NAME_BYTES;
 pub const MAX_MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
 /// The largest JSON schema the Space accepts from one tool.
 pub const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
-/// The full budget for one on-demand Computer MCP cold start.
-///
-/// The daemon enforces each server's configured `startup_timeout_secs` (at
-/// most [`neha::computer::COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS`]); the Space
-/// waits just past that maximum for the answer.
-pub const COMPUTER_MCP_STARTUP_BUDGET: std::time::Duration =
-    std::time::Duration::from_secs(neha::computer::COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS + 10);
-/// How long automatic discovery waits for a cold Computer MCP server.
-///
-/// Ordinary chat must not wait for a slow or hung local server: a server that
-/// misses this short budget stays a pending group the Model can load on
-/// demand, and warms in the background for later Runs.
-pub const COMPUTER_MCP_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+pub use neha::computer::{COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET};
 
 /// The most model-visible MCP tools a Run receives directly.
 pub const DIRECT_MCP_TOOL_LIMIT: usize = 20;
@@ -128,7 +116,7 @@ pub fn computer_mcp_exposed_tools(
     let server_name = format!("computer:{server}");
     tools
         .into_iter()
-        .filter(|tool| computer_tool_declaration_fits(tool))
+        .filter(computer_tool_declaration_fits)
         .map(|tool| ExposedMcpTool {
             model_name: String::new(),
             server: server_id,

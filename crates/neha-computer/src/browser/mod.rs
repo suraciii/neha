@@ -481,7 +481,7 @@ impl BrowserSession {
             Err(error) if error.context_lost() => {
                 return Err(stale_snapshot(None));
             }
-            Err(error) if matches!(error, CdpError::Timeout) => {
+            Err(CdpError::Timeout) => {
                 return Err("the browser is still loading the page".to_owned());
             }
             Err(error) if error.is_transport() => {

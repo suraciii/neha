@@ -1885,7 +1885,7 @@ impl ComputerLinks {
         let server = server.to_owned();
         tokio::spawn(async move {
             let outcome = tokio::time::timeout(
-                neha_bot::run::COMPUTER_MCP_STARTUP_BUDGET,
+                neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
                 link.mcp_list(id, &server),
             )
             .await;

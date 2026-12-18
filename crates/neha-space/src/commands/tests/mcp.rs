@@ -9118,15 +9118,12 @@ async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other
         vec![other_call.clone()],
     );
     recorder.mcp = catalog;
-    match recorder
+    if let neha_loop::Authorization::Allow(_) = recorder
         .approve(1, &other_call, Id::new(), &[], false)
         .await
         .unwrap()
     {
-        neha_loop::Authorization::Allow(_) => {
-            panic!("a rule for one Computer MCP server must not cover another server's tool")
-        }
-        _ => {}
+        panic!("a rule for one Computer MCP server must not cover another server's tool");
     }
 }
 
@@ -9844,6 +9841,10 @@ async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
         tokio::spawn(async move {
             while let Some(frame) = incoming.recv().await {
                 if let HostFrame::McpList { id, .. } = frame {
+                    // Slower than the short automatic discovery budget (200ms
+                    // under tests), proving an on-demand load keeps the full
+                    // cold-start window.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                     link.deliver(
                         id,
                         Answer::McpTools {

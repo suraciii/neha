@@ -1338,6 +1338,8 @@ pub(crate) async fn discover_tools(
 /// Computer's channel speaks [`neha::computer::COMPUTER_MCP_VERSION`]. A
 /// server that fails or times out becomes one unavailable line and never
 /// blocks the Run or the other servers' tools.
+/// Discovers and exposes the tool list of the Home Computer's local MCP servers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_computer_mcp(
     state: crate::state::StateRef<'_>,
     links: Option<&dyn neha_bot::ports::BotLinksPort>,

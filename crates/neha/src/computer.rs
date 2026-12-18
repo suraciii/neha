@@ -1682,6 +1682,19 @@ pub const COMPUTER_MCP_VERSION: u32 = 23;
 /// The daemon enforces each server's own `startup_timeout_secs`; the Space
 /// waits just past this maximum for a full on-demand cold start.
 pub const COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS: u64 = 300;
+/// The full budget for one on-demand Computer MCP cold start.
+///
+/// The daemon enforces each server's configured `startup_timeout_secs` (at
+/// most [`COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS`]); the Space waits just past
+/// that maximum for the answer.
+pub const COMPUTER_MCP_STARTUP_BUDGET: Duration =
+    Duration::from_secs(COMPUTER_MCP_MAX_STARTUP_TIMEOUT_SECS + 10);
+/// How long automatic discovery waits for a cold Computer MCP server.
+///
+/// Ordinary chat must not wait for a slow or hung local server: a server that
+/// misses this short budget stays a pending group the Model can load on
+/// demand, and warms in the background for later Runs.
+pub const COMPUTER_MCP_DISCOVERY_BUDGET: Duration = Duration::from_secs(3);
 /// The channel version that first carries a Local Computer's native execution.
 ///
 /// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
