@@ -3790,10 +3790,19 @@ mod path_tests {
             &home.join(".nvm/versions/node/v22.0.0/bin"),
             &home.join(".hermes/node/bin"),
             &home.join(".hermes/node/lib/node_modules/npm/bin"),
+            &home.join(".neha/runtime/bin"),
+            &home.join(".neha/runtime/office/bin"),
+            &home.join(".neha/runtime/office/Scripts"),
         ] {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(home.join(".hermes/node/bin/node"), "#!/bin/sh\n").unwrap();
+        std::fs::write(custom_host_bin.join("uv"), "#!/bin/sh\necho user-uv\n").unwrap();
+        std::fs::write(
+            home.join(".neha/runtime/bin/uv"),
+            "#!/bin/sh\necho managed-uv\n",
+        )
+        .unwrap();
         symlink(
             home.join(".hermes/node/bin/node"),
             home.join(".local/bin/node"),
@@ -3858,6 +3867,39 @@ mod path_tests {
             !directories.contains(&home.join(".hermes/node/lib/node_modules/npm/bin")),
             ".hermes internals must not join PATH: {directories:?}"
         );
+        let runtime_bin = home.join(".neha/runtime/bin");
+        let runtime_bin_index = directories
+            .iter()
+            .position(|dir| dir == &runtime_bin)
+            .unwrap_or_else(|| panic!("the managed runtime bin joins PATH: {directories:?}"));
+        let host_index = directories
+            .iter()
+            .position(|dir| dir == &custom_host_bin)
+            .expect("the custom host bin");
+        assert!(
+            runtime_bin_index > host_index,
+            "the managed runtime bin is appended after the inherited PATH, so the user's \
+             own uv and python keep priority: {directories:?}"
+        );
+        for fallback in std::env::split_paths(SHELL_PATH) {
+            let fallback_index = directories
+                .iter()
+                .position(|dir| dir == &fallback)
+                .expect("a system default directory");
+            assert!(
+                runtime_bin_index > fallback_index,
+                "the managed runtime bin stays after system defaults: {directories:?}"
+            );
+        }
+        for excluded in [
+            home.join(".neha/runtime/office/bin"),
+            home.join(".neha/runtime/office/Scripts"),
+        ] {
+            assert!(
+                !directories.contains(&excluded),
+                "the isolated office environment must never join PATH: {directories:?}"
+            );
+        }
     }
 
     #[tokio::test]

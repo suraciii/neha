@@ -662,6 +662,7 @@ async fn group_fixture_with_presence(
                 connection: Some(neha::id::Id::new().to_string()),
                 mcp_servers: vec![],
                 mcp_error: None,
+                office_python: None,
             })
             .unwrap()
             .into(),

@@ -5,8 +5,11 @@
 //! with a minimal `PATH`, so the `bin` directories installed under the
 //! machine user's home are appended after the inherited ones: `rustup`,
 //! `cargo`, `nvm`, `pyenv`, `mise`, `asdf`, `uv`, `pnpm`, `bun`, and `deno`
-//! all keep the programs a coding agent needs below one of them. Discovery is
-//! best effort and read-only; it never changes what a file tool may reach.
+//! all keep the programs a coding agent needs below one of them. The Desktop's
+//! managed `uv` lives in `.neha/runtime/bin`; the isolated office Python under
+//! `.neha/runtime/office` is deliberately not searched here so it can never
+//! shadow the machine user's own `python`/`uv`. Discovery is best effort and
+//! read-only; it never changes what a file tool may reach.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +54,11 @@ const TOOLCHAIN_ROOTS: &[&str] = &[
     "go/bin",
     ".asdf/installs",
     ".mise/installs",
+    // Desktop-managed `uv`, appended after the inherited PATH so a user's own
+    // `uv` still wins. The isolated office environment under
+    // `.neha/runtime/office` never joins PATH; the daemon reports its verified
+    // interpreter path in `DeviceFrame::Hello` instead.
+    ".neha/runtime/bin",
     ".deno/bin",
     ".bun/bin",
     ".pi/agent/bin",
@@ -317,6 +325,37 @@ mod tests {
         assert!(
             !directories.iter().any(|path| path == &home),
             "the home itself never joins PATH: {directories:?}"
+        );
+    }
+
+    #[test]
+    fn the_managed_runtime_bin_is_discovered_without_the_office_environment() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("home");
+        for relative in [
+            ".neha/runtime/bin",
+            ".neha/runtime/office/bin",
+            ".neha/runtime/office/Scripts",
+        ] {
+            std::fs::create_dir_all(home.join(relative)).unwrap();
+        }
+        let home = std::fs::canonicalize(&home).unwrap();
+
+        let directories = toolchain_bin_dirs(&home);
+        assert!(
+            directories.contains(&home.join(".neha/runtime/bin")),
+            "the managed uv bin joins PATH: {directories:?}"
+        );
+        let office = home.join(".neha/runtime/office");
+        for excluded in [office.join("bin"), office.join("Scripts")] {
+            assert!(
+                !directories.contains(&excluded),
+                "the isolated office environment must never join PATH: {directories:?}"
+            );
+        }
+        assert!(
+            !directories.iter().any(|path| path.starts_with(&office)),
+            "nothing under the office environment may join PATH: {directories:?}"
         );
     }
 }

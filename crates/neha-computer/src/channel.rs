@@ -937,6 +937,14 @@ pub enum DeviceFrame {
         /// Absent when the file loaded or the daemon is older.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mcp_error: Option<String>,
+        /// The managed office Python interpreter the Desktop prepared under
+        /// `~/.neha/runtime/office`, when one verified runtime is ready.
+        ///
+        /// Absent in a greeting written before the field existed, from a
+        /// Hosted Worker, or from a machine without a ready runtime; the Space
+        /// then tells its Bots nothing about managed office tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        office_python: Option<String>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -2443,6 +2451,7 @@ mod tests {
                     app_control_driver: Some(AppControlDriver::None),
                     mcp_servers: vec![],
                     mcp_error: None,
+                    office_python: None,
                 },
                 json!({
                     "type": "hello",
@@ -2855,6 +2864,7 @@ mod tests {
             app_control_driver: Some(AppControlDriver::None),
             mcp_servers: vec![],
             mcp_error: None,
+            office_python: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -3273,6 +3283,7 @@ mod working_dir_fallback_tests {
                 tool_count: None,
             }],
             mcp_error: None,
+            office_python: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -3293,5 +3304,71 @@ mod working_dir_fallback_tests {
             panic!("an old greeting decodes as a Hello");
         };
         assert!(mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn a_greeting_round_trips_a_managed_office_python_and_omits_it_when_absent() {
+        let python = r"C:\Users\Ada\.neha\runtime\office\Scripts\python.exe".to_owned();
+        let hello = DeviceFrame::Hello {
+            version: CHANNEL_VERSION,
+            computer: "computer-1".to_owned(),
+            workspace: "/home/me/.neha/workspace".to_owned(),
+            sandbox: false,
+            supports_grants: Some(false),
+            supports_full_access: Some(true),
+            supports_cwd: Some(true),
+            path_style: Some(neha::folder::PathStyle::Windows),
+            supports_screen: Some(true),
+            supports_local_viewing: true,
+            supports_local_control: true,
+            supports_app_control: false,
+            supports_text_input: true,
+            supports_horizontal_wheel: true,
+            supports_app_scroll_target: true,
+            os: Some(PlatformOs::Windows),
+            read_isolation: None,
+            permissions: vec![],
+            origin: None,
+            connection: None,
+            app_control_driver: Some(AppControlDriver::None),
+            mcp_servers: vec![],
+            mcp_error: None,
+            office_python: Some(python.clone()),
+        };
+        let json = serde_json::to_value(&hello).unwrap();
+        assert_eq!(
+            json["office_python"], python,
+            "a reported managed Python travels in the greeting"
+        );
+        assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), hello);
+
+        let mut absent = hello.clone();
+        if let DeviceFrame::Hello { office_python, .. } = &mut absent {
+            *office_python = None;
+        }
+        let json = serde_json::to_value(&absent).unwrap();
+        assert!(
+            json.get("office_python").is_none(),
+            "an absent managed Python is omitted from the greeting: {json}"
+        );
+        assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), absent);
+
+        // A greeting written before the field existed still decodes.
+        let old: DeviceFrame = serde_json::from_value(json!({
+            "type": "hello",
+            "version": CHANNEL_VERSION,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+            "permissions": [],
+        }))
+        .unwrap();
+        let DeviceFrame::Hello { office_python, .. } = old else {
+            panic!("an old greeting decodes as a Hello");
+        };
+        assert_eq!(
+            office_python, None,
+            "an older greeting carries no managed office Python"
+        );
     }
 }
