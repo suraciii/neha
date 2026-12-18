@@ -104,6 +104,7 @@ pub struct DeploymentRuntime {
     pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
     /// The last due Space a wake scan spawned, so a full concurrency budget
     /// rotates through pending Spaces instead of retrying only the oldest.
+    #[cfg(feature = "postgres")]
     pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -1748,6 +1749,7 @@ impl DeploymentRuntime {
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -2244,6 +2246,7 @@ impl DeploymentRuntime {
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -2680,6 +2683,7 @@ impl DeploymentRuntime {
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(feature = "postgres")]
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),

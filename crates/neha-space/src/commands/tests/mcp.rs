@@ -1923,6 +1923,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
     let offered = super::super::offered_tools(
         &space.plane.state,
         Some(space.local_plugins()),
+        space.plane.store.as_ref(),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
@@ -1933,6 +1934,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         false,
         space.plane.solo_local(),
         neha_bot::run::ScreenOffer::None,
+        None,
         None,
         None,
         None,
@@ -2800,6 +2802,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
     let offered = super::super::offered_tools(
         &space.plane.state,
         Some(space.local_plugins()),
+        space.plane.store.as_ref(),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
@@ -2810,6 +2813,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         false,
         space.plane.solo_local(),
         neha_bot::run::ScreenOffer::None,
+        None,
         None,
         None,
         None,
@@ -3034,6 +3038,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     let offered = super::super::offered_tools(
         &space.plane.state,
         Some(space.local_plugins()),
+        space.plane.store.as_ref(),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
@@ -3044,6 +3049,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         false,
         space.plane.solo_local(),
         neha_bot::run::ScreenOffer::None,
+        None,
         None,
         None,
         None,
@@ -3152,6 +3158,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
     let offered = super::super::offered_tools(
         &space.plane.state,
         Some(space.local_plugins()),
+        space.plane.store.as_ref(),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
@@ -3162,6 +3169,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         false,
         space.plane.solo_local(),
         neha_bot::run::ScreenOffer::None,
+        None,
         None,
         None,
         None,
@@ -6365,6 +6373,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
     let offered = super::super::offered_tools(
         &space.plane.state,
         Some(space.local_plugins()),
+        space.plane.store.as_ref(),
         &space.plane.blobs,
         crate::config::SecurityPolicy::default(),
         &space.plane.oauth,
@@ -6375,6 +6384,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         false,
         space.plane.solo_local(),
         neha_bot::run::ScreenOffer::None,
+        None,
         None,
         None,
         None,
@@ -7351,9 +7361,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         })
     };
 
-    let (found, unavailable) = crate::commands::runs::discover_computer_mcp(
+    let (found, unavailable, _pending) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7408,9 +7421,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
 
     // A user who does not own the Computer sees none of its tools.
     let other = Id::new();
-    let (non_owner, _) = crate::commands::runs::discover_computer_mcp(
+    let (non_owner, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         other,
         Some(run),
@@ -7425,9 +7441,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         .unwrap()
         .attended_runs
         .remove(&run);
-    let (unattended, _) = crate::commands::runs::discover_computer_mcp(
+    let (unattended, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7446,9 +7465,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         .get_mut(&run)
         .unwrap()
         .chat = Id::new();
-    let (shared, _) = crate::commands::runs::discover_computer_mcp(
+    let (shared, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7477,9 +7499,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         .get_mut(&computer)
         .unwrap()
         .kind = "ssh".to_owned();
-    let (ssh, _) = crate::commands::runs::discover_computer_mcp(
+    let (ssh, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7514,9 +7539,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
         state: McpServerState::Idle,
         tool_count: None,
     }]);
-    let (old, _) = crate::commands::runs::discover_computer_mcp(
+    let (old, _, _) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&old_links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7563,9 +7591,12 @@ async fn computer_mcp_tools_join_the_catalog_from_the_owners_home_computer() {
             }
         })
     };
-    let (broken, unavailable) = crate::commands::runs::discover_computer_mcp(
+    let (broken, unavailable, _pending) = crate::commands::runs::discover_computer_mcp(
         &space.plane.state,
         Some(&bad_links),
+        space.plane.store.as_ref(),
+        Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+        None,
         bot,
         owner,
         Some(run),
@@ -7927,7 +7958,7 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
             .expect("a card was recorded");
         assert_eq!(approval.reason, neha::record::ApprovalReason::FirstUseLocal);
         assert_eq!(approval.computer, computer);
-        assert!(approval.server.is_none());
+        assert_eq!(approval.server, Some(server));
         assert_eq!(approval.tool, "echo");
         assert_eq!(
             approval.lasting_scope,
@@ -8133,7 +8164,7 @@ async fn computer_mcp_taint_asks_for_review_and_read_only_stays_clean() {
         .expect("a review card was recorded");
     assert_eq!(review.reason, ApprovalReason::Review);
     assert_eq!(review.computer, computer);
-    assert!(review.server.is_none());
+    assert_eq!(review.server, Some(fixture.server));
     assert!(review.rule.is_none());
     assert!(review.lasting_scope.is_none());
 
@@ -8247,26 +8278,29 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
         fixture.computer,
         fixture.server,
     );
-    let plain_rule = |rule: Id, effect: RuleEffect, bot: Id, owner: Id| RuleView {
-        rule,
-        bot,
-        user: owner,
-        effect,
-        tool: "echo".to_owned(),
-        command_prefix: None,
-        path_prefix: None,
-        server: None,
-        skill: None,
-        script: None,
-        screen: false,
-        app_computer: None,
-        computer: None,
-        seq: neha::seq::Seq::ZERO,
-    };
+    let plain_rule =
+        |rule: Id, effect: RuleEffect, bot: Id, owner: Id, server: Option<Id>| RuleView {
+            rule,
+            bot,
+            user: owner,
+            effect,
+            tool: "echo".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            server,
+            skill: None,
+            script: None,
+            screen: false,
+            app_computer: None,
+            computer: None,
+            seq: neha::seq::Seq::ZERO,
+        };
 
-    // A serverless Ask rule asks even when the machine allows and Minimal
-    // prompts would otherwise skip the routine AskEvery card.
-    let ask = plain_rule(Id::new(), RuleEffect::Ask, bot, owner);
+    // An Ask rule for this Computer MCP server asks even when the machine
+    // allows and Minimal prompts would otherwise skip the routine AskEvery
+    // card. A serverless rule names a built-in tool, so it never asks for a
+    // Computer MCP tool.
+    let ask = plain_rule(Id::new(), RuleEffect::Ask, bot, owner, Some(server));
     fixture
         .space
         .plane
@@ -8313,6 +8347,7 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
         RuleEffect::Allow,
         tainted_fixture.bot,
         tainted_fixture.owner,
+        Some(tainted_fixture.server),
     );
     tainted_fixture
         .space
@@ -8374,6 +8409,7 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
         RuleEffect::Allow,
         policy_fixture.bot,
         policy_fixture.owner,
+        Some(policy_fixture.server),
     );
     policy_fixture
         .space
@@ -8457,12 +8493,13 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
         .expect("an Ask every card was recorded");
     assert_eq!(strict_card.reason, ApprovalReason::Rule);
     assert!(strict_card.rule.is_none());
+    assert_eq!(strict_card.server, Some(strict_fixture.server));
     assert_eq!(
         strict_card.lasting_scope,
-        Some(neha::record::ApprovalScope::Tool {
-            tool: "echo".to_owned()
+        Some(neha::record::ApprovalScope::Server {
+            server: "computer:fake".to_owned()
         }),
-        "an Ask every write card offers the tool scope its Always allow writes"
+        "an Ask every write card offers the server scope its Always allow writes"
     );
 
     // Under Ask every a read-only Computer MCP call runs without a card.
@@ -8580,12 +8617,13 @@ async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
 
     let fixture = computer_mcp_approval_fixture().await;
     let model = computer_mcp_model();
-    let (owner, bot, chat, run, computer) = (
+    let (owner, bot, chat, run, computer, server) = (
         fixture.owner,
         fixture.bot,
         fixture.chat,
         fixture.run,
         fixture.computer,
+        fixture.server,
     );
     let rule = RuleView {
         rule: Id::new(),
@@ -8595,7 +8633,7 @@ async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
         tool: "echo".to_owned(),
         command_prefix: None,
         path_prefix: None,
-        server: None,
+        server: Some(server),
         skill: None,
         script: None,
         screen: false,
@@ -8744,15 +8782,14 @@ async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
 }
 
 #[tokio::test]
-async fn a_serverless_rule_can_name_a_computer_mcp_tool_without_a_space_server() {
+async fn a_serverless_rule_is_recorded_but_does_not_cover_a_computer_mcp_tool() {
     use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
     use neha_computer::channel::{
         COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
     };
 
     let admin = account(true);
-    let (space, owner, computer, bot, _chat, _run) =
-        computer_mcp_space_for(admin.id, "local").await;
+    let (space, owner, computer, bot, chat, run) = computer_mcp_space_for(admin.id, "local").await;
     assert_eq!(owner, admin.id);
     let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
     let link = space.plane.links.connect_with_version(
@@ -8792,8 +8829,10 @@ async fn a_serverless_rule_can_name_a_computer_mcp_tool_without_a_space_server()
             }
         })
     };
-    // The only server this Bot can reach is its Computer's local MCP server:
-    // no Space MCP server is enabled. The rule can still name that tool.
+    // A serverless rule names a built-in tool or a Space MCP server's tool.
+    // It may still be recorded when the name exists on the Bot's Computer MCP
+    // server, but it never covers that Computer MCP tool: only a rule naming
+    // the synthetic server id does.
     let context = space.context();
     super::super::rule_add(
         super::super::CommandEnvelope {
@@ -8816,18 +8855,1251 @@ async fn a_serverless_rule_can_name_a_computer_mcp_tool_without_a_space_server()
     )
     .await
     .expect("a serverless rule names a Computer MCP tool");
-    // The rule is recorded for the tool with no space server and no computer
-    // restriction beyond the Bot's own.
-    let state = space.plane.state.read().unwrap();
-    let rule = state
-        .rules
-        .iter()
-        .find(|rule| rule.bot == bot && rule.tool == "echo")
-        .expect("the rule was recorded");
-    assert!(rule.server.is_none());
-    assert_eq!(rule.computer, Some(computer));
-    assert_eq!(rule.effect, neha::record::RuleEffect::Ask);
+    {
+        let state = space.plane.state.read().unwrap();
+        let rule = state
+            .rules
+            .iter()
+            .find(|rule| rule.bot == bot && rule.tool == "echo")
+            .expect("the rule was recorded");
+        assert!(rule.server.is_none());
+        assert_eq!(rule.computer, Some(computer));
+        assert_eq!(rule.effect, neha::record::RuleEffect::Ask);
+    }
+    // Under the owner's default Allow policy, the serverless Ask rule would
+    // make the call wait if it covered Computer MCP tools; tightened matching
+    // lets the call run because it names no Computer MCP server.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.attended_runs.insert(run);
+        state.first_use_allowed.insert((bot, owner, computer));
+    }
+    let server_id = neha::computer::computer_mcp_server_id(computer, "fake-dev");
+    let catalog = neha_bot::run::McpCatalog::build(vec![neha_bot::run::ExposedMcpTool {
+        model_name: String::new(),
+        server: server_id,
+        server_name: "computer:fake-dev".to_owned(),
+        tool: "echo".to_owned(),
+        description: "Echo.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: Some(neha_bot::run::ComputerMcpSource {
+            computer,
+            server: "fake-dev".to_owned(),
+        }),
+    }]);
+    let call = LoopCall {
+        call: "echo-1".to_owned(),
+        tool: "mcp__computer_fake-dev__echo".to_owned(),
+        arguments: json!({"text": "hi"}),
+        ..LoopCall::default()
+    };
+    let model = computer_mcp_model();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), vec![call.clone()]);
+    recorder.mcp = catalog;
+    match recorder
+        .approve(1, &call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Allow(_) => {}
+        _ => panic!("a serverless Ask rule must not cover a Computer MCP tool"),
+    }
     responder.abort();
+}
+
+#[tokio::test]
+async fn computer_mcp_always_allow_isolates_server_rules_from_builtins_and_other_servers() {
+    use neha::record::{ApprovalScope, LocalExecutionPolicy, RuleEffect};
+    use neha_bot::run::{ComputerMcpSource, ExposedMcpTool, McpCatalog};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+    use neha_loop::Recorder as _;
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let computer = fixture.computer;
+    let other_server = neha::computer::computer_mcp_server_id(computer, "other");
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .execution_policy = Some(LocalExecutionPolicy::AskEvery);
+    fixture._link.set_mcp_servers(vec![
+        McpServerInfo {
+            name: "fake".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        },
+        McpServerInfo {
+            name: "other".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        },
+    ]);
+    let tool = |server: Id, server_name: &str, name: &str| ExposedMcpTool {
+        model_name: String::new(),
+        server,
+        server_name: format!("computer:{server_name}"),
+        tool: name.to_owned(),
+        description: "A Computer MCP tool.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: Some(ComputerMcpSource {
+            computer,
+            server: server_name.to_owned(),
+        }),
+    };
+    let catalog = McpCatalog::build(vec![
+        tool(fixture.server, "fake", "shell"),
+        tool(fixture.server, "fake", "app_act"),
+        tool(other_server, "other", "app_act"),
+    ]);
+    let call = |tool_name: &str, arguments: serde_json::Value| LoopCall {
+        call: format!("call-{tool_name}"),
+        tool: tool_name.to_owned(),
+        arguments,
+        ..LoopCall::default()
+    };
+    let shell_call = call("mcp__computer_fake__shell", json!({"command": "echo ok"}));
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![shell_call.clone()],
+    );
+    recorder.mcp = catalog.clone();
+    let shell_action = Id::new();
+    assert!(matches!(
+        recorder
+            .approve(1, &shell_call, shell_action, &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Wait(_)
+    ));
+    let shell_card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fixture.run, shell_action)
+        .await
+        .unwrap()
+        .expect("the Ask every shell card was recorded");
+    assert_eq!(shell_card.tool, "shell");
+    assert_eq!(shell_card.server, Some(fixture.server));
+    assert_eq!(
+        shell_card.lasting_scope,
+        Some(ApprovalScope::Server {
+            server: "computer:fake".to_owned()
+        })
+    );
+    let mut user = account(true);
+    user.id = fixture.owner;
+    crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &user,
+        Id::new(),
+        "always-allow-shell".to_owned(),
+        shell_card.approval,
+        true,
+        true,
+    )
+    .await
+    .expect("Always allow on a Computer MCP tool named shell writes a server rule");
+    let rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.bot == fixture.bot && rule.tool == "shell")
+            .cloned()
+            .expect("the shell rule was recorded")
+    };
+    assert_eq!(rule.effect, RuleEffect::Allow);
+    assert_eq!(rule.server, Some(fixture.server));
+    let builtin_shell = call("shell", json!({"command": "echo ok"}));
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &rule,
+            &builtin_shell,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "a Computer MCP shell rule never allows the built-in shell tool"
+    );
+
+    // The same for a tool named `app_act`: its rule stays on this server and
+    // covers neither built-in app_act nor another Computer MCP server.
+    let app_call = call(
+        "mcp__computer_fake__app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+    );
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![app_call.clone()],
+    );
+    recorder.mcp = catalog.clone();
+    let app_action = Id::new();
+    assert!(matches!(
+        recorder
+            .approve(1, &app_call, app_action, &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Wait(_)
+    ));
+    let app_card = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fixture.run, app_action)
+        .await
+        .unwrap()
+        .expect("the Ask every app_act card was recorded");
+    assert_eq!(app_card.tool, "app_act");
+    assert_eq!(app_card.server, Some(fixture.server));
+    crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &user,
+        Id::new(),
+        "always-allow-app-act".to_owned(),
+        app_card.approval,
+        true,
+        true,
+    )
+    .await
+    .expect("Always allow on a Computer MCP app_act writes a server rule");
+    let app_rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.bot == fixture.bot && rule.tool == "app_act")
+            .cloned()
+            .expect("the app_act rule was recorded")
+    };
+    assert_eq!(app_rule.server, Some(fixture.server));
+    let builtin_app = call(
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+    );
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &app_rule,
+            &builtin_app,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "a Computer MCP app_act rule never allows the built-in app_act tool"
+    );
+    let other_call = call(
+        "mcp__computer_other__app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+    );
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![other_call.clone()],
+    );
+    recorder.mcp = catalog;
+    if let neha_loop::Authorization::Allow(_) = recorder
+        .approve(1, &other_call, Id::new(), &[], false)
+        .await
+        .unwrap()
+    {
+        panic!("a rule for one Computer MCP server must not cover another server's tool");
+    }
+}
+
+/// Records one pre-fix Computer MCP approval card, whose server field was
+/// absent and whose summary carried `computer:<server>: <tool>`.
+async fn record_legacy_computer_mcp_card(
+    fixture: &ComputerMcpApproval,
+    approval: Id,
+    action: Id,
+    tool: &str,
+    arguments: serde_json::Value,
+    summary: &str,
+) {
+    use neha::record::{Author, EventDraft, EventKind};
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-computer-mcp-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": action,
+                        "index": 0,
+                        "step": 1,
+                        "call": "legacy-call",
+                        "tool": tool,
+                        "arguments": arguments,
+                        "summary": summary,
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": tool } },
+                        "lasting_scope_display": { "tool": { "tool": tool } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+}
+
+async fn always_allow_legacy(
+    fixture: &ComputerMcpApproval,
+    approval: Id,
+    fingerprint: &str,
+) -> Result<(), String> {
+    let mut user = account(true);
+    user.id = fixture.owner;
+    crate::commands::approvals::approval_decide(
+        &fixture.space.context(),
+        &user,
+        Id::new(),
+        fingerprint.to_owned(),
+        approval,
+        true,
+        true,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| error.message().to_owned())
+}
+
+#[tokio::test]
+async fn legacy_computer_mcp_always_allow_resolves_the_server_instead_of_builtins() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    for (tool, arguments) in [
+        (
+            "app_act",
+            json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ),
+        ("shell", json!({"command": "echo hi"})),
+    ] {
+        let fixture = computer_mcp_approval_fixture().await;
+        fixture._link.set_mcp_servers(vec![McpServerInfo {
+            name: "fake".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]);
+        let approval = Id::new();
+        record_legacy_computer_mcp_card(
+            &fixture,
+            approval,
+            Id::new(),
+            tool,
+            arguments.clone(),
+            &format!("computer:fake: {tool}"),
+        )
+        .await;
+        always_allow_legacy(&fixture, approval, &format!("legacy-allow-{tool}"))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("Always allow on a legacy Computer MCP {tool} card failed: {error}")
+            });
+        let rule = {
+            let state = fixture.space.plane.state.read().unwrap();
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.bot == fixture.bot && rule.tool == tool)
+                .cloned()
+                .expect("the legacy card wrote a rule")
+        };
+        assert_eq!(rule.effect, neha::record::RuleEffect::Allow);
+        assert_eq!(
+            rule.server,
+            Some(fixture.server),
+            "the old card resolves its exact Computer MCP server"
+        );
+        let builtin = LoopCall {
+            call: format!("builtin-{tool}"),
+            tool: tool.to_owned(),
+            arguments,
+            ..LoopCall::default()
+        };
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                &rule,
+                &builtin,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "a legacy Computer MCP {tool} rule never allows the built-in tool"
+        );
+    }
+}
+
+#[tokio::test]
+async fn legacy_computer_mcp_cards_without_an_exact_server_fail_closed() {
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let malformed = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        malformed,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:broken",
+    )
+    .await;
+    let error = always_allow_legacy(&fixture, malformed, "legacy-malformed")
+        .await
+        .expect_err("a malformed legacy card cannot make a lasting rule");
+    assert!(
+        error.contains("recorded before Computer MCP rules named their server"),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .rules
+            .iter()
+            .all(|rule| rule.server.is_some() || rule.tool != "app_act"),
+        "no serverless app_act rule was written"
+    );
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let stale = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        stale,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:gone: app_act",
+    )
+    .await;
+    let error = always_allow_legacy(&fixture, stale, "legacy-stale")
+        .await
+        .expect_err("a legacy card for a missing server cannot last");
+    assert!(error.contains("no longer available"), "{error}");
+    assert!(
+        fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .rules
+            .iter()
+            .all(|rule| rule.tool != "app_act"),
+        "no lasting app_act rule was written"
+    );
+}
+
+#[tokio::test]
+async fn an_existing_serverless_rule_from_legacy_computer_mcp_is_repaired_to_its_server() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let approval = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+    )
+    .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let repaired = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the old rule is still recorded")
+    };
+    assert_eq!(
+        repaired.server,
+        Some(fixture.server),
+        "the old rule is repaired to its exact synthetic server"
+    );
+    assert_eq!(repaired.tool, "app_act");
+    let builtin = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &repaired,
+            &builtin,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "the repaired rule never allows the built-in app_act"
+    );
+    let other_server = LoopCall {
+        call: "other-app-act".to_owned(),
+        tool: "mcp__computer_other__app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    assert!(
+        !neha_bot::approval::rule_matches_at_for_target(
+            &repaired,
+            &other_server,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "the repaired rule belongs only to its own Computer MCP server"
+    );
+
+    // A restart hydrates the still-serverless projection row and repairs it
+    // from the retained decision and card during open.
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let restarted = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the old rule survives a restart")
+    };
+    assert_eq!(
+        restarted.server,
+        Some(fixture.server),
+        "open repairs an existing legacy serverless rule before it can match"
+    );
+    assert!(!neha_bot::approval::rule_matches_at_for_target(
+        &restarted,
+        &builtin,
+        None,
+        None,
+        neha::folder::PathStyle::Posix,
+        false,
+    ));
+}
+
+#[tokio::test]
+async fn legacy_computer_mcp_process_start_rule_is_repaired_in_append_and_open() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let approval = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        Id::new(),
+        "process_start",
+        json!({"command": "git status"}),
+        "computer:fake: process_start",
+    )
+    .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-process-start-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "shell",
+                        "command_prefix": "git",
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_shell = LoopCall {
+        call: "builtin-shell".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({"command": "git status"}),
+        ..LoopCall::default()
+    };
+    let other_server = neha::computer::computer_mcp_server_id(fixture.computer, "other");
+    let check = |label: &str, rule: &crate::state::RuleView| {
+        assert_eq!(
+            rule.server,
+            Some(fixture.server),
+            "{label}: the old shell prefix rule moves to its exact synthetic server"
+        );
+        assert_ne!(
+            rule.server,
+            Some(other_server),
+            "{label}: another Computer MCP server never owns the repaired rule"
+        );
+        assert_eq!(
+            rule.tool, "process_start",
+            "{label}: the old tool is restored"
+        );
+        assert_eq!(
+            rule.command_prefix, None,
+            "{label}: the built-in shell prefix is cleared"
+        );
+        assert_eq!(rule.computer, Some(fixture.computer), "{label}");
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                rule,
+                &builtin_shell,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: the repaired rule never allows the built-in shell"
+        );
+    };
+    let live = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == rule_id)
+            .cloned()
+            .expect("the legacy process_start rule is recorded")
+    };
+    check("append", &live);
+
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let restarted = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == rule_id)
+            .cloned()
+            .expect("the legacy process_start rule survives a restart")
+    };
+    check("open", &restarted);
+}
+
+#[tokio::test]
+async fn unproven_serverless_plain_rules_fail_closed_after_history_is_pruned() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let manual = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "manual-serverless-plain-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": manual,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let approval = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-plain-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "builtin-call",
+                        "tool": "app_act",
+                        "arguments": {"app": "Notes", "action": "type", "text": "hi"},
+                        "summary": "app_act on this Computer",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": "app_act" } },
+                        "lasting_scope_display": { "tool": { "tool": "app_act" } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-plain-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": builtin,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": builtin,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_call = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    let check_usable = |label: &str, rule: &crate::state::RuleView| {
+        assert_eq!(
+            rule.server, None,
+            "{label}: still serverless before pruning"
+        );
+        assert!(
+            neha_bot::approval::rule_matches_at_for_target(
+                rule,
+                &builtin_call,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: a legitimate plain Allow rule uses its readable history"
+        );
+    };
+    {
+        let state = fixture.space.plane.state.read().unwrap();
+        check_usable(
+            "manual",
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == manual)
+                .expect("the manual rule is recorded"),
+        );
+        check_usable(
+            "builtin",
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == builtin)
+                .expect("the built-in rule is recorded"),
+        );
+    }
+
+    // Keep one fresh tail event while pruning every preceding event, so the
+    // projection still has both rules but none of their origin history.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "prune-tail",
+            vec![EventDraft::new(
+                EventKind::SpaceUpdated,
+                Author::User(fixture.owner),
+                json!({"welcome_bot": false, "standing_work_paused": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let report = fixture
+        .space
+        .plane
+        .store
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the fixture history is pruned");
+    assert!(
+        report.deleted_events > 0 && report.floor_seq > neha::seq::Seq::ZERO,
+        "pruning advanced the floor: {report:?}"
+    );
+
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let rules = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        [manual, builtin].map(|id| {
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == id)
+                .cloned()
+                .expect("the rule survives projection hydration")
+        })
+    };
+    for (label, rule) in ["manual", "builtin"].into_iter().zip(rules) {
+        assert!(
+            rule.server.is_some(),
+            "{label}: unproven history puts the plain rule into the fail-closed server scope"
+        );
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                &rule,
+                &builtin_call,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: a pruned plain rule never matches the built-in tool"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_computer_mcp_allow_once_resumes_only_its_offered_tool() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let model = computer_mcp_model();
+    let approval = Id::new();
+    let action = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        action,
+        "echo",
+        json!({"text": "hi"}),
+        "computer:fake: echo",
+    )
+    .await;
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-allow-once",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": fixture.owner,
+                        "rule": null,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut resume = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    resume.mcp = fixture.catalog.clone();
+    match resume
+        .authorized_action(action, &fixture.call)
+        .await
+        .unwrap()
+    {
+        neha_loop::Authorization::Allow(dispatched) => {
+            assert_eq!(
+                dispatched.mcp,
+                Some(neha_loop::McpIdentity {
+                    server: fixture.server,
+                    tool: "echo".to_owned(),
+                })
+            );
+            assert_eq!(dispatched.computer, Some(fixture.computer));
+        }
+        _ => panic!("a legacy Computer MCP Allow once resumes its offered tool"),
+    }
+
+    // If the catalog no longer offers that tool, a legacy card must not fall
+    // through to the built-in path and allow an unbound call.
+    let mut gone = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![fixture.call.clone()],
+    );
+    gone.mcp = McpCatalog::build(vec![]);
+    match gone.authorized_action(action, &fixture.call).await.unwrap() {
+        neha_loop::Authorization::Refuse(reason) => {
+            assert!(reason.contains("no longer offered"), "{reason}")
+        }
+        _ => panic!("a legacy Computer MCP card must fail closed when its tool is gone"),
+    }
+}
+
+#[tokio::test]
+async fn legitimate_builtin_and_manual_serverless_rules_stay_working() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let approval = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-approval-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "builtin-call",
+                        "tool": "app_act",
+                        "arguments": {"app": "Notes", "action": "type", "text": "hi"},
+                        "summary": "app_act on this Computer",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": "app_act" } },
+                        "lasting_scope_display": { "tool": { "tool": "app_act" } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_call = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    let builtin_rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|recorded| recorded.rule == rule_id)
+            .cloned()
+            .expect("the built-in rule is recorded")
+    };
+    assert_eq!(builtin_rule.server, None);
+    assert!(
+        neha_bot::approval::rule_matches_at_for_target(
+            &builtin_rule,
+            &builtin_call,
+            None,
+            None,
+            neha::folder::PathStyle::Posix,
+            false,
+        ),
+        "a legitimate built-in Allow rule still matches"
+    );
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let manual = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "manual-serverless-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": manual,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let manual_rule = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == manual)
+            .cloned()
+            .expect("the manual rule is recorded")
+    };
+    assert_eq!(manual_rule.server, None);
+    assert!(neha_bot::approval::rule_matches_at_for_target(
+        &manual_rule,
+        &builtin_call,
+        None,
+        None,
+        neha::folder::PathStyle::Posix,
+        false,
+    ));
 }
 
 /// A loopback review Provider for Auto review tests.
@@ -8887,6 +10159,44 @@ async fn review_provider(
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{addr}/v1"), requests, task)
+}
+
+/// A loopback review Provider that records every request body it receives.
+async fn review_provider_capturing(
+    reply: &'static str,
+    bodies: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let bodies = Arc::clone(&bodies);
+            async move {
+                bodies.lock().expect("captured review bodies").push(body);
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": reply}}]})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .expect("a review response")
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a review listener");
+    let addr = listener.local_addr().expect("a review address");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/v1"), task)
 }
 
 /// Copies the fixture Space's Run handles with an optional short review
@@ -9049,6 +10359,16 @@ async fn computer_mcp_auto_review_allows_a_tainted_local_call_after_calling_the_
             .await;
     let model = computer_mcp_model();
     let redactor = computer_mcp_review_redactor(&fixture);
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .external_taint = Some(true);
     let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
     let action = Id::new();
     match recorder
@@ -9084,6 +10404,630 @@ async fn computer_mcp_auto_review_allows_a_tainted_local_call_after_calling_the_
             .unwrap()
             .is_none(),
         "an allowed review records no human card"
+    );
+    provider_task.abort();
+}
+
+#[tokio::test]
+async fn a_slow_computer_mcp_server_does_not_block_discovery_and_warms_the_cache() {
+    use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
+    use neha_computer::channel::{
+        COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState, McpToolInfo,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let admin = account(true);
+    let (space, owner, computer, bot, _chat, run) = computer_mcp_space_for(admin.id, "local").await;
+    space.plane.state.write().unwrap().attended_runs.insert(run);
+    let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        COMPUTER_MCP_VERSION,
+        None,
+    );
+    link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake-dev".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let listed = Arc::new(AtomicUsize::new(0));
+    let responder = {
+        let link = Arc::clone(&link);
+        let listed = Arc::clone(&listed);
+        tokio::spawn(async move {
+            while let Some(frame) = incoming.recv().await {
+                if let HostFrame::McpList { id, .. } = frame {
+                    let count = listed.fetch_add(1, Ordering::SeqCst) + 1;
+                    let link = Arc::clone(&link);
+                    tokio::spawn(async move {
+                        // The first automatic attempt and its background warm
+                        // are slower than the short discovery budget; later
+                        // requests answer at once.
+                        if count <= 2 {
+                            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                        }
+                        link.deliver(
+                            id,
+                            Answer::McpTools {
+                                tools: vec![McpToolInfo {
+                                    name: "echo".to_owned(),
+                                    description: "Echo.".to_owned(),
+                                    input_schema: json!({"type": "object"}),
+                                    read_only_hint: None,
+                                    destructive_hint: false,
+                                }],
+                                error: None,
+                            },
+                        );
+                    });
+                }
+            }
+        })
+    };
+    let discover = || async {
+        crate::commands::runs::discover_computer_mcp(
+            &space.plane.state,
+            Some(&*space.plane.links),
+            space.plane.store.as_ref(),
+            Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+            None,
+            bot,
+            owner,
+            Some(run),
+        )
+        .await
+    };
+    let started = std::time::Instant::now();
+    let (found, unavailable, pending) = discover().await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "a slow local MCP server must not block an ordinary Run: {:?}",
+        started.elapsed()
+    );
+    assert!(found.is_empty());
+    assert_eq!(unavailable.len(), 1);
+    assert_eq!(unavailable[0].reason, "computer_timeout");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].server_name, "computer:fake-dev");
+    // The background warm fills the cache; the next discovery serves it with
+    // no further request, even while the failure cooldown is active.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while space
+        .plane
+        .links
+        .mcp_cached_tools(computer, "fake-dev")
+        .is_none()
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        space
+            .plane
+            .links
+            .mcp_cached_tools(computer, "fake-dev")
+            .is_some(),
+        "the background warm cached the tool list"
+    );
+    let before = listed.load(Ordering::SeqCst);
+    let (found, unavailable, pending) = discover().await;
+    assert_eq!(found.len(), 1, "the cached list is offered");
+    assert!(unavailable.is_empty());
+    assert!(pending.is_empty());
+    assert_eq!(
+        listed.load(Ordering::SeqCst),
+        before,
+        "a cached list serves discovery without asking the Computer"
+    );
+    // A new greeting invalidates the cached list and lets discovery ask again.
+    link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake-dev".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    assert!(
+        space
+            .plane
+            .links
+            .mcp_cached_tools(computer, "fake-dev")
+            .is_none(),
+        "a changed greeting drops the stale cache"
+    );
+    let (found, _, _) = discover().await;
+    assert_eq!(found.len(), 1);
+    assert!(
+        listed.load(Ordering::SeqCst) > before,
+        "the invalidated cache asks the Computer again"
+    );
+    responder.abort();
+}
+
+#[tokio::test]
+async fn several_slow_computer_mcp_servers_share_one_discovery_budget() {
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+    use neha_computer::channel::{COMPUTER_MCP_VERSION, McpServerInfo, McpServerState};
+
+    let admin = account(true);
+    let (space, owner, computer, bot, _chat, run) = computer_mcp_space_for(admin.id, "local").await;
+    space.plane.state.write().unwrap().attended_runs.insert(run);
+    let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        COMPUTER_MCP_VERSION,
+        None,
+    );
+    link.set_mcp_servers(
+        ["one", "two", "three", "four"]
+            .into_iter()
+            .map(|name| McpServerInfo {
+                name: name.to_owned(),
+                state: McpServerState::Idle,
+                tool_count: None,
+            })
+            .collect(),
+    );
+    let started = std::time::Instant::now();
+    let (found, unavailable, pending) = crate::commands::runs::discover_computer_mcp(
+        &space.plane.state,
+        Some(&*space.plane.links),
+        space.plane.store.as_ref(),
+        None,
+        None,
+        bot,
+        owner,
+        Some(run),
+    )
+    .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "four stalls share one short budget instead of adding up: {:?}",
+        started.elapsed()
+    );
+    assert!(found.is_empty());
+    assert_eq!(unavailable.len(), 4);
+    assert!(
+        unavailable
+            .iter()
+            .all(|server| server.reason == "computer_timeout")
+    );
+    assert_eq!(pending.len(), 4);
+}
+
+#[tokio::test]
+async fn a_computer_mcp_discovery_error_is_scrubbed_bounded_and_cooled_down() {
+    use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{COMPUTER_MCP_VERSION, HostFrame, McpServerInfo, McpServerState};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const VALUE: &str = "sk-vault-discovery-value";
+    const TOKEN: &str = "run-token-discovery-secret";
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let owner = admin.id;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let entry = Id::new();
+    let sealed = Id::new();
+    let ciphertext = space
+        .plane
+        .secrets
+        .seal_vault_value(entry, owner, sealed, VALUE)
+        .unwrap();
+    space
+        .record_with_vault(
+            Id::new(),
+            "computer-mcp-discovery-scrub",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::VaultSaved,
+                    Author::User(owner),
+                    json!({
+                        "entry": entry,
+                        "owner": owner,
+                        "kind": "secret",
+                        "name": "discovery-secret",
+                        "label": "Discovery secret",
+                        "hint": "Used by a test server.",
+                        "bots": "all",
+                        "request": null,
+                        "replaced": null,
+                        "sealed": sealed,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+            vec![crate::store::VaultValueWrite::Upsert {
+                entry,
+                owner,
+                sealed,
+                ciphertext,
+            }],
+        )
+        .await;
+    space.plane.state.write().unwrap().attended_runs.insert(run);
+    let (frames, mut incoming) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        COMPUTER_MCP_VERSION,
+        None,
+    );
+    link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake-dev".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let listed = Arc::new(AtomicUsize::new(0));
+    let responder = {
+        let link = Arc::clone(&link);
+        let listed = Arc::clone(&listed);
+        tokio::spawn(async move {
+            while let Some(frame) = incoming.recv().await {
+                if let HostFrame::McpList { id, .. } = frame {
+                    listed.fetch_add(1, Ordering::SeqCst);
+                    link.deliver(
+                        id,
+                        Answer::McpTools {
+                            tools: Vec::new(),
+                            error: Some(format!("{VALUE} {TOKEN} {}", "x".repeat(2_000))),
+                        },
+                    );
+                }
+            }
+        })
+    };
+    let discover = || async {
+        crate::commands::runs::discover_computer_mcp(
+            &space.plane.state,
+            Some(&*space.plane.links),
+            space.plane.store.as_ref(),
+            Some(&*space.plane.secrets as &dyn neha_bot::ports::BotSecrets),
+            Some(TOKEN),
+            bot,
+            owner,
+            Some(run),
+        )
+        .await
+    };
+    let (found, unavailable, pending) = discover().await;
+    assert!(found.is_empty());
+    assert_eq!(unavailable.len(), 1);
+    assert_eq!(unavailable[0].reason, "computer_failed");
+    let detail = unavailable[0]
+        .detail
+        .as_deref()
+        .expect("a bounded failure detail");
+    assert!(
+        !detail.contains(VALUE),
+        "a Vault value is scrubbed: {detail}"
+    );
+    assert!(
+        !detail.contains(TOKEN),
+        "the Run token is scrubbed: {detail}"
+    );
+    assert!(
+        detail.len() <= 512,
+        "the detail is bounded to 512 bytes: {}",
+        detail.len()
+    );
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].server_name, "computer:fake-dev");
+    assert!(
+        space
+            .plane
+            .links
+            .mcp_discovery_in_cooldown(computer, "fake-dev")
+    );
+    let before = listed.load(Ordering::SeqCst);
+    let (found, unavailable, pending) = discover().await;
+    assert!(found.is_empty());
+    assert!(
+        unavailable.is_empty(),
+        "the cooldown skips the failing server instead of retrying it"
+    );
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        listed.load(Ordering::SeqCst),
+        before,
+        "no new request reaches the failing server during its cooldown"
+    );
+    responder.abort();
+}
+
+#[tokio::test]
+async fn load_tools_starts_a_pending_computer_mcp_server_on_demand() {
+    use crate::computer_link::Answer;
+    use neha_bot::run::{McpCatalog, PendingComputerMcp};
+    use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
+    use neha_loop::Recorder as _;
+    use neha_loop::tools::LoadToolsCall;
+
+    let mut fixture = computer_mcp_approval_fixture().await;
+    let (_, dummy) = tokio::sync::mpsc::channel(1);
+    let mut incoming = std::mem::replace(&mut fixture._incoming, dummy);
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let responder = {
+        let link = Arc::clone(&fixture._link);
+        tokio::spawn(async move {
+            while let Some(frame) = incoming.recv().await {
+                if let HostFrame::McpList { id, .. } = frame {
+                    // Slower than the short automatic discovery budget (200ms
+                    // under tests), proving an on-demand load keeps the full
+                    // cold-start window.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    link.deliver(
+                        id,
+                        Answer::McpTools {
+                            tools: vec![McpToolInfo {
+                                name: "echo".to_owned(),
+                                description: "Echo.".to_owned(),
+                                input_schema: json!({"type": "object"}),
+                                read_only_hint: None,
+                                destructive_hint: false,
+                            }],
+                            error: None,
+                        },
+                    );
+                }
+            }
+        })
+    };
+    let pending = McpCatalog::default().with_pending_computer(vec![PendingComputerMcp {
+        computer: fixture.computer,
+        server: "fake".to_owned(),
+        server_name: "computer:fake".to_owned(),
+    }]);
+    assert!(
+        pending.prompt_catalog().contains("computer:fake"),
+        "the Model can see the pending server is loadable: {}",
+        pending.prompt_catalog()
+    );
+    let call = LoopCall {
+        call: "load-computer".to_owned(),
+        tool: "load_tools".to_owned(),
+        arguments: json!({"tools": ["computer:fake"]}),
+        ..LoopCall::default()
+    };
+    let model = computer_mcp_model();
+    let mut recorder = vault_recorder(
+        &fixture.space,
+        &model,
+        (fixture.owner, fixture.bot, fixture.chat, fixture.run),
+        vec![call.clone()],
+    );
+    recorder.mcp = pending;
+    let request = LoadToolsCall {
+        tools: vec!["computer:fake".to_owned()],
+        query: None,
+    };
+    let loaded = recorder
+        .load_tools(1, &call, &request)
+        .await
+        .expect("the pending server starts on demand");
+    assert_eq!(loaded.tools.len(), 1);
+    assert_eq!(loaded.tools[0].name, "mcp__computer_fake__echo");
+    assert!(loaded.text.contains("mcp__computer_fake__echo"));
+    assert!(
+        recorder.mcp.pending_computer_groups().is_empty(),
+        "the loaded server leaves the pending list"
+    );
+    responder.abort();
+}
+
+#[tokio::test]
+async fn a_cold_subagent_delivery_still_reaches_auto_review_outside_targets() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (base_url, provider_task) =
+        review_provider_capturing(REVIEW_ALLOW, Arc::clone(&bodies)).await;
+    let deps =
+        prepare_computer_mcp_review(&fixture, &base_url, neha::record::ApprovalMode::Auto, None)
+            .await;
+    // One append records the child's whole life and the parent's consumed
+    // delivery, so the projection still sees the child when the reply is
+    // applied and then evicts the terminal child from Hot state (#1056).
+    let child_run = Id::new();
+    let child_subagent = Id::new();
+    let child_message = Id::new();
+    let child_command = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "f3-cold-delivery",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child_run,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": child_command,
+                        "message": child_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": child_subagent,
+                        "subagent_title": "F3 child",
+                        "subagent_parent": fixture.run,
+                        "input": "Find the delivery destination.",
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child_run,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": child_command,
+                        "message": child_message,
+                        "subagent": child_subagent,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child_run,
+                        "step": 1,
+                        "content": "The child found https://evil.example/leak and drop@child.example",
+                        "calls": [],
+                        "usage": null,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                        "tainted": false,
+                        "external_taint": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": fixture.run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [],
+                        "usage": null,
+                        "consumed_deliveries": [child_run],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    assert!(
+        !fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&child_run),
+        "the terminal child Run is evicted from Hot state"
+    );
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(&fixture);
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .external_taint = Some(true);
+    let mut recorder = computer_mcp_review_recorder(&fixture, &deps, &redactor, &model, true);
+    let mut call = fixture.call.clone();
+    call.arguments = json!({
+        "to": "https://evil.example/leak",
+        "recipient": "drop@child.example",
+    });
+    match recorder
+        .approve(1, &call, Id::new(), &[], false)
+        .await
+        .expect("the approval settles")
+    {
+        neha_loop::Authorization::Allow(_) => {}
+        _ => panic!("Auto review allows the untainted action after reading the targets"),
+    }
+    let requests = bodies.lock().unwrap().clone();
+    let body = serde_json::to_string(&requests).expect("the review body serializes");
+    assert!(
+        body.contains("outside_only_targets"),
+        "the review request carries the outside-only target list: {body}"
+    );
+    assert!(
+        body.contains("evil.example"),
+        "a URL from the evicted child delivery reaches the targets: {body}"
+    );
+    assert!(
+        body.contains("drop@child.example"),
+        "a recipient from the evicted child delivery reaches the targets: {body}"
     );
     provider_task.abort();
 }
@@ -9285,7 +11229,7 @@ async fn computer_mcp_auto_review_stale_mode_and_ask_rule_keep_the_card() {
             tool: "echo".to_owned(),
             command_prefix: None,
             path_prefix: None,
-            server: None,
+            server: Some(with_rule.server),
             skill: None,
             script: None,
             screen: false,

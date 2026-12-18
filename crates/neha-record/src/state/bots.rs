@@ -372,17 +372,8 @@ where
         state.discard_runs(&all_removed);
     } else {
         // A complete State still finds the Runs by walking its Run history.
+        state.clear_discarded_run_state(&removed_runs);
         state.retain_runs(|_, run| run.bot != data.bot && !chats.contains(&run.chat));
-        for run in &removed_runs {
-            state.remove_run_usage(run);
-            state.remove_attended_run(run);
-            state.remove_handed_off_run(run);
-            state.remove_addressed_by_steer_run(run);
-            state.remove_run_app_context(run);
-        }
-        if !removed_runs.is_empty() {
-            state.retain_run_steer_contexts(|(run_id, _), _| !removed_runs.contains(run_id));
-        }
     }
     state.retain_approvals(|approval| approval.bot != data.bot);
     state.retain_vault_requests(|_, request| request.bot != data.bot);
@@ -400,7 +391,22 @@ where
     state.retain_memories(|_, memory| memory.bot != data.bot);
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);
+    state.retain_first_use_allowed(|(bot, _, _)| *bot != data.bot);
+    state.retain_screen_generations(|(_, bot), _| *bot != Some(data.bot));
+    state.retain_notification_mutes(|(_, scope), _| {
+        *scope != neha::record::NotificationScope::Bot { bot: data.bot }
+    });
+    let removed_bot_skills: std::collections::HashSet<Id> = state
+        .skills()
+        .filter_map(|skill| (skill.bot == Some(data.bot)).then_some(skill.id))
+        .collect();
     state.retain_skills(|skill| skill.bot != Some(data.bot));
+    if !removed_bot_skills.is_empty() {
+        // Preserve Space-library skill consents (`script_run_allowed` ignores
+        // Bot for Space-library skills), removing only consents belonging to
+        // Bot-private skills deleted with this Bot.
+        state.retain_script_runs(|(_, _, skill, _)| !removed_bot_skills.contains(skill));
+    }
     state.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
     // The commit observer purges this Bot's process-local credentials.
     state.retain_standing_work(|_, work| work.bot != data.bot);

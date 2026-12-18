@@ -2532,7 +2532,9 @@ impl RedactingRuntime<'_> {
             // Only a screen_act tail may be deduplicated, and only while the
             // previous picture is still in the model's untrimmed, uncompressed
             // context. An explicit `screenshot` always returns its pixels.
-            let result = self.deduplicate_screen_act_tail(self.computer, &self.inner, result);
+            let result = self
+                .deduplicate_screen_act_tail(self.computer, &self.inner, result)
+                .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
                 return Ok(screen_act_failure(
                     result,
@@ -3363,35 +3365,66 @@ impl RedactingRuntime<'_> {
     /// compaction of this conversation. A picture that may have been pruned or
     /// summarized away is never deduplicated, so the Model always sees it
     /// again when it asks.
-    fn screen_act_tail_can_deduplicate(&self, target: Id) -> bool {
-        let Ok(state) = self.state.read() else {
-            return false;
+    async fn screen_act_tail_can_deduplicate(&self, target: Id) -> bool {
+        let (chat, thread, bot, reply_seq, results_after) = {
+            let Ok(state) = self.state.read() else {
+                return false;
+            };
+            let Some(run) = state.runs.get(&self.run) else {
+                return false;
+            };
+            let Some(previous) = run.actions.iter().rev().find(|action| {
+                action.computer.unwrap_or(self.computer) == target
+                    && action.image.is_some()
+                    && neha::tool::observes_screen(&action.tool, true)
+            }) else {
+                return false;
+            };
+            // Every call the Model asked for is answered with a `Role::Tool`
+            // message, whether it ran as an Action or as a record operation
+            // (`load_tools`, `plan`, `remember`, `subagent_*`, `vault_*`,
+            // `ask_user`). Count the calls after the previous picture from the
+            // replies so a record operation in between moves the picture out
+            // of the projection window too. The current in-flight screenshot
+            // counts: it is already an Action and will be one more tool
+            // result in the next request.
+            let calls_after: usize = state
+                .run_replies(self.run)
+                .iter()
+                .map(|reply| {
+                    if reply.step < previous.step {
+                        0
+                    } else if reply.step == previous.step {
+                        reply.calls.len().saturating_sub(1)
+                    } else {
+                        reply.calls.len()
+                    }
+                })
+                .sum();
+            let actions_after = run
+                .actions
+                .iter()
+                .rev()
+                .take_while(|action| action.id != previous.id)
+                .count();
+            (
+                run.chat,
+                state.run_thread_id(run),
+                run.bot,
+                state.run_reply_seq(self.run, previous.step),
+                calls_after.max(actions_after),
+            )
         };
-        let Some(run) = state.runs.get(&self.run) else {
-            return false;
-        };
-        let Some(previous) = run.actions.iter().rev().find(|action| {
-            action.computer.unwrap_or(self.computer) == target
-                && action.image.is_some()
-                && neha::tool::observes_screen(&action.tool, true)
-        }) else {
-            return false;
-        };
-        let results_after = run
-            .actions
-            .iter()
-            .rev()
-            .take_while(|action| action.id != previous.id)
-            .count();
         if results_after >= neha_loop::KEPT_TOOL_RESULTS {
             return false;
         }
-        let compaction = state
-            .run_thread_id(run)
-            .and_then(|thread| state.thread_compaction(run.chat, thread, run.bot))
-            .or_else(|| state.compaction(run.chat));
+        // Compactions are cold history: `#1056` drops them from Hot state
+        // after every append, so the record's reader is the only authority.
+        let Ok(compaction) = self.store.reader().compaction(chat, thread, bot).await else {
+            return false;
+        };
         if let Some(compaction) = compaction {
-            let Some(reply) = state.run_reply_seq(self.run, previous.step) else {
+            let Some(reply) = reply_seq else {
                 return false;
             };
             if compaction.seq > reply {
@@ -3405,14 +3438,14 @@ impl RedactingRuntime<'_> {
     /// result and drops the duplicate picture while the previous picture is
     /// still in context; a changed picture, a pruned or compacted-away
     /// picture, and every explicit `screenshot` keep their pixels.
-    fn deduplicate_screen_act_tail(
+    async fn deduplicate_screen_act_tail(
         &self,
         target: Id,
         runtime: &RunRuntime,
         mut result: neha_computer::ActionResult,
     ) -> neha_computer::ActionResult {
         if result.status != neha_computer::ActionStatus::Succeeded
-            || !self.screen_act_tail_can_deduplicate(target)
+            || !self.screen_act_tail_can_deduplicate(target).await
         {
             return result;
         }
@@ -6919,10 +6952,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_screen_act_tail_deduplicates_only_while_the_previous_picture_is_in_context() {
-        use neha_computer::{ComputerRuntime as _, ScreenCommand};
-        use neha_record::state::CompactionView;
-
         use super::UNCHANGED_SCREEN_TEXT;
+        use neha_computer::{ComputerRuntime as _, ScreenCommand};
 
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
         let picture = neha_computer::encode_picture(&[0u8; 12], 2, 2).expect("a JPEG");
@@ -7000,7 +7031,27 @@ mod tests {
         );
 
         // A compaction after the previous picture likewise disables dedup.
+        // It is appended through the real ProjectedStore: #1056 evicts Hot
+        // compactions after every append, so the runtime must read the
+        // durable projection rather than `state.compactions`.
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let message = Id::new();
+        let message_event = space
+            .record_events(
+                Id::new(),
+                "f2-message",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "go", "run": run}),
+                )],
+                json!({}),
+            )
+            .await;
+        let message_seq = message_event
+            .last()
+            .expect("the message event was appended")
+            .seq;
         {
             let mut state = space.plane.state.write().unwrap();
             state
@@ -7015,19 +7066,54 @@ mod tests {
                     "screenshot 2x2",
                     Some(&digest),
                 ));
-            state.insert_reply_seq((run, 1), neha::seq::Seq::from_i64(5).expect("a sequence"));
-            state.compactions.insert(
-                (chat, None, bot),
-                CompactionView {
-                    chat,
-                    thread: None,
-                    bot,
-                    up_to_seq: neha::seq::Seq::ZERO,
-                    summary: "summary".to_owned(),
-                    seq: neha::seq::Seq::from_i64(10).expect("a sequence"),
-                },
-            );
         }
+        // The reply whose picture the compaction covers was recorded at an
+        // earlier cursor; the compaction event follows it.
+        space
+            .record(
+                Id::new(),
+                "f2-reply",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "content": null,
+                            "calls": [],
+                            "usage": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .record(
+                Id::new(),
+                "f2-compaction",
+                vec![
+                    EventDraft::new(
+                        EventKind::ChatCompacted,
+                        Author::Bot(bot),
+                        json!({
+                            "chat": chat,
+                            "bot": bot,
+                            "up_to_seq": message_seq,
+                            "summary": "summary",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        assert!(
+            space.plane.state.read().unwrap().compactions.is_empty(),
+            "#1056 evicted the Hot compaction; the durable row is the authority"
+        );
         let screenshot_tail = || neha_loop::ScreenBatch {
             commands: vec![neha_loop::ScreenStep::Command(
                 ScreenCommand::CursorPosition,
@@ -7067,6 +7153,89 @@ mod tests {
         );
         assert!(redacting.take_picture().is_some());
         assert_eq!(neha_loop::KEPT_TOOL_RESULTS, 3);
+
+        // Four recorded non-Action Role::Tool results between the pictures
+        // (load_tools and friends) move the previous picture out of the
+        // projection window exactly as Actions do.
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state
+                .runs
+                .get_mut(&run)
+                .expect("the run")
+                .actions
+                .push(screen_action_view(
+                    "screenshot",
+                    json!({}),
+                    neha::record::ActionStatus::Succeeded,
+                    "screenshot 2x2",
+                    Some(&digest),
+                ));
+        }
+        let calls: Vec<Value> = (0..4)
+            .map(|index| {
+                json!({
+                    "call": format!("load-{index}"),
+                    "tool": "load_tools",
+                    "arguments": {"tools": ["x"]},
+                    "refused": null,
+                })
+            })
+            .collect();
+        space
+            .record(
+                Id::new(),
+                "f2-load-calls",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 2,
+                            "content": null,
+                            "calls": calls,
+                            "usage": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let (inner, mut outgoing, link) =
+            remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+        let redacting = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let call = neha_loop::run::Runtime::serve_on(
+            &redacting,
+            None,
+            Id::new(),
+            neha_loop::SpaceCall::ScreenAct(screenshot_tail()),
+        );
+        let (result, ()) = tokio::join!(call, async {
+            for expected in ["the command frame", "the screenshot frame"] {
+                let neha_computer::channel::HostFrame::Action { id, .. } = outgoing
+                    .recv()
+                    .await
+                    .unwrap_or_else(|| panic!("missing {expected}"))
+                else {
+                    panic!("expected {expected}");
+                };
+                if expected == "the command frame" {
+                    link.deliver(id, answer("10,20"));
+                } else {
+                    link.deliver(id, picture_answer(&picture, "screenshot 2x2 (321 bytes)"));
+                }
+            }
+        });
+        let result = result.expect("screen_act serves");
+        assert!(
+            !result.output.text.contains(UNCHANGED_SCREEN_TEXT),
+            "non-Action tool results also move the picture out of the window: {}",
+            result.output.text
+        );
+        assert!(redacting.take_picture().is_some());
     }
 
     #[tokio::test]

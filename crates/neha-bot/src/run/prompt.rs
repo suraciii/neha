@@ -904,13 +904,13 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
             "unreachable" => "the server did not answer; ask the User to check it in Plugins",
             "failed" => "the server could not be used; ask the User to check it in Plugins",
             "computer_unreachable" => {
-                "the Computer's local MCP server did not answer; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server did not answer; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_timeout" => {
-                "the Computer's local MCP server did not list its tools in time; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server did not list its tools in time; it keeps starting in the background — call load_tools with its `computer:<server>` name when you need it, and ask its owner to check mcp.json on that Computer"
             }
             "computer_failed" => {
-                "the Computer's local MCP server failed; ask its owner to check mcp.json on that Computer"
+                "the Computer's local MCP server failed; call load_tools with its `computer:<server>` name to try starting it, and ask its owner to check mcp.json on that Computer"
             }
             _ => "this deployment refuses it; tell the User what the deployment refuses",
         };

@@ -23,7 +23,7 @@ use sqlx::{Connection as _, Row as _, SqliteConnection};
 
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::projection::ProjectionMetadata;
+use crate::projection::{HydratedProjectionTrust, ProjectionMetadata};
 use crate::state::{GroupMemberView, State};
 use crate::store::Store;
 
@@ -565,11 +565,6 @@ impl SpaceBackend for SqliteSpaceBackend {
             let store = Store::open_with_space(&home, Some(&space_id.to_string()))
                 .await
                 .map_err(crate::space_backend::store)?;
-            let mut state = State::default();
-            store
-                .replay(&mut state)
-                .await
-                .map_err(crate::space_backend::store)?;
             let identity = Identity::open(&home).await?;
             let Some(account) = identity
                 .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
@@ -577,7 +572,48 @@ impl SpaceBackend for SqliteSpaceBackend {
             else {
                 return Ok(DepartureImpact::default());
             };
-            Ok(departure_impact_for_state(&state, account.id))
+            let metadata = store
+                .projection_metadata()
+                .await
+                .map_err(crate::space_backend::store)?;
+            match metadata.trust_and_hydrate(store.build_schema_version()) {
+                HydratedProjectionTrust::Fresh => Ok(DepartureImpact::default()),
+                HydratedProjectionTrust::Trusted(state) => {
+                    let pages = store
+                        .reader()
+                        .pages_by_owner(account.id)
+                        .await
+                        .map_err(crate::space_backend::store)?;
+                    Ok(departure_impact_for_state_and_pages(
+                        &state, &pages, account.id,
+                    ))
+                }
+                HydratedProjectionTrust::CatchUp { state, from_seq } => {
+                    let (state, _) = store
+                        .catch_up_projections(*state, from_seq)
+                        .await
+                        .map_err(crate::space_backend::store)?;
+                    let pages = store
+                        .reader()
+                        .pages_by_owner(account.id)
+                        .await
+                        .map_err(crate::space_backend::store)?;
+                    Ok(departure_impact_for_state_and_pages(
+                        &state, &pages, account.id,
+                    ))
+                }
+                HydratedProjectionTrust::Rebuild(_) => {
+                    let mut state = State::default();
+                    store
+                        .replay(&mut state)
+                        .await
+                        .map_err(crate::space_backend::store)?;
+                    Ok(departure_impact_for_state(&state, account.id))
+                }
+                HydratedProjectionTrust::Corrupt(reason) => Err(crate::space_backend::store(
+                    crate::store::StoreError::Corrupt(reason),
+                )),
+            }
         })
     }
 
@@ -1011,7 +1047,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_read_directory_direct_reads_space_entities_without_replay_and_falls_back() {
+    async fn sqlite_read_directory_direct_reads_canonical_tables_without_replay_and_falls_back() {
         let directory = tempfile::tempdir().unwrap();
         let space_id = Id::new();
         let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
@@ -1142,5 +1178,155 @@ mod tests {
         fallback_roles.sort_by_key(|(id, _)| *id);
         assert_eq!(fallback_roles, expected_roles);
         assert_eq!(fallback.roster_seq, None);
+    }
+
+    #[tokio::test]
+    async fn sqlite_departure_impact_succeeds_on_pruned_space_without_replay() {
+        let directory = tempfile::tempdir().unwrap();
+        let space_id = Id::new();
+        let home = Home::open(directory.path().join(space_id.to_string())).unwrap();
+        let store = std::sync::Arc::new(
+            Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .unwrap(),
+        );
+        let projected = crate::store::ProjectedStore::open(store.clone())
+            .await
+            .unwrap();
+        let identity = Identity::open(&home).await.unwrap();
+        let owner = identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "owner-sub",
+                "Owner",
+                Role::Owner,
+            )
+            .await
+            .unwrap();
+        let member = identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "member-sub",
+                "Member",
+                Role::Member,
+            )
+            .await
+            .unwrap();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let shared_page = Id::new();
+        let private_page = Id::new();
+        let old_ts = neha::time::Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let now = neha::time::Timestamp::from_microseconds(
+            old_ts.as_microseconds() + 30 * 86_400 * 1_000_000,
+        )
+        .unwrap();
+        projected
+            .append(
+                crate::store::AppendRequest::new(
+                    Id::new(),
+                    "sqlite-pruned-departure".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner.id),
+                            json!({"display_name": "Owner", "is_admin": true}),
+                        ),
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(member.id),
+                            json!({"display_name": "Member", "is_admin": false}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(member.id),
+                            json!({
+                                "computer": computer,
+                                "owner": member.id,
+                                "kind": "hosted",
+                                "workspace": "/tmp/ws",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(member.id),
+                            json!({
+                                "bot": bot,
+                                "owner": member.id,
+                                "name": "SharedBot",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotAccessChanged,
+                            Author::User(member.id),
+                            json!({
+                                "bot": bot,
+                                "access": {"kind": "everyone"},
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(member.id),
+                            json!({"chat": chat, "owner": member.id, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::PageCreated,
+                            Author::Bot(bot),
+                            json!({
+                                "page": shared_page,
+                                "owner": member.id,
+                                "bot": bot,
+                                "source_chat": chat,
+                                "title": "Shared Page",
+                            }),
+                        )
+                        .acting(member.id),
+                        EventDraft::new(
+                            EventKind::PageAccessChanged,
+                            Author::User(member.id),
+                            json!({
+                                "page": shared_page,
+                                "previous": {"kind": "owner_only"},
+                                "access": {"kind": "space"},
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::PageCreated,
+                            Author::Bot(bot),
+                            json!({
+                                "page": private_page,
+                                "owner": member.id,
+                                "bot": bot,
+                                "source_chat": chat,
+                                "title": "Private Page",
+                            }),
+                        )
+                        .acting(member.id),
+                    ],
+                )
+                .with_at(old_ts),
+            )
+            .await
+            .unwrap();
+        let pruned = projected.prune_events(7, 2, now).await.unwrap();
+        assert!(
+            pruned.floor_seq > Seq::ZERO && pruned.deleted_events > 0,
+            "expected events to be pruned before departure_impact"
+        );
+        drop(identity);
+        drop(projected);
+        drop(store);
+
+        let backend = SqliteSpaceBackend::new(directory.path().to_path_buf());
+        let impact = backend
+            .departure_impact(space_id, "member-sub")
+            .await
+            .expect("departure_impact must hydrate canonical tables on a pruned SQLite Space");
+        assert_eq!(impact.shared_bots, 1);
+        assert_eq!(impact.shared_pages_to_archive, 1);
+        assert_eq!(impact.private_pages_deleted, 1);
     }
 }

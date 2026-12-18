@@ -652,6 +652,7 @@ async fn wait_for_file(path: &Path) {
 }
 
 /// Waits for a killed process to be gone, or for the kernel to report it gone.
+#[allow(unsafe_code)]
 async fn wait_until_gone(pid: u32) -> bool {
     let deadline = tokio::time::Instant::now() + CLEANUP_WAIT;
     loop {

@@ -2026,30 +2026,59 @@ impl RecordBackend for SqliteStore {
                     deleted_events: 0,
                 });
             }
-            let target_floor = self
-                .writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::advance_event_prune_floor(
-                            &mut exec,
-                            retention_days,
-                            min_keep_events,
-                            now,
-                        )
-                        .await
-                    })
-                })
+            let plan = {
+                let mut read = DbRead::acquire_sqlite(&self.reader)
+                    .await
+                    .map_err(sql_error)?;
+                auxiliary::plan_event_prune_floor(
+                    &mut read.exec(),
+                    retention_days,
+                    min_keep_events,
+                    now,
+                )
                 .await
-                .map_err(StoreError::from)?;
-            if target_floor == Seq::ZERO {
-                return Ok(PruneEventsReport {
-                    floor_seq: Seq::ZERO,
-                    deleted_events: 0,
-                });
-            }
-            let target = target_floor.as_i64();
+                .map_err(StoreError::from)?
+            };
+            let mut floor_seq = plan.current_floor;
             let mut deleted_events = 0_u64;
-            loop {
+            while floor_seq < plan.target_floor {
+                let step_upper_i64 = plan.target_floor.as_i64().min(
+                    floor_seq
+                        .as_i64()
+                        .saturating_add(auxiliary::PRUNE_FLOOR_STEP),
+                );
+                let step_upper = Seq::from_i64(step_upper_i64)
+                    .ok_or_else(|| StoreError::Corrupt("computed floor_seq".to_owned()))?;
+                let (safe_floor, hit_barrier) = {
+                    let mut read = DbRead::acquire_sqlite(&self.reader)
+                        .await
+                        .map_err(sql_error)?;
+                    auxiliary::scan_prune_floor_step(
+                        &mut read.exec(),
+                        floor_seq,
+                        step_upper,
+                        plan.cutoff_at,
+                    )
+                    .await
+                    .map_err(StoreError::from)?
+                };
+                if safe_floor <= floor_seq {
+                    break;
+                }
+                let committed = self
+                    .writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::commit_event_prune_floor(&mut exec, safe_floor).await
+                        })
+                    })
+                    .await
+                    .map_err(StoreError::from)?;
+                if committed <= floor_seq {
+                    break;
+                }
+                floor_seq = committed;
+                let target = floor_seq.as_i64();
                 let batch_deleted = self
                     .writer
                     .run_tx(move |mut exec| {
@@ -2070,13 +2099,42 @@ impl RecordBackend for SqliteStore {
                     .await
                     .map_err(StoreError::from)?;
                 deleted_events = deleted_events.saturating_add(batch_deleted);
-                if batch_deleted < RETENTION_DELETE_BATCH_SIZE as u64 {
+                if hit_barrier || committed < safe_floor {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
+            if floor_seq > Seq::ZERO {
+                let target = floor_seq.as_i64();
+                loop {
+                    let batch_deleted = self
+                        .writer
+                        .run_tx(move |mut exec| {
+                            Box::pin(async move {
+                                let mut q = exec.sql();
+                                q.push(
+                                    "DELETE FROM events \
+                                     WHERE seq IN ( \
+                                       SELECT seq FROM events WHERE seq <= ",
+                                )
+                                .bind(target)
+                                .push(" ORDER BY seq ASC LIMIT ")
+                                .bind(RETENTION_DELETE_BATCH_SIZE)
+                                .push(")");
+                                exec.execute(q).await.map_err(SqlError::from)
+                            })
+                        })
+                        .await
+                        .map_err(StoreError::from)?;
+                    deleted_events = deleted_events.saturating_add(batch_deleted);
+                    if batch_deleted < RETENTION_DELETE_BATCH_SIZE as u64 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
             Ok(PruneEventsReport {
-                floor_seq: target_floor,
+                floor_seq,
                 deleted_events,
             })
         })
@@ -2346,6 +2404,21 @@ impl RecordBackend for SqliteStore {
             (async move {
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 billing::all_members_month_space_spend(&mut read.exec(), &month_key).await
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, neha_record::billing::MemberComputeTotals>, StoreError>>
+    {
+        Box::pin(async move {
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::compute_totals_by_member(&mut read.exec(), since).await
             })
             .await
             .map_err(StoreError::from)

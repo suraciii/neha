@@ -149,6 +149,9 @@ where
             state.retain_group_order(|known| *known != group);
             state.remove_group_threads(group);
             state.remove_chat_runs(&group);
+            state.retain_notification_mutes(|(_, scope), _| {
+                *scope != neha::record::NotificationScope::Group { group }
+            });
         }
     }
 
@@ -226,6 +229,10 @@ where
         .collect::<std::collections::HashSet<_>>();
     state.retain_computers(|id, _| !computers.contains(id));
     state.retain_computer_order(|id| !computers.contains(id));
+    if !computers.is_empty() {
+        state.retain_computer_grants(|(computer, _)| !computers.contains(computer));
+        state.retain_screen_generations(|(computer, _), _| !computers.contains(computer));
+    }
 
     // Private Chats cannot outlive their owner. Group history is deliberately
     // untouched, including Messages left by the departing User.
@@ -269,17 +276,8 @@ where
         all_removed.extend(same_batch);
         state.discard_runs(&all_removed);
     } else {
+        state.clear_discarded_run_state(&removed_runs);
         state.retain_runs(|id, _| !removed_runs.contains(id));
-        for run in &removed_runs {
-            state.remove_run_usage(run);
-            state.remove_attended_run(run);
-            state.remove_handed_off_run(run);
-            state.remove_addressed_by_steer_run(run);
-            state.remove_run_app_context(run);
-        }
-        if !removed_runs.is_empty() {
-            state.retain_run_steer_contexts(|(run_id, _), _| !removed_runs.contains(run_id));
-        }
     }
     for chat in chats {
         state.remove_chat_runs(&chat);
@@ -291,8 +289,13 @@ where
     state.remove_in_flight_mode(&user);
     state.remove_approval_mode(&user);
     state.remove_primary_bot(&user);
-    state.retain_first_use_allowed(|(_, owner, _)| *owner != user);
-    state.retain_owner_computer_allowed(|(owner, _)| *owner != user);
+    state.remove_primary_bot_initialized(&user);
+    state.retain_first_use_allowed(|(_, owner, computer)| {
+        *owner != user && !computers.contains(computer)
+    });
+    state.retain_owner_computer_allowed(|(owner, computer)| {
+        *owner != user && !computers.contains(computer)
+    });
     state.retain_script_runs(|(_, owner, _, _)| *owner != user);
     state.set_roster_seq(Some(event.seq));
     Ok(())

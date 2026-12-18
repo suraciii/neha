@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{Event, EventDraft};
+use neha::record::{ApprovalDecided, Event, EventDraft, EventKind, RuleAdded, RuleEffect};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use tokio::sync::oneshot;
@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
 use crate::projection::HydratedProjectionTrust;
-use crate::state::{FatalHandlers, SharedState, State, WakeupState};
+use crate::state::{FatalHandlers, RuleView, SharedState, State, WakeupState};
 
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
@@ -62,6 +62,130 @@ pub type CommitReactor = Arc<
         + Send
         + Sync,
 >;
+
+/// A legacy Computer MCP-derived serverless Allow rule repaired to its
+/// synthetic server scope so it can no longer cover a built-in tool.
+struct LegacyRuleRepair {
+    rule: Id,
+    server: Id,
+    tool: Option<String>,
+    computer: Option<Id>,
+}
+
+impl LegacyRuleRepair {
+    fn apply(&self, rule: &mut RuleView) {
+        rule.server = Some(self.server);
+        if let Some(tool) = &self.tool {
+            rule.computer = self.computer;
+            rule.tool = tool.clone();
+            rule.command_prefix = None;
+            rule.path_prefix = None;
+            rule.skill = None;
+            rule.script = None;
+            rule.screen = false;
+            rule.app_computer = None;
+        }
+    }
+}
+
+/// Whether a serverless Allow rule has a shape the old Computer MCP
+/// derivation could actually write.
+///
+/// The old card's scope was always `Tool`, so its rule never carried a path
+/// prefix or a skill script, and it was never a screen or app-control rule.
+/// Only a plain tool-only Allow (or the shell prefix `process_start` derived)
+/// can be a legacy Computer MCP rule. Cheap shape filtering keeps startup
+/// from reading event history for every ordinary file or skill Allow rule.
+fn could_be_legacy_computer_mcp_rule(
+    effect: RuleEffect,
+    server: Option<Id>,
+    path_prefix: Option<&String>,
+    skill: Option<Id>,
+    script: Option<&String>,
+    screen: bool,
+    app_computer: Option<Id>,
+) -> bool {
+    effect == RuleEffect::Allow
+        && server.is_none()
+        && path_prefix.is_none()
+        && skill.is_none()
+        && script.is_none()
+        && !screen
+        && app_computer.is_none()
+}
+
+/// A rule whose origin cannot be read fails closed as an inert server rule.
+fn blocked_legacy_rule_repair(rule: Id, computer: Option<Id>) -> LegacyRuleRepair {
+    let computer = computer.unwrap_or_default();
+    LegacyRuleRepair {
+        rule,
+        server: neha::computer::computer_mcp_server_id(computer, "\0legacy-computer-mcp-rule"),
+        tool: None,
+        computer: None,
+    }
+}
+
+/// Repairs one pre-upgrade serverless Allow rule when its preceding decision
+/// proves it came from a legacy Computer MCP card.
+///
+/// The pre-fix card wrote `server: null` with a `computer:<server>: <tool>`
+/// summary. Its following `RuleAdded` was immediately after the
+/// `ApprovalDecided` event that named the rule. Reading that event and the
+/// card's summary recovers the exact synthetic server, or fails closed when
+/// the retained history cannot prove a built-in origin.
+async fn legacy_rule_repair(
+    record: &Arc<dyn RecordBackend>,
+    rule_id: Id,
+    rule_seq: Seq,
+    computer: Option<Id>,
+) -> Result<Option<LegacyRuleRepair>, StoreError> {
+    let Some(previous) = rule_seq.as_i64().checked_sub(1) else {
+        return Ok(None);
+    };
+    if previous <= 0 {
+        return Ok(None);
+    }
+    let Some(cursor) = Seq::from_i64(previous - 1) else {
+        return Ok(None);
+    };
+    let page = match record.reader().events_from(cursor, 1).await {
+        Ok(page) => page,
+        Err(StoreError::CursorExpired { .. }) => {
+            return Ok(Some(blocked_legacy_rule_repair(rule_id, computer)));
+        }
+        Err(error) => return Err(error),
+    };
+    let Some(event) = page.events.into_iter().next() else {
+        return Ok(None);
+    };
+    if event.seq.as_i64() != previous || event.kind != EventKind::ApprovalDecided {
+        return Ok(None);
+    }
+    let Ok(decision) = serde_json::from_value::<ApprovalDecided>(event.data) else {
+        return Ok(None);
+    };
+    if decision.rule != Some(rule_id) {
+        return Ok(None);
+    }
+    let Some(approval) = record.reader().approval_by_id(decision.approval).await? else {
+        return Ok(Some(blocked_legacy_rule_repair(rule_id, computer)));
+    };
+    if !crate::state::approvals::is_legacy_computer_mcp_card(&approval) {
+        return Ok(None);
+    }
+    let Some(server_name) = crate::state::approvals::legacy_computer_mcp_server(&approval) else {
+        return Ok(Some(blocked_legacy_rule_repair(
+            rule_id,
+            Some(approval.computer),
+        )));
+    };
+    Ok(Some(LegacyRuleRepair {
+        rule: rule_id,
+        server: neha::computer::computer_mcp_server_id(approval.computer, server_name),
+        tool: Some(approval.tool),
+        computer: Some(approval.computer),
+    }))
+}
 
 struct ProjectionCache {
     seq: Seq,
@@ -163,6 +287,7 @@ impl ProjectedStore {
                 return Err(StoreError::Corrupt(reason));
             }
         };
+        projected.repair_legacy_serverless_rules().await?;
         // One authoritative refresh at open while archiving is enabled and the
         // contract gate is open. This recovers an archive deadline written
         // offline while the target was pre-contract or archiving was disabled,
@@ -173,6 +298,56 @@ impl ProjectedStore {
         // from passivation or rebuild.
         projected.record().refresh_wakeup().await?;
         Ok(projected)
+    }
+
+    /// Repairs pre-upgrade serverless Allow rules whose approval card was a
+    /// legacy Computer MCP card. Built-in and manual rules have no such card
+    /// and stay untouched.
+    async fn repair_legacy_serverless_rules(&self) -> Result<(), StoreError> {
+        let candidates: Vec<(Id, Seq, Option<Id>)> = {
+            let state =
+                self.inner.state.read().map_err(|_| {
+                    StoreError::FatalProjection("the Space state is locked".to_owned())
+                })?;
+            state
+                .rules
+                .iter()
+                .filter(|rule| {
+                    could_be_legacy_computer_mcp_rule(
+                        rule.effect,
+                        rule.server,
+                        rule.path_prefix.as_ref(),
+                        rule.skill,
+                        rule.script.as_ref(),
+                        rule.screen,
+                        rule.app_computer,
+                    )
+                })
+                .map(|rule| (rule.rule, rule.seq, rule.computer))
+                .collect()
+        };
+        let mut repairs = Vec::new();
+        for (rule, seq, computer) in candidates {
+            if let Some(repair) =
+                legacy_rule_repair(&self.inner.record, rule, seq, computer).await?
+            {
+                repairs.push(repair);
+            }
+        }
+        if repairs.is_empty() {
+            return Ok(());
+        }
+        let mut state = self
+            .inner
+            .state
+            .write()
+            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
+        for repair in &repairs {
+            if let Some(rule) = state.rules.iter_mut().find(|rule| rule.rule == repair.rule) {
+                repair.apply(rule);
+            }
+        }
+        Ok(())
     }
 
     /// Adopts an already replayed State and its cursor.
@@ -877,6 +1052,18 @@ impl ProjectedStore {
             .await
     }
 
+    /// Aggregates Hosted Compute cost, seconds, and distinct sessions per
+    /// Member directly in SQL.
+    pub async fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> Result<
+        std::collections::HashMap<neha::id::Id, crate::billing::MemberComputeTotals>,
+        StoreError,
+    > {
+        self.inner.record.compute_totals_by_member(since).await
+    }
+
     /// Sums recorded ledger cost and scope for each requested Run id.
     pub async fn run_costs(
         &self,
@@ -1104,6 +1291,42 @@ impl ProjectedStoreInner {
         let Some(plan) = plan else {
             return Ok(result);
         };
+        // A legacy Computer MCP card could still be replayed by a test or
+        // an older writer in the same append; repair its serverless Allow
+        // rule before publishing the new state.
+        let mut legacy_repairs = Vec::new();
+        for event in &result.events {
+            if event.kind != EventKind::RuleAdded {
+                continue;
+            }
+            let Ok(added) = serde_json::from_value::<RuleAdded>(event.data.clone()) else {
+                continue;
+            };
+            if !could_be_legacy_computer_mcp_rule(
+                added.effect,
+                added.server,
+                added.path_prefix.as_ref(),
+                added.skill,
+                added.script.as_ref(),
+                added.screen,
+                added.app_computer,
+            ) {
+                continue;
+            }
+            match legacy_rule_repair(&self.record, added.rule, event.seq, added.computer).await {
+                Ok(Some(repair)) => legacy_repairs.push(repair),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::store",
+                        rule = %added.rule,
+                        %error,
+                        "could not prove the origin of a serverless Allow rule; blocking it"
+                    );
+                    legacy_repairs.push(blocked_legacy_rule_repair(added.rule, added.computer));
+                }
+            }
+        }
 
         let seq = result.events.last().map_or(Seq::ZERO, |event| event.seq);
         #[cfg(any(test, feature = "test-support"))]
@@ -1133,6 +1356,11 @@ impl ProjectedStoreInner {
             })?;
             plan.apply(cache.seq, &mut state, &mut cache.wakeup)
                 .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+            for repair in &legacy_repairs {
+                if let Some(rule) = state.rules.iter_mut().find(|rule| rule.rule == repair.rule) {
+                    repair.apply(rule);
+                }
+            }
             state.evict_cold_history();
             cache.seq = seq;
             Ok::<_, StoreError>(())
@@ -1901,6 +2129,12 @@ impl RecordBackend for ProjectedStore {
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         self.inner.record.all_members_month_space_spend(month_key)
+    }
+    fn compute_totals_by_member(
+        &self,
+        since: Option<i64>,
+    ) -> BoxFuture<'_, Result<HashMap<Id, crate::billing::MemberComputeTotals>, StoreError>> {
+        self.inner.record.compute_totals_by_member(since)
     }
     fn run_costs(
         &self,

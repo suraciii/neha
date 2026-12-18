@@ -724,6 +724,47 @@ pub async fn record_compute_usage(
     Ok(())
 }
 
+/// Aggregates Hosted Compute cost, billed seconds, and distinct session count
+/// per Computer owner directly in SQL.
+pub async fn compute_totals_by_member(
+    exec: &mut DbExec<'_>,
+    since: Option<i64>,
+) -> Result<HashMap<Id, neha_record::billing::MemberComputeTotals>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT owner_user_id, \
+         CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost, \
+         CAST(COALESCE(SUM(duration_seconds), 0) AS BIGINT) AS seconds, \
+         CAST(COUNT(DISTINCT session_id) AS BIGINT) AS sessions \
+         FROM compute_usage_records",
+    );
+    if let Some(since) = since {
+        q.push(" WHERE ")
+            .where_space()
+            .push("created_at >= ")
+            .bind(since);
+    } else {
+        q.where_space_only();
+    }
+    q.push(" GROUP BY owner_user_id");
+    let mut totals = HashMap::new();
+    for row in exec.fetch_all(q).await? {
+        let user = row
+            .get_str("owner_user_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("compute usage owner_user_id"))?;
+        totals.insert(
+            user,
+            neha_record::billing::MemberComputeTotals {
+                cost_micro_usd: saturating_non_negative_u64(row.get_i64("cost")?),
+                seconds: saturating_non_negative_u64(row.get_i64("seconds")?),
+                sessions: saturating_non_negative_u64(row.get_i64("sessions")?),
+            },
+        );
+    }
+    Ok(totals)
+}
+
 /// Lists Hosted Compute ledger rows since a bound, optionally for one owner.
 pub async fn compute_usage_records(
     exec: &mut DbExec<'_>,

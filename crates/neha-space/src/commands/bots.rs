@@ -1191,7 +1191,7 @@ pub(crate) async fn bot_move(
     // The record holds the end this move caused, so the Computer hears the
     // generation that end left on its screen.
     if let Some(control) = &ended.control {
-        crate::server::notify_control_moved(context.links, context.state, control, bot);
+        crate::server::notify_control_moved(context.links, context.state, control, bot, None);
     }
     let committed = events.last().map(|event| event.seq);
     drop(guards);
@@ -1595,13 +1595,13 @@ pub(crate) async fn bot_delete_inner(
     // The last Bot on a non-default Hosted Computer leaves it unassigned;
     // the deletion itself commits below, so this is read before the record
     // drops the Bot.
-    let unassigned_computer = {
+    let (unassigned_computer, release_generation) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let computer = state.bots.get(&bot).map(|view| view.computer);
-        computer.filter(|computer| {
+        let unassigned = computer.filter(|computer| {
             state
                 .computers
                 .get(computer)
@@ -1610,7 +1610,13 @@ pub(crate) async fn bot_delete_inner(
                     .bots
                     .values()
                     .all(|other| other.id == bot || other.computer != *computer)
-        })
+        });
+        let release_generation = ended.control.as_ref().map(|control| {
+            state
+                .screen_generation(control.computer, bot)
+                .saturating_add(1)
+        });
+        (unassigned, release_generation)
     };
     let appended = append_confirming(
         context.store,
@@ -1648,7 +1654,13 @@ pub(crate) async fn bot_delete_inner(
         }
     }
     if let Some(control) = &ended.control {
-        crate::server::notify_control_moved(context.links, context.state, control, bot);
+        crate::server::notify_control_moved(
+            context.links,
+            context.state,
+            control,
+            bot,
+            release_generation,
+        );
     }
     drop(guards);
     drop(_assignment);

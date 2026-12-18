@@ -298,6 +298,7 @@ async fn migrate_locked(
                 host,
                 &host_plans,
                 &runtime,
+                &mut owner_connection,
                 target_versions,
                 resume,
                 &mut report,
@@ -841,6 +842,7 @@ async fn migrate_host(
     source: &SourceHost,
     plans: &[TablePlan],
     runtime: &PgPool,
+    owner: &mut PgConnection,
     target: TargetVersions,
     resume: bool,
     report: &mut String,
@@ -865,18 +867,6 @@ async fn migrate_host(
             .execute(&mut *transaction)
             .await?;
     }
-    sqlx::query(
-        "INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $2) \
-         ON CONFLICT (version) DO UPDATE SET min_reader_version = EXCLUDED.min_reader_version",
-    )
-    .bind(target.host_version)
-    .bind(target.host_min_reader_version)
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::query("DELETE FROM host_schema WHERE version <> $1")
-        .bind(target.host_version)
-        .execute(&mut *transaction)
-        .await?;
     let mut counts = Vec::new();
     for plan in plans {
         let target = count_target_host(&mut transaction, &plan.target).await?;
@@ -890,6 +880,22 @@ async fn migrate_host(
         counts.push((plan.target.clone(), expected, target));
     }
     transaction.commit().await?;
+    // `host_schema` is read-only for the runtime role; align its version row
+    // using the owner connection once the Host table copy has committed.
+    let mut owner_tx = owner.begin().await?;
+    sqlx::query(
+        "INSERT INTO host_schema (version, min_reader_version) VALUES ($1, $2) \
+         ON CONFLICT (version) DO UPDATE SET min_reader_version = EXCLUDED.min_reader_version",
+    )
+    .bind(target.host_version)
+    .bind(target.host_min_reader_version)
+    .execute(&mut *owner_tx)
+    .await?;
+    sqlx::query("DELETE FROM host_schema WHERE version <> $1")
+        .bind(target.host_version)
+        .execute(&mut *owner_tx)
+        .await?;
+    owner_tx.commit().await?;
     writeln!(report, "Host tables:").ok();
     for (table, source, target) in counts {
         writeln!(report, "  {table}: {source} -> {target}").ok();

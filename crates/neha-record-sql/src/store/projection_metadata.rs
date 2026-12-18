@@ -1394,7 +1394,9 @@ pub async fn write_rebuild_batch(
     plan: &CommitPlan,
 ) -> Result<(), StoreError> {
     writer::write_projections(exec, plan.projection_mutations()).await?;
-    writer::write_used_bot_workspace_dirs(exec, plan.used_bot_workspace_dirs()).await?;
+    if let Some(directories) = plan.used_bot_workspace_dirs() {
+        writer::write_used_bot_workspace_dirs(exec, directories).await?;
+    }
     Ok(())
 }
 

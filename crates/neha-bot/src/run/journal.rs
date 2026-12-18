@@ -147,7 +147,9 @@ pub use compaction::{
     Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
 };
 pub use mcp::{
-    ComputerMcpSource, ExposedMcpTool, McpCatalog, ToolCatalog, mcp_call_identity_matches,
+    COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, ComputerMcpSource, ExposedMcpTool,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog, PendingComputerMcp, ToolCatalog,
+    computer_mcp_exposed_tools, mcp_call_identity_matches,
 };
 
 /// The longest name a Model's tool may take.
@@ -1982,14 +1984,17 @@ async fn approve_computer_mcp(
                 "the Computer is gone".to_owned(),
             ));
         };
-        // A serverless rule names only the tool; a rule written with the
-        // synthetic server id is honoured too. Plain rules only: a command,
-        // path, skill, or script restriction cannot describe an MCP tool.
+        // Only a rule written for this synthetic Computer MCP server covers
+        // its tool. A serverless rule names a built-in tool (or a Space MCP
+        // server's tool), so it must not let a Computer MCP tool that happens
+        // to be called `shell` or `app_act` through. Plain rules only: a
+        // command, path, skill, or script restriction cannot describe an MCP
+        // tool.
         let matching: Vec<RuleView> = state
             .rules_of(run.bot)
             .into_iter()
             .filter(|rule| rule.user == recorder.log.acting && rule.tool == tool.tool)
-            .filter(|rule| rule.server.is_none() || rule.server == Some(tool.server))
+            .filter(|rule| rule.server == Some(tool.server))
             .filter(|rule| match rule.computer.or(rule.app_computer) {
                 Some(covered) => covered == source.computer,
                 None => true,
@@ -2083,8 +2088,8 @@ async fn approve_computer_mcp(
         (
             ApprovalReason::Rule,
             None,
-            Some(ApprovalScope::Tool {
-                tool: tool.tool.clone(),
+            Some(ApprovalScope::Server {
+                server: format!("computer:{}", source.server),
             }),
             true,
         )
@@ -2160,8 +2165,7 @@ async fn approve_computer_mcp(
                                     .filter(|rule| {
                                         rule.user == recorder.log.acting
                                             && rule.tool == tool.tool
-                                            && (rule.server.is_none()
-                                                || rule.server == Some(tool.server))
+                                            && rule.server == Some(tool.server)
                                             && rule.effect == RuleEffect::Ask
                                             && rule.command_prefix.is_none()
                                             && rule.path_prefix.is_none()
@@ -2217,7 +2221,10 @@ async fn approve_computer_mcp(
         "summary": format!("computer:{}: {}", source.server, tool.tool),
         "reason": reason,
         "ambiguous": false,
-        "server": null,
+        // The synthetic server id keeps "Always allow" on this Computer MCP
+        // tool from covering a built-in tool or another server's tool of the
+        // same name, and lets the card be shown under `computer:<server>`.
+        "server": tool.server,
         "skill": null,
         "script": null,
         "script_sha256": null,
@@ -3166,25 +3173,21 @@ impl Recorder for RunRecorder<'_> {
                 "the User's Computer Grant was revoked before the action ran".to_owned(),
             ));
         }
-        // A Computer MCP card names no Space server. Its answer must still
-        // match the Computer MCP tool the call was made for, and every
-        // condition the card was written under is checked again: the owner
-        // may have left, disconnected the machine, or moved the Bot while the
-        // card waited. Such a call must never run unattended.
+        // A Computer MCP card names the Computer's synthetic server id (a card
+        // written before it did names none). Its answer must still match the
+        // Computer MCP tool the call was made for, and every condition the
+        // card was written under is checked again: the owner may have left,
+        // disconnected the machine, or moved the Bot while the card waited.
+        // Such a call must never run unattended.
         let computer_mcp = call
             .server
             .is_some_and(neha::computer::is_computer_mcp_server)
             || self
                 .mcp
                 .mcp_tool(&call.tool)
-                .is_some_and(|tool| tool.computer.is_some());
+                .is_some_and(|tool| tool.computer.is_some())
+            || neha_record::state::approvals::is_legacy_computer_mcp_card(&approval);
         if computer_mcp {
-            if approval.server.is_some() || approval.skill.is_some() || approval.script.is_some() {
-                return Ok(neha_loop::Authorization::Refuse(
-                    "the answer names a different kind of action than the Computer MCP call"
-                        .to_owned(),
-                ));
-            }
             let Some(tool) = self
                 .mcp
                 .mcp_tool(&call.tool)
@@ -3199,6 +3202,15 @@ impl Recorder for RunRecorder<'_> {
                     "the Computer MCP tool names no Computer".to_owned(),
                 ));
             };
+            if approval.server.is_some_and(|server| server != tool.server)
+                || approval.skill.is_some()
+                || approval.script.is_some()
+            {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the answer names a different kind of action than the Computer MCP call"
+                        .to_owned(),
+                ));
+            }
             if call.server.is_some_and(|known| known != tool.server)
                 || call
                     .tool_name
@@ -4033,13 +4045,70 @@ impl Recorder for RunRecorder<'_> {
         // The catalog resolves both MCP model names and built-in canonical
         // names, so an old `load_mcp_tools` answer restores the same way.
         if let Some(answer) = self.recorded_answer(step, call)? {
+            // A replayed on-demand Computer MCP load must start the server
+            // again so its schemas rebuild; a missing name only costs the
+            // schema when the server is still unreachable.
+            let loaded_names: Vec<String> = serde_json::from_str::<Value>(&answer)
+                .ok()
+                .and_then(|value| value.get("loaded").and_then(Value::as_array).cloned())
+                .map(|loaded| {
+                    loaded
+                        .iter()
+                        .filter_map(|name| name.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !self.mcp.pending_computer_groups().is_empty()
+                && loaded_names
+                    .iter()
+                    .any(|name| self.mcp.resolve(name).is_none())
+            {
+                let pending = self.mcp.pending_computer_groups().to_vec();
+                for group in pending {
+                    let _ = self.discover_pending_computer_server(&group).await;
+                    if loaded_names
+                        .iter()
+                        .all(|name| self.mcp.resolve(name).is_some())
+                    {
+                        break;
+                    }
+                }
+            }
             let tools = self.recorded_loaded_tools(&answer);
             return Ok(LoadedTools {
                 text: answer,
                 tools,
             });
         }
-        let loaded = self.mcp.load(request);
+        // A configured Computer MCP server that was not warmed within the
+        // short discovery budget stays a pending catalog group. Naming its
+        // `computer:<server>` group here starts it with the full cold-start
+        // budget and loads every tool it lists.
+        let mut effective = request.clone();
+        let mut expanded = Vec::with_capacity(request.tools.len());
+        let mut errors: Vec<Value> = Vec::new();
+        for name in &request.tools {
+            let Some(group) = self.mcp.pending_computer_group(name).cloned() else {
+                expanded.push(name.clone());
+                continue;
+            };
+            match self.discover_pending_computer_server(&group).await {
+                Ok(()) => {
+                    let server_id =
+                        neha::computer::computer_mcp_server_id(group.computer, &group.server);
+                    expanded.extend(self.mcp.model_names_for_server(server_id));
+                }
+                Err(error) => errors.push(json!({"server": name, "error": error})),
+            }
+        }
+        effective.tools = expanded;
+        let mut loaded = self.mcp.load(&effective);
+        if !errors.is_empty()
+            && let Ok(mut value) = serde_json::from_str::<Value>(&loaded.text)
+        {
+            value["errors"] = Value::Array(errors);
+            loaded.text = value.to_string();
+        }
         let draft = self.memory_answered(step, call, &loaded.text)?;
         self.log.append(vec![draft]).await?;
         // Loading a schema asks no approval, starts no action, and leaves the
@@ -4251,6 +4320,131 @@ pub fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
+    /// Starts one pending Computer MCP server on demand and adds its tools to
+    /// this Run's catalog.
+    async fn discover_pending_computer_server(
+        &mut self,
+        group: &PendingComputerMcp,
+    ) -> Result<(), String> {
+        {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?;
+            let Some(bot_view) = state.bots.get(&self.log.bot) else {
+                return Err("the Bot is gone".to_owned());
+            };
+            let Some(run_view) = state.runs.get(&self.log.run) else {
+                return Err("the run is gone".to_owned());
+            };
+            if crate::computer_access::home_computer(run_view, bot_view) != group.computer {
+                return Err("the Computer MCP server belongs to another Computer".to_owned());
+            }
+            if !state.attended_for_management(run_view)
+                || !neha_record::state::StateAccess::is_solo_owner_container(
+                    &*state,
+                    run_view.chat,
+                    self.log.acting,
+                )
+            {
+                return Err("this Run may not start a Computer MCP server".to_owned());
+            }
+            let Some(view) = state.computers.get(&group.computer) else {
+                return Err("the Computer is gone".to_owned());
+            };
+            if !self.log.links().offers_computer_mcp(view, self.log.acting) {
+                return Err("the Computer no longer offers Computer MCP".to_owned());
+            }
+            if self
+                .log
+                .links()
+                .mcp_servers(group.computer)
+                .iter()
+                .all(|server| server.name != group.server)
+            {
+                return Err("the Computer MCP server is no longer configured".to_owned());
+            }
+        }
+        let tools = if let Some(cached) = self
+            .log
+            .links()
+            .mcp_cached_tools(group.computer, &group.server)
+        {
+            cached
+        } else {
+            let listed = tokio::time::timeout(
+                crate::run::COMPUTER_MCP_STARTUP_BUDGET,
+                self.log.links().mcp_list(group.computer, &group.server),
+            )
+            .await;
+            match listed {
+                Ok(Ok(tools)) => {
+                    self.log
+                        .links()
+                        .mcp_note_tools(group.computer, &group.server, &tools);
+                    tools
+                }
+                Ok(Err(error)) => {
+                    self.log
+                        .links()
+                        .mcp_note_discovery_failure(group.computer, &group.server);
+                    return Err(self
+                        .scrubbed_computer_mcp_discovery_error(group.computer, &error)
+                        .await);
+                }
+                Err(_) => {
+                    self.log
+                        .links()
+                        .mcp_note_discovery_failure(group.computer, &group.server);
+                    self.log
+                        .links()
+                        .mcp_warm_list(group.computer, &group.server);
+                    return Err("the Computer MCP server did not start in time".to_owned());
+                }
+            }
+        };
+        let exposed = crate::run::computer_mcp_exposed_tools(group.computer, &group.server, tools);
+        self.mcp.extend_computer_server(group, exposed);
+        self.log
+            .parts
+            .unavailable_mcps
+            .retain(|mcp| mcp.server_name != group.server_name);
+        Ok(())
+    }
+
+    /// Scrubs one on-demand Computer MCP failure with the Run token and Vault
+    /// values, bounded to the same detail size the prompt accepts.
+    async fn scrubbed_computer_mcp_discovery_error(&self, computer: Id, error: &str) -> String {
+        let run_token = self.log.plane.runtime.lock().ok().and_then(|runtime| {
+            runtime
+                .bot_tokens
+                .iter()
+                .find(|(_, binding)| binding.run == self.log.run)
+                .map(|(token, _)| token.clone())
+        });
+        let scrubber = crate::run::redaction::computer_mcp_discovery_scrubber(
+            self.log.state(),
+            self.log.plane.store.as_ref(),
+            Some(self.log.plane.secrets.as_ref()),
+            self.log.acting,
+            self.log.bot,
+            Some(self.log.run),
+            computer,
+            run_token.as_deref(),
+        )
+        .await;
+        let Some(scrubber) = scrubber else {
+            return "the Computer MCP server failed and the error was withheld".to_owned();
+        };
+        let scrubbed = scrubber.text(error);
+        let mut end = 512.min(scrubbed.len());
+        while end > 0 && !scrubbed.is_char_boundary(end) {
+            end -= 1;
+        }
+        scrubbed[..end].to_owned()
+    }
+
     /// Reviews a tainted Standing Work write and waits when review asks.
     async fn tainted_standing_wait(
         &mut self,

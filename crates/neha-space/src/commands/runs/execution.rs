@@ -758,6 +758,7 @@ pub(crate) async fn finish_run(
     let mut offered = offered_tools(
         state,
         local_plugins,
+        store,
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
@@ -771,6 +772,7 @@ pub(crate) async fn finish_run(
         Some(pending.chat.id()),
         Some(pending.run),
         Some(links),
+        None,
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent);
@@ -1219,6 +1221,7 @@ pub(super) async fn deployment_oauth_clients_for_run(
 pub(crate) async fn offered_tools(
     state: crate::state::StateRef<'_>,
     local_plugins: Option<&LocalPluginRoot>,
+    store: &dyn crate::store::RecordBackend,
     blobs: &Blobs,
     security: crate::config::SecurityPolicy,
     oauth: &crate::oauth::OAuthClient,
@@ -1232,10 +1235,12 @@ pub(crate) async fn offered_tools(
     chat: Option<Id>,
     run: Option<Id>,
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
+    run_token: Option<&str>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
         local_plugins,
+        store,
         secrets,
         bot,
         acting,
@@ -1245,6 +1250,7 @@ pub(crate) async fn offered_tools(
         run,
         chat,
         links,
+        run_token,
         &CommandMcp {
             blobs,
             security,
@@ -1268,6 +1274,20 @@ pub(crate) async fn offered_tools(
         });
     }
     offered
+}
+
+/// Returns the Run token this process already issued for one Run, when one is
+/// live. Discovery on a resumed Run scrubs its failures with the same token
+/// the Run's environment carries.
+pub(crate) fn existing_run_token(plane: &CommandPlane, run: Id) -> Option<String> {
+    plane
+        .bot_runtime
+        .lock()
+        .ok()?
+        .bot_tokens
+        .iter()
+        .find(|(_, binding)| binding.run == run)
+        .map(|(token, _)| token.clone())
 }
 
 /// Adjusts one Run's tool offer for Subagents.

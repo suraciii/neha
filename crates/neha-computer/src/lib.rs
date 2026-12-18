@@ -126,6 +126,7 @@ pub(crate) mod test_env {
             }
         }
 
+        #[allow(unsafe_code)]
         pub(crate) fn set(&mut self, key: &str, value: &str) {
             self.remember(key);
             // SAFETY: every unit-test env mutation in this crate holds `_lock`
@@ -133,6 +134,7 @@ pub(crate) mod test_env {
             unsafe { std::env::set_var(key, value) };
         }
 
+        #[allow(unsafe_code)]
         pub(crate) fn remove(&mut self, key: &str) {
             self.remember(key);
             // SAFETY: every unit-test env mutation in this crate holds `_lock`
@@ -142,6 +144,7 @@ pub(crate) mod test_env {
     }
 
     impl Drop for EnvGuard {
+        #[allow(unsafe_code)]
         fn drop(&mut self) {
             for (key, value) in self.saved.drain(..).rev() {
                 // SAFETY: `_lock` is still held until after `drop` finishes.

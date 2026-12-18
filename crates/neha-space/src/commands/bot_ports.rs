@@ -523,6 +523,30 @@ impl BotLinksPort for CommandPlane {
         mcp_list_links(&self.links, computer, server)
     }
 
+    fn mcp_cached_tools(
+        &self,
+        computer: Id,
+        server: &str,
+    ) -> Option<Vec<neha::computer::McpToolInfo>> {
+        self.links.mcp_cached_tools(computer, server)
+    }
+
+    fn mcp_discovery_in_cooldown(&self, computer: Id, server: &str) -> bool {
+        self.links.mcp_discovery_in_cooldown(computer, server)
+    }
+
+    fn mcp_note_tools(&self, computer: Id, server: &str, tools: &[neha::computer::McpToolInfo]) {
+        self.links.mcp_note_tools(computer, server, tools);
+    }
+
+    fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
+        self.links.mcp_note_discovery_failure(computer, server);
+    }
+
+    fn mcp_warm_list(&self, computer: Id, server: &str) {
+        self.links.mcp_warm_list(computer, server);
+    }
+
     fn mcp_call<'a>(
         &'a self,
         computer: Id,
@@ -679,6 +703,30 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         mcp_list_links(self, computer, server)
     }
 
+    fn mcp_cached_tools(
+        &self,
+        computer: Id,
+        server: &str,
+    ) -> Option<Vec<neha::computer::McpToolInfo>> {
+        ComputerLinks::mcp_cached_tools(self, computer, server)
+    }
+
+    fn mcp_discovery_in_cooldown(&self, computer: Id, server: &str) -> bool {
+        ComputerLinks::mcp_discovery_in_cooldown(self, computer, server)
+    }
+
+    fn mcp_note_tools(&self, computer: Id, server: &str, tools: &[neha::computer::McpToolInfo]) {
+        ComputerLinks::mcp_note_tools(self, computer, server, tools);
+    }
+
+    fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
+        ComputerLinks::mcp_note_discovery_failure(self, computer, server);
+    }
+
+    fn mcp_warm_list(&self, computer: Id, server: &str) {
+        ComputerLinks::mcp_warm_list(self, computer, server);
+    }
+
     fn mcp_call<'a>(
         &'a self,
         computer: Id,
@@ -700,6 +748,10 @@ fn mcp_list_links<'a>(
     server: &'a str,
 ) -> BoxFuture<'a, Result<Vec<neha::computer::McpToolInfo>, String>> {
     Box::pin(async move {
+        // A cached tool list serves discovery without starting a cold server.
+        if let Some(tools) = links.mcp_cached_tools(computer, server) {
+            return Ok(tools);
+        }
         let Some(link) = links.link(computer) else {
             return Err("the Computer went offline".to_owned());
         };

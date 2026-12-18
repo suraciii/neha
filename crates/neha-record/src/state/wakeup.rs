@@ -157,7 +157,6 @@ impl WakeupState {
 
     /// Builds the cache from an entities-hydrated Hot [`State`] and the bounded
     /// projection rows for Standing Work firings and quiet check Runs.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_hot_and_projections(
         state: &State,
         hydration: &WakeupHydration,
@@ -207,22 +206,13 @@ impl WakeupState {
             }
         }
         if let Some(hydration) = hydration {
+            // Hydrated SQL snapshots already contain every live Standing Work
+            // in `state.standing_work`. Quiet Runs whose Standing Work was
+            // removed via `StandingWorkRemoved` cannot wake up again and must
+            // be ignored rather than overflowing the legacy `orphan_quiet` cap.
             for quiet in &hydration.quiet_runs {
                 if state.standing_work.contains_key(&quiet.work) {
                     wakeup.record_occurrence(state, quiet.work, quiet.scheduled_at)?;
-                } else {
-                    let chat = state.chats.get(&quiet.chat);
-                    wakeup.insert_orphan_quiet(
-                        quiet.work,
-                        OrphanQuiet {
-                            run: quiet.run,
-                            bot: quiet.bot,
-                            chat: quiet.chat,
-                            chat_owner: chat.map(|c| c.owner),
-                            chat_bot: chat.map(|c| c.bot),
-                            at: quiet.scheduled_at,
-                        },
-                    )?;
                 }
             }
         } else {
@@ -619,6 +609,32 @@ impl WakeupState {
         next
     }
 
+    /// Returns the cold-migration wakeup, including already-overdue queued
+    /// Standing Runs.
+    ///
+    /// Mirrors [`crate::state::schedule::next_wakeup_at_including_overdue`]
+    /// using hydrated `WakeupState` instead of evicted `State::standing_firings`,
+    /// `State::approvals`, and `State::vault_requests`.
+    pub fn next_wakeup_at_including_overdue(
+        &self,
+        state: &State,
+        now: Timestamp,
+    ) -> Option<Timestamp> {
+        let mut next = self.next_wakeup_at(state, now);
+        let mut overdue = false;
+        for run in state.runs.values() {
+            if let Some(stale) = standing::queued_stale_deadline(run) {
+                overdue |= stale <= now;
+                next = Some(next.map_or(stale, |current| current.min(stale)));
+            }
+        }
+        if overdue {
+            Some(next.map_or(now, |current| current.min(now)))
+        } else {
+            next
+        }
+    }
+
     /// Reports whether `state` + this cache holds Run work an owner must resume
     /// or settle right away, without reading evicted `State::approvals` /
     /// `State::vault_requests`.
@@ -853,7 +869,7 @@ pub fn has_passivation_blocking_runs(state: &State, now: Timestamp) -> bool {
 /// `next_due = None` (or that was paused before completion) still anchors at
 /// its scheduled `at` instant until `work.done` becomes true, so a later resume
 /// or Space unpause before `at` cannot re-fire the handled occurrence.
-fn effective_next_due(work: &StandingWorkView) -> Option<Timestamp> {
+pub(crate) fn effective_next_due(work: &StandingWorkView) -> Option<Timestamp> {
     if work.done {
         return None;
     }
@@ -1356,5 +1372,60 @@ mod tests {
                 "subagent status={status:?} delivered={delivered}"
             );
         }
+    }
+
+    #[test]
+    fn from_hot_and_projections_ignores_orphaned_quiet_runs_and_reports_overdue_wakeup() {
+        use std::collections::HashMap;
+
+        use neha::record::RunOrigin;
+
+        use super::{WakeupHydration, WakeupQuietRun};
+
+        let mut state = State::default();
+        let deleted_work = Id::new();
+        let scheduled = Timestamp::from_microseconds(10_000_000).unwrap();
+        // `queued_stale_deadline` floors at `scheduled + 1 day` (`86_400s`).
+        let stale_deadline = Timestamp::from_microseconds(86_410_000_000).unwrap();
+        let now = Timestamp::from_microseconds(90_000_000_000).unwrap();
+        let bot = Id::new();
+        let chat = Id::new();
+        let queued_run = Id::new();
+        let mut run = run_view(queued_run, RunStatus::Queued, None, false);
+        run.origin = RunOrigin::StandingWork;
+        run.standing_work = Some(Id::new());
+        run.standing_interval = Some(300);
+        run.standing_scheduled_at = Some(scheduled);
+        state.runs.insert(queued_run, run);
+
+        // Feed > MAX_ORPHAN_QUIET_OCCURRENCES (256) orphaned quiet runs for a
+        // deleted Standing Work so reverting the orphan-skip fix deterministically
+        // fails with capacity overflow.
+        let quiet_runs = (0..300_i64)
+            .map(|idx| WakeupQuietRun {
+                run: Id::new(),
+                work: deleted_work,
+                bot,
+                chat,
+                scheduled_at: Timestamp::from_microseconds(
+                    scheduled.as_microseconds() + idx * 300_000_000,
+                )
+                .unwrap(),
+            })
+            .collect();
+        let hydration = WakeupHydration {
+            standing_firings: HashMap::new(),
+            quiet_runs,
+            pending_expiries: Vec::new(),
+            denied_waiting_runs: Vec::new(),
+        };
+        let wakeup = WakeupState::from_hot_and_projections(&state, &hydration)
+            .expect("orphaned quiet runs for removed Standing Work must not fail hydration");
+        assert_eq!(wakeup.orphan_quiet_count(), 0);
+        assert_eq!(wakeup.next_wakeup_at(&state, now), None);
+        assert_eq!(
+            wakeup.next_wakeup_at_including_overdue(&state, now),
+            Some(stale_deadline)
+        );
     }
 }

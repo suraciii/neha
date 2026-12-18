@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, InFlightMode};
 use neha::surface::{CommandCall, MessageSend};
 use neha_record::state::{ModelView, ProviderView, RunStatus, RunView};
 use serde_json::json;
@@ -153,6 +153,12 @@ impl RunSpace {
 
     /// Sends one User Message and wakes the Bot's queue as the socket does.
     async fn send(&self, text: &str) -> Id {
+        self.send_with_mode(text, None).await
+    }
+
+    /// Sends one User Message with an explicit in-flight mode and wakes the
+    /// Bot's queue as the socket does.
+    async fn send_with_mode(&self, text: &str, in_flight_mode: Option<InFlightMode>) -> Id {
         let mut sender = account(true);
         sender.id = self.owner;
         let session = crate::identity::Session {
@@ -179,7 +185,7 @@ impl RunSpace {
                 mentions: Vec::new(),
                 all_bots: false,
                 reply_to: None,
-                in_flight_mode: None,
+                in_flight_mode,
                 app_context: Vec::new(),
             }),
         )
@@ -337,5 +343,80 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
         RunStatus::Running,
         "a later message starts its own Run instead of reviving the panicked one"
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn immediate_wake_during_or_right_after_pump_panic_never_strands_the_next_run() {
+    let fixture = RunSpace::open().await;
+
+    // 1. A second Run queued with `InFlightMode::Queue` while the first Run's
+    //    pump is starting and panicking must be picked up by the replacement
+    //    pump spawned by `PumpExitGuard::drop`, regardless of whether the wake
+    //    landed before `clear_wake_pending`, during unwind, or after drop.
+    fixture
+        .space
+        .plane
+        .runs
+        .panic_after_start_for_test(fixture.bot);
+    let first = fixture.send("first panic message").await;
+    let queued_concurrent = fixture
+        .send_with_mode("queued during panic", Some(InFlightMode::Queue))
+        .await;
+    assert_ne!(queued_concurrent, first);
+    let finished = wait_run_terminal(&fixture.space, queued_concurrent).await;
+    assert_eq!(finished.status, RunStatus::Succeeded, "{finished:?}");
+    assert_eq!(
+        run_reply(&fixture.space, fixture.chat, queued_concurrent)
+            .await
+            .as_deref(),
+        Some("the answer")
+    );
+
+    // 2. Repeated immediate wakes right as `ActiveRunGuard::drop` clears the
+    //    active-Run marker (before `JoinHandle::is_finished()` flips) must
+    //    never strand a subsequent Run.
+    for round in 0..5 {
+        fixture
+            .space
+            .plane
+            .runs
+            .panic_after_start_for_test(fixture.bot);
+        let panicked = fixture.send(&format!("panic round {round}")).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let started = fixture
+                    .space
+                    .state
+                    .read()
+                    .unwrap()
+                    .runs
+                    .get(&panicked)
+                    .is_some_and(|view| view.status == RunStatus::Running);
+                let marker_cleared = fixture
+                    .space
+                    .plane
+                    .runs
+                    .active_run_marker_for_test(fixture.bot)
+                    .is_none();
+                if started && marker_cleared {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pump panics after starting its Run");
+
+        let followup = fixture.send(&format!("followup round {round}")).await;
+        assert_ne!(followup, panicked);
+        let finished = wait_run_terminal(&fixture.space, followup).await;
+        assert_eq!(
+            finished.status,
+            RunStatus::Succeeded,
+            "round {round} follow-up Run must not strand: {finished:?}"
+        );
+    }
+    assert_eq!(fixture.provider_requests.load(Ordering::SeqCst), 6);
     fixture.shutdown().await;
 }

@@ -126,6 +126,7 @@ fn host_lock_held(display: u16) -> bool {
     }
 }
 
+#[allow(unsafe_code)]
 fn process_alive(pid: i32) -> bool {
     if pid <= 0 {
         return false;

@@ -605,12 +605,13 @@ impl Screens {
 
     fn scope_guard(&self, key: (Id, Option<Id>)) -> Arc<AsyncMutex<()>> {
         let mut inner = self.inner.lock().expect("the screen state is not poisoned");
-        Arc::clone(
-            inner
-                .guards
-                .entry(key)
-                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
-        )
+        inner.guards.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = inner.guards.get(&key).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        let guard = Arc::new(AsyncMutex::new(()));
+        inner.guards.insert(key, Arc::downgrade(&guard));
+        guard
     }
 
     /// Locks the ordering guard of one screen.
@@ -1569,18 +1570,25 @@ pub(crate) fn screen_generation(state: crate::state::StateRef<'_>, computer: Id,
         .unwrap_or(0)
 }
 
-/// Tells one Computer that a Bot's move ended the control of the screen it
-/// left.
+/// Tells one Computer that a Bot's move or deletion ended the control of the
+/// screen it left.
+///
+/// When `BotDeleted` committed in the same batch as the release, the Bot's
+/// Hosted `screen_generations` entry is already cleaned up; `floor_generation`
+/// supplies the pre-delete release generation (`claim + 1`) so the Computer
+/// still observes a strictly monotonic release frame.
 pub(crate) fn notify_control_moved(
     links: &crate::computer_link::ComputerLinks,
     state: crate::state::StateRef<'_>,
     control: &crate::screens::EndedControl,
     bot: Id,
+    floor_generation: Option<u64>,
 ) {
     let Some(link) = links.link(control.computer) else {
         return;
     };
-    let generation = screen_generation(state, control.computer, bot);
+    let generation =
+        screen_generation(state, control.computer, bot).max(floor_generation.unwrap_or(0));
     notify_control_mode(&link, &control.session, bot, false, false, generation);
 }
 

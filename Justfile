@@ -82,7 +82,7 @@ clippy:
 # The Cluster Gateway binary path builds PostgreSQL without test-only hooks.
 [group('check')]
 check-postgres-build:
-    cargo check --locked -p neha-app --features postgres
+    cargo clippy --locked -p neha-app --features postgres -- -D warnings
 
 # Regenerate the client's wire types from the Rust definitions and fail when
 # the committed files differ. The export runs in one process into a fresh

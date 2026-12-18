@@ -26,7 +26,6 @@ A Space holds everything a User or trusted circle shares: Users, Bots, Memory, C
 
 - Member departure does not yet reassign or close the departing Member's open Board Tasks, Threads, or Cards.
 - Protocol version negotiation admits only a fixed compatibility window rather than forward negotiation.
-- Space storage still derives rebuildable projections from an unpruned event log; authoritative state tables, independent command receipts, and Event pruning are not yet implemented.
 
 ## User stories
 

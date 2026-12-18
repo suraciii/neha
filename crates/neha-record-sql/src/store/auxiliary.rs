@@ -173,23 +173,44 @@ pub async fn write_floor_seq(exec: &mut DbExec<'_>, floor_seq: Seq) -> Result<()
     Ok(())
 }
 
-/// Computes the highest safe `meta.floor_seq` for bounded `events` retention
-/// and persists it inside the caller's write transaction BEFORE any physical
-/// `events` rows are deleted.
+/// Maximum sequence window scanned read-only per `floor_seq` advancement step
+/// (matching `RETENTION_DELETE_BATCH_SIZE`) so neither read scans nor write
+/// transactions hold locks over unbounded ranges.
+pub const PRUNE_FLOOR_STEP: i64 = 5_000;
+
+/// Read-only plan for advancing `meta.floor_seq` during bounded `events`
+/// retention.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PruneFloorPlan {
+    pub current_floor: Seq,
+    pub target_floor: Seq,
+    pub cutoff_at: i64,
+}
+
+/// Computes the candidate upper `floor_seq` for bounded `events` retention
+/// using O(log N) read-only index seeks (no exclusive write lock).
 ///
 /// Retains the wider of `retention_days` and `min_keep_events` events behind
 /// `last_seq`, never advances past `projection_seq` or `last_seq`, and never
-/// lowers an existing `floor_seq`.
-pub async fn advance_event_prune_floor(
+/// lowers an existing `floor_seq`. Callers must validate each bounded step with
+/// [`scan_prune_floor_step`] before committing via [`commit_event_prune_floor`].
+pub async fn plan_event_prune_floor(
     exec: &mut DbExec<'_>,
     retention_days: u32,
     min_keep_events: i64,
     now: Timestamp,
-) -> Result<Seq, StoreError> {
-    let last_seq = read_last_seq_for_update(exec).await?;
+) -> Result<PruneFloorPlan, StoreError> {
+    let last_seq = read_last_seq(exec).await?;
     let current_floor = read_floor_seq(exec).await?;
+    let retention_us = i64::from(retention_days).saturating_mul(86_400_000_000);
+    let cutoff_at = now.as_microseconds().saturating_sub(retention_us);
+    let noop = PruneFloorPlan {
+        current_floor,
+        target_floor: current_floor,
+        cutoff_at,
+    };
     if retention_days == 0 {
-        return Ok(current_floor);
+        return Ok(noop);
     }
     let mut proj_q = exec.sql();
     proj_q
@@ -197,22 +218,20 @@ pub async fn advance_event_prune_floor(
         .where_space()
         .push("key = 'projection_seq'");
     let Some(proj_text) = exec.fetch_opt_str(proj_q).await? else {
-        return Ok(current_floor);
+        return Ok(noop);
     };
     let Ok(projection_seq) = parse_meta_seq(&proj_text, "projection_seq") else {
-        return Ok(current_floor);
+        return Ok(noop);
     };
     let floor_by_count = last_seq.as_i64().saturating_sub(min_keep_events.max(0));
     let upper_bound = floor_by_count
         .min(projection_seq.as_i64())
         .min(last_seq.as_i64());
     if upper_bound <= current_floor.as_i64() {
-        return Ok(current_floor);
+        return Ok(noop);
     }
-    let retention_us = i64::from(retention_days).saturating_mul(86_400_000_000);
-    let cutoff_at = now.as_microseconds().saturating_sub(retention_us);
 
-    // Four O(log N) seeks on `events_at` (`events(at)` / `events(space_id, at)`):
+    // Two O(log N) seeks on `events_at` (`events(at)` / `events(space_id, at)`):
     // 1. Find the latest event timestamp strictly older than `cutoff_at`.
     let mut old_at_q = exec.sql();
     old_at_q
@@ -222,7 +241,7 @@ pub async fn advance_event_prune_floor(
         .bind(cutoff_at)
         .push(" ORDER BY at DESC LIMIT 1");
     let Some(max_old_at) = exec.fetch_opt_i64(old_at_q).await? else {
-        return Ok(current_floor);
+        return Ok(noop);
     };
     // 2. Find the highest `seq` sharing that timestamp (handles multi-event batches).
     let mut old_seq_q = exec.sql();
@@ -231,37 +250,99 @@ pub async fn advance_event_prune_floor(
         .where_space()
         .push("at = ")
         .bind(max_old_at);
-    let Some(mut floor_by_age) = exec.fetch_one(old_seq_q).await?.get_opt_i64("max_seq")? else {
-        return Ok(current_floor);
+    let Some(floor_by_age) = exec.fetch_one(old_seq_q).await?.get_opt_i64("max_seq")? else {
+        return Ok(noop);
     };
-    // 3. Guard against non-monotonic `events.at` (clock skew or explicit
-    //    timestamps): never advance past the earliest `seq` at the oldest
-    //    retained timestamp (`at >= cutoff_at`), so a fresh event is never
-    //    pruned behind a later lower-timestamped event.
-    let mut recent_at_q = exec.sql();
-    recent_at_q
-        .push("SELECT at FROM events WHERE ")
-        .where_space()
-        .push("at >= ")
-        .bind(cutoff_at)
-        .push(" ORDER BY at ASC LIMIT 1");
-    if let Some(min_recent_at) = exec.fetch_opt_i64(recent_at_q).await? {
-        let mut recent_seq_q = exec.sql();
-        recent_seq_q
-            .push("SELECT MIN(seq) AS min_seq FROM events WHERE ")
-            .where_space()
-            .push("at = ")
-            .bind(min_recent_at);
-        if let Some(min_recent_seq) = exec.fetch_one(recent_seq_q).await?.get_opt_i64("min_seq")? {
-            floor_by_age = floor_by_age.min(min_recent_seq.saturating_sub(1));
-        }
-    }
-
     let candidate = upper_bound.min(floor_by_age);
     if candidate <= current_floor.as_i64() {
-        return Ok(current_floor);
+        return Ok(noop);
     }
-    let next_floor = Seq::from_i64(candidate).ok_or_else(|| corrupt("computed floor_seq"))?;
+    let target_floor = Seq::from_i64(candidate).ok_or_else(|| corrupt("computed floor_seq"))?;
+    Ok(PruneFloorPlan {
+        current_floor,
+        target_floor,
+        cutoff_at,
+    })
+}
+
+/// Scans one bounded read-only window `(current_floor, step_upper]` along the
+/// primary key `(space_id, seq)` to guard against non-monotonic `events.at`
+/// (clock skew or explicit timestamps).
+///
+/// Returns `(safe_floor, hit_barrier)`: if any event in the window has
+/// `at >= cutoff_at`, `safe_floor` stops strictly before the earliest such
+/// `seq` (`first_recent_seq - 1`) and `hit_barrier = true`.
+pub async fn scan_prune_floor_step(
+    exec: &mut DbExec<'_>,
+    current_floor: Seq,
+    step_upper: Seq,
+    cutoff_at: i64,
+) -> Result<(Seq, bool), StoreError> {
+    if step_upper <= current_floor {
+        return Ok((current_floor, false));
+    }
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push("SELECT seq FROM events WHERE ")
+            .where_space()
+            .push("seq > ")
+            .bind(current_floor.as_i64())
+            .push(" AND seq <= ")
+            .bind(step_upper.as_i64())
+            .push(" AND at >= ")
+            .bind(cutoff_at)
+            .push(" ORDER BY seq ASC LIMIT 1");
+    } else {
+        // Force SQLite to walk the `(seq)` PK range over the bounded window
+        // instead of scanning `events_at` when `at >= cutoff_at` looks selective.
+        q.push("SELECT seq FROM events NOT INDEXED WHERE seq > ")
+            .bind(current_floor.as_i64())
+            .push(" AND seq <= ")
+            .bind(step_upper.as_i64())
+            .push(" AND at >= ")
+            .bind(cutoff_at)
+            .push(" ORDER BY seq ASC LIMIT 1");
+    }
+    if let Some(first_recent_seq) = exec.fetch_opt_i64(q).await? {
+        let clamped = first_recent_seq
+            .saturating_sub(1)
+            .max(current_floor.as_i64());
+        let safe_floor = Seq::from_i64(clamped).ok_or_else(|| corrupt("computed floor_seq"))?;
+        Ok((safe_floor, true))
+    } else {
+        Ok((step_upper, false))
+    }
+}
+
+/// Persists a validated `meta.floor_seq` advance inside a short O(1) write
+/// transaction, re-checking `last_seq`, `projection_seq`, and existing
+/// `floor_seq` under lock so `floor_seq` never regresses or overtakes live
+/// cursors.
+pub async fn commit_event_prune_floor(
+    exec: &mut DbExec<'_>,
+    candidate: Seq,
+) -> Result<Seq, StoreError> {
+    let last_seq = read_last_seq_for_update(exec).await?;
+    let existing = read_floor_seq(exec).await?;
+    let mut proj_q = exec.sql();
+    proj_q
+        .push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'projection_seq'");
+    let Some(proj_text) = exec.fetch_opt_str(proj_q).await? else {
+        return Ok(existing);
+    };
+    let Ok(projection_seq) = parse_meta_seq(&proj_text, "projection_seq") else {
+        return Ok(existing);
+    };
+    let bounded = candidate
+        .as_i64()
+        .min(last_seq.as_i64())
+        .min(projection_seq.as_i64());
+    if bounded <= existing.as_i64() {
+        return Ok(existing);
+    }
+    let next_floor = Seq::from_i64(bounded).ok_or_else(|| corrupt("computed floor_seq"))?;
     write_floor_seq(exec, next_floor).await?;
     Ok(next_floor)
 }

@@ -97,6 +97,7 @@ pub(super) fn apply_removed<S: StateAccess>(
     state
         .remove_skill(&data.skill)
         .ok_or("a removed skill must exist")?;
+    state.retain_script_runs(|(_, _, skill, _)| *skill != data.skill);
     state.update_bots_where(
         |_, _| true,
         |_, bot| bot.skills.retain(|skill| *skill != data.skill),

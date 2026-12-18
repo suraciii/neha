@@ -285,6 +285,33 @@ pub trait BotLinksPort: Send + Sync {
         let _ = (computer, server);
         Box::pin(async { Err("Computer MCP is not available".to_owned()) })
     }
+    /// Returns the tools last listed for one Computer MCP server, when cached.
+    fn mcp_cached_tools(
+        &self,
+        computer: Id,
+        server: &str,
+    ) -> Option<Vec<neha::computer::McpToolInfo>> {
+        let _ = (computer, server);
+        None
+    }
+    /// Returns whether automatic discovery skips one server after a failure.
+    fn mcp_discovery_in_cooldown(&self, computer: Id, server: &str) -> bool {
+        let _ = (computer, server);
+        false
+    }
+    /// Records one successful Computer MCP tool-list answer.
+    fn mcp_note_tools(&self, computer: Id, server: &str, tools: &[neha::computer::McpToolInfo]) {
+        let _ = (computer, server, tools);
+    }
+    /// Records one failed automatic Computer MCP discovery for its cooldown.
+    fn mcp_note_discovery_failure(&self, computer: Id, server: &str) {
+        let _ = (computer, server);
+    }
+    /// Starts one background cold start for a server that missed the short
+    /// automatic discovery budget.
+    fn mcp_warm_list(&self, computer: Id, server: &str) {
+        let _ = (computer, server);
+    }
     /// Calls one tool of a configured Computer-local MCP server.
     fn mcp_call<'a>(
         &'a self,
