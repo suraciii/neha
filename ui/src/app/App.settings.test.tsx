@@ -145,6 +145,10 @@ describe("the Settings dialog", () => {
     const scope = element<HTMLElement>(view, ".settings");
     await waitFor(() => expect(panelText(view, "Approvals")).toContain("git"));
     flush(() => fireEvent.click(within(scope).getByRole("button", { name: /Remove the rule/ })));
+    // The first press only arms the confirmation; the removal waits for the
+    // explicit confirm beside Cancel.
+    expect(space.ruleRemoves).toEqual([]);
+    flush(() => fireEvent.click(within(scope).getByRole("button", { name: "Remove rule" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(panelText(view, "Approvals")).not.toContain("git"));
   });

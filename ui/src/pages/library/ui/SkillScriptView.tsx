@@ -3,6 +3,7 @@ import type { SkillDetailScript } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CodeBlock from "@/shared/ui/CodeBlock";
 
 export interface SkillScriptViewProps {
   skill: string;
@@ -17,7 +18,7 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
   const [content, setContent] = createSignal(props.script.content);
   const [loading, setLoading] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  let textField: HTMLPreElement | undefined;
+  let root: HTMLDivElement | undefined;
   let alertField: HTMLDivElement | undefined;
 
   async function load() {
@@ -26,7 +27,7 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
     setFailed(false);
     try {
       setContent(await props.onLoad(props.skill, props.script.name));
-      queueMicrotask(() => textField?.focus());
+      queueMicrotask(() => root?.querySelector<HTMLElement>("pre")?.focus());
     } catch {
       setFailed(true);
       queueMicrotask(() => alertField?.focus());
@@ -36,7 +37,13 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
   }
 
   return (
-    <div class="package-detail__script" data-script-name={props.script.name}>
+    <div
+      class="package-detail__script"
+      data-script-name={props.script.name}
+      ref={(element) => {
+        root = element;
+      }}
+    >
       <h4 class="mono">{props.script.name}</h4>
       <Show
         when={content() !== undefined}
@@ -51,15 +58,13 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
           </Button>
         }
       >
-        <pre
-          class="mono"
-          tabindex={-1}
-          ref={(field) => {
-            textField = field;
-          }}
-        >
-          {content()}
-        </pre>
+        <CodeBlock
+          wrap
+          code={content() ?? ""}
+          copyLabel={t("chat.markdown.copyCode")}
+          copiedLabel={t("chat.markdown.copied")}
+          failedLabel={t("chat.markdown.copyFailed")}
+        />
       </Show>
       <Show when={failed()}>
         <Banner

@@ -7,17 +7,25 @@
 // beside the screenshots. The evidence directory must live outside the
 // repository; nothing this script writes belongs in git.
 //
-// Surfaces in every matrix combination:
+// Entry surfaces (light/dark at 1440x900, captured around the Owner bootstrap):
+//   setup       the first-run Setup card on the uninitialized server
+//   login       the Login card after the Owner exists, with no session cookie
+//
+// Surfaces in every signed-in matrix combination:
 //   chat        Chat + ChatHeader while a reply is held (avatar, working
 //               state, Stop, Composer)
 //   search      Search Command Palette with a result, highlight, and Kbd foot
 //   settings    Settings first screen (Preferences pane or phone section list)
+//   settings-models the Models pane with its default Model and a connected
+//               Provider's model row (deployment credit when one is funded)
+//   account-phone Connect phone inside Settings: the in-place pairing subview
+//               with its QR, one dialog, and a Back that returns to Account
 //   vault       Vault flat list with at least one saved credential
 //   plugins     Plugins DialogShell with at least one directory row (expanded
-//               on desktop; the phone sheet already fills the screen)
+//               on desktop; the phone root has no back key and one close key)
 //   boards      Board Task lanes and the created Task
 //   boards-docked (desktop) the Task Thread docked beside the lanes at 1440
-//   boards-docked-1340 (desktop) the same docked surface at the 1340px dock
+//   boards-docked-1280 (desktop) the same docked surface at the 1280px dock
 //               boundary, where the Board's own container is below 880px
 //   board-thread (phone) the Task Thread as its own surface
 //
@@ -51,6 +59,11 @@ const SEARCH_QUERY = "Smoke";
 const VAULT_LABEL = "Release API key";
 const BOARD_NAME = "Release Board";
 const TASK_TITLE = "Ship the visual matrix";
+// The Account pane's Connect phone entry only exists when the deployment can
+// name an external HTTPS origin (config.connect_enabled). Start `neha serve`
+// with a documented --domain so the real pairing subview is reachable from the
+// loopback Local browser origin; the QR itself is drawn client-side.
+const CONNECT_DOMAIN = "visual.example.com";
 
 // The light and dark palettes each name their ground and ink tokens in
 // `ui/src/shared/styles/tokens.css`; the theme check asserts both the named
@@ -64,26 +77,48 @@ const DESKTOP_SURFACES = [
   "chat",
   "search",
   "settings",
+  "settings-models",
+  "account-phone",
   "vault",
   "plugins",
   "boards",
   "boards-docked",
-  "boards-docked-1340",
+  "boards-docked-1280",
 ];
 const PHONE_SURFACES = [
   "chat",
   "search",
   "settings",
+  "settings-models",
+  "account-phone",
   "vault",
   "plugins",
   "boards",
   "board-thread",
 ];
+const ENTRY_SURFACES = ["setup", "login"];
 
-// The fixed acceptance design. `proof.json` is checked against this list, not
-// against the loop that produced it, so a combination or surface dropped from
-// the run cannot leave `proof.ok` true.
-const EXPECTED_MATRIX = [
+// The entry pair brackets the Owner bootstrap: Setup only exists on an
+// uninitialized server and Login only after the Owner exists. They run in
+// fresh cookie-less contexts at desktop size so every state stays repeatable.
+const ENTRY_MATRIX = [
+  {
+    id: "entry-light",
+    theme: "light",
+    viewport: { width: 1440, height: 900 },
+    mobile: false,
+    surfaces: ENTRY_SURFACES,
+  },
+  {
+    id: "entry-dark",
+    theme: "dark",
+    viewport: { width: 1440, height: 900 },
+    mobile: false,
+    surfaces: ENTRY_SURFACES,
+  },
+];
+
+const MATRIX = [
   {
     id: "desktop-light",
     theme: "light",
@@ -114,12 +149,11 @@ const EXPECTED_MATRIX = [
   },
 ];
 
-const MATRIX = EXPECTED_MATRIX.map(({ id, theme, viewport, mobile }) => ({
-  id,
-  theme,
-  viewport,
-  mobile,
-}));
+// The fixed acceptance design. `proof.json` is checked against this list, not
+// against the loop that produced it, so a combination or surface dropped from
+// the run cannot leave `proof.ok` true. Entry combinations come first so the
+// recorded order matches the capture order.
+const EXPECTED_MATRIX = [...ENTRY_MATRIX, ...MATRIX];
 
 let outDir = "";
 let logger = null;
@@ -166,8 +200,9 @@ function printUsage() {
       "  --keep             keep the disposable NEHA_HOME for debugging",
       "  --help             show this help",
       "",
-      "Matrix: light/dark x 1440x900/390x800 over Chat, Search, Settings, Vault,",
-      "Plugins, Boards, and the docked Task Thread.",
+      "Matrix: light/dark entry pages (Setup/Login), then light/dark x",
+      "1440x900/390x800 over Chat, Search, Settings, Vault, Plugins, Boards,",
+      "and the docked Task Thread.",
       "",
     ].join("\n"),
   );
@@ -452,16 +487,20 @@ class Serve {
   }
 
   async start() {
-    this.child = spawn(this.binary, ["serve", "--port", "0", "--ui", this.ui], {
-      env: {
-        ...process.env,
-        NEHA_HOME: this.home,
-        NEHA_ENV: "production",
-        NEHA_LOG: "warn",
-        NEHA_LOG_FORMAT: "text",
+    this.child = spawn(
+      this.binary,
+      ["serve", "--port", "0", "--ui", this.ui, "--domain", CONNECT_DOMAIN],
+      {
+        env: {
+          ...process.env,
+          NEHA_HOME: this.home,
+          NEHA_ENV: "production",
+          NEHA_LOG: "warn",
+          NEHA_LOG_FORMAT: "text",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    );
     this.child.stdout.setEncoding("utf8");
     this.child.stderr.setEncoding("utf8");
     this.child.stdout.on("data", (chunk) => {
@@ -900,6 +939,169 @@ async function bootstrap(page, shared) {
   log("first Bot and Chat are open");
 }
 
+function newReport(combo) {
+  return {
+    id: combo.id,
+    theme: combo.theme,
+    viewport: combo.viewport,
+    mobile: combo.mobile,
+    surfaces: [],
+    pageErrors: [],
+  };
+}
+
+async function withEntryPage(browser, combo, report, name, run) {
+  const context = await browser.newContext({
+    viewport: combo.viewport,
+    colorScheme: combo.theme,
+    locale: "en-US",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  page.on("pageerror", (error) => {
+    report.pageErrors.push(String(error));
+  });
+  try {
+    await run(page);
+  } catch (error) {
+    const detail = `${report.id}/${name}: ${error.message}`;
+    report.error = `${name}: ${error.message}`;
+    proof.failures.push(detail);
+    log(`FAIL ${detail}`);
+    try {
+      const screenshot = `screenshots/${report.id}-${name}-error.png`;
+      await page.screenshot({ path: join(outDir, screenshot), animations: "disabled" });
+      report.errorScreenshot = screenshot;
+    } catch {
+      // The page may already be gone.
+    }
+    try {
+      report.bodyText = (await page.locator("body").innerText({ timeout: 5_000 })).slice(0, 1500);
+    } catch {
+      // Best-effort diagnostic only.
+    }
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+// Setup only exists before the Owner registers, so the entry pair brackets the
+// bootstrap: capture Setup on the fresh server, register the Owner, then capture
+// Login in a cookie-less context. Both pages are otherwise unreachable in the
+// signed-in matrix that follows.
+async function captureSetupEntry(browser, combo, shared, report) {
+  await withEntryPage(browser, combo, report, "setup", async (page) => {
+    if (!shared.serve.setupUrl) throw new Error("the first serve did not print a Setup URL");
+    await page.goto(shared.serve.setupUrl, { waitUntil: "domcontentloaded" });
+    await waitVisible(page, ".auth__card", "the Setup card", 60_000);
+    await waitVisible(page, 'input[name="identifier"]', "the first-run account form", 60_000);
+    await page.locator(".auth__card h2").filter({ hasText: /set up/i }).waitFor({ timeout: 60_000 });
+    await captureSurface(page, report, "setup", {
+      containers: [".auth", ".auth__main", ".auth__card"],
+      elements: [
+        {
+          id: "setup.title",
+          selector: ".auth__card h2",
+          textRegex: "set up",
+          withinViewport: true,
+        },
+        { id: "setup.brand", selector: ".auth__head .brand", withinViewport: true },
+        { id: "setup.locale", selector: ".auth__head .locale-switch", withinViewport: true },
+        {
+          id: "setup.identifier",
+          selector: 'input[name="identifier"]',
+          withinViewport: true,
+        },
+        { id: "setup.password", selector: 'input[name="password"]', withinViewport: true },
+        {
+          id: "setup.submit",
+          selector: '.auth__card button[type="submit"]',
+          withinViewport: true,
+        },
+      ],
+      checks: [
+        {
+          id: "setup.path",
+          ok: new URL(page.url()).pathname === "/setup",
+          detail: { pathname: new URL(page.url()).pathname },
+        },
+      ],
+    });
+  });
+}
+
+async function captureLoginEntry(browser, combo, shared, report) {
+  await withEntryPage(browser, combo, report, "login", async (page) => {
+    await page.goto(`${shared.serve.origin}/login`, { waitUntil: "domcontentloaded" });
+    await waitVisible(page, ".auth__card", "the Login card", 60_000);
+    await waitVisible(page, 'input[name="identifier"]', "the sign-in form", 60_000);
+    await page
+      .locator(".auth__card h2")
+      .filter({ hasText: /sign in/i })
+      .waitFor({ timeout: 60_000 });
+    await captureSurface(page, report, "login", {
+      containers: [".auth", ".auth__main", ".auth__card"],
+      elements: [
+        {
+          id: "login.title",
+          selector: ".auth__card h2",
+          textRegex: "sign in",
+          withinViewport: true,
+        },
+        { id: "login.brand", selector: ".auth__head .brand", withinViewport: true },
+        { id: "login.locale", selector: ".auth__head .locale-switch", withinViewport: true },
+        {
+          id: "login.identifier",
+          selector: 'input[name="identifier"]',
+          withinViewport: true,
+        },
+        { id: "login.password", selector: 'input[name="password"]', withinViewport: true },
+        {
+          id: "login.submit",
+          selector: '.auth__card button[type="submit"]',
+          withinViewport: true,
+        },
+      ],
+      checks: [
+        {
+          id: "login.path",
+          ok: new URL(page.url()).pathname === "/login",
+          detail: { pathname: new URL(page.url()).pathname },
+        },
+      ],
+    });
+  });
+}
+
+async function bootstrapOwner(browser, shared) {
+  if (!shared.serve.setupUrl) throw new Error("the first serve did not print a Setup URL");
+  const combo = MATRIX[0];
+  const context = await browser.newContext({
+    viewport: combo.viewport,
+    colorScheme: combo.theme,
+    locale: "en-US",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(60_000);
+  const pageErrors = [];
+  page.on("pageerror", (error) => {
+    pageErrors.push(String(error));
+  });
+  try {
+    await bootstrap(page, shared);
+    record(
+      proof.bootstrap.checks,
+      "bootstrap.pageerrors",
+      pageErrors.length === 0,
+      { count: pageErrors.length, messages: pageErrors },
+      "bootstrap",
+    );
+    shared.cookies = (await context.storageState()).cookies;
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
 async function runChat(page, combo, shared, alreadyOpen) {
   if (!alreadyOpen) {
     await page
@@ -1194,7 +1396,9 @@ async function captureSettings(page, combo) {
       textRegex: "Preferences",
       withinViewport: true,
     });
-    elements.push({ id: "settings.groups", selector: ".settings__group", minCount: 2 });
+    // A fresh local Home is a solo Local Space whose navigation is one
+    // untitled group; a multi-group Space adds its titled groups on top.
+    elements.push({ id: "settings.groups", selector: ".settings__group", minCount: 1 });
     containers = [
       ".app",
       ".dialog.settings",
@@ -1206,8 +1410,215 @@ async function captureSettings(page, combo) {
   await captureSurface(page, combo, "settings", { containers, elements });
 }
 
+// A phone's section pane replaces the navigation list; its fixed-head Back
+// returns to the list. The desktop pane keeps the list beside the section.
+async function openSettingsSection(page, combo, section) {
+  const item = page.locator(`.settings__item[data-section="${section}"]`).first();
+  if (!(await item.isVisible())) {
+    if (!combo.mobile) throw new Error(`the Settings section ${section} is missing from the list`);
+    await page.locator(".dialog.settings .settings__back").first().click();
+    await waitVisible(page, ".settings__item", "the Settings section list", 30_000);
+  }
+  await page.locator(`.settings__item[data-section="${section}"]`).first().click();
+}
+
+async function captureSettingsModels(page, combo) {
+  await openSettingsSection(page, combo, "models");
+  await waitVisible(page, ".settings-models", "the Models pane", 30_000);
+  await page
+    .locator(".dialog.settings .settings__heading, .dialog.settings .dialog__title")
+    .filter({ hasText: /^Models$/ })
+    .first()
+    .waitFor({ timeout: 30_000 });
+  await page
+    .locator(".settings-models .model-default-card")
+    .waitFor({ state: "visible", timeout: 30_000 });
+  // The connected Provider card arrives collapsed; open it so the model row is
+  // on screen for the geometry/copy assertions and the screenshot.
+  await page
+    .locator(".settings-models .provider-card__expand")
+    .first()
+    .waitFor({ state: "visible", timeout: 60_000 });
+  if ((await page.locator(".settings-models .model-row").count()) === 0) {
+    await page.locator(".settings-models .provider-card__expand").first().click();
+  }
+  await page.locator(".settings-models .model-row").first().waitFor({ timeout: 30_000 });
+  await captureSurface(page, combo, "settings-models", {
+    containers: [".app", ".dialog.settings", ".settings__pane", ".settings-models"],
+    elements: [
+      {
+        id: "settings-models.title",
+        selector: ".dialog.settings .settings__heading, .dialog.settings .dialog__title",
+        textRegex: "Models",
+        withinViewport: true,
+      },
+      {
+        id: "settings-models.default",
+        selector: ".settings-models .model-default-card",
+        withinViewport: true,
+      },
+      { id: "settings-models.provider", selector: ".settings-models .provider-card" },
+      {
+        id: "settings-models.model-row",
+        selector: ".settings-models .model-row",
+        textRegex: escapeRegExp(MODEL_NAME),
+      },
+    ],
+    checks: async () => {
+      // A fresh Local solo Space has no hosted deployment credit, so the Meter
+      // is not on this screen. If a future environment does show it, the check
+      // still pins the spent-of-grant reading instead of skipping silently.
+      const credit = await page.evaluate(() => {
+        const root = document.querySelector(".settings-models .model-credit");
+        if (!root) return { present: false };
+        const meter = root.querySelector('[role="progressbar"]');
+        const line = (root.querySelector(".model-credit__line")?.textContent ?? "")
+          .replace(/\s+/g, " ")
+          .trim();
+        return {
+          present: true,
+          line,
+          hasMeter: Boolean(meter),
+          meterClass: meter?.className ?? null,
+          valueNow: meter?.getAttribute("aria-valuenow") ?? null,
+          valueMax: meter?.getAttribute("aria-valuemax") ?? null,
+          valueText: meter?.getAttribute("aria-valuetext") ?? null,
+        };
+      });
+      if (!credit.present) return [];
+      const valueText = credit.valueText ?? "";
+      return [
+        {
+          id: "settings-models.credit",
+          ok:
+            credit.hasMeter &&
+            credit.meterClass?.includes("model-credit__meter") === true &&
+            /spent of/.test(valueText) &&
+            /remaining/.test(credit.line) &&
+            /spent of/.test(credit.line) &&
+            credit.valueNow !== null &&
+            credit.valueMax !== null,
+          detail: credit,
+        },
+      ];
+    },
+  });
+}
+
+async function captureAccountPhone(page, combo) {
+  await openSettingsSection(page, combo, "account");
+  await waitVisible(page, ".settings-account", "the Account pane", 30_000);
+  const opener = page.locator("[data-phone-connect-open]").first();
+  await opener.waitFor({ state: "visible", timeout: 30_000 });
+  await opener.click();
+  await waitVisible(page, ".phone-connect-page", "the Connect phone subview", 30_000);
+  await page
+    .locator(".phone-connect__qr svg.invite__qr")
+    .waitFor({ state: "visible", timeout: 60_000 });
+  const surface = await captureSurface(page, combo, "account-phone", {
+    containers: [".app", ".dialog.settings", ".settings__pane", ".phone-connect-page"],
+    elements: [
+      { id: "account-phone.subview", selector: ".phone-connect-page", withinViewport: true },
+      {
+        id: "account-phone.qr",
+        selector: ".phone-connect__qr",
+        withinViewport: true,
+      },
+      {
+        id: "account-phone.back",
+        selector: ".dialog.settings .settings__back",
+        withinViewport: true,
+      },
+    ],
+    checks: async () => {
+      const state = await page.evaluate(() => {
+        const account = document.querySelector(".settings-account");
+        const subview = document.querySelector(".phone-connect-page");
+        const qr = document.querySelector(".phone-connect__qr");
+        const qrSvg = qr?.querySelector("svg.invite__qr") ?? null;
+        const qrRect = qrSvg?.getBoundingClientRect() ?? null;
+        const dialogs = document.querySelectorAll('[role="dialog"]');
+        const layers = document.querySelectorAll(".dialog-layer");
+        return {
+          dialogs: dialogs.length,
+          dialogLayers: layers.length,
+          accountVisible: Boolean(account && account.getBoundingClientRect().height > 0),
+          subviewVisible: Boolean(
+            subview &&
+              subview.getBoundingClientRect().width > 0 &&
+              subview.getBoundingClientRect().height > 0,
+          ),
+          qrDrawn: Boolean(
+            qrRect &&
+              qrRect.width > 0 &&
+              qrRect.height > 0 &&
+              qrSvg?.getAttribute("aria-label") === "Connection QR code",
+          ),
+        };
+      });
+      return [
+        {
+          id: "account-phone.single-dialog",
+          ok: state.dialogs === 1 && state.dialogLayers === 1,
+          detail: state,
+        },
+        {
+          id: "account-phone.in-place",
+          ok: state.subviewVisible && !state.accountVisible,
+          detail: state,
+        },
+        {
+          id: "account-phone.qr-drawn",
+          ok: state.qrDrawn,
+          detail: state,
+        },
+      ];
+    },
+  });
+  await page.locator(".dialog.settings .settings__back").first().click();
+  await page.locator(".settings-account").waitFor({ state: "visible", timeout: 30_000 });
+  await page.waitForFunction(
+    () => {
+      const account = document.querySelector(".settings-account");
+      const opener = document.querySelector("[data-phone-connect-open]");
+      return (
+        document.querySelector(".phone-connect-page") === null &&
+        account !== null &&
+        opener !== null &&
+        document.activeElement === opener
+      );
+    },
+    null,
+    { timeout: 30_000 },
+  );
+  const afterBack = await page.evaluate(() => {
+    const account = document.querySelector(".settings-account");
+    const opener = document.querySelector("[data-phone-connect-open]");
+    return {
+      dialogs: document.querySelectorAll('[role="dialog"]').length,
+      dialogLayers: document.querySelectorAll(".dialog-layer").length,
+      accountVisible: Boolean(account && account.getBoundingClientRect().height > 0),
+      subviewGone: document.querySelector(".phone-connect-page") === null,
+      openerVisible: Boolean(opener && opener.getBoundingClientRect().height > 0),
+      focusOnOpener: opener !== null && document.activeElement === opener,
+    };
+  });
+  record(
+    surface.checks,
+    "account-phone.back-returns",
+    afterBack.dialogs === 1 &&
+      afterBack.dialogLayers === 1 &&
+      afterBack.accountVisible &&
+      afterBack.subviewGone &&
+      afterBack.openerVisible &&
+      afterBack.focusOnOpener,
+    afterBack,
+    `${combo.id}/account-phone`,
+  );
+}
+
 async function captureVault(page, combo) {
-  await page.locator('.settings__item[data-section="vault"]').click();
+  await openSettingsSection(page, combo, "vault");
   await waitVisible(page, ".vault-list-pane", "the Vault list", 30_000);
   await page.waitForFunction(
     () => {
@@ -1353,11 +1764,26 @@ async function runPlugins(page, combo) {
     ],
     elements,
     checks: async () => {
-      const state = await page.evaluate(() => ({
-        entries: document.querySelectorAll("[data-browse-name]").length,
-        expanded: document.querySelectorAll(".dialog--expanded").length > 0,
-        resizeControls: document.querySelectorAll("[data-plugins-resize]").length,
-      }));
+      const state = await page.evaluate(() => {
+        const isVisible = (element) => {
+          if (!(element instanceof HTMLElement)) return false;
+          const rect = element.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const style = getComputedStyle(element);
+          return style.display !== "none" && style.visibility !== "hidden";
+        };
+        const close = [...document.querySelectorAll("[data-plugins-close]")];
+        const back = [...document.querySelectorAll("[data-plugins-back]")];
+        return {
+          entries: document.querySelectorAll("[data-browse-name]").length,
+          expanded: document.querySelectorAll(".dialog--expanded").length > 0,
+          resizeControls: document.querySelectorAll("[data-plugins-resize]").length,
+          backCount: back.length,
+          visibleBackCount: back.filter(isVisible).length,
+          closeCount: close.length,
+          visibleCloseCount: close.filter(isVisible).length,
+        };
+      });
       return [
         {
           id: "plugins.entry-count",
@@ -1368,6 +1794,16 @@ async function runPlugins(page, combo) {
           id: "plugins.expanded-state",
           ok: combo.mobile ? !state.expanded : state.expanded,
           detail: { ...state, expectedExpanded: !combo.mobile },
+        },
+        {
+          id: "plugins.root-no-back",
+          ok: state.backCount === 0 && state.visibleBackCount === 0,
+          detail: state,
+        },
+        {
+          id: "plugins.single-close",
+          ok: state.closeCount === 1 && state.visibleCloseCount === 1,
+          detail: state,
         },
       ];
     },
@@ -1502,6 +1938,45 @@ async function laneLayout(page) {
   });
 }
 
+async function filterToggleGeometry(page) {
+  return page.evaluate(() => {
+    const button = document.querySelector(
+      ".board-view__bar-actions .board-lanes__filter-toggle",
+    );
+    const icon = button?.querySelector("svg") ?? null;
+    if (!button || !icon) return { ok: false, reason: "missing the Filter toggle or its icon" };
+    const round = (value) => Math.round(value * 100) / 100;
+    const buttonRect = button.getBoundingClientRect();
+    const iconRect = icon.getBoundingClientRect();
+    const buttonCenterX = buttonRect.left + buttonRect.width / 2;
+    const iconCenterX = iconRect.left + iconRect.width / 2;
+    const deltaX = Math.abs(buttonCenterX - iconCenterX);
+    return {
+      ok:
+        buttonRect.width > 0 &&
+        buttonRect.height > 0 &&
+        iconRect.width > 0 &&
+        iconRect.height > 0 &&
+        deltaX <= 2,
+      deltaX: round(deltaX),
+      buttonCenterX: round(buttonCenterX),
+      iconCenterX: round(iconCenterX),
+      button: {
+        x: round(buttonRect.x),
+        y: round(buttonRect.y),
+        width: round(buttonRect.width),
+        height: round(buttonRect.height),
+      },
+      icon: {
+        x: round(iconRect.x),
+        y: round(iconRect.y),
+        width: round(iconRect.width),
+        height: round(iconRect.height),
+      },
+    };
+  });
+}
+
 async function dockedGeometry(page) {
   return page.evaluate(() => {
     const docked = document.querySelector(".board-view--docked");
@@ -1605,7 +2080,14 @@ async function runBoards(page, combo) {
     elements: baseElements,
     checks: async () => {
       const lanes = await laneLayout(page);
-      return [{ id: "boards.lanes-container-consistency", ok: lanes.ok, detail: lanes }];
+      const checks = [{ id: "boards.lanes-container-consistency", ok: lanes.ok, detail: lanes }];
+      if (combo.mobile) {
+        // A phone shrinks the Filter chip to its 40px round icon button; its
+        // funnel has to sit on the button's centre, not against the left edge.
+        const filter = await filterToggleGeometry(page);
+        checks.push({ id: "boards.filter-icon-centered", ok: filter.ok, detail: filter });
+      }
+      return checks;
     },
   });
 
@@ -1756,10 +2238,11 @@ async function runBoards(page, combo) {
     },
   });
 
-  // The docked implementation must survive the band above a 900px window where
-  // the Board's own container falls below 880px: the lanes switch to one
-  // stacked column instead of tearing into four squeezed columns.
-  const boundary = { width: 1340, height: 900 };
+  // The dock opens at 1280px (shell.css hides the roster and BoardView turns
+  // the Thread pane into a docked column). At that boundary the Board's own
+  // container is just under 880px, so the lanes must switch to one stacked
+  // column instead of tearing into four squeezed columns.
+  const boundary = { width: 1280, height: 900 };
   await page.setViewportSize(boundary);
   await page.waitForFunction(
     () => {
@@ -1768,7 +2251,7 @@ async function runBoards(page, combo) {
       const card = document.querySelector(".board-lanes__card");
       const docked = document.querySelector(".board-view--docked");
       if (!lanes || !grid || !card || !docked) return false;
-      if (Math.abs(window.innerWidth - 1340) > 1) return false;
+      if (Math.abs(window.innerWidth - 1280) > 1) return false;
       const tracks = getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
       const display = getComputedStyle(card).display;
       return lanes.clientWidth < 880
@@ -1778,7 +2261,7 @@ async function runBoards(page, combo) {
     null,
     { timeout: 15_000 },
   );
-  await captureSurface(page, combo, "boards-docked-1340", {
+  const boundarySurface = await captureSurface(page, combo, "boards-docked-1280", {
     viewport: boundary,
     containers: dockedContainers,
     elements: dockedElements,
@@ -1789,10 +2272,10 @@ async function runBoards(page, combo) {
         { id: "boards.lanes-container-consistency", ok: lanes.ok, detail: lanes },
         { id: "boards.docked-layout", ok: geometry.ok, detail: geometry },
         {
-          id: "boards.docked-above-900px",
+          id: "boards.docked-at-1280",
           ok:
             geometry.ok &&
-            geometry.above900 &&
+            geometry.innerWidth === 1280 &&
             lanes.stacked &&
             lanes.tracks === 1 &&
             lanes.cardDisplay === "grid" &&
@@ -1808,18 +2291,62 @@ async function runBoards(page, combo) {
       ];
     },
   });
+  // One pixel below the new breakpoint the dock must let go: the roster comes
+  // back, the lanes leave the open Task, and the Thread fills the page.
+  await page.setViewportSize({ width: 1279, height: 900 });
+  await page.waitForFunction(
+    () =>
+      Math.abs(window.innerWidth - 1279) <= 1 &&
+      !document.querySelector(".board-view--docked"),
+    null,
+    { timeout: 15_000 },
+  );
+  const belowBoundary = await page.evaluate(() => {
+    const isVisible = (element) => {
+      if (!(element instanceof HTMLElement)) return false;
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const style = getComputedStyle(element);
+      return style.display !== "none" && style.visibility !== "hidden";
+    };
+    const docked = document.querySelector(".board-view--docked");
+    const roster = document.querySelector("#bot-roster");
+    const detail = document.querySelector(".board-view__detailpane");
+    const lanes = document.querySelector(".board-lanes");
+    const boardView = document.querySelector(".board-view");
+    const detailWidth = detail ? Math.round(detail.getBoundingClientRect().width) : null;
+    const boardViewWidth = boardView ? Math.round(boardView.getBoundingClientRect().width) : null;
+    return {
+      ok:
+        window.innerWidth === 1279 &&
+        docked === null &&
+        isVisible(roster) &&
+        isVisible(detail) &&
+        !isVisible(lanes) &&
+        detailWidth !== null &&
+        boardViewWidth !== null &&
+        detailWidth >= boardViewWidth * 0.95,
+      innerWidth: window.innerWidth,
+      docked: Boolean(docked),
+      rosterVisible: isVisible(roster),
+      detailVisible: isVisible(detail),
+      detailWidth,
+      boardViewWidth,
+      lanesVisible: isVisible(lanes),
+    };
+  });
+  record(
+    boundarySurface.checks,
+    "boards.docked-below-1280",
+    belowBoundary.ok,
+    belowBoundary,
+    `${combo.id}/boards-docked-1280`,
+  );
   await page.setViewportSize(combo.viewport);
 }
 
 async function runCombo(browser, combo, shared) {
-  const report = {
-    id: combo.id,
-    theme: combo.theme,
-    viewport: combo.viewport,
-    mobile: combo.mobile,
-    surfaces: [],
-    pageErrors: [],
-  };
+  const report = newReport(combo);
   proof.matrix.push(report);
   const bag = {
     id: combo.id,
@@ -1833,9 +2360,7 @@ async function runCombo(browser, combo, shared) {
     viewport: combo.viewport,
     colorScheme: combo.theme,
     locale: "en-US",
-    ...(combo.bootstrap
-      ? {}
-      : { storageState: { cookies: shared.cookies ?? [], origins: [] } }),
+    storageState: { cookies: shared.cookies ?? [], origins: [] },
   });
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
@@ -1844,33 +2369,25 @@ async function runCombo(browser, combo, shared) {
   });
   let step = "open";
   try {
-    if (combo.bootstrap) {
-      step = "bootstrap";
-      if (!shared.serve.setupUrl) throw new Error("the first serve did not print a Setup URL");
-      await bootstrap(page, shared);
-      if (shared.cookies === null) {
-        shared.cookies = (await context.storageState()).cookies;
-      }
-      step = "chat";
-      await runChat(page, bag, shared, true);
-      await returnToRoster(page, bag);
-    } else {
-      await page.goto(shared.serve.origin, { waitUntil: "domcontentloaded" });
-      await waitVisible(page, "#bot-roster", "the roster", 60_000);
-      await page
-        .locator("[data-bot-row]")
-        .filter({ hasText: BOT_NAME })
-        .first()
-        .waitFor({ timeout: 90_000 });
-      step = "chat";
-      await runChat(page, bag, shared, false);
-      await returnToRoster(page, bag);
-    }
+    await page.goto(shared.serve.origin, { waitUntil: "domcontentloaded" });
+    await waitVisible(page, "#bot-roster", "the roster", 60_000);
+    await page
+      .locator("[data-bot-row]")
+      .filter({ hasText: BOT_NAME })
+      .first()
+      .waitFor({ timeout: 90_000 });
+    step = "chat";
+    await runChat(page, bag, shared, false);
+    await returnToRoster(page, bag);
     step = "search";
     await runSearch(page, bag);
     step = "settings";
     await openSettings(page);
     await captureSettings(page, bag);
+    step = "settings-models";
+    await captureSettingsModels(page, bag);
+    step = "account-phone";
+    await captureAccountPhone(page, bag);
     step = "vault";
     await captureVault(page, bag);
     await closeSettings(page);
@@ -1903,7 +2420,7 @@ async function runCombo(browser, combo, shared) {
 function createProof(options) {
   return {
     script: "scripts/e2e/visual.mjs",
-    purpose: "Frontend UI systematization PR 6 visual acceptance matrix",
+    purpose: "Frontend UI systematization visual acceptance matrix",
     ok: false,
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -2107,9 +2624,24 @@ async function main() {
     proof.environment.browser = { version: browser.version(), executable };
     log(`chromium ${browser.version()} at ${executable}`);
     const shared = { serve, mock, cookies: null };
+    // Setup exists only before the Owner registers and Login only after it, so
+    // the entry pair brackets the bootstrap; the signed-in matrix follows.
+    const entryReports = [];
+    for (const combo of ENTRY_MATRIX) {
+      log(`entry ${combo.id} (${combo.theme}, ${combo.viewport.width}x${combo.viewport.height})`);
+      const report = newReport(combo);
+      proof.matrix.push(report);
+      entryReports.push({ combo, report });
+      await captureSetupEntry(browser, combo, shared, report);
+    }
+    log("owner bootstrap");
+    await bootstrapOwner(browser, shared);
+    for (const { combo, report } of entryReports) {
+      await captureLoginEntry(browser, combo, shared, report);
+    }
     for (const combo of MATRIX) {
       log(`combo ${combo.id} (${combo.theme}, ${combo.viewport.width}x${combo.viewport.height})`);
-      await runCombo(browser, { ...combo, bootstrap: combo.id === MATRIX[0].id }, shared);
+      await runCombo(browser, combo, shared);
     }
     log("visual matrix finished");
   } catch (error) {

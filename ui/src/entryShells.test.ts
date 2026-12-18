@@ -109,6 +109,11 @@ describe("the HTML entry shells", () => {
 
   it("mirrors the Control Plane's security header in the Console policy", () => {
     const header = parseCsp(controlPlaneCsp(), "Control Plane header");
+    // The Console shell positions popovers and applies Solid's style prop
+    // through CSSOM property writes, which CSP does not gate; it never writes
+    // an inline style attribute or injects a <style> block. style-src can
+    // therefore stay 'self' with no 'unsafe-inline'.
+    expect(header.get("style-src")).toEqual(["'self'"]);
     // frame-ancestors is ignored in a meta policy by specification; every
     // other directive must match the header exactly.
     expect(header.get("frame-ancestors")).toEqual(["'none'"]);
@@ -116,6 +121,7 @@ describe("the HTML entry shells", () => {
     meta.delete("frame-ancestors");
     const consoleCsp = cspContent(read("console.html"));
     expect(consoleCsp).not.toBeNull();
+    expect(parseCsp(consoleCsp ?? "", "console.html").get("style-src")).toEqual(["'self'"]);
     expectCsp(consoleCsp ?? "", meta, "console.html");
   });
 

@@ -17,6 +17,7 @@ import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/seq";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import { appContextKey } from "../model/appContext";
@@ -624,9 +625,9 @@ export default function ThreadView(props: ThreadViewProps) {
       </Show>
       <Show when={sendError()}>
         {(said) => (
-          <div class="banner banner--error banner--inchat" role="alert">
+          <Banner tone="error" class="banner--inchat">
             {said()}
-          </div>
+          </Banner>
         )}
       </Show>
       <MessageTimeline

@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type {
   Account,
   Bot,
@@ -13,10 +13,10 @@ import { t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
+import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
-import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 
 interface GroupRowProps {
@@ -102,7 +102,7 @@ export function GroupRow(props: GroupRowProps) {
         <span class="roster__top">
           <span class="roster__name">{props.group.name}</span>
           <Show when={props.group.everyone}>
-            <span class="roster__badge badge">{t("group.public")}</span>
+            <Badge class="roster__badge">{t("group.public")}</Badge>
           </Show>
           <Show when={time()}>{(at) => <span class="roster__time">{at()}</span>}</Show>
         </span>

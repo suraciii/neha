@@ -1,6 +1,6 @@
-import { createSignal, createUniqueId, Show } from "solid-js";
+import { createSignal, createUniqueId } from "solid-js";
 import { t } from "@/shared/i18n";
-import DialogShell from "@/shared/ui/DialogShell";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 
 export type GroupAction = "leave" | "delete";
 
@@ -16,7 +16,6 @@ interface GroupActionDialogProps {
 export default function GroupActionDialog(props: GroupActionDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let cancel: HTMLButtonElement | undefined;
   const descriptionId = createUniqueId();
 
   function close() {
@@ -41,46 +40,25 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
     props.action === "leave" ? t("group.leave.action") : t("group.delete.action");
 
   return (
-    <DialogShell
+    <ConfirmDialog
       title={title()}
-      closeLabel={t("group.action.close")}
-      size="sm"
-      role="alertdialog"
       describedBy={descriptionId}
-      busy={busy()}
       class="group-action"
-      bodyClass="dialog__stack"
-      initialFocus={() => cancel}
-      cancelRef={(element) => {
-        cancel = element;
-      }}
-      onClose={close}
-      footer={{
-        cancel: {
-          label: t("common.cancel"),
-          disabled: busy(),
-          onClick: close,
-        },
-        confirm: {
-          label: busy() ? t("group.action.working") : actionLabel(),
-          tone: props.action === "delete" ? "danger" : "primary",
-          disabled: busy(),
-          onClick: () => void confirm(),
-        },
-      }}
+      closeLabel={t("group.action.close")}
+      cancelLabel={t("common.cancel")}
+      confirmLabel={busy() ? t("group.action.working") : actionLabel()}
+      size="sm"
+      busy={busy()}
+      tone={props.action === "delete" ? "danger" : undefined}
+      error={error() ?? undefined}
+      onCancel={close}
+      onConfirm={() => void confirm()}
     >
       <p class="dialog__text group-action__text" id={descriptionId}>
         {props.action === "leave"
           ? t("group.leave.confirm", { name: props.groupName })
           : t("group.delete.confirm", { name: props.groupName })}
       </p>
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
-          </p>
-        )}
-      </Show>
-    </DialogShell>
+    </ConfirmDialog>
   );
 }

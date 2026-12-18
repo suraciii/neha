@@ -13,7 +13,6 @@ import type {
   Message,
   ProviderScope,
   QuotaStatusResult,
-  SpaceSettings,
   TaskView,
   ThinkingLevel,
   ThreadSummary,
@@ -33,6 +32,7 @@ import {
 } from "@/shared/lib/runFailure";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
@@ -1358,42 +1358,38 @@ export default function ChatView(props: ChatViewProps) {
               tasksError())
           }
         >
-          <div class="banner banner--error banner--inchat" role="alert">
-            <Icon name="alert" size="sm" />
-            <span class="banner__text">
-              {shownError() ??
-                (props.readFailed ? t("roster.readFailed") : null) ??
-                groupNotifications.errorText() ??
-                tasksError()}
-            </span>
-            <Show when={props.readFailed && props.onRetryWorkspace}>
-              <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
-                {t("boot.retry")}
-              </button>
-            </Show>
-          </div>
+          <Banner
+            tone="error"
+            class="banner--inchat"
+            onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
+            retryLabel={props.readFailed ? t("boot.retry") : undefined}
+          >
+            {shownError() ??
+              (props.readFailed ? t("roster.readFailed") : null) ??
+              groupNotifications.errorText() ??
+              tasksError()}
+          </Banner>
         </Show>
 
         <Show when={showReconnectBanner() && !localLinkConnected()}>
           <Show
             when={localLinkConnecting()}
             fallback={
-              <div class="banner banner--inchat" role="status">
-                <span class="banner__text">{offlineBannerText()}</span>
-                <button
-                  class="banner__retry"
-                  type="button"
-                  disabled={reconnectingLocal()}
-                  onClick={() => void reconnectLocalComputer()}
-                >
-                  {t("chat.computerReconnect")}
-                </button>
-              </div>
+              <Banner
+                tone="warning"
+                role="status"
+                class="banner--inchat"
+                retryLabel={t("chat.computerReconnect")}
+                retryDisabled={reconnectingLocal()}
+                onRetry={() => void reconnectLocalComputer()}
+              >
+                {offlineBannerText()}
+              </Banner>
             }
           >
-            <div class="banner banner--inchat" role="status" aria-live="polite">
-              <span class="banner__text">{t("chat.computerConnecting")}</span>
-            </div>
+            <Banner tone="info" role="status" ariaLive="polite" class="banner--inchat">
+              {t("chat.computerConnecting")}
+            </Banner>
           </Show>
         </Show>
 
@@ -1404,17 +1400,23 @@ export default function ChatView(props: ChatViewProps) {
           })()}
         >
           {(banner) => (
-            <div class="banner banner--inchat chat__quota-banner" role="status">
+            <Banner
+              tone="info"
+              role="status"
+              class="banner--inchat chat__quota-banner"
+              action={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="chat__quota-dismiss"
+                  onClick={() => setDismissedQuotaKey(banner().key)}
+                >
+                  {t("chat.quotaBanner.dismiss")}
+                </Button>
+              }
+            >
               <span class="chat__quota-text">{banner().text}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="chat__quota-dismiss"
-                onClick={() => setDismissedQuotaKey(banner().key)}
-              >
-                {t("chat.quotaBanner.dismiss")}
-              </Button>
-            </div>
+            </Banner>
           )}
         </Show>
 

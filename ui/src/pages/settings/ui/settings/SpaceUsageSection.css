@@ -21,23 +21,6 @@
     color: var(--danger);
   }
 
-  .space-usage__warning {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2) var(--sp-3);
-    padding: var(--sp-3);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-md);
-    background: var(--sunken);
-  }
-
-  .space-usage__warning .panel__note {
-    flex: 1 1 240px;
-    margin: 0;
-  }
-
   .space-usage__breakdown {
     display: grid;
     gap: var(--sp-2);

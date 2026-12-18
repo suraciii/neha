@@ -17,6 +17,7 @@ import {
   providerEnabled,
   providerSourceName,
 } from "@/shared/lib/modelPresentation";
+import Badge from "@/shared/ui/Badge";
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
@@ -518,10 +519,10 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                           <Show when={deprecated(model) || personalBlocked(model)}>
                             <span class="bot-model__marks">
                               <Show when={deprecated(model)}>
-                                <span class="badge badge--warning">{t("model.deprecated")}</span>
+                                <Badge tone="warning">{t("model.deprecated")}</Badge>
                               </Show>
                               <Show when={personalBlocked(model)}>
-                                <span class="badge">{t("bot.model.personalPrivateOnly")}</span>
+                                <Badge>{t("bot.model.personalPrivateOnly")}</Badge>
                               </Show>
                             </span>
                           </Show>

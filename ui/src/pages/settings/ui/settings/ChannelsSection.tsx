@@ -14,6 +14,7 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -472,9 +473,7 @@ export default function ChannelsSection(props: {
               </Show>
 
               <Show when={!loaded() && read() !== "error"}>
-                <p class="panel__note" role="status">
-                  {t("settings.channels.loading")}
-                </p>
+                <LoadingState class="panel__note" label={t("settings.channels.loading")} />
               </Show>
 
               <Show when={loaded()}>
@@ -719,9 +718,11 @@ export default function ChannelsSection(props: {
                       </p>
                     }
                   >
-                    <p class="channels-scan__loading" role="status" aria-busy="true">
-                      {t("settings.channels.scan.connecting")}
-                    </p>
+                    <LoadingState
+                      class="channels-scan__loading"
+                      label={t("settings.channels.scan.connecting")}
+                      ariaBusy
+                    />
                   </Show>
                 }
               >

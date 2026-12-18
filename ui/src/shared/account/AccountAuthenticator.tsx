@@ -1,9 +1,9 @@
 import { createSignal, Show } from "solid-js";
 import type { AuthenticatorSetup, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input } from "@/shared/ui/Field";
 import QrCode from "./QrCode";
 
@@ -27,11 +27,8 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const [code, setCode] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal<string | null>(null);
+  const [copyFailed, setCopyFailed] = createSignal(false);
   let secretCode: HTMLElement | undefined;
-  const copyFeedback = createCopyFeedback({
-    resetOnFail: false,
-    fallbackElement: () => secretCode,
-  });
   let addTrigger: HTMLButtonElement | undefined;
   let removeTrigger: HTMLButtonElement | undefined;
   let confirmInput: HTMLInputElement | undefined;
@@ -44,7 +41,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const validCode = () => /^\d{6}$/.test(code());
 
   function clearDraft() {
-    copyFeedback.reset();
+    setCopyFailed(false);
     setCode("");
     setError(null);
   }
@@ -84,12 +81,6 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
     queueMicrotask(() => {
       if (removeInput?.isConnected) removeInput.focus();
     });
-  }
-
-  async function copySecret() {
-    const secret = enrollment()?.secret;
-    if (secret === undefined) return;
-    await copyFeedback.copy(secret);
   }
 
   async function start() {
@@ -291,25 +282,19 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                 >
                   {setup().secret}
                 </code>
-                <Button
-                  variant="quiet"
-                  icon={copyFeedback.state() === "copied" ? "check" : "copy"}
-                  disabled={props.busy || copyFeedback.state() === "working"}
-                  onClick={() => void copySecret()}
-                >
-                  {copyFeedback.state() === "copied"
-                    ? t("settings.account.authenticator.copied")
-                    : t("settings.account.authenticator.copy")}
-                </Button>
-                <span class="sr-only" role="status" aria-live="polite">
-                  {copyFeedback.state() === "copied"
-                    ? t("settings.account.authenticator.copied")
-                    : ""}
-                </span>
+                <CopyButton
+                  value={setup().secret}
+                  label={t("settings.account.authenticator.copy")}
+                  copiedLabel={t("settings.account.authenticator.copied")}
+                  failedLabel={t("settings.account.authenticator.copy.failed")}
+                  disabled={props.busy}
+                  fallbackElement={() => secretCode}
+                  onResult={(outcome) => setCopyFailed(outcome === "failed")}
+                />
               </div>
               <span class="field__hint">{t("settings.account.authenticator.once")}</span>
             </div>
-            <Show when={copyFeedback.state() === "failed"}>
+            <Show when={copyFailed()}>
               <Banner tone="error">{t("settings.account.authenticator.copy.failed")}</Banner>
             </Show>
             <Field label={t("settings.account.authenticator.confirm.code")}>

@@ -15,6 +15,7 @@ import CommandSnippet from "@/shared/ui/CommandSnippet";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import PageHeader from "@/shared/ui/PageHeader";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import StatePill from "@/shared/ui/StatePill";
 
 const DEFAULT_PORT = 7337;
@@ -795,9 +796,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                 }
                 error={tokenError() ?? undefined}
               >
-                <Input
+                <PasswordInput
                   name="remote_access_relay_token"
-                  type="password"
                   autocomplete="new-password"
                   spellcheck={false}
                   placeholder={
@@ -812,6 +812,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                     setSaveError(null);
                   }}
                   onKeyDown={submitOnEnter}
+                  showLabel={t("common.showSecret")}
+                  hideLabel={t("common.hideSecret")}
                 />
               </Field>
             </Show>

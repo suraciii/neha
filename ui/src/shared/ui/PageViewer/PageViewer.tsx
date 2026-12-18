@@ -11,8 +11,10 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { pageContentUrl } from "@/shared/lib/pageUrl";
 import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
+import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -406,9 +408,9 @@ export default function PageViewer(props: PageViewerProps) {
       </PageHeader>
 
       <Show when={renameError()}>
-        <p class="page-viewer__error banner banner--error" role="alert">
+        <Banner tone="error" class="page-viewer__error">
           {renameError()}
-        </p>
+        </Banner>
       </Show>
 
       <div class="page-viewer__body">
@@ -531,49 +533,35 @@ export default function PageViewer(props: PageViewerProps) {
                 </Show>
               </Show>
               <Show when={shareError()}>
-                <p class="banner banner--error page-share__error" role="alert">
+                <Banner tone="error" class="page-share__error">
                   {shareError()}
-                </p>
+                </Banner>
               </Show>
             </div>
           </DialogShell>
         </Show>
 
         <Show when={confirmingDelete()}>
-          <DialogShell
+          <ConfirmDialog
             size="sm"
             class="page-viewer__confirm"
-            role="alertdialog"
             describedBy="page-delete-text"
             title={t("page.delete.action")}
             closeLabel={t("common.close")}
+            cancelLabel={t("common.cancel")}
+            confirmLabel={deleting() ? t("common.working") : t("page.delete.action")}
             busy={deleting()}
-            onClose={closeDelete}
-            footer={{
-              cancel: {
-                label: t("common.cancel"),
-                onClick: closeDelete,
-                disabled: deleting(),
-              },
-              confirm: {
-                label: deleting() ? t("common.working") : t("page.delete.action"),
-                tone: "danger",
-                disabled: deleting(),
-                onClick: () => void deletePage(),
-              },
-            }}
+            tone="danger"
+            error={deleteError() ?? undefined}
+            onCancel={closeDelete}
+            onConfirm={() => void deletePage()}
           >
             <div class="page-delete__body">
               <p class="page-viewer__confirm-text" id="page-delete-text">
                 {t("page.delete.confirm")}
               </p>
-              <Show when={deleteError()}>
-                <p class="banner banner--error" role="alert">
-                  {deleteError()}
-                </p>
-              </Show>
             </div>
-          </DialogShell>
+          </ConfirmDialog>
         </Show>
       </div>
     </div>

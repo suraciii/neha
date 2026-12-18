@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, StandingWorkFireView, StandingWorkView, User } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import ActionMenu from "@/shared/ui/ActionMenu";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -112,9 +113,9 @@ function StandingFiring(props: { firing: StandingWorkFireView; timeZone: string 
   return (
     <li class="standing-work__firing">
       <div class="standing-work__firing-head">
-        <span class={`standing-work__outcome standing-work__outcome--${outcome().kind} badge`}>
+        <Badge class={`standing-work__outcome standing-work__outcome--${outcome().kind}`}>
           {outcome().label}
-        </span>
+        </Badge>
         <time datetime={props.firing.fired_at}>
           {standingAbsolute(props.firing.fired_at, props.timeZone, locale())}
         </time>
@@ -186,9 +187,10 @@ function StandingWorkRow(props: StandingWorkRowProps) {
             <Show
               when={props.standing.historyErrors[props.work.work]}
               fallback={
-                <p class="standing-work__muted" role="status">
-                  {t("bot.standing.history.loading")}
-                </p>
+                <LoadingState
+                  class="standing-work__muted"
+                  label={t("bot.standing.history.loading")}
+                />
               }
             >
               {(error) => (
@@ -227,18 +229,18 @@ function StandingWorkRow(props: StandingWorkRowProps) {
     <article class="standing-work__row" data-standing-work={props.work.work}>
       <div class="standing-work__head">
         <h3>{props.work.name}</h3>
-        <span
-          class={`standing-work__status standing-work__status--${statusOf(props.work).kind} badge`}
-        >
+        <Badge class={`standing-work__status standing-work__status--${statusOf(props.work).kind}`}>
           {statusOf(props.work).label}
-        </span>
-        <Switch
-          class="standing-work__switch"
-          checked={!props.work.paused}
-          disabled={!props.canManage || props.standing.busy !== null}
-          ariaLabel={`${props.work.paused ? t("bot.standing.action.resume") : t("bot.standing.action.pause")} ${props.work.name}`}
-          onChange={(on) => props.onPause(props.work.work, !on)}
-        />
+        </Badge>
+        <Show when={!props.work.done}>
+          <Switch
+            class="standing-work__switch"
+            checked={!props.work.paused}
+            disabled={!props.canManage || props.standing.busy !== null}
+            ariaLabel={`${props.work.paused ? t("bot.standing.action.resume") : t("bot.standing.action.pause")} ${props.work.name}`}
+            onChange={(on) => props.onPause(props.work.work, !on)}
+          />
+        </Show>
       </div>
       <p class="standing-work__creator">{t("bot.standing.creator", { name: creatorName() })}</p>
 

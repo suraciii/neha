@@ -679,6 +679,47 @@ describe("UsageSection supporting detail", () => {
     expect(view.queryByText("Showing the latest 30 of 40 days")).toBeNull();
   });
 
+  it("explains a daily bar with a tooltip instead of a native title", () => {
+    vi.useFakeTimers();
+    try {
+      const view = renderSection({
+        summary: summary({
+          by_bot: [],
+          by_model: [model({ cost_micro_usd: 2_000_000 })],
+          daily: [
+            day("2026-12-09", {
+              cost_micro_usd: 1_000_000,
+              space_cost_micro_usd: 1_000_000,
+              calls: 1,
+            }),
+            day("2026-12-10", {
+              cost_micro_usd: 1_000_000,
+              space_cost_micro_usd: 1_000_000,
+              calls: 1,
+            }),
+          ],
+        }),
+      });
+      flush(() => fireEvent.click(view.getByText("Daily spend")));
+      const track = view.container.querySelector<HTMLElement>(".usage-daily__track");
+      if (!track) throw new Error("no daily usage track");
+      expect(track.getAttribute("title")).toBeNull();
+
+      fireEvent.mouseEnter(track);
+      vi.advanceTimersByTime(350);
+      flush();
+      const tip = document.querySelector<HTMLElement>('[role="tooltip"]');
+      expect(tip?.textContent).toContain("2026-12-09");
+      expect(tip?.textContent).toContain("$1.00");
+      expect(track.getAttribute("aria-describedby")).toBe(tip?.id);
+      fireEvent.mouseLeave(track);
+      flush();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a single day as one line with its multi-source split", () => {
     const view = renderSection({
       summary: summary({

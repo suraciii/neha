@@ -1798,8 +1798,12 @@
     color: var(--ink-4);
   }
 
+  /* The pill owns the keyboard ring through --elev-composer-focus; the bare
+     textarea keeps neither the browser outline nor the shared focus-ring
+     shadow that the global :focus-visible rule would add on top of it. */
   .composer:focus-within .composer__input {
     outline: none;
+    box-shadow: none;
   }
 
   /* A keyboard stop follows the shape of its control instead of drawing a
@@ -2382,13 +2386,22 @@
 
   @media (max-width: 560px) {
     /* The phone's header keeps the reference's floating shapes, but on the
-     phone band they sit at the 40px touch floor instead of the tablet's 44px:
-     three 44px circles were the loudest thing above the stream. The picture
-     steps down with them, and the title keeps the same type. */
+     phone band every control sits at the 40px touch floor instead of the
+     tablet's 44px: three 44px circles were the loudest thing above the
+     stream, and the round IconButtons that inherit the tablet's 44px
+     (Back, the Group menu, and Bot settings) step down with the rest of the
+     row. The picture steps down too, and the title keeps the same type. */
     .chat__head {
       flex-wrap: wrap;
       gap: 4px;
       padding: 6px var(--chat-gutter) 4px;
+    }
+
+    .chat__back,
+    .chat__group-more,
+    .chat__bot-settings {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
     }
 
     .chat__identity {

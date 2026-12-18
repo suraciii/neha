@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { forgetShortcutLayers, shortcutLayerCount } from "@/shared/lib/shortcuts";
@@ -99,6 +99,27 @@ describe("Tooltip", () => {
     vi.advanceTimersByTime(100);
     flush();
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it("closes an open tooltip when disabled turns on", () => {
+    const [disabled, setDisabled] = createSignal(false);
+    const view = render(() => (
+      <Tooltip content="Note" disabled={disabled()}>
+        <button type="button">Trigger</button>
+      </Tooltip>
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".tooltip-anchor button");
+    if (!trigger) throw new Error("no tooltip trigger");
+    trigger.focus();
+    flush();
+    const panel = document.querySelector<HTMLElement>('[role="tooltip"]');
+    if (!panel) throw new Error("no tooltip panel");
+    expect(trigger.getAttribute("aria-describedby")).toBe(panel.id);
+
+    setDisabled(true);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(trigger.getAttribute("aria-describedby")).toBeNull();
   });
 
   it("keeps the trigger's existing aria-describedby tokens", () => {

@@ -32,18 +32,12 @@
     align-items: flex-start;
     gap: var(--sp-2);
     padding: 10px var(--sp-3);
-    border: 1px solid var(--attention-line);
+    border: 1px solid var(--danger-line);
     border-radius: var(--r-md);
-    background: var(--attention-soft);
-    color: var(--attention);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .form__error {
-    border-color: var(--danger-line);
     background: var(--danger-soft);
     color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
   }
 
   .field-row {
@@ -165,14 +159,6 @@
     flex-basis: 100%;
     padding-top: 10px;
     border-top: 1px solid var(--line-soft);
-  }
-
-  /* The readable fields a structured Vault entry edits inside its metadata
-     form: one schema form under its own label, not another raised block. */
-
-  .row__editor .vault-editor__values {
-    display: grid;
-    gap: var(--sp-2);
   }
 
   /* The actions a row carries beside its text. */

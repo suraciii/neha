@@ -33,22 +33,41 @@ the managed download is unavailable.
 
 ## Visual acceptance matrix
 
-`visual.mjs` is the PR 6 visual acceptance matrix. Like the release smoke, it
+`visual.mjs` is the visual acceptance matrix. Like the release smoke, it
 starts the real `neha serve` binary with a disposable `NEHA_HOME` and an
 in-process OpenAI-compatible mock, then drives `ui/dist` through Playwright. It
-registers the Owner, connects the mock Provider, creates a Bot, starts a held
-Chat Run, and visits the key surfaces in every combination of light/dark and
-desktop (`1440x900`) / phone (`390x800`):
+visits the uninitialized Setup page, registers the Owner, captures the Login
+page without a session, connects the mock Provider, creates a Bot, starts a
+held Chat Run, and visits the key signed-in surfaces in every combination of
+light/dark and desktop (`1440x900`) / phone (`390x800`):
 
 | Surface | What it proves |
 | --- | --- |
+| Setup | The first-run Setup card (identifier, password, submit) on the uninitialized server, with no document overflow, in both themes at `1440x900` |
+| Login | The unauthenticated Login card (`/login`) after the Owner exists, with no document overflow, in both themes at `1440x900` |
 | Chat | ChatHeader identity, Bot avatar, working state, Stop, Composer, and a held Run reply |
 | Search | Command Palette opens, queries, highlights matches, and shows the bottom Kbd hints on desktop |
 | Settings | Settings opens on its first screen (Preferences pane on desktop, section list on a phone) |
+| Settings · Models | The Models pane shows its title, default Model card, connected Provider, and an expanded model row; a deployment credit Meter, when present, is checked for its spent-of-grant reading and remaining label |
+| Settings · Account | Connect phone opens as an in-place Account subview with the QR and a single `role="dialog"`; Back returns to the Account pane without a second dialog |
 | Vault | Vault renders the flat list with a credential added through the Settings → Vault form |
-| Plugins | Plugins DialogShell shows the Discover directory (expanded on desktop, the full-height phone sheet on a phone) |
-| Boards | A Board and Task are created; lane layout stays consistent with the Board's own container |
-| Docked Thread | The Task Thread docks beside the lanes at 1440px and at the 1340px dock boundary above a 900px window |
+| Plugins | Plugins DialogShell shows the Discover directory (expanded on desktop, the full-height phone sheet on a phone); the root has no back key and exactly one close key |
+| Boards | A Board and Task are created; lane layout stays consistent with the Board's own container; the phone Filter button's icon is centered in its 40px round button |
+| Docked Thread | The Task Thread docks beside the lanes at 1440px and at the `1280x900` dock boundary, and releases the dock again at 1279px |
+
+The Setup and Login pair brackets the Owner bootstrap: the one-time Setup URL
+only exists before the Owner registers, and Login is captured immediately
+afterwards in a fresh cookie-less context. Both use the same disposable
+`NEHA_HOME`, which is removed when the run ends, so repeating the run never
+reuses state.
+
+The visual harness starts `neha serve` with `--domain visual.example.com` so
+the deployment can name a public external origin and the Account pane's
+Connect phone entry exists (`config.connect_enabled`); the browser still visits
+the loopback Local origin, and the pairing QR is drawn client-side. The
+`settings-models` surface checks the credit Meter only when the deployment
+reports a credit balance, because a fresh Local solo Space has no hosted
+deployment credit.
 
 Every screenshot records checks in `proof.json`: no `pageerror`, no document
 horizontal overflow, each key container inside the viewport and not wider than
@@ -64,7 +83,7 @@ pnpm --dir ui run build
 node scripts/e2e/visual.mjs \
   --binary /data/repos/neha/target/debug/neha \
   --ui ui/dist \
-  --out /data/workspaces/neha-project-context/evidence/2026-12-17-frontend-ui-systematization-pr6
+  --out /data/workspaces/neha-project-context/evidence/<run-dir>
 ```
 
 Options: `--binary` (`NEHA_VISUAL_BINARY`, fallback `NEHA_SMOKE_BINARY`),

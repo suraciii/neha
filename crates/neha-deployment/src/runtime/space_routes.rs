@@ -555,11 +555,14 @@ async fn static_file(
         );
         return response;
     }
+    // The Console shell positions popovers and applies Solid's style prop
+    // through CSSOM property writes, which CSP does not gate; it never writes
+    // an inline style attribute or a <style> block, so style-src stays strict.
     response.headers_mut().insert(
         "content-security-policy",
         HeaderValue::from_static(
             "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
-             form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+             form-action 'self'; script-src 'self'; style-src 'self'; \
              img-src 'self' data:; font-src 'self'; manifest-src 'self'; worker-src 'none'; \
              connect-src 'self'",
         ),

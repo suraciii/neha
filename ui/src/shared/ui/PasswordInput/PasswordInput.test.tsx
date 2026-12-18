@@ -82,6 +82,38 @@ describe("PasswordInput", () => {
     ).toBe(true);
   });
 
+  it("keeps the typed value and focus across the visibility toggle", () => {
+    const [value, setValue] = createSignal("");
+    const view = render(() => (
+      <PasswordInput
+        showLabel="Show secret"
+        hideLabel="Hide secret"
+        value={value()}
+        onInput={(event) => setValue(event.currentTarget.value)}
+      />
+    ));
+    const field = view.container.querySelector<HTMLInputElement>(".input");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
+    if (!field || !toggle) throw new Error("no password input");
+
+    fireEvent.input(field, { target: { value: "s3cret" } });
+    toggle.focus();
+    fireEvent.click(toggle);
+    flush();
+
+    expect(field.type).toBe("text");
+    expect(field.value).toBe("s3cret");
+    expect(value()).toBe("s3cret");
+    expect(document.activeElement).toBe(toggle);
+
+    flush(() => fireEvent.input(field, { target: { value: "s3cret!" } }));
+    fireEvent.click(toggle);
+    flush();
+    expect(field.type).toBe("password");
+    expect(field.value).toBe("s3cret!");
+    expect(value()).toBe("s3cret!");
+  });
+
   it("coordinates its generated id with a wrapping Field label", () => {
     const view = render(() => (
       <Field label="Space secret" hint="At least eight characters.">

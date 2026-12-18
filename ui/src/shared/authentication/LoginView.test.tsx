@@ -343,7 +343,7 @@ describe("LoginView external sign-in", () => {
   it("lists the configured providers in order under the password form", () => {
     const view = render(() => <LoginView config={externalConfig} onAuthed={() => {}} />);
 
-    const labels = Array.from(view.container.querySelectorAll("form button")).map((button) =>
+    const labels = Array.from(view.container.querySelectorAll("form .btn")).map((button) =>
       button.textContent?.trim(),
     );
     expect(labels).toEqual(["Sign in", "Continue with Google", "Sign in with Acme SSO"]);

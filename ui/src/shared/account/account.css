@@ -251,6 +251,15 @@
     gap: var(--sp-3);
   }
 
+  /* Settings opens the pairing in the pane itself: one narrow form column in
+     place of the Account body, not a second dialog over the dialog. */
+  .phone-connect-page {
+    display: grid;
+    gap: var(--gap-group);
+    width: min(100%, 560px);
+    min-width: 0;
+  }
+
   /* Inline add forms (Passkeys, Pairing code) and read-error bars shared by
      Settings panes and Account security blocks: flush with content edges and
      aligned on the shared control baseline. They live with the Account sheet

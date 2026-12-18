@@ -2,8 +2,8 @@ import { createSignal, Show } from "solid-js";
 import type { Account, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectFormProps,
@@ -88,15 +88,13 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
               (props.readFailed || (!formMounted() && Boolean(props.providerError)))
             }
           >
-            <p class="banner banner--error" role="alert">
-              <Icon name="alert" size="sm" />
+            <Banner
+              tone="error"
+              onRetry={props.readFailed ? props.onRetryWorkspace : undefined}
+              retryLabel={props.readFailed ? t("boot.retry") : undefined}
+            >
               {props.readFailed ? t("roster.readFailed") : props.providerError}
-              <Show when={props.readFailed && props.onRetryWorkspace}>
-                <button class="banner__retry" type="button" onClick={props.onRetryWorkspace}>
-                  {t("boot.retry")}
-                </button>
-              </Show>
-            </p>
+            </Banner>
           </Show>
 
           <Show when={canConnectSpace()}>

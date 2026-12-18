@@ -1451,7 +1451,7 @@ describe("App management", () => {
     expect(tools.disabled).toBe(true);
     expect(tools.checked).toBe(true);
     expect(configDialog().textContent).toContain(
-      "The default Model must call tools, so this switch stays on.",
+      "The default Model must call tools, so this option stays on.",
     );
     // With nothing changed there is nothing to send: the switch it shows is
     // the Space's own value, not an override the Admin stated.

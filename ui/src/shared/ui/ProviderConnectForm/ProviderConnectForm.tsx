@@ -25,6 +25,7 @@ import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -264,10 +265,10 @@ function PreviewMarks(props: { model: PreviewModel }) {
   return (
     <span class="model-marks">
       <Show when={deprecated(props.model)}>
-        <span class="badge badge--warning">{t("model.deprecated")}</span>
+        <Badge tone="warning">{t("model.deprecated")}</Badge>
       </Show>
       <Show when={metadataUnavailable(props.model)}>
-        <span class="badge">{t("model.metadataUnavailable")}</span>
+        <Badge>{t("model.metadataUnavailable")}</Badge>
       </Show>
     </span>
   );
@@ -1586,7 +1587,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                               <span class="provider-preview__id mono">{entry.name}</span>
                             </Show>
                             <Show when={activeDefaultModel() === entry.name}>
-                              <span class="badge">{t("settings.models.preview.defaultBadge")}</span>
+                              <Badge>{t("settings.models.preview.defaultBadge")}</Badge>
                             </Show>
                             <PreviewMarks model={entry} />
                           </span>
