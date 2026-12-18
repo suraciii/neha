@@ -145,6 +145,22 @@ impl ProjectionBase for PlanProjectionBase<'_> {
     fn is_threaded_container(&self, group: &Id) -> bool {
         crate::state::StateAccess::is_threaded_container(self.state, *group)
     }
+
+    fn chat(&self, id: &Id) -> Option<&crate::state::ChatView> {
+        self.state.chats.get(id)
+    }
+
+    fn group(&self, id: &Id) -> Option<&crate::state::GroupView> {
+        self.state.groups.get(id)
+    }
+
+    fn board(&self, id: &Id) -> Option<&crate::state::BoardView> {
+        self.state.boards.get(id)
+    }
+
+    fn chat_run_failed(&self, id: &Id) -> bool {
+        self.state.chat_runs.get(id).is_some_and(|runs| runs.failed)
+    }
 }
 
 impl CommitPlan {
@@ -173,7 +189,7 @@ impl CommitPlan {
             false,
             None,
             true,
-            false,
+            crate::entities::DualWriteOptions::default(),
         )
     }
 
@@ -197,7 +213,7 @@ impl CommitPlan {
             true,
             None,
             true,
-            false,
+            crate::entities::DualWriteOptions::default(),
         )
     }
 
@@ -212,7 +228,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write_large_collections: bool,
+        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -223,7 +239,7 @@ impl CommitPlan {
             true,
             preload,
             omit_run_actions_json,
-            dual_write_large_collections,
+            dual_write,
         )
     }
 
@@ -247,7 +263,7 @@ impl CommitPlan {
             true,
             preload,
             true,
-            false,
+            crate::entities::DualWriteOptions::default(),
         )
     }
 
@@ -276,7 +292,7 @@ impl CommitPlan {
             false,
             preload,
             true,
-            false,
+            crate::entities::DualWriteOptions::default(),
         )
     }
 
@@ -291,7 +307,7 @@ impl CommitPlan {
         now: Timestamp,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write_large_collections: bool,
+        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         Self::build_inner(
             base,
@@ -302,7 +318,7 @@ impl CommitPlan {
             false,
             preload,
             omit_run_actions_json,
-            dual_write_large_collections,
+            dual_write,
         )
     }
 
@@ -316,7 +332,7 @@ impl CommitPlan {
         replay: bool,
         preload: Option<PreloadBatch>,
         omit_run_actions_json: bool,
-        dual_write_large_collections: bool,
+        dual_write: crate::entities::DualWriteOptions,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -425,15 +441,11 @@ impl CommitPlan {
                 message: error.to_string(),
             }
         })?;
-        let mut entity_mutations = EntityMaterializer::mutations_with_options(
-            &state_delta,
-            base,
-            &run_scopes,
-            dual_write_large_collections,
-        )
-        .map_err(|error| CommitPlanError::Entity {
-            message: error.to_string(),
-        })?;
+        let mut entity_mutations =
+            EntityMaterializer::mutations_with_options(&state_delta, base, &run_scopes, dual_write)
+                .map_err(|error| CommitPlanError::Entity {
+                    message: error.to_string(),
+                })?;
         if expected_seq == Seq::ZERO
             && !entity_mutations
                 .iter()

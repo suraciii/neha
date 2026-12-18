@@ -1048,7 +1048,10 @@ impl ProjectedStoreInner {
             ))
         };
         let omit_run_actions_json = self.record.run_actions_sot_ready().await?;
-        let dual_write_large_collections = !self.record.large_collections_sot_ready().await?;
+        let dual_write = crate::entities::DualWriteOptions {
+            large_collections: !self.record.large_collections_sot_ready().await?,
+            core_entities: !self.record.core_entities_sot_ready().await?,
+        };
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1089,7 +1092,7 @@ impl ProjectedStoreInner {
                         now,
                         preload_batch.clone(),
                         omit_run_actions_json,
-                        dual_write_large_collections,
+                        dual_write,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
@@ -1611,6 +1614,9 @@ impl RecordBackend for ProjectedStore {
     }
     fn large_collections_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.large_collections_sot_ready()
+    }
+    fn core_entities_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.record.core_entities_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.inner.record.set_workspace_archive_policy(policy)

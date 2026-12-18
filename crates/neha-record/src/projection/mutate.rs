@@ -12,8 +12,9 @@ use thiserror::Error;
 
 use crate::entities::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
 use crate::state::{
-    ActionView, ApprovalView, Change, CompactionView, FileView, GroupChange, HistoryChange,
-    MessageView, PageVersionView, QuestionView, RunView, State, StateDelta, TaskView, ThreadView,
+    ActionView, ApprovalView, BoardView, Change, ChatView, CompactionView, FileView, GroupChange,
+    GroupView, HistoryChange, MessageView, PageVersionView, QuestionView, RunView, State,
+    StateDelta, TaskView, ThreadView,
 };
 
 use super::*;
@@ -47,6 +48,10 @@ pub trait ProjectionBase {
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
     fn is_threaded_container(&self, group: &Id) -> bool;
+    fn chat(&self, id: &Id) -> Option<&ChatView>;
+    fn group(&self, id: &Id) -> Option<&GroupView>;
+    fn board(&self, id: &Id) -> Option<&BoardView>;
+    fn chat_run_failed(&self, id: &Id) -> bool;
 }
 
 impl ProjectionBase for State {
@@ -69,6 +74,22 @@ impl ProjectionBase for State {
     fn is_threaded_container(&self, group: &Id) -> bool {
         crate::state::StateAccess::is_threaded_container(self, *group)
     }
+
+    fn chat(&self, id: &Id) -> Option<&ChatView> {
+        self.chats.get(id)
+    }
+
+    fn group(&self, id: &Id) -> Option<&GroupView> {
+        self.groups.get(id)
+    }
+
+    fn board(&self, id: &Id) -> Option<&BoardView> {
+        self.boards.get(id)
+    }
+
+    fn chat_run_failed(&self, id: &Id) -> bool {
+        self.chat_runs.get(id).is_some_and(|runs| runs.failed)
+    }
 }
 
 impl ProjectionPlanner {
@@ -90,7 +111,7 @@ impl ProjectionPlanner {
     ) -> Result<Vec<ProjectionMutation>, ProjectionMaterializeError> {
         let mut output = MutationSet::default();
         let mut event_rows = EventRows::from_events(events)?;
-        collect_messages(delta, scopes, &mut output)?;
+        collect_messages(delta, &mut output)?;
         collect_files(delta, &mut output)?;
         collect_pages(delta, events, &mut output)?;
         collect_runs(
@@ -168,6 +189,7 @@ impl ProjectionPlanner {
         collect_memories(delta, &mut output)?;
         collect_vault_requests(delta, &mut output)?;
         collect_vault_uses(delta, &mut output)?;
+        collect_core_entities(base, delta, &mut output)?;
         Ok(output.finish())
     }
 }
@@ -387,7 +409,6 @@ fn message_row(message: &MessageView) -> Result<MessageRow, ProjectionMaterializ
 
 fn collect_messages(
     delta: &StateDelta,
-    scopes: &[RunScope],
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     // `proj_messages.message_id` is a single-column primary key. The history
@@ -403,51 +424,7 @@ fn collect_messages(
             None => output.delete(ProjectionMutation::MessageDelete(*id)),
         }
     }
-    // The cursor log keeps every record cursor, so it follows the batch's
-    // compound changes instead of the per-ID last-write log above.
-    for ((message_id, seq), change) in &delta.messages.changes {
-        match change {
-            HistoryChange::Upsert(message) | HistoryChange::Recreate(message) => {
-                debug_assert_eq!(message.id, *message_id);
-                debug_assert_eq!(message.seq, *seq);
-                output.upsert(&message_cursor_row(message)?, false)?;
-            }
-            // Every Message tombstone in a batch comes from the BotDeleted or
-            // UserRemoved event that also produced its Chat scope, and the
-            // scope delete above already clears it. A hand-built delta with no
-            // removal event takes the per-cursor delete.
-            HistoryChange::Delete if scopes.is_empty() => {
-                output.delete(ProjectionMutation::MessageCursorDelete {
-                    message_id: *message_id,
-                    seq: *seq,
-                });
-            }
-            HistoryChange::Delete => {}
-        }
-    }
     Ok(())
-}
-
-fn message_cursor_row(
-    message: &MessageView,
-) -> Result<MessageCursorRow, ProjectionMaterializeError> {
-    Ok(MessageCursorRow {
-        chat_id: message.chat.to_string(),
-        message_id: message.id.to_string(),
-        seq: message.seq.as_i64(),
-        at: message.at.as_microseconds(),
-        thread_id: id(message.thread_id),
-        bot_id: match message.author {
-            Author::Bot(bot) => Some(bot.to_string()),
-            Author::User(_) => None,
-        },
-        author: text(&message.author)?,
-        reply_to_id: id(message.reply_to),
-        handoff_json: optional_text(&message.handoff)?,
-        text: message.text.clone(),
-        file_id: id(message.file),
-        card_json: optional_text(&message.card)?,
-    })
 }
 
 fn file_row(file: &FileView) -> Result<FileRow, ProjectionMaterializeError> {
@@ -1200,5 +1177,165 @@ fn collect_vault_uses(
             output.upsert(&VaultUseRow::from_pair(*entry, *computer), false)?;
         }
     }
+    Ok(())
+}
+
+fn collect_core_entities(
+    base: &dyn ProjectionBase,
+    delta: &StateDelta,
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    for (id, change) in &delta.bots.changes {
+        match change {
+            Change::Upsert(touch) => output.upsert(&BotRow::from_view(&touch.value)?, false)?,
+            Change::Delete { .. } => output.delete(ProjectionMutation::BotDelete(*id)),
+        }
+    }
+    for (id, change) in &delta.computers.changes {
+        match change {
+            Change::Upsert(touch) => {
+                output.upsert(&ComputerRow::from_view(&touch.value)?, false)?;
+            }
+            Change::Delete { .. } => output.delete(ProjectionMutation::ComputerDelete(*id)),
+        }
+    }
+    for ((computer, bot), inserted, _) in &delta.computer_grants.changes {
+        if *inserted {
+            output.upsert(&ComputerGrantRow::from_pair(*computer, *bot), false)?;
+        } else {
+            output.delete(ProjectionMutation::ComputerGrantDelete {
+                computer_id: *computer,
+                bot_id: *bot,
+            });
+        }
+    }
+    for (id, change) in &delta.standing_work.changes {
+        match change {
+            Change::Upsert(touch) => {
+                output.upsert(&StandingWorkRow::from_view(&touch.value)?, false)?;
+            }
+            Change::Delete { .. } => output.delete(ProjectionMutation::StandingWorkDelete(*id)),
+        }
+    }
+
+    let failed_for = |id: Id| match delta
+        .chat_runs
+        .changes
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, change)| change)
+    {
+        Some(Change::Upsert(touch)) => touch.value.failed,
+        Some(Change::Delete { .. }) => false,
+        None => base.chat_run_failed(&id),
+    };
+    let resolve_chat = |id: Id| -> Option<&ChatView> {
+        match delta
+            .chats
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => base.chat(&id),
+        }
+    };
+    let resolve_group = |id: Id| -> Option<&GroupView> {
+        match delta
+            .groups
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => base.group(&id),
+        }
+    };
+    let resolve_board = |id: Id| -> Option<&BoardView> {
+        match delta
+            .boards
+            .changes
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, change)| change)
+        {
+            Some(Change::Upsert(touch)) => Some(&touch.value),
+            Some(Change::Delete { .. }) => None,
+            None => base.board(&id),
+        }
+    };
+
+    let mut touched_chats = BTreeSet::<Id>::new();
+    let mut touched_groups = BTreeSet::<Id>::new();
+    let mut touched_boards = BTreeSet::<Id>::new();
+    for (id, _) in &delta.chats.changes {
+        touched_chats.insert(*id);
+    }
+    for (id, _) in &delta.groups.changes {
+        touched_groups.insert(*id);
+    }
+    for (id, _) in &delta.boards.changes {
+        touched_boards.insert(*id);
+    }
+    for (id, _) in &delta.chat_runs.changes {
+        if resolve_chat(*id).is_some() || base.chat(id).is_some() {
+            touched_chats.insert(*id);
+        } else if resolve_group(*id).is_some() || base.group(id).is_some() {
+            touched_groups.insert(*id);
+        } else if resolve_board(*id).is_some_and(|board| board.standalone)
+            || base.board(id).is_some_and(|board| board.standalone)
+        {
+            touched_boards.insert(*id);
+        }
+    }
+
+    for id in touched_chats {
+        let Some(chat) = resolve_chat(id) else {
+            output.delete(ProjectionMutation::ChatDelete(id));
+            continue;
+        };
+        output.upsert(&ChatRow::from_view(chat, failed_for(id))?, false)?;
+    }
+
+    for id in touched_groups {
+        let Some(group) = resolve_group(id) else {
+            output.delete(ProjectionMutation::GroupMembersDelete { group_id: id });
+            output.delete(ProjectionMutation::GroupDelete(id));
+            continue;
+        };
+        output.upsert(&GroupRow::from_view(group, failed_for(id))?, false)?;
+        let members_changed = base
+            .group(&id)
+            .is_none_or(|previous| previous.members != group.members);
+        if members_changed {
+            output.delete(ProjectionMutation::GroupMembersDelete { group_id: id });
+            for (ordinal, member) in group.members.iter().enumerate() {
+                output.upsert(&GroupMemberRow::from_view(id, member, ordinal)?, false)?;
+            }
+        }
+    }
+
+    for id in touched_boards {
+        let Some(board) = resolve_board(id) else {
+            output.delete(ProjectionMutation::BoardGrantsDelete { board_id: id });
+            output.delete(ProjectionMutation::BoardDelete(id));
+            continue;
+        };
+        output.upsert(&BoardRow::from_view(board, failed_for(id))?, false)?;
+        let grants_changed = base
+            .board(&id)
+            .is_none_or(|previous| previous.members != board.members);
+        if grants_changed {
+            output.delete(ProjectionMutation::BoardGrantsDelete { board_id: id });
+            for (ordinal, grant) in board.members.iter().enumerate() {
+                output.upsert(&BoardGrantRow::from_view(id, grant, ordinal)?, false)?;
+            }
+        }
+    }
+
     Ok(())
 }

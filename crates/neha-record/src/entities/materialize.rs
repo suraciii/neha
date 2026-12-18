@@ -36,6 +36,22 @@ pub enum EntityMaterializeError {
 /// The backend-independent entity planner.
 pub struct EntityMaterializer;
 
+/// Rolling-upgrade dual-write gates for mixed-version PostgreSQL clusters.
+///
+/// Each flag is `true` only while `neha_schema.min_reader_version` is still
+/// below the corresponding canonical table cutover schema so N-1 / N-2 pods
+/// keep reading fresh rows from `space_entities`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DualWriteOptions {
+    /// Dual-write `memory`, `vault_request`, and `vault_use` into
+    /// `space_entities` while `min_reader_version < 50`.
+    pub large_collections: bool,
+    /// Dual-write `bot`, `computer`, `computer_grant`, `chat`, `group`,
+    /// `board`, and `standing_work` into `space_entities` while
+    /// `min_reader_version < 51`.
+    pub core_entities: bool,
+}
+
 impl EntityMaterializer {
     /// The required singleton row for a Space whose first event does not
     /// otherwise touch settings. Normal first appends and empty rebuilds use
@@ -69,22 +85,24 @@ impl EntityMaterializer {
         state: &State,
         scopes: &[RunScope],
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
-        Self::mutations_with_options(delta, state, scopes, false)
+        Self::mutations_with_options(delta, state, scopes, DualWriteOptions::default())
     }
 
     pub fn mutations_with_options(
         delta: &StateDelta,
         state: &State,
         scopes: &[RunScope],
-        dual_write_large_collections: bool,
+        dual_write: DualWriteOptions,
     ) -> Result<Vec<EntityMutation>, EntityMaterializeError> {
         let mut output = MutationBuilder::default();
         collect_settings(delta, state, &mut output)?;
-        collect_simple_maps(delta, &mut output)?;
-        collect_chats(delta, state, &mut output)?;
+        collect_simple_maps(delta, dual_write.core_entities, &mut output)?;
+        if dual_write.core_entities {
+            collect_chats(delta, state, &mut output)?;
+        }
         collect_vec_entities(delta, state, &mut output)?;
-        collect_set_entities(delta, dual_write_large_collections, &mut output)?;
-        if dual_write_large_collections {
+        collect_set_entities(delta, dual_write, &mut output)?;
+        if dual_write.large_collections {
             collect_dual_write_large_collections(delta, state, scopes, &mut output)?;
         }
         // One point lookup per Run for every child and reference pass.
@@ -96,7 +114,7 @@ impl EntityMaterializer {
             delta,
             state,
             &runs,
-            dual_write_large_collections,
+            dual_write.large_collections,
             &mut output,
         )?;
         Ok(output.finish())
@@ -300,6 +318,7 @@ fn apply_order(delta: &OrderDelta, base: &[Id]) -> Vec<Id> {
 
 fn collect_simple_maps(
     delta: &StateDelta,
+    dual_write_core_entities: bool,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     for (id, change) in &delta.users.changes {
@@ -332,35 +351,39 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Model, id.to_string(), *seq),
         }
     }
-    for (id, change) in &delta.bots.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Bot(BotDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Bot, id.to_string(), *seq),
+    if dual_write_core_entities {
+        for (id, change) in &delta.bots.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::Bot(BotDto::from(&touch.value)),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => output.delete(EntityKindName::Bot, id.to_string(), *seq),
+            }
         }
-    }
-    for (id, change) in &delta.computers.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::Computer(ComputerDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => output.delete(EntityKindName::Computer, id.to_string(), *seq),
+        for (id, change) in &delta.computers.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::Computer(ComputerDto::from(&touch.value)),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::Computer, id.to_string(), *seq)
+                }
+            }
         }
-    }
-    for (id, change) in &delta.standing_work.changes {
-        match change {
-            Change::Upsert(touch) => output.upsert(
-                &EntityPayload::StandingWork(StandingWorkDto::from(&touch.value)),
-                id.to_string(),
-                touch.seq,
-            )?,
-            Change::Delete { seq } => {
-                output.delete(EntityKindName::StandingWork, id.to_string(), *seq)
+        for (id, change) in &delta.standing_work.changes {
+            match change {
+                Change::Upsert(touch) => output.upsert(
+                    &EntityPayload::StandingWork(StandingWorkDto::from(&touch.value)),
+                    id.to_string(),
+                    touch.seq,
+                )?,
+                Change::Delete { seq } => {
+                    output.delete(EntityKindName::StandingWork, id.to_string(), *seq)
+                }
             }
         }
     }
@@ -845,7 +868,7 @@ fn collect_dual_write_large_collections(
 
 fn collect_set_entities(
     delta: &StateDelta,
-    dual_write_large_collections: bool,
+    dual_write: DualWriteOptions,
     output: &mut MutationBuilder,
 ) -> Result<(), EntityMaterializeError> {
     for (user, inserted, seq) in &delta.primary_bot_initialized.changes {
@@ -863,7 +886,7 @@ fn collect_set_entities(
             );
         }
     }
-    if dual_write_large_collections {
+    if dual_write.large_collections {
         for ((entry, computer), inserted, seq) in &delta.vault_uses.changes {
             let id = id_tuple_json(&[*entry, *computer]);
             if *inserted {
@@ -947,22 +970,24 @@ fn collect_set_entities(
             output.delete(EntityKindName::LocalRun, run.to_string(), *seq);
         }
     }
-    for ((computer, bot), inserted, seq) in &delta.computer_grants.changes {
-        let id = tuple_json(&[
-            serde_json::to_value(computer).expect("id serializes"),
-            serde_json::to_value(bot).expect("id serializes"),
-        ]);
-        if *inserted {
-            output.upsert(
-                &EntityPayload::ComputerGrant(ComputerGrantDto {
-                    computer: *computer,
-                    bot: *bot,
-                }),
-                id,
-                *seq,
-            )?;
-        } else {
-            output.delete(EntityKindName::ComputerGrant, id, *seq);
+    if dual_write.core_entities {
+        for ((computer, bot), inserted, seq) in &delta.computer_grants.changes {
+            let id = tuple_json(&[
+                serde_json::to_value(computer).expect("id serializes"),
+                serde_json::to_value(bot).expect("id serializes"),
+            ]);
+            if *inserted {
+                output.upsert(
+                    &EntityPayload::ComputerGrant(ComputerGrantDto {
+                        computer: *computer,
+                        bot: *bot,
+                    }),
+                    id,
+                    *seq,
+                )?;
+            } else {
+                output.delete(EntityKindName::ComputerGrant, id, *seq);
+            }
         }
     }
     for (run, change) in &delta.run_denied_calls.changes {

@@ -18,8 +18,26 @@ use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
 // The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned Space schema
-// 49 baseline, which already writes Host schema 16 (matching this build).
+// 50 baseline, which already writes Host schema 16 (matching this build).
 const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION;
+
+const CREATE_RETIRED_MESSAGE_CURSORS_SQL: &str = "\
+    CREATE TABLE IF NOT EXISTS proj_message_cursors \
+    (space_id UUID NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL, \
+     seq BIGINT NOT NULL, at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, \
+     author TEXT NOT NULL, reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
+     file_id TEXT, card_json TEXT, PRIMARY KEY(space_id, chat_id, message_id, seq));\n\
+    CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq \
+      ON proj_message_cursors(space_id, chat_id, seq);\n\
+    CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq \
+      ON proj_message_cursors(space_id, chat_id, thread_id, seq);\n\
+    ALTER TABLE proj_message_cursors ENABLE ROW LEVEL SECURITY;\n\
+    ALTER TABLE proj_message_cursors FORCE ROW LEVEL SECURITY;\n\
+    DROP POLICY IF EXISTS neha_space_isolation ON proj_message_cursors;\n\
+    CREATE POLICY neha_space_isolation ON proj_message_cursors \
+    USING (space_id = neha_current_space_id()) \
+    WITH CHECK (space_id = neha_current_space_id());\n\
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE proj_message_cursors TO neha_runtime;\n";
 
 const CREATE_RETIRED_V39_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash));\n\
@@ -98,11 +116,14 @@ impl Rollout {
         if space_version == SCHEMA_VERSION - 2 {
             setup_sql.push_str(CREATE_SPACE_SNAPSHOTS_SQL);
         }
+        // The real N-1 (schema 50) binary still requires `proj_message_cursors`
+        // on startup and writes to it until `--contract` drops it.
+        setup_sql.push_str(CREATE_RETIRED_MESSAGE_CURSORS_SQL);
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the pinned Space 49 / Host 16 baseline. A 49/49
-        // fixture is its fresh baseline; 48/48 with preserved v37..v49 objects
+        // The old binary is the pinned Space 50 / Host 16 baseline. A 50/50
+        // fixture is its fresh baseline; 49/49 with preserved v37..v50 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
@@ -112,20 +133,20 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The Space N-1 (schema 49) baseline predates schema 50 `memories`,
-        // `vault_requests`, and `vault_uses` tables plus the `proj_tasks`
-        // lookup indexes; only `--expand` adds those v50 objects while the
-        // old binary keeps serving.
-        for index in [
-            "proj_tasks_group_thread",
-            "proj_tasks_bound",
-            "proj_tasks_assignee",
+        // The Space N-1 (schema 50) baseline predates the 9 schema 51 Batch 1
+        // core runtime entity tables; only `--expand` adds those v51 tables
+        // while the old binary keeps serving.
+        for table in [
+            "board_grants",
+            "group_members",
+            "boards",
+            "groups",
+            "chats",
+            "computer_grants",
+            "computers",
+            "bots",
+            "standing_works",
         ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
-                .execute(&admin)
-                .await?;
-        }
-        for table in ["vault_uses", "vault_requests", "memories"] {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}")))
                 .execute(&admin)
                 .await?;
@@ -322,26 +343,9 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
-    async fn v50_objects_present(&self) -> Result<bool> {
+    async fn v51_objects_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
-        let tables = neha_space::postgres::v50_schema_present(&mut conn).await?;
-        let indexes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) \
-             FROM pg_catalog.pg_index i \
-             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() \
-               AND c.relname = ANY($1) \
-               AND i.indisvalid",
-        )
-        .bind([
-            "proj_tasks_group_thread",
-            "proj_tasks_bound",
-            "proj_tasks_assignee",
-        ])
-        .fetch_one(&mut *conn)
-        .await?;
-        Ok(tables && indexes == 3)
+        Ok(neha_space::postgres::v51_schema_present(&mut conn).await?)
     }
 
     async fn cleanup(self) -> Result<()> {
@@ -368,8 +372,8 @@ impl Rollout {
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
     assert!(
-        !rollout.v50_objects_present().await?,
-        "the N-1 fixture must predate schema 50 tables and proj_tasks lookup indexes"
+        !rollout.v51_objects_present().await?,
+        "the N-1 fixture must predate the 9 schema 51 Batch 1 tables"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -395,7 +399,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
             OLD_HOST_SCHEMA_VERSION
         )
     );
-    for table in RETIRED_V39_TABLES {
+    for table in RETIRED_V39_TABLES
+        .into_iter()
+        .chain(["proj_message_cursors"])
+    {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(table)
             .fetch_one(&rollout.admin)
@@ -403,8 +410,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         assert!(present, "expand must keep retired {table} until contract");
     }
     assert!(
-        rollout.v50_objects_present().await?,
-        "expand must add schema 50 tables and proj_tasks lookup indexes"
+        rollout.v51_objects_present().await?,
+        "expand must add the 9 schema 51 Batch 1 core runtime entity tables"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -655,7 +662,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
             HOST_SCHEMA_VERSION
         )
     );
-    for table in RETIRED_V39_TABLES.into_iter().chain(["space_snapshots"]) {
+    for table in RETIRED_V39_TABLES
+        .into_iter()
+        .chain(["space_snapshots", "proj_message_cursors"])
+    {
         let dropped: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
             .bind(table)
             .fetch_one(&rollout.admin)

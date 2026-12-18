@@ -52,9 +52,9 @@ use super::read::{
     StandingBaselineRequest, StandingHistoryRow, StandingOccurrence, SteerMessages, SubagentBatch,
     SubagentQuery, SubagentReadRow, TASK_COLUMNS, TERMINAL_RUN_STATUSES, THREAD_COLUMNS,
     ThreadActivity, ThreadActivityRequest, VAULT_REQUEST_COLUMNS, WakeupHydration,
-    WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, push_bot_name_from_row,
-    read_limit, run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids,
-    sqlite_fts_query, total, truncate_preview_text,
+    WakeupHydrationRequest, WakeupQuietRun, optional_id, ordered_events, read_limit,
+    run_status_count_from_row, scalar, search_like_pattern, sorted_unique_ids, sqlite_fts_query,
+    total, truncate_preview_text,
 };
 use super::rows::event_from_row;
 use super::sql_error::SqlError;
@@ -158,18 +158,6 @@ fn id_strings(ids: &[Id]) -> Vec<String> {
 pub async fn read_projection_snapshot(
     exec: &mut DbExec<'_>,
     request: ReadRequest,
-) -> Result<ReadResponse, StoreError> {
-    read_projection_snapshot_with_options(exec, request, true).await
-}
-
-/// Executes one typed projection read with explicit `use_message_bot_id`
-/// selection (gated on `min_reader_version >= RUN_ACTIONS_SOT_SCHEMA_VERSION`
-/// during PostgreSQL rolling upgrades so N-1 pods writing `bot_id = NULL`
-/// continue reading `proj_message_cursors` until `--contract` completes).
-pub async fn read_projection_snapshot_with_options(
-    exec: &mut DbExec<'_>,
-    request: ReadRequest,
-    use_message_bot_id: bool,
 ) -> Result<ReadResponse, StoreError> {
     match request {
         ReadRequest::Messages {
@@ -728,10 +716,10 @@ pub async fn read_projection_snapshot_with_options(
             read_history_snapshot(exec, request, &mut || Box::pin(async {})).await?,
         )),
         ReadRequest::BotReplied(query) => Ok(ReadResponse::BotReplied(
-            read_bot_replied_since(exec, query, use_message_bot_id).await?,
+            read_bot_replied_since(exec, query).await?,
         )),
         ReadRequest::HandoffCount(request) => Ok(ReadResponse::HandoffCount(
-            read_handoff_count(exec, request, use_message_bot_id).await?,
+            read_handoff_count(exec, request).await?,
         )),
         ReadRequest::StandingHistory { work, limit } => Ok(ReadResponse::StandingHistory(
             read_standing_history(exec, work, limit).await?,
@@ -752,7 +740,7 @@ pub async fn read_projection_snapshot_with_options(
             read_active_subagent_runs(exec, bot).await?,
         )),
         ReadRequest::DeliveryContext(query) => Ok(ReadResponse::DeliveryContext(
-            read_delivery_context(exec, query, use_message_bot_id).await?,
+            read_delivery_context(exec, query).await?,
         )),
         ReadRequest::QueuePlace(query) => Ok(ReadResponse::QueuePlace(
             read_queue_place(exec, query).await?,
@@ -3079,31 +3067,13 @@ async fn read_push_notifications(
     for chunk in batch_chunks(exec.dialect(), &bots) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT entity_id, dto_version, ")
-            .json_text_field("data_json", "entity")
-            .push(" AS entity, ")
-            .json_text_field("data_json", "id")
-            .push(" AS identity, ")
-            .json_text_field("data_json", "name")
-            .push(" AS name, ");
-        match exec.dialect() {
-            Dialect::Sqlite => {
-                q.push(
-                    "CASE WHEN json_type(data_json, '$.name') = 'text' THEN 'string' \
-                     ELSE json_type(data_json, '$.name') END AS name_type",
-                );
-            }
-            #[cfg(feature = "postgres")]
-            Dialect::Postgres => {
-                q.push("jsonb_typeof(data_json::jsonb -> 'name') AS name_type");
-            }
-        }
-        q.push(" FROM space_entities WHERE ")
+        q.push("SELECT bot_id, name FROM bots WHERE ")
             .where_space()
-            .push("kind = 'bot' AND entity_id ")
+            .push("bot_id ")
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
-            let (bot, name) = push_bot_name_from_row(&row)?;
+            let bot = required_id(row.get_str("bot_id")?)?;
+            let name = row.get_str("name")?;
             notifications.bot_names.insert(bot, name);
         }
     }
@@ -3325,17 +3295,9 @@ async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreE
 async fn read_bot_replied_since(
     exec: &mut DbExec<'_>,
     query: BotReplyQuery,
-    use_message_bot_id: bool,
 ) -> Result<bool, StoreError> {
-    let table = if use_message_bot_id {
-        "proj_messages"
-    } else {
-        "proj_message_cursors"
-    };
     let mut q = exec.sql();
-    q.push("SELECT EXISTS(SELECT 1 FROM ")
-        .push(table)
-        .push(" WHERE ")
+    q.push("SELECT EXISTS(SELECT 1 FROM proj_messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(query.chat);
@@ -3358,17 +3320,9 @@ async fn read_bot_replied_since(
 async fn read_handoff_count(
     exec: &mut DbExec<'_>,
     request: HandoffBudgetRequest,
-    use_message_bot_id: bool,
 ) -> Result<u64, StoreError> {
-    let table = if use_message_bot_id {
-        "proj_messages"
-    } else {
-        "proj_message_cursors"
-    };
     let mut q = exec.sql();
-    q.push("SELECT COUNT(*) FROM ")
-        .push(table)
-        .push(" WHERE ")
+    q.push("SELECT COUNT(*) FROM proj_messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(request.chat);
@@ -3382,10 +3336,8 @@ async fn read_handoff_count(
     }
     q.push(
         " AND handoff_json IS NOT NULL \
-         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM ",
+         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_messages WHERE ",
     )
-    .push(table)
-    .push(" WHERE ")
     .where_space()
     .push("chat_id = ")
     .bind(request.chat);
@@ -3496,7 +3448,6 @@ async fn read_active_subagent_runs(
 async fn read_delivery_context(
     exec: &mut DbExec<'_>,
     query: DeliveryContextQuery,
-    use_message_bot_id: bool,
 ) -> Result<DeliveryContext, StoreError> {
     let mut active_q = exec.sql();
     active_q
@@ -3518,20 +3469,13 @@ async fn read_delivery_context(
         .collect::<Result<Vec<_>, _>>()?;
 
     let deliveries_since_user = if query.include_budget {
-        let message_table = if use_message_bot_id {
-            "proj_messages"
-        } else {
-            "proj_message_cursors"
-        };
         // A User Message always resets the count. A Board Task's budget also
         // starts at its own claim: the later of the two cursors is where its
         // deliveries count, so a reopened Task inherits none of the claim
         // before it and a Task Thread still resets on what the User wrote.
         let mut user_q = exec.sql();
         user_q
-            .push("SELECT COALESCE(MAX(seq), 0) FROM ")
-            .push(message_table)
-            .push(" WHERE ")
+            .push("SELECT COALESCE(MAX(seq), 0) FROM proj_messages WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(query.chat);
@@ -3574,20 +3518,10 @@ async fn read_delivery_context(
         } else {
             " AND r.subagent_parent IS NULL"
         });
-        if use_message_bot_id {
-            count_q
-                .push(" AND (SELECT m.thread_id FROM proj_messages AS m WHERE ")
-                .join_space("m", "r")
-                .push("m.message_id = r.message_id AND m.chat_id = r.chat_id)");
-        } else {
-            count_q
-                .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
-                .join_space("c", "r")
-                .push(
-                    "c.chat_id = r.chat_id AND c.message_id = r.message_id \
-                     ORDER BY c.seq ASC LIMIT 1)",
-                );
-        }
+        count_q
+            .push(" AND (SELECT m.thread_id FROM proj_messages AS m WHERE ")
+            .join_space("m", "r")
+            .push("m.message_id = r.message_id AND m.chat_id = r.chat_id)");
         match query.thread {
             Some(thread) => {
                 count_q.push(" = ").bind(thread);

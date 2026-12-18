@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
-use neha::record::{Author, PageAccess};
+use neha::record::{Author, BotAccess, GroupMemberRef, GroupRole, PageAccess};
 use neha::role::Role;
 use neha::seq::Seq;
 use sqlx::PgPool;
@@ -70,10 +70,10 @@ async fn check_additive_projections_present(
     if cached.load(Ordering::Relaxed) {
         return Ok(true);
     }
-    let tables = existing_tables(connection, &["proj_file_scopes", "proj_message_cursors"])
+    let tables = existing_tables(connection, &["proj_file_scopes"])
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-    let present = tables.len() == 2;
+    let present = tables.len() == 1;
     if present {
         cached.store(true, Ordering::Relaxed);
     }
@@ -376,30 +376,363 @@ impl PgSpaceBackend {
             if projection_seq != metadata.last_seq {
                 return Ok(None);
             }
-            let rows = sqlx::query(
-                "SELECT kind, entity_id, dto_version, data_json, updated_seq \
-                 FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
+            let min_reader: Option<i64> = sqlx::query_scalar(
+                "SELECT COALESCE(min_reader_version, version) FROM neha_schema LIMIT 1",
             )
-            .bind(*space_id.as_uuid())
-            .bind(["bot", "standing_work", "group", "board"])
-            .fetch_all(tx.conn_mut())
+            .fetch_optional(tx.conn_mut())
             .await
             .map_err(crate::space_backend::database)?;
-            let mut entities = Vec::new();
-            for row in &rows {
-                let Some(payload) = decode_entity(row, projection_seq) else {
-                    return Ok(None);
-                };
-                if !matches!(
-                    payload,
-                    EntityPayload::Bot(_)
-                        | EntityPayload::StandingWork(_)
-                        | EntityPayload::Group(_)
-                        | EntityPayload::Board(_)
-                ) {
-                    return Ok(None);
+            let v51_authoritative = if min_reader
+                .is_some_and(|min| min >= crate::schema::CORE_ENTITIES_SOT_SCHEMA_VERSION)
+            {
+                true
+            } else {
+                let v51_seq: Option<String> = sqlx::query_scalar(
+                    "SELECT value FROM meta WHERE space_id = $1 AND key = 'v51_tables_seq'",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                v51_seq.as_deref() == metadata.projection_seq.as_deref()
+            };
+
+            struct OwnedBoardRow {
+                board: Id,
+                owner: Id,
+                standalone: bool,
+                members: Vec<crate::state::GroupMemberView>,
+                everyone: Option<GroupRole>,
+            }
+            let mut bots: Vec<(Id, Id, BotAccess)> = Vec::new();
+            let mut standing_works: Vec<(Id, Id)> = Vec::new();
+            let mut groups: Vec<(Id, Vec<crate::state::GroupMemberView>)> = Vec::new();
+            let mut boards: Vec<OwnedBoardRow> = Vec::new();
+
+            if v51_authoritative {
+                let bot_rows = sqlx::query(
+                    "SELECT bot_id, owner_id, access_json FROM bots WHERE space_id = $1",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                bots.reserve(bot_rows.len());
+                for row in bot_rows {
+                    let Ok(id) = row
+                        .try_get::<String, _>("bot_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(owner) = row
+                        .try_get::<String, _>("owner_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let access_json: String = row
+                        .try_get("access_json")
+                        .map_err(crate::space_backend::database)?;
+                    let Ok(access) = serde_json::from_str::<BotAccess>(&access_json) else {
+                        return Ok(None);
+                    };
+                    bots.push((id, owner, access));
                 }
-                entities.push(payload);
+
+                let work_rows = sqlx::query(
+                    "SELECT bot_id, creator_id FROM standing_works WHERE space_id = $1",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                standing_works.reserve(work_rows.len());
+                for row in work_rows {
+                    let Ok(bot) = row
+                        .try_get::<String, _>("bot_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(creator) = row
+                        .try_get::<String, _>("creator_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    standing_works.push((bot, creator));
+                }
+
+                let group_rows =
+                    sqlx::query("SELECT group_id, owner_id FROM groups WHERE space_id = $1")
+                        .bind(*space_id.as_uuid())
+                        .fetch_all(tx.conn_mut())
+                        .await
+                        .map_err(crate::space_backend::database)?;
+                let mut group_owners: HashMap<Id, Id> = HashMap::with_capacity(group_rows.len());
+                let mut group_members: HashMap<Id, Vec<crate::state::GroupMemberView>> =
+                    HashMap::with_capacity(group_rows.len());
+                for row in group_rows {
+                    let Ok(group_id) = row
+                        .try_get::<String, _>("group_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(owner) = row
+                        .try_get::<String, _>("owner_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    group_owners.insert(group_id, owner);
+                    group_members.insert(group_id, Vec::new());
+                }
+                let member_rows = sqlx::query(
+                    "SELECT group_id, member_kind, member_id, role, added_by, subscription \
+                     FROM group_members WHERE space_id = $1 \
+                     ORDER BY group_id ASC, ordinal ASC",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                for row in member_rows {
+                    let Ok(group_id) = row
+                        .try_get::<String, _>("group_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(members) = group_members.get_mut(&group_id) else {
+                        return Ok(None);
+                    };
+                    let kind: String = row
+                        .try_get("member_kind")
+                        .map_err(crate::space_backend::database)?;
+                    let Ok(member_id) = row
+                        .try_get::<String, _>("member_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let member = match kind.as_str() {
+                        "user" => GroupMemberRef::User { id: member_id },
+                        "bot" => GroupMemberRef::Bot { id: member_id },
+                        _ => return Ok(None),
+                    };
+                    let role_str: String = row
+                        .try_get("role")
+                        .map_err(crate::space_backend::database)?;
+                    let Ok(role) =
+                        serde_json::from_value::<GroupRole>(serde_json::Value::String(role_str))
+                    else {
+                        return Ok(None);
+                    };
+                    let added_by = match row
+                        .try_get::<Option<String>, _>("added_by")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match raw.parse::<Id>() {
+                            Ok(id) => Some(id),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    let subscription = match row
+                        .try_get::<Option<String>, _>("subscription")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match serde_json::from_value(serde_json::Value::String(raw)) {
+                            Ok(sub) => Some(sub),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    members.push(crate::state::GroupMemberView {
+                        member,
+                        role,
+                        added_by,
+                        subscription,
+                    });
+                }
+                for (group_id, owner) in group_owners {
+                    let members = group_members.remove(&group_id).unwrap_or_default();
+                    groups.push((owner, members));
+                }
+
+                let board_rows = sqlx::query(
+                    "SELECT board_id, owner_id, standalone, everyone_role \
+                     FROM boards WHERE space_id = $1",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                let mut board_meta: HashMap<Id, (Id, bool, Option<GroupRole>)> =
+                    HashMap::with_capacity(board_rows.len());
+                let mut board_grants: HashMap<Id, Vec<crate::state::GroupMemberView>> =
+                    HashMap::with_capacity(board_rows.len());
+                for row in board_rows {
+                    let Ok(board_id) = row
+                        .try_get::<String, _>("board_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(owner) = row
+                        .try_get::<String, _>("owner_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let standalone = match row
+                        .try_get::<i32, _>("standalone")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        0 => false,
+                        1 => true,
+                        _ => return Ok(None),
+                    };
+                    let everyone = match row
+                        .try_get::<Option<String>, _>("everyone_role")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match serde_json::from_value::<GroupRole>(
+                            serde_json::Value::String(raw),
+                        ) {
+                            Ok(role) => Some(role),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    board_meta.insert(board_id, (owner, standalone, everyone));
+                    board_grants.insert(board_id, Vec::new());
+                }
+                let grant_rows = sqlx::query(
+                    "SELECT board_id, principal_kind, principal_id, role, added_by, subscription \
+                     FROM board_grants WHERE space_id = $1 \
+                     ORDER BY board_id ASC, ordinal ASC",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                for row in grant_rows {
+                    let Ok(board_id) = row
+                        .try_get::<String, _>("board_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(members) = board_grants.get_mut(&board_id) else {
+                        return Ok(None);
+                    };
+                    let kind: String = row
+                        .try_get("principal_kind")
+                        .map_err(crate::space_backend::database)?;
+                    let Ok(principal_id) = row
+                        .try_get::<String, _>("principal_id")
+                        .map_err(crate::space_backend::database)?
+                        .parse::<Id>()
+                    else {
+                        return Ok(None);
+                    };
+                    let member = match kind.as_str() {
+                        "user" => GroupMemberRef::User { id: principal_id },
+                        "bot" => GroupMemberRef::Bot { id: principal_id },
+                        _ => return Ok(None),
+                    };
+                    let role_str: String = row
+                        .try_get("role")
+                        .map_err(crate::space_backend::database)?;
+                    let Ok(role) =
+                        serde_json::from_value::<GroupRole>(serde_json::Value::String(role_str))
+                    else {
+                        return Ok(None);
+                    };
+                    let added_by = match row
+                        .try_get::<Option<String>, _>("added_by")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match raw.parse::<Id>() {
+                            Ok(id) => Some(id),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    let subscription = match row
+                        .try_get::<Option<String>, _>("subscription")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match serde_json::from_value(serde_json::Value::String(raw)) {
+                            Ok(sub) => Some(sub),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
+                    members.push(crate::state::GroupMemberView {
+                        member,
+                        role,
+                        added_by,
+                        subscription,
+                    });
+                }
+                for (board_id, (owner, standalone, everyone)) in board_meta {
+                    let members = board_grants.remove(&board_id).unwrap_or_default();
+                    boards.push(OwnedBoardRow {
+                        board: board_id,
+                        owner,
+                        standalone,
+                        members,
+                        everyone,
+                    });
+                }
+            } else {
+                // Pre-contract rolling-upgrade fallback: an N-1/N-2 Pod wrote
+                // only `space_entities` after backfill and no schema-51 Pod has
+                // reconciled this Space yet.
+                let rows = sqlx::query(
+                    "SELECT kind, entity_id, dto_version, data_json, updated_seq \
+                     FROM space_entities WHERE space_id = $1 AND kind = ANY($2)",
+                )
+                .bind(*space_id.as_uuid())
+                .bind(["bot", "standing_work", "group", "board"])
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
+                for row in &rows {
+                    let Some(payload) = decode_entity(row, projection_seq) else {
+                        return Ok(None);
+                    };
+                    match payload {
+                        EntityPayload::Bot(bot) => bots.push((bot.id, bot.owner, bot.access)),
+                        EntityPayload::StandingWork(work) => {
+                            standing_works.push((work.bot, work.creator));
+                        }
+                        EntityPayload::Group(group) => groups.push((group.owner, group.members)),
+                        EntityPayload::Board(board) => boards.push(OwnedBoardRow {
+                            board: board.board,
+                            owner: board.owner,
+                            standalone: board.standalone,
+                            members: board.members,
+                            everyone: board.everyone,
+                        }),
+                        _ => return Ok(None),
+                    }
+                }
             }
             let pages = sqlx::query(
                 "SELECT owner_id, chat_id, access, read_only FROM proj_pages \
@@ -444,37 +777,27 @@ impl PgSpaceBackend {
                 page_rows.push((source_chat, access, read_only));
             }
             Ok(Some(super::departure_impact_for_rows(
-                entities.iter().filter_map(|payload| match payload {
-                    EntityPayload::Bot(bot) => Some(DepartureBotRow {
-                        id: bot.id,
-                        owner: bot.owner,
-                        access: &bot.access,
-                    }),
-                    _ => None,
+                bots.iter().map(|(id, owner, access)| DepartureBotRow {
+                    id: *id,
+                    owner: *owner,
+                    access,
                 }),
-                entities.iter().filter_map(|payload| match payload {
-                    EntityPayload::StandingWork(work) => Some(DepartureStandingWorkRow {
-                        bot: work.bot,
-                        creator: work.creator,
+                standing_works
+                    .iter()
+                    .map(|(bot, creator)| DepartureStandingWorkRow {
+                        bot: *bot,
+                        creator: *creator,
                     }),
-                    _ => None,
+                groups.iter().map(|(owner, members)| DepartureGroupRow {
+                    owner: *owner,
+                    members,
                 }),
-                entities.iter().filter_map(|payload| match payload {
-                    EntityPayload::Group(group) => Some(DepartureGroupRow {
-                        owner: group.owner,
-                        members: &group.members,
-                    }),
-                    _ => None,
-                }),
-                entities.iter().filter_map(|payload| match payload {
-                    EntityPayload::Board(board) => Some(DepartureBoardRow {
-                        board: board.board,
-                        owner: board.owner,
-                        standalone: board.standalone,
-                        members: &board.members,
-                        everyone: board.everyone,
-                    }),
-                    _ => None,
+                boards.iter().map(|row| DepartureBoardRow {
+                    board: row.board,
+                    owner: row.owner,
+                    standalone: row.standalone,
+                    members: &row.members,
+                    everyone: row.everyone,
                 }),
                 page_rows
                     .iter()
@@ -929,6 +1252,7 @@ mod tests {
         projected: Arc<ProjectedStore>,
         owner: Id,
         member: Id,
+        isolated_schema: Option<(String, String)>,
     }
 
     impl Fixture {
@@ -943,12 +1267,30 @@ mod tests {
                 .unwrap();
             self.admin.close().await;
             self.pool.close().await;
+            if let Some((url, schema)) = self.isolated_schema {
+                crate::postgres::drop_test_schema(&url, &schema)
+                    .await
+                    .unwrap();
+            }
         }
     }
 
     async fn fixture() -> Option<Fixture> {
+        fixture_with_isolation(false).await
+    }
+
+    async fn isolated_fixture() -> Option<Fixture> {
+        fixture_with_isolation(true).await
+    }
+
+    async fn fixture_with_isolation(isolated: bool) -> Option<Fixture> {
         let url = crate::postgres::test_database_url()?;
-        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let (pool, schema) = if isolated {
+            crate::postgres::test_pool(&url).await.unwrap()
+        } else {
+            crate::postgres::test_pool_shared_space(&url).await.unwrap()
+        };
+        let isolated_schema = isolated.then(|| (url.clone(), schema.clone()));
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
@@ -1017,6 +1359,7 @@ mod tests {
             projected,
             owner: owner.id,
             member: member.id,
+            isolated_schema,
         })
     }
 
@@ -1872,19 +2215,17 @@ mod tests {
 
         let bot = scoped_query(
             fixture.space,
-            "SELECT entity_id, data_json FROM space_entities \
-             WHERE space_id = $1 AND kind = 'bot' ORDER BY entity_id LIMIT 1",
+            "SELECT bot_id, access_json FROM bots WHERE space_id = $1 ORDER BY bot_id LIMIT 1",
         )
         .bind(*fixture.space.as_uuid())
         .fetch_one(&fixture.pool)
         .await
         .unwrap();
-        let bot_id: String = bot.try_get("entity_id").unwrap();
-        let bot_json: String = bot.try_get("data_json").unwrap();
+        let bot_id: String = bot.try_get("bot_id").unwrap();
+        let bot_access_json: String = bot.try_get("access_json").unwrap();
         scoped_query(
             fixture.space,
-            "UPDATE space_entities SET data_json = '{' \
-             WHERE space_id = $1 AND kind = 'bot' AND entity_id = $2",
+            "UPDATE bots SET access_json = '{' WHERE space_id = $1 AND bot_id = $2",
         )
         .bind(*fixture.space.as_uuid())
         .bind(&bot_id)
@@ -1906,11 +2247,10 @@ mod tests {
         );
         scoped_query(
             fixture.space,
-            "UPDATE space_entities SET data_json = $2 \
-             WHERE space_id = $1 AND kind = 'bot' AND entity_id = $3",
+            "UPDATE bots SET access_json = $2 WHERE space_id = $1 AND bot_id = $3",
         )
         .bind(*fixture.space.as_uuid())
-        .bind(bot_json)
+        .bind(bot_access_json)
         .bind(bot_id)
         .execute(&fixture.pool)
         .await
@@ -1919,9 +2259,7 @@ mod tests {
         set_marker(&fixture.pool, fixture.space, "projection_seq", Some("0")).await;
         scoped_query(
             fixture.space,
-            "UPDATE space_entities \
-             SET data_json = jsonb_set(data_json::jsonb, '{access}', '{\"kind\":\"owner_only\"}'::jsonb)::text \
-             WHERE space_id = $1 AND kind = 'bot'",
+            "UPDATE bots SET access_json = '{\"kind\":\"owner_only\"}' WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
         .execute(&fixture.pool)
@@ -1929,13 +2267,25 @@ mod tests {
         .unwrap();
         scoped_query(
             fixture.space,
-            "DELETE FROM space_entities \
-             WHERE space_id = $1 AND kind IN ('standing_work', 'group')",
+            "DELETE FROM standing_works WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
         .execute(&fixture.pool)
         .await
         .unwrap();
+        scoped_query(
+            fixture.space,
+            "DELETE FROM group_members WHERE space_id = $1",
+        )
+        .bind(*fixture.space.as_uuid())
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        scoped_query(fixture.space, "DELETE FROM groups WHERE space_id = $1")
+            .bind(*fixture.space.as_uuid())
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
         scoped_query(
             fixture.space,
             "UPDATE proj_pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
@@ -1958,6 +2308,122 @@ mod tests {
         assert_eq!(
             database_snapshot(&fixture.pool, fixture.space).await,
             before
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_offline_departure_reads_v51_tables_and_falls_back_when_pre_contract_lagging()
+    {
+        let Some(fixture) = isolated_fixture().await else {
+            return;
+        };
+        append_departure_corpus(&fixture).await;
+        let expected = DepartureImpact {
+            owned_bots: 2,
+            shared_bots: 1,
+            affected_other_standing_work: 1,
+            shared_pages_to_archive: 3,
+            private_pages_deleted: 1,
+            groups_needing_successor: 1,
+        };
+        // Break pre-marker history so any accidental fallback to full event
+        // replay fails loudly instead of masking a direct-read regression.
+        break_history_before_marker(&fixture.admin, fixture.space).await;
+
+        let retired_count: i64 = scoped_query(
+            fixture.space,
+            "SELECT COUNT(*) FROM space_entities \
+             WHERE space_id = $1 AND kind IN ('bot', 'standing_work', 'group', 'board')",
+        )
+        .bind(*fixture.space.as_uuid())
+        .fetch_scalar_one(&fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            retired_count, 0,
+            "contracted 51/51 must not retain Batch 1 departure entities in space_entities"
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            expected,
+            "contracted 51/51 departure impact must read directly from canonical v51 tables"
+        );
+
+        // Simulate a pre-contract 50/50 cluster whose `v51_tables_seq` lags
+        // `projection_seq`: clear the canonical v51 tables and plant an N-1
+        // owned Bot in `space_entities` — direct departure impact must read
+        // from `space_entities` instead of the lagging v51 tables.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 50")
+            .execute(&fixture.admin)
+            .await
+            .unwrap();
+        set_marker(&fixture.pool, fixture.space, "v51_tables_seq", None).await;
+        for sql in [
+            "DELETE FROM board_grants WHERE space_id = $1",
+            "DELETE FROM boards WHERE space_id = $1",
+            "DELETE FROM group_members WHERE space_id = $1",
+            "DELETE FROM groups WHERE space_id = $1",
+            "DELETE FROM standing_works WHERE space_id = $1",
+            "DELETE FROM bots WHERE space_id = $1",
+        ] {
+            scoped_query(fixture.space, sql)
+                .bind(*fixture.space.as_uuid())
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+        }
+        let n1_bot = Id::new();
+        let n1_bot_json = json!({
+            "entity": "bot",
+            "id": n1_bot,
+            "owner": fixture.member,
+            "access": {"kind": "owner_only"},
+            "manage_bots": false,
+            "name": "N-1 Bot",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "created": neha::time::Timestamp::from_microseconds(1_000_000).unwrap(),
+            "full_access": false,
+            "grants": [],
+            "read_grants": [],
+            "computer_access": {},
+            "skills": [],
+            "mcps": [],
+            "response_mode": "mentions",
+        })
+        .to_string();
+        scoped_query(
+            fixture.space,
+            "INSERT INTO space_entities (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ($1, 'bot', $2, 1, $3, 1)",
+        )
+        .bind(*fixture.space.as_uuid())
+        .bind(n1_bot.to_string())
+        .bind(n1_bot_json)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fixture
+                .backend
+                .departure_impact(fixture.space, "member-subject")
+                .await
+                .unwrap(),
+            DepartureImpact {
+                owned_bots: 1,
+                shared_bots: 0,
+                affected_other_standing_work: 0,
+                shared_pages_to_archive: 3,
+                private_pages_deleted: 1,
+                groups_needing_successor: 0,
+            },
+            "pre-contract lagging v51_tables_seq must fall back to space_entities"
         );
         fixture.close().await;
     }

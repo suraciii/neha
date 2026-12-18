@@ -369,24 +369,7 @@ async fn delete_one(
     mutation: &ProjectionMutation,
 ) -> Result<(), StoreError> {
     match mutation {
-        ProjectionMutation::MessageCursorDelete { message_id, seq } => {
-            let mut q = exec.sql();
-            q.push("DELETE FROM proj_message_cursors WHERE ")
-                .where_space()
-                .push("message_id = ")
-                .bind(*message_id)
-                .push(" AND seq = ")
-                .bind(seq.as_i64());
-            exec.execute(q).await?;
-        }
         ProjectionMutation::MessageScopeDelete { chat_id } => {
-            let mut cursors = exec.sql();
-            cursors
-                .push("DELETE FROM proj_message_cursors WHERE ")
-                .where_space()
-                .push("chat_id = ")
-                .bind(*chat_id);
-            exec.execute(cursors).await?;
             if let Some(conn) = exec.sqlite_conn_mut() {
                 sqlx::query(
                     "DELETE FROM proj_messages_fts WHERE rowid IN \
@@ -540,6 +523,22 @@ async fn delete_one(
                 .where_space()
                 .push("chat_id = ")
                 .bind(*chat_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::GroupMembersDelete { group_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM group_members WHERE ")
+                .where_space()
+                .push("group_id = ")
+                .bind(*group_id);
+            exec.execute(q).await?;
+        }
+        ProjectionMutation::BoardGrantsDelete { board_id } => {
+            let mut q = exec.sql();
+            q.push("DELETE FROM board_grants WHERE ")
+                .where_space()
+                .push("board_id = ")
+                .bind(*board_id);
             exec.execute(q).await?;
         }
         ProjectionMutation::PageVersionsDelete(page) => {
