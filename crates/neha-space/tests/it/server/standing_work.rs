@@ -3612,7 +3612,7 @@ async fn delete_projected_run(fixture: &Fixture, run: Id) {
     )
     .await
     .unwrap();
-    let deleted = sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+    let deleted = sqlx::query("DELETE FROM runs WHERE run_id = ?")
         .bind(run.to_string())
         .execute(&mut connection)
         .await

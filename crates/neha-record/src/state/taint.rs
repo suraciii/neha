@@ -231,7 +231,7 @@ pub fn transfer_source_outside(
 
 /// Encodes both taint levels into the one integer a projected Run row keeps.
 ///
-/// The `proj_runs.tainted` column predates the external level, and no schema
+/// The `runs.tainted` column predates the external level, and no schema
 /// change is needed to carry it: the column is already a nullable integer.
 /// Values 0 and 1 are a row written before this version; they carry the
 /// aggregate flag only, and a reader treats their external level as unknown
@@ -298,7 +298,7 @@ struct SubagentTurns {
 }
 
 /// A `transfer_file` action whose recorded approval left Hot `State` and must
-/// be checked against `proj_approvals` for its recorded `transfer_from`.
+/// be checked against `approvals` for its recorded `transfer_from`.
 struct ColdTransferCheck {
     run: Id,
     action: Id,

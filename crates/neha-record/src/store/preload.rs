@@ -7,7 +7,7 @@
 //! can refuse a snapshot that is not the plan's expected sequence.
 //!
 //! A File is keyed by `(id, chat)`: one ID may exist in two Conversations, so a
-//! point read names both. `proj_file_scopes` stores exactly that key, which
+//! point read names both. `file_scopes` stores exactly that key, which
 //! means a requested Conversation's row proves that attachment and a missing
 //! row is the File being absent from that Conversation, not an unprovable one.
 //! A whole Conversation's File scope is complete when the reader fetched it in
@@ -67,7 +67,7 @@ pub enum PreloadError {
     Unsupported,
     /// The projection marker does not certify the File-scope table.
     ///
-    /// A version 2 manifest was written before `proj_file_scopes` existed, so
+    /// A version 2 manifest was written before `file_scopes` existed, so
     /// its rows cannot be trusted for a preload. The Space must rebuild.
     #[error("the projection manifest does not certify File scopes; restart to rebuild projections")]
     Untrusted,
@@ -97,25 +97,25 @@ pub struct PreloadRequest {
     pub message_cursors: BTreeSet<(Id, Seq)>,
     /// `(message, chat)` point reads to fetch from SQL.
     pub sql_messages: BTreeSet<(Id, Id)>,
-    /// Page IDs to fetch from `proj_pages` + `proj_page_versions`.
+    /// Page IDs to fetch from `pages` + `page_versions`.
     pub sql_pages: BTreeSet<Id>,
-    /// Owner IDs whose Pages must be loaded from `proj_pages` on `UserRemoved`.
+    /// Owner IDs whose Pages must be loaded from `pages` on `UserRemoved`.
     pub page_owner_scopes: BTreeSet<Id>,
-    /// Task IDs to fetch from `proj_tasks`.
+    /// Task IDs to fetch from `tasks`.
     pub sql_tasks: BTreeSet<Id>,
-    /// Task IDs whose direct `needs` must also be loaded from `proj_tasks`.
+    /// Task IDs whose direct `needs` must also be loaded from `tasks`.
     pub chase_task_needs_direct: BTreeSet<Id>,
     /// Task IDs whose transitive `needs` closure must be loaded for cycle checks.
     pub chase_task_needs_transitive: BTreeSet<Id>,
     /// Completed Task IDs whose 1-hop `Waiting` dependents (and their direct `needs`)
-    /// must be loaded from `proj_tasks` for `unlock()`.
+    /// must be loaded from `tasks` for `unlock()`.
     pub chase_task_unlocks: BTreeSet<Id>,
-    /// Run IDs whose bound Task (`active_run_id = run`) must be loaded from `proj_tasks`.
+    /// Run IDs whose bound Task (`active_run_id = run`) must be loaded from `tasks`.
     pub sql_tasks_by_active_run: BTreeSet<Id>,
     /// Legacy `RunFinished(Succeeded, subagents_pending = None)` Run IDs whose bound
     /// Task's 1-hop `Waiting` dependents must also be loaded for `unlock()`.
     pub chase_run_task_unlocks: BTreeSet<Id>,
-    /// Approval IDs to fetch from `proj_approvals`.
+    /// Approval IDs to fetch from `approvals`.
     pub sql_approvals: BTreeSet<Id>,
     /// Memory IDs to fetch from `memories`.
     pub sql_memories: BTreeSet<Id>,
@@ -123,17 +123,17 @@ pub struct PreloadRequest {
     pub sql_vault_requests: BTreeSet<Id>,
     /// `(run, step, call)` keys to fetch from `vault_requests` for `VaultAnswered`.
     pub sql_vault_requests_by_call: BTreeSet<(Id, u32, String)>,
-    /// Run IDs not present in Hot `base.runs` to fetch from `proj_runs`.
+    /// Run IDs not present in Hot `base.runs` to fetch from `runs`.
     pub sql_runs: BTreeSet<Id>,
-    /// Question IDs not present in Hot `base.questions` to fetch from `proj_questions`.
+    /// Question IDs not present in Hot `base.questions` to fetch from `questions`.
     pub sql_questions: BTreeSet<Id>,
-    /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `proj_standing_firings`.
+    /// Targeted `(work_id, scheduled_at)` firing keys to fetch from `standing_firings`.
     pub sql_standing_firing_occurrences: BTreeSet<(Id, Timestamp)>,
-    /// Targeted `(work_id, run_id)` firing keys to fetch from `proj_standing_firings`.
+    /// Targeted `(work_id, run_id)` firing keys to fetch from `standing_firings`.
     pub sql_standing_firing_runs: BTreeSet<(Id, Id)>,
-    /// Compaction keys `(chat, thread, bot)` to fetch from `proj_compactions`.
+    /// Compaction keys `(chat, thread, bot)` to fetch from `compactions`.
     pub sql_compactions: BTreeSet<(Id, Option<Id>, Id)>,
-    /// Group Thread keys `(group, thread)` to fetch from `proj_threads`.
+    /// Group Thread keys `(group, thread)` to fetch from `threads`.
     pub sql_group_threads: BTreeSet<(Id, Id)>,
     /// Run IDs (not in Hot `base.runs`) whose anchor `run.message` (and Group
     /// Thread, if any) must be chased inside the same repeatable-read snapshot.
@@ -144,7 +144,7 @@ pub struct PreloadRequest {
     /// `(run, message)` pairs for `RunSteered` whose Run was not in Hot `base.runs`.
     pub chase_steer_messages: BTreeSet<(Id, Id)>,
     /// `(group, message)` pairs for `MessageAdded` in a Group whose parent or
-    /// source Message's `thread_id` must be chased into `proj_threads`.
+    /// source Message's `thread_id` must be chased into `threads`.
     pub chase_group_thread_messages: BTreeSet<(Id, Id)>,
     /// The historical point reads the batch's reducer may make.
     pub read_set: ReadSet,

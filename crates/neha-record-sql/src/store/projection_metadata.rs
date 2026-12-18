@@ -231,28 +231,58 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
     })
 }
 
-/// Loads active-run children (`proj_runs`, `proj_run_actions`), active
+/// Loads active-run children (`runs`, `run_actions`), active
 /// non-persistent `vault_run_grants`, and all canonical Hot entity tables
 /// inside the caller's read snapshot.
+fn resolve_table_name(clean: &str, legacy_proj_names: bool) -> &str {
+    if !legacy_proj_names {
+        return clean;
+    }
+    if clean == "messages_fts" {
+        return "proj_messages_fts";
+    }
+    crate::schema::V54_TABLE_RENAMES
+        .iter()
+        .find(|(_, target)| *target == clean)
+        .map_or(clean, |(legacy, _)| *legacy)
+}
+
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
+    load_hot_projection_rows_inner(exec, false).await
+}
+
+async fn load_hot_projection_rows_inner(
+    exec: &mut DbExec<'_>,
+    legacy_proj_names: bool,
+) -> Result<HotProjectionRows, StoreError> {
     let mut rows = HotProjectionRows::default();
-    Box::pin(load_hot_run_children(exec, &mut rows)).await?;
+    Box::pin(load_hot_run_children(exec, &mut rows, legacy_proj_names)).await?;
     Box::pin(load_hot_runtime_entities(exec, &mut rows)).await?;
     Box::pin(load_hot_config_entities(exec, &mut rows)).await?;
     Box::pin(load_hot_pref_and_consent_entities(exec, &mut rows)).await?;
-    Box::pin(load_hot_active_run_entities(exec, &mut rows)).await?;
+    Box::pin(load_hot_active_run_entities(
+        exec,
+        &mut rows,
+        legacy_proj_names,
+    ))
+    .await?;
     Ok(rows)
 }
 
 async fn load_hot_run_children(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
+    legacy_proj_names: bool,
 ) -> Result<(), StoreError> {
+    let runs_table = resolve_table_name("runs", legacy_proj_names);
+    let run_actions_table = resolve_table_name("run_actions", legacy_proj_names);
     let mut active_run_q = exec.sql();
     active_run_q
-        .push("SELECT run_id, status, seq, steps_json, actions_json FROM proj_runs WHERE ")
+        .push("SELECT run_id, status, seq, steps_json FROM ")
+        .push(runs_table)
+        .push(" WHERE ")
         .where_space()
         .push("status IN ('queued', 'running', 'waiting') ORDER BY run_id");
     rows.active_runs = exec
@@ -265,7 +295,6 @@ async fn load_hot_run_children(
                 status: row.get_str("status")?,
                 seq: row.get_i64("seq")?,
                 steps_json: row.get_str("steps_json")?,
-                actions_json: row.get_str("actions_json")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -274,9 +303,13 @@ async fn load_hot_run_children(
     active_run_actions_q
         .push("SELECT ")
         .push(crate::store::read::ACTION_COLUMNS)
-        .push(" FROM proj_run_actions WHERE ")
+        .push(" FROM ")
+        .push(run_actions_table)
+        .push(" WHERE ")
         .where_space()
-        .push("run_id IN (SELECT run_id FROM proj_runs WHERE ")
+        .push("run_id IN (SELECT run_id FROM ")
+        .push(runs_table)
+        .push(" WHERE ")
         .where_space()
         .push(
             "status IN ('queued', 'running', 'waiting')) \
@@ -293,10 +326,9 @@ async fn load_hot_run_children(
     grants_q
         .push("SELECT run_id, granted_entry_id FROM vault_requests WHERE ")
         .where_space()
-        .push(
-            "granted_persistent = 0 AND granted_entry_id IS NOT NULL \
-             AND run_id IN (SELECT run_id FROM proj_runs WHERE ",
-        )
+        .push("granted_persistent = 0 AND granted_entry_id IS NOT NULL AND run_id IN (SELECT run_id FROM ")
+        .push(runs_table)
+        .push(" WHERE ")
         .where_space()
         .push(
             "status IN ('queued', 'running', 'waiting')) \
@@ -1040,6 +1072,7 @@ async fn load_hot_pref_and_consent_entities(
 async fn load_hot_active_run_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
+    legacy_proj_names: bool,
 ) -> Result<(), StoreError> {
     let mut active_run_records_q = exec.sql();
     active_run_records_q
@@ -1080,14 +1113,17 @@ async fn load_hot_active_run_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let questions_table = resolve_table_name("questions", legacy_proj_names);
     let mut active_questions_q = exec.sql();
     active_questions_q
         .push(
             "SELECT question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
              call_index, call, input_json, decision_json, answer_id, expired, closed, \
              expires_at, seq, answer_app_context_seq, answer_app_context_json \
-             FROM proj_questions WHERE ",
+             FROM ",
         )
+        .push(questions_table)
+        .push(" WHERE ")
         .where_space()
         .push(
             "((decision_json IS NULL AND expired = 0 AND closed = 0) \
@@ -1136,6 +1172,24 @@ async fn load_hot_active_run_entities(
 /// loading entity or Hot projection tables.
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
+) -> Result<ProjectionMetadata, StoreError> {
+    read_projection_metadata_inner(exec, false).await
+}
+
+/// Reads projection metadata from a stopped SQLite source whose schema version
+/// may be N-1 (schema 53, carrying legacy `proj_*` table names) or current
+/// (schema 54, clean canonical names).
+pub async fn read_projection_metadata_for_schema(
+    exec: &mut DbExec<'_>,
+    schema_version: i64,
+) -> Result<ProjectionMetadata, StoreError> {
+    let legacy_proj_names = schema_version < crate::schema::PROJ_TABLES_RENAMED_SCHEMA_VERSION;
+    read_projection_metadata_inner(exec, legacy_proj_names).await
+}
+
+async fn read_projection_metadata_inner(
+    exec: &mut DbExec<'_>,
+    legacy_proj_names: bool,
 ) -> Result<ProjectionMetadata, StoreError> {
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
@@ -1197,12 +1251,15 @@ pub async fn read_projection_metadata(
         .into_iter()
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
-    if let Some(missing) = ProjectionTable::missing_core(|name| tables.contains(name)) {
+    if let Some(missing) = ProjectionTable::missing_core(|name| {
+        tables.contains(resolve_table_name(name, legacy_proj_names))
+    }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
         )));
     }
-    let additive_projections_present = tables.contains("proj_file_scopes");
+    let additive_projections_present =
+        tables.contains(resolve_table_name("file_scopes", legacy_proj_names));
 
     let mut metadata = ProjectionMetadata {
         last_seq,
@@ -1218,26 +1275,34 @@ pub async fn read_projection_metadata(
     };
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
-        metadata.hot_projections = Some(Box::pin(load_hot_projection_rows(exec)).await?);
+        metadata.hot_projections =
+            Some(Box::pin(load_hot_projection_rows_inner(exec, legacy_proj_names)).await?);
     }
 
     if metadata.needs_projection_presence() {
         let mut has_projection_rows = false;
         for table in ProjectionTable::ALL {
-            if !tables.contains(table.name()) {
+            let physical = resolve_table_name(table.name(), legacy_proj_names);
+            if !tables.contains(physical) {
                 continue;
             }
             let mut q = exec.sql();
             q.push("SELECT EXISTS(SELECT 1 FROM ")
-                .push(table.name())
+                .push(physical)
                 .where_space_only()
                 .push(")");
             has_projection_rows |= exec.fetch_bool(q).await?;
         }
         if !exec.dialect().is_postgres() {
-            let mut fts_q = exec.sql();
-            fts_q.push("SELECT EXISTS(SELECT 1 FROM proj_messages_fts)");
-            has_projection_rows |= exec.fetch_bool(fts_q).await?;
+            let fts_table = resolve_table_name("messages_fts", legacy_proj_names);
+            if tables.contains(fts_table) {
+                let mut fts_q = exec.sql();
+                fts_q
+                    .push("SELECT EXISTS(SELECT 1 FROM ")
+                    .push(fts_table)
+                    .push(")");
+                has_projection_rows |= exec.fetch_bool(fts_q).await?;
+            }
         }
         metadata.has_projection_rows = Some(has_projection_rows);
     }
@@ -1297,14 +1362,14 @@ pub async fn hydrate_resume_state(
     Ok(Some((state, wakeup)))
 }
 
-/// Deletes at most `limit` rows from SQLite's `proj_messages_fts` virtual table
+/// Deletes at most `limit` rows from SQLite's `messages_fts` virtual table
 /// inside an active write transaction.
 pub async fn delete_sqlite_fts_batch(exec: &mut DbExec<'_>, limit: i64) -> Result<u64, StoreError> {
     let Some(conn) = exec.sqlite_conn_mut() else {
         return Ok(0);
     };
     let result = sqlx::query(
-        "DELETE FROM proj_messages_fts WHERE rowid IN (SELECT rowid FROM proj_messages_fts LIMIT ?)",
+        "DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages_fts LIMIT ?)",
     )
     .bind(limit)
     .execute(conn)
@@ -1352,10 +1417,7 @@ pub async fn finalize_rebuild_in_tx(
 /// active write transaction (used by offline migration and single-tx rebuild
 /// paths). Refuses when `meta.floor_seq > 0`.
 #[cfg(feature = "postgres")]
-pub async fn rebuild_projections_in_tx(
-    exec: &mut DbExec<'_>,
-    omit_run_actions_json: bool,
-) -> Result<(State, Seq), StoreError> {
+pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, Seq), StoreError> {
     let floor_seq = auxiliary::read_floor_seq(exec).await?;
     if floor_seq > Seq::ZERO {
         return Err(corrupt(format!(
@@ -1384,14 +1446,13 @@ pub async fn rebuild_projections_in_tx(
         let preload_req =
             neha_record::store::preload::PreloadRequest::for_events(&state, applied_seq, &events);
         let preload = reads::read_preload_unchecked(exec, preload_req).await?;
-        let plan = CommitPlan::build_replay_with_options(
+        let plan = CommitPlan::build_replay_with_preload(
             &state,
             applied_seq,
             events,
             &wakeup,
             Timestamp::now(),
             Some(preload),
-            omit_run_actions_json,
         )
         .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
         write_rebuild_batch(exec, &plan).await?;

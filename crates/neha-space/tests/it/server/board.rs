@@ -2572,7 +2572,7 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
             .task_by_id(task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks");
+            .expect("Task stays in tasks");
         assert_eq!(stored.state, neha::record::TaskState::Claimed);
         assert_eq!(stored.active_run, Some(run));
     }
@@ -2865,7 +2865,7 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
 
     let (running, mut socket) = restart_board_space(running, socket).await;
     {
-        // The restart settles nothing: SQL proj_tasks still binds the Task to
+        // The restart settles nothing: SQL tasks still binds the Task to
         // its ended parent, and the child's card still waits.
         assert!(running.test_fields().state.read().unwrap().tasks.is_empty());
         let stored = running
@@ -2875,7 +2875,7 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
             .task_by_id(task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks");
+            .expect("Task stays in tasks");
         assert_eq!(stored.state, neha::record::TaskState::Blocked);
         assert_eq!(stored.active_run, Some(run));
     }

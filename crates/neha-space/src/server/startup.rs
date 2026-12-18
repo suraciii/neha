@@ -3126,13 +3126,13 @@ mod projected_store_tests {
                 "cancelled",
             ][index % 6];
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                      run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
                      status, started_seq, seq, usage_seq, cwd_writable, usage_uncached_input,\
                      usage_cache_read, usage_cache_write, usage_output, usage_reasoning,\
-                     steps_json, actions_json, plan_json, delivered\
+                     steps_json, plan_json, delivered\
                  ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, ?, ?, ?, ?, 0, 1, 2, 3, 4, 5, \
-                           '[]', '[]', '[]', 0)",
+                           '[]', '[]', 0)",
             )
             .bind(run.to_string())
             .bind(chat.to_string())
@@ -3154,7 +3154,7 @@ mod projected_store_tests {
         }
         for decided in [None, None, Some(0_i64)] {
             sqlx::query(
-                "INSERT INTO proj_approvals (\
+                "INSERT INTO approvals (\
                      approval_id, run_id, chat_id, bot_id, action_id, tool, summary, reason,\
                      decided, expired, seq, handoff, card_json\
                  ) VALUES (?, ?, ?, ?, ?, 'shell', 'summary', 'rule', ?, 0, 1, 0, '{}')",
@@ -3178,7 +3178,7 @@ mod projected_store_tests {
         );
         // `/metrics` reads only Run status counts; it must not depend on the
         // diagnostics-only Approval and recent-Run queries.
-        sqlx::query("ALTER TABLE proj_approvals RENAME TO proj_approvals_saved")
+        sqlx::query("ALTER TABLE approvals RENAME TO approvals_saved")
             .execute(&pool)
             .await
             .unwrap();
@@ -3199,7 +3199,7 @@ mod projected_store_tests {
         assert_eq!(gauge("neha_runs_queued"), 2);
         assert_eq!(gauge("neha_runs_running"), 2);
         assert_eq!(gauge("neha_runs_waiting"), 2);
-        sqlx::query("ALTER TABLE proj_approvals_saved RENAME TO proj_approvals")
+        sqlx::query("ALTER TABLE approvals_saved RENAME TO approvals")
             .execute(&pool)
             .await
             .unwrap();
@@ -3260,7 +3260,7 @@ mod projected_store_tests {
                 .unwrap();
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'index' AND name = 'proj_runs_seq_desc'",
+                 WHERE type = 'index' AND name = 'runs_seq_desc'",
             )
             .fetch_one(&pool)
             .await
@@ -3274,7 +3274,7 @@ mod projected_store_tests {
             let pool = sqlx::SqlitePool::connect(home.db_path().to_str().unwrap())
                 .await
                 .unwrap();
-            sqlx::query("DROP INDEX proj_runs_seq_desc")
+            sqlx::query("DROP INDEX runs_seq_desc")
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -3469,7 +3469,7 @@ mod space_options_tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO proj_tasks (
+            "INSERT INTO tasks (
                 task_id, group_id, root_message_id, thread_id, owner_id,
                 assignee_id, state, active_run_id, claimed_by_id,
                 tags_json, needs_json, created, changed_seq

@@ -2449,7 +2449,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     )
     .await;
     // Reusing the same File id in another Conversation overwrites single-key
-    // `proj_files` but must leave `proj_file_scopes` intact for `group`.
+    // `files` but must leave `file_scopes` intact for `group`.
     fixture
         .store
         .append(

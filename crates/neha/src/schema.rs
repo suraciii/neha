@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 54;
+pub const SCHEMA_VERSION: i64 = 55;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -45,19 +45,18 @@ pub const EVENT_RETENTION_SCHEMA_VERSION: i64 = 47;
 /// receipts swept prematurely during a rolling upgrade.
 pub const COMMAND_TTL_SCHEMA_VERSION: i64 = 48;
 
-/// Space schema version that promoted `proj_run_actions` (with
-/// `screenshot_generation`) to the authoritative action store, added
-/// `proj_messages.bot_id` (Phase A retirement of `proj_message_cursors`), and
-/// added `proj_standing_firings_admitted`.
+/// Space schema version that promoted `run_actions` (formerly `proj_run_actions`,
+/// with `screenshot_generation`) to the authoritative action store, added
+/// `messages.bot_id` (Phase A retirement of `proj_message_cursors`), and
+/// added `standing_firings_admitted`.
 ///
-/// Stopping `proj_runs.actions_json` writes and cutting message-cursor reads
-/// over to `proj_messages.bot_id` are gated on this fixed baseline, not on
-/// [`SCHEMA_VERSION`], so N-1 schema 48 pods still see populated `actions_json`
-/// and `proj_message_cursors` throughout a rolling upgrade.
+/// Stopping legacy `actions_json` writes and cutting message-cursor reads
+/// over to `messages.bot_id` were gated on this fixed baseline during v48->v49
+/// rolling upgrades.
 pub const RUN_ACTIONS_SOT_SCHEMA_VERSION: i64 = 49;
 
 /// Space schema version that added the canonical `memories`, `vault_requests`,
-/// and `vault_uses` tables plus `proj_tasks` secondary indexes and removed
+/// and `vault_uses` tables plus `tasks` secondary indexes and removed
 /// `tasks`, `approvals`, `page_acls`, `memories`, `vault_requests`, and
 /// `vault_uses` from cold hydration and hot resident state.
 ///
@@ -80,7 +79,7 @@ pub const CORE_ENTITIES_SOT_SCHEMA_VERSION: i64 = 51;
 
 /// Space schema version that promoted all remaining configuration, security,
 /// preference, consent, screen-state, and active-run execution entities out of
-/// `space_entities` into 18 canonical tables plus `proj_questions` columns
+/// `space_entities` into 18 canonical tables plus `questions` columns
 /// (`space_settings`, `space_users`, `providers`, `models`, `approval_rules`,
 /// `skills`, `mcps`, `plugins`, `vault_entries`, `user_preferences`,
 /// `notification_mutes`, `first_use_consents`, `script_run_consents`,
@@ -98,6 +97,11 @@ pub const CONFIG_ENTITIES_SOT_SCHEMA_VERSION: i64 = 52;
 /// (while preserving it on `--expand` for N-1 schema 52 rolling readers).
 pub const SPACE_ENTITIES_RETIRED_SCHEMA_VERSION: i64 = 53;
 
+/// Space schema version that physically renamed the 14 legacy `proj_*` tables
+/// (plus SQLite `messages_fts`) to their canonical entity/fact names and
+/// dropped the retired `runs.actions_json` column.
+pub const PROJ_TABLES_RENAMED_SCHEMA_VERSION: i64 = 54;
+
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -108,6 +112,7 @@ const _: () = assert!(LARGE_COLLECTIONS_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CORE_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(CONFIG_ENTITIES_SOT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(SPACE_ENTITIES_RETIRED_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(PROJ_TABLES_RENAMED_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

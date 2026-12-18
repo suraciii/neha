@@ -226,7 +226,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert_eq!(listed.result["pages"][0]["title"], "Q3 report");
     assert_eq!(listed.result["files"][0]["name"], "q3.png");
 
-    // Departure preview and Page reads use SQL proj_pages, not Hot Page bodies or ACLs.
+    // Departure preview and Page reads use SQL pages, not Hot Page bodies or ACLs.
     {
         let state = space.plane.state.read().unwrap();
         assert!(state.pages.is_empty());

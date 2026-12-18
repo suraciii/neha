@@ -12,9 +12,10 @@ pub use neha::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
     CORE_ENTITIES_SOT_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION,
-    SPACE_ENTITIES_RETIRED_SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-    build_schema_version, parse_schema_build_label, schema_build_label,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, SCHEMA_VERSION, SPACE_ENTITIES_RETIRED_SCHEMA_VERSION,
+    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error.
@@ -36,25 +37,47 @@ pub const RETIRED_V39_TABLES: [&str; 7] = [
     "passkeys",
 ];
 
-/// The business tables added by the additive schema 37 expansion (excluding
-/// `space_entities`, which was retired in schema 53).
+/// The 14 legacy `proj_*` table names mapped to their canonical schema 54 names.
 ///
-/// SQLite adds the `proj_messages_fts` virtual table separately. Its shadow
+/// Kept as the single authoritative mapping for SQLite in-place renames,
+/// PostgreSQL zero-downtime `--expand`/`--contract` mirror bridges, and offline
+/// schema 53 -> 54 migration.
+pub const V54_TABLE_RENAMES: [(&str, &str); 14] = [
+    ("proj_messages", "messages"),
+    ("proj_threads", "threads"),
+    ("proj_files", "files"),
+    ("proj_file_scopes", "file_scopes"),
+    ("proj_runs", "runs"),
+    ("proj_run_actions", "run_actions"),
+    ("proj_approvals", "approvals"),
+    ("proj_questions", "questions"),
+    ("proj_pages", "pages"),
+    ("proj_page_versions", "page_versions"),
+    ("proj_compactions", "compactions"),
+    ("proj_tasks", "tasks"),
+    ("proj_standing_firings", "standing_firings"),
+    ("proj_group_bot_activity", "group_bot_activity"),
+];
+
+/// The business tables added by the additive schema 37 expansion (excluding
+/// `space_entities`, retired in schema 53, and using canonical schema 54 names).
+///
+/// SQLite adds the `messages_fts` virtual table separately. Its shadow
 /// tables are implementation details and are not Space business tables.
 pub const V37_TABLES: [&str; 13] = [
-    "proj_messages",
-    "proj_threads",
-    "proj_files",
-    "proj_runs",
-    "proj_run_actions",
-    "proj_approvals",
-    "proj_questions",
-    "proj_pages",
-    "proj_page_versions",
-    "proj_compactions",
-    "proj_tasks",
-    "proj_standing_firings",
-    "proj_group_bot_activity",
+    "messages",
+    "threads",
+    "files",
+    "runs",
+    "run_actions",
+    "approvals",
+    "questions",
+    "pages",
+    "page_versions",
+    "compactions",
+    "tasks",
+    "standing_firings",
+    "group_bot_activity",
 ];
 
 /// The auxiliary tables added by the additive schema 38 expansion.
@@ -152,11 +175,11 @@ pub const V52_TABLES: [&str; 18] = [
 
 /// The projection table added by the additive schema 38 expansion.
 ///
-/// `proj_file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
-/// restore the exact FileView one Conversation holds. The legacy `proj_files`
+/// `file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
+/// restore the exact FileView one Conversation holds. The legacy `files`
 /// keeps its single row per File ID for the download path.
 /// The former `proj_message_cursors` table was retired in schema 51 (Phase B).
-pub const V38_PROJECTION_TABLES: [&str; 1] = ["proj_file_scopes"];
+pub const V38_PROJECTION_TABLES: [&str; 1] = ["file_scopes"];
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -380,19 +403,20 @@ pub const V37_EVENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_kind_seq ON
 
 /// Supports the first-carrier lookup used by File search without indexing
 /// Messages that cannot carry a File.
-pub const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq) WHERE file_id IS NOT NULL";
+pub const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_chat_file_seq ON messages(chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
 const SEARCH_FOLD_NUL_BACKFILL_MARKER: &str = "search_fold_nul_backfill_v1";
 
-/// Version 37 adds the core projection tables (`space_entities` was retired in
-/// schema 53 and is no longer created on fresh databases).
+/// Version 37 adds the core entity/fact tables (`space_entities` was retired in
+/// schema 53; the 14 `proj_*` tables were renamed to their canonical names and
+/// `runs.actions_json` was dropped in schema 54).
 ///
 /// Every table keeps SQLite's standard rowid so the offline migrator can page
 /// it by `_rowid_`. Business columns use only the portable types shared with
 /// PostgreSQL. The FTS5 virtual table and its shadow tables are excluded from
 /// the business catalog and from offline migration.
 pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS proj_messages (\
+    "CREATE TABLE IF NOT EXISTS messages (\
          message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, \
          author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, \
          file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, \
@@ -400,31 +424,31 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
          compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
          bot_id TEXT, files_json TEXT, PRIMARY KEY (message_id))",
-    "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
-      ON proj_messages(chat_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq \
-      ON proj_messages(chat_id, thread_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(run_id, seq)",
-    "CREATE TABLE IF NOT EXISTS proj_threads (\
+    "CREATE INDEX IF NOT EXISTS messages_chat_seq \
+      ON messages(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS messages_chat_thread_seq \
+      ON messages(chat_id, thread_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS messages_run_seq ON messages(run_id, seq)",
+    "CREATE TABLE IF NOT EXISTS threads (\
          thread_id TEXT NOT NULL, group_id TEXT NOT NULL, author TEXT NOT NULL, \
          preview TEXT NOT NULL, card_kind TEXT, file_id TEXT, created BIGINT NOT NULL, \
          created_seq BIGINT NOT NULL, reply_count INTEGER NOT NULL, latest_json TEXT, \
          participants_json TEXT NOT NULL, last_activity BIGINT NOT NULL, \
          last_activity_seq BIGINT NOT NULL, last_run_status TEXT NOT NULL, \
          PRIMARY KEY (thread_id))",
-    "CREATE INDEX IF NOT EXISTS proj_threads_group_activity \
-      ON proj_threads(group_id, last_activity_seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_threads_group_status_activity \
-      ON proj_threads(group_id, last_run_status, last_activity_seq DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_files (\
+    "CREATE INDEX IF NOT EXISTS threads_group_activity \
+      ON threads(group_id, last_activity_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS threads_group_status_activity \
+      ON threads(group_id, last_run_status, last_activity_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS files (\
          file_id TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, \
          name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
          size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
          seq BIGINT NOT NULL, PRIMARY KEY (file_id))",
-    "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(chat_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(author, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(sha256)",
-    "CREATE TABLE IF NOT EXISTS proj_runs (\
+    "CREATE INDEX IF NOT EXISTS files_chat_seq ON files(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS files_author_seq ON files(author, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS files_sha256 ON files(sha256)",
+    "CREATE TABLE IF NOT EXISTS runs (\
          run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, \
          acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, \
          origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, \
@@ -437,35 +461,35 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          access_json TEXT, usage_uncached_input BIGINT NOT NULL, \
          usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, \
          usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, \
-         steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
+         steps_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
          waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, \
          input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
          tainted INTEGER, PRIMARY KEY (run_id))",
-    "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
-    "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(chat_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(status, started_at)",
-    "CREATE TABLE IF NOT EXISTS proj_run_actions (\
+    "CREATE INDEX IF NOT EXISTS runs_bot_started ON runs(bot_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS runs_chat_seq ON runs(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS runs_status_started ON runs(status, started_at)",
+    "CREATE TABLE IF NOT EXISTS run_actions (\
          action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, \
          seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, \
          server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
          finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
          shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
          error TEXT, image_sha256 TEXT, screenshot_generation BIGINT, PRIMARY KEY (action_id))",
-    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq \
-      ON proj_run_actions(run_id, step, seq)",
-    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action \
-      ON proj_run_actions(run_id, action_id)",
-    "CREATE TABLE IF NOT EXISTS proj_approvals (\
+    "CREATE INDEX IF NOT EXISTS run_actions_run_step_seq \
+      ON run_actions(run_id, step, seq)",
+    "CREATE INDEX IF NOT EXISTS run_actions_run_action \
+      ON run_actions(run_id, action_id)",
+    "CREATE TABLE IF NOT EXISTS approvals (\
          approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, \
          bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, \
          summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, \
          expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
          handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY (approval_id))",
-    "CREATE INDEX IF NOT EXISTS proj_approvals_chat_seq \
-      ON proj_approvals(chat_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_approvals_pending ON proj_approvals(chat_id, expires_at) \
+    "CREATE INDEX IF NOT EXISTS approvals_chat_seq \
+      ON approvals(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS approvals_pending ON approvals(chat_id, expires_at) \
       WHERE decided IS NULL AND expired = 0",
-    "CREATE TABLE IF NOT EXISTS proj_questions (\
+    "CREATE TABLE IF NOT EXISTS questions (\
          question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
          chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
          step INTEGER NOT NULL, call TEXT NOT NULL, \
@@ -474,60 +498,60 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          seq BIGINT NOT NULL, call_index INTEGER NOT NULL DEFAULT 0, \
          answer_app_context_seq BIGINT, answer_app_context_json TEXT, \
          PRIMARY KEY (question_id))",
-    "CREATE INDEX IF NOT EXISTS proj_questions_chat_seq \
-      ON proj_questions(chat_id, seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_questions_pending ON proj_questions(chat_id, expires_at) \
+    "CREATE INDEX IF NOT EXISTS questions_chat_seq \
+      ON questions(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS questions_pending ON questions(chat_id, expires_at) \
       WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
-    "CREATE INDEX IF NOT EXISTS proj_questions_run ON proj_questions(run_id)",
-    "CREATE TABLE IF NOT EXISTS proj_pages (\
+    "CREATE INDEX IF NOT EXISTS questions_run ON questions(run_id)",
+    "CREATE TABLE IF NOT EXISTS pages (\
          page_id TEXT NOT NULL, chat_id TEXT NOT NULL, owner_id TEXT NOT NULL, \
          bot_id TEXT NOT NULL, title TEXT NOT NULL, access TEXT NOT NULL, \
          read_only INTEGER NOT NULL, current_version INTEGER NOT NULL, \
          media_type TEXT NOT NULL, size BIGINT NOT NULL, sha256 TEXT NOT NULL, \
          created BIGINT NOT NULL, updated BIGINT NOT NULL, seq BIGINT NOT NULL, \
          PRIMARY KEY (page_id))",
-    "CREATE INDEX IF NOT EXISTS proj_pages_owner_updated ON proj_pages(owner_id, updated DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_pages_bot_updated ON proj_pages(bot_id, updated DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_pages_chat_updated ON proj_pages(chat_id, updated DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_page_versions (\
+    "CREATE INDEX IF NOT EXISTS pages_owner_updated ON pages(owner_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS pages_bot_updated ON pages(bot_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS pages_chat_updated ON pages(chat_id, updated DESC)",
+    "CREATE TABLE IF NOT EXISTS page_versions (\
          page_id TEXT NOT NULL, version INTEGER NOT NULL, media_type TEXT NOT NULL, \
          size BIGINT NOT NULL, sha256 TEXT NOT NULL, at BIGINT NOT NULL, \
          seq BIGINT NOT NULL, PRIMARY KEY (page_id, version))",
-    "CREATE INDEX IF NOT EXISTS proj_page_versions_page_seq \
-      ON proj_page_versions(page_id, seq DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_compactions (\
+    "CREATE INDEX IF NOT EXISTS page_versions_page_seq \
+      ON page_versions(page_id, seq DESC)",
+    "CREATE TABLE IF NOT EXISTS compactions (\
          chat_id TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL, \
          bot_id TEXT NOT NULL, up_to_seq BIGINT NOT NULL, summary TEXT NOT NULL, \
          seq BIGINT NOT NULL, PRIMARY KEY (chat_id, thread_key, bot_id))",
-    "CREATE INDEX IF NOT EXISTS proj_compactions_chat_bot \
-      ON proj_compactions(chat_id, bot_id)",
-    "CREATE TABLE IF NOT EXISTS proj_tasks (\
+    "CREATE INDEX IF NOT EXISTS compactions_chat_bot \
+      ON compactions(chat_id, bot_id)",
+    "CREATE TABLE IF NOT EXISTS tasks (\
          task_id TEXT NOT NULL, group_id TEXT NOT NULL, root_message_id TEXT NOT NULL, \
          thread_id TEXT NOT NULL, owner_id TEXT NOT NULL, assignee_id TEXT, \
          state TEXT NOT NULL, active_run_id TEXT, claimed_by_id TEXT, \
          created BIGINT NOT NULL, changed_seq BIGINT NOT NULL, tags_json TEXT NOT NULL, \
          needs_json TEXT NOT NULL, PRIMARY KEY (task_id))",
-    "CREATE INDEX IF NOT EXISTS proj_tasks_group_state_changed \
-      ON proj_tasks(group_id, state, changed_seq DESC)",
-    "CREATE INDEX IF NOT EXISTS proj_tasks_active_run ON proj_tasks(active_run_id)",
-    "CREATE INDEX IF NOT EXISTS proj_tasks_owner_changed \
-      ON proj_tasks(owner_id, changed_seq DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_standing_firings (\
+    "CREATE INDEX IF NOT EXISTS tasks_group_state_changed \
+      ON tasks(group_id, state, changed_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS tasks_active_run ON tasks(active_run_id)",
+    "CREATE INDEX IF NOT EXISTS tasks_owner_changed \
+      ON tasks(owner_id, changed_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS standing_firings (\
          work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, \
          seq BIGINT, \
          outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, \
          PRIMARY KEY (work_id, scheduled_at))",
-    "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(run_id)",
-    "CREATE INDEX IF NOT EXISTS proj_standing_firings_work_fired \
-      ON proj_standing_firings(work_id, fired_at DESC)",
-    "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (\
+    "CREATE INDEX IF NOT EXISTS standing_firings_run ON standing_firings(run_id)",
+    "CREATE INDEX IF NOT EXISTS standing_firings_work_fired \
+      ON standing_firings(work_id, fired_at DESC)",
+    "CREATE TABLE IF NOT EXISTS group_bot_activity (\
          group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, \
          last_seq BIGINT NOT NULL, PRIMARY KEY (group_id, bot_id))",
-    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group \
-      ON proj_group_bot_activity(bot_id, group_id)",
-    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq \
-      ON proj_group_bot_activity(bot_id, last_seq DESC)",
-    "CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts USING fts5(\
+    "CREATE INDEX IF NOT EXISTS group_bot_activity_bot_group \
+      ON group_bot_activity(bot_id, group_id)",
+    "CREATE INDEX IF NOT EXISTS group_bot_activity_bot_seq \
+      ON group_bot_activity(bot_id, last_seq DESC)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(\
          message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
          tokenize = 'trigram case_sensitive 1')",
 ];
@@ -538,12 +562,12 @@ pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
 /// Conversations keeps two rows and a missing row means the File is absent
 /// from that Conversation rather than hidden by a single-row projection.
 const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
-    "CREATE TABLE IF NOT EXISTS proj_file_scopes (\
+    "CREATE TABLE IF NOT EXISTS file_scopes (\
          chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, \
          name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
          size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
          seq BIGINT NOT NULL, PRIMARY KEY (chat_id, file_id))",
-    "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
+    "CREATE INDEX IF NOT EXISTS file_scopes_file ON file_scopes(file_id)",
 ];
 
 /// Additive schema 38 billing ledger and Space Member monthly quota tables.
@@ -601,75 +625,74 @@ pub const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
 ];
 
 /// Supports the global recent-Run read without sorting the projection.
-pub const V38_RUN_SEQ_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(seq DESC)";
+pub const V38_RUN_SEQ_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_seq_desc ON runs(seq DESC)";
 
 /// Supports one Subagent's earlier turns without scanning a Chat's Runs.
-pub const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
+pub const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_subagent_history ON runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
 
 /// Supports the acting User's terminal Run page without sorting all history.
-pub const V38_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_history ON proj_runs(acting_id, subagent, COALESCE(started_seq, seq) DESC, chat_id, bot_id) WHERE subagent IS NULL AND status IN ('succeeded', 'failed', 'cancelled')";
+pub const V38_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_history ON runs(acting_id, subagent, COALESCE(started_seq, seq) DESC, chat_id, bot_id) WHERE subagent IS NULL AND status IN ('succeeded', 'failed', 'cancelled')";
 
 /// Supports one Conversation or Thread's Subagent catalog by its SQL anchor.
-pub const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_thread ON proj_runs(chat_id, thread_id, bot_id, acting_id, subagent, seq DESC) WHERE subagent IS NOT NULL";
+pub const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_subagent_thread ON runs(chat_id, thread_id, bot_id, acting_id, subagent, seq DESC) WHERE subagent IS NOT NULL";
 
 /// Supports the latest matching quiet check without sorting a Work's history.
-pub const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
+pub const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_baseline ON runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
 
 /// Supports the Board scheduler's ready Task scan without terminal history.
-pub const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_group_ready ON proj_tasks(group_id, task_id) WHERE state = 'ready' AND active_run_id IS NULL";
+pub const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_group_ready ON tasks(group_id, task_id) WHERE state = 'ready' AND active_run_id IS NULL";
 
 /// Supports the queue's active-Run count without terminal history.
-pub const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_bot ON proj_runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
+pub const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot ON runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
 
 /// Supports one Bot's finished, unread Subagent deliveries.
-pub const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_pending_delivery ON proj_runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
+pub const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_pending_delivery ON runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
 
 /// Supports one Bot's active Subagent lanes without scanning terminal Runs.
-pub const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
+pub const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_subagent ON runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
 
 /// Supports active Standing Work Runs without scanning terminal Runs.
-pub const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_active ON proj_runs(standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
+pub const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_active ON runs(standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
 
 /// Supports quiet Standing Work occurrence lookups without scanning normal Runs.
-pub const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
+pub const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_standing_quiet ON runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
 
-/// Supports hot Approval hydration by Run id without scanning `proj_approvals`.
+/// Supports hot Approval hydration by Run id without scanning `approvals`.
 pub const V46_APPROVALS_RUN_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS proj_approvals_run ON proj_approvals(run_id)";
+    "CREATE INDEX IF NOT EXISTS approvals_run ON approvals(run_id)";
 
 /// Supports Thread status refresh without scanning all Runs in a Group.
-pub const V46_RUNS_CHAT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_chat_thread_seq ON proj_runs(chat_id, thread_id, seq DESC) WHERE subagent IS NULL";
+pub const V46_RUNS_CHAT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_chat_thread_seq ON runs(chat_id, thread_id, seq DESC) WHERE subagent IS NULL";
 
-/// Supports Subagent child lookups by parent Run id without scanning `proj_runs`.
-pub const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_parent ON proj_runs(subagent_parent) WHERE subagent IS NOT NULL";
+/// Supports Subagent child lookups by parent Run id without scanning `runs`.
+pub const V46_RUNS_SUBAGENT_PARENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_subagent_parent ON runs(subagent_parent) WHERE subagent IS NOT NULL";
 
 /// Additive columns applied to an already expanded schema 37 database.
 const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
-    "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN subagent_title TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN subagent_parent TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN input TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN result TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN subagent TEXT",
+    "ALTER TABLE runs ADD COLUMN subagent_title TEXT",
+    "ALTER TABLE runs ADD COLUMN subagent_parent TEXT",
+    "ALTER TABLE runs ADD COLUMN input TEXT",
+    "ALTER TABLE runs ADD COLUMN result TEXT",
+    "ALTER TABLE runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// Additive Watcher identity columns; old rows keep NULL/0 and use Hot fallback.
 const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
-    "ALTER TABLE proj_runs ADD COLUMN standing_command TEXT",
-    "ALTER TABLE proj_runs ADD COLUMN standing_interval BIGINT",
-    "ALTER TABLE proj_runs ADD COLUMN standing_generation BIGINT",
-    "ALTER TABLE proj_runs ADD COLUMN standing_manual INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN standing_command TEXT",
+    "ALTER TABLE runs ADD COLUMN standing_interval BIGINT",
+    "ALTER TABLE runs ADD COLUMN standing_generation BIGINT",
+    "ALTER TABLE runs ADD COLUMN standing_manual INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// Additive Standing Work history order; legacy rows keep NULL and use Hot.
 const V38_STANDING_HISTORY_COLUMN_STATEMENT: &str =
-    "ALTER TABLE proj_standing_firings ADD COLUMN seq BIGINT";
+    "ALTER TABLE standing_firings ADD COLUMN seq BIGINT";
 
 /// Additive Message attribution; a row written before it reads as coming from
 /// no Automation, which is what those Messages did.
 const MESSAGE_AUTOMATION_COLUMN_STATEMENT: &str =
-    "ALTER TABLE proj_messages ADD COLUMN automation_json TEXT";
+    "ALTER TABLE messages ADD COLUMN automation_json TEXT";
 
 /// Version 39 drops the 7 dead Space-local identity tables retired by Protocol 25.
 const VERSION_THIRTY_NINE_STATEMENTS: [&str; 7] = [
@@ -859,15 +882,14 @@ pub const V48_COMMANDS_CREATED_AT_INDEX: &str =
 const VERSION_FORTY_EIGHT_STATEMENTS: [&str; 0] = [];
 
 /// Supports hourly Standing Work admission-window counts directly on
-/// `proj_standing_firings` without retaining `standing_admissions` in hot state.
+/// `standing_firings` without retaining `standing_admissions` in hot state.
 pub const V49_STANDING_FIRINGS_ADMITTED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
-    proj_standing_firings_admitted ON proj_standing_firings(fired_at DESC) \
+    standing_firings_admitted ON standing_firings(fired_at DESC) \
     WHERE run_id IS NOT NULL";
 
-/// Version 49 adds `proj_run_actions.screenshot_generation`,
-/// `proj_messages.bot_id` (with one-time historical Bot backfill), and
-/// `proj_standing_firings_admitted`, and drops the unused
-/// `proj_runs_standing_seq` index.
+/// Version 49 adds `run_actions.screenshot_generation`, `messages.bot_id` (with
+/// one-time historical Bot backfill), and `standing_firings_admitted`, and
+/// drops the unused legacy `proj_runs_standing_seq` index.
 ///
 /// Applied idempotently inside [`ensure_v49_schema`] from [`ensure_v37_columns`]
 /// so partial synthetic restore fixtures are handled safely.
@@ -875,15 +897,15 @@ const VERSION_FORTY_NINE_STATEMENTS: [&str; 0] = [];
 
 /// Supports `(group_id, thread_id)` Task lookup without scanning Hot `State::tasks`.
 pub const V50_TASKS_GROUP_THREAD_INDEX: &str =
-    "CREATE INDEX IF NOT EXISTS proj_tasks_group_thread ON proj_tasks(group_id, thread_id)";
+    "CREATE INDEX IF NOT EXISTS tasks_group_thread ON tasks(group_id, thread_id)";
 
 /// Supports bound (`claimed` / `blocked`) Task lookup by claiming Bot and Board.
-pub const V50_TASKS_BOUND_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_bound \
-    ON proj_tasks(claimed_by_id, group_id) WHERE state IN ('claimed', 'blocked')";
+pub const V50_TASKS_BOUND_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_bound \
+    ON tasks(claimed_by_id, group_id) WHERE state IN ('claimed', 'blocked')";
 
 /// Supports assigned Task lookup by assignee Bot.
-pub const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_assignee \
-    ON proj_tasks(assignee_id) WHERE assignee_id IS NOT NULL";
+pub const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_assignee \
+    ON tasks(assignee_id) WHERE assignee_id IS NOT NULL";
 
 const V50_SQLITE_SCHEMA: [&str; 11] = [
     "CREATE TABLE IF NOT EXISTS memories (\
@@ -1115,13 +1137,20 @@ const VERSION_FIFTY_TWO_STATEMENTS: [&str; 0] = [];
 /// after [`ensure_v50_schema`], [`ensure_v51_schema`], and [`ensure_v52_schema`].
 const VERSION_FIFTY_THREE_STATEMENTS: [&str; 0] = [];
 
-/// Version 54 adds `proj_messages.files_json`, the ordered File list of a
-/// Message. Older rows keep NULL and their single `file_id` names the whole
-/// list.
+/// Version 54 physically renames the 14 legacy `proj_*` tables (plus FTS5
+/// `messages_fts`), recreates all 50 clean secondary indexes, and drops
+/// `runs.actions_json`.
 ///
-/// Applied idempotently inside [`ensure_v54_schema`] from [`ensure_v37_columns`]
-/// so partial synthetic restore fixtures are handled safely.
+/// Applied idempotently inside [`ensure_v54_rename_tables`] and
+/// [`ensure_v54_base_indexes`] from [`ensure_v37_columns`].
 const VERSION_FIFTY_FOUR_STATEMENTS: [&str; 0] = [];
+
+/// Version 55 adds `messages.files_json`, the ordered File list of a Message.
+/// Older rows keep NULL and their single `file_id` names the whole list.
+///
+/// Applied idempotently inside [`ensure_v55_schema`] from [`ensure_v37_columns`]
+/// after the schema 54 rename, so partial synthetic restore fixtures are safe.
+const VERSION_FIFTY_FIVE_STATEMENTS: [&str; 0] = [];
 
 /// The statements for each schema version, in upgrade order.
 ///
@@ -1185,6 +1214,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FIFTY_TWO_STATEMENTS,
     &VERSION_FIFTY_THREE_STATEMENTS,
     &VERSION_FIFTY_FOUR_STATEMENTS,
+    &VERSION_FIFTY_FIVE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1331,6 +1361,10 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
 /// databases aligned with the current projection row without advancing the
 /// physical version that N-1 readers already understand.
 async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    // Rename legacy `proj_*` tables, drop `proj_*` indexes, rebuild
+    // `messages_fts`, and drop `runs.actions_json` FIRST so all subsequent
+    // idempotent ensures operate solely on canonical schema 54 table names.
+    ensure_v54_rename_tables(connection).await?;
     // Legacy restore fixtures may declare the current version while carrying
     // the pre-kind events shape. Do not reference a column that is not there;
     // a later normal open creates the additive index once kind exists.
@@ -1374,23 +1408,23 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     Box::pin(ensure_v51_schema(connection)).await?;
     Box::pin(ensure_v52_schema(connection)).await?;
     ensure_v53_schema(connection).await?;
-    Box::pin(ensure_v54_schema(connection)).await?;
-    // A restored or partially-created database may predate the projection
+    ensure_v55_schema(connection).await?;
+    // A restored or partially-created database may predate the runs
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     if present == 0 {
+        ensure_v54_base_indexes(connection).await?;
         return Ok(());
     }
-    let mut columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
+    let mut columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('runs')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     columns.sort();
     for (column, statement) in [
         ("subagent", V37_RUN_COLUMN_STATEMENTS[0]),
@@ -1426,7 +1460,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
                 .map_err(crate::schema::schema_database)?;
         }
     }
-    columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+    columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('runs')")
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
@@ -1542,7 +1576,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .map_err(crate::schema::schema_database)?;
     }
     let approvals_present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_approvals'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'approvals'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -1561,13 +1595,317 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         .execute(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
+    ensure_v54_base_indexes(connection).await?;
+    Ok(())
+}
+
+/// Renames legacy `proj_*` tables to their canonical schema 54 names, drops
+/// old `proj_*` indexes, rebuilds `proj_messages_fts` into `messages_fts`, and
+/// drops the retired `runs.actions_json` column idempotently.
+async fn ensure_v54_rename_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    for (legacy, clean) in V54_TABLE_RENAMES {
+        let has_legacy: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(legacy)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_legacy == 0 {
+            continue;
+        }
+        let has_clean: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(clean)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_clean == 0 {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {legacy} RENAME TO {clean}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        }
+    }
+
+    let legacy_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'index' AND name LIKE 'proj\\_%' ESCAPE '\\' AND sql IS NOT NULL",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    for index in legacy_indexes {
+        let escaped = index.replace('"', "\"\"");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP INDEX IF EXISTS \"{escaped}\""
+        )))
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    }
+
+    let has_legacy_fts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages_fts'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_legacy_fts > 0 {
+        sqlx::query("DROP TABLE IF EXISTS proj_messages_fts")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        let has_clean_fts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        if has_clean_fts == 0 {
+            let msg_cols: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            if ["message_id", "chat_id", "text_folded"]
+                .iter()
+                .all(|col| msg_cols.iter().any(|known| known == col))
+            {
+                sqlx::query(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(\
+                         message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
+                         tokenize = 'trigram case_sensitive 1')",
+                )
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+                sqlx::query(
+                    "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
+                     SELECT rowid, message_id, chat_id, text_folded FROM messages",
+                )
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            }
+        }
+    }
+
+    let run_cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('runs')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    if run_cols.iter().any(|column| column == "actions_json") {
+        sqlx::query("ALTER TABLE runs DROP COLUMN actions_json")
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+
+    Ok(())
+}
+
+/// Recreates the 30 base clean secondary indexes originally installed by
+/// `VERSION_THIRTY_SEVEN_STATEMENTS` and `VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS`
+/// after an in-place v53 -> v54 rename dropped the legacy `proj_*` index names.
+///
+/// Every index is gated on its table and columns existing so partial synthetic
+/// restore fixtures remain untouched.
+async fn ensure_v54_base_indexes(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    const BASE_INDEXES: &[(&str, &[&str], &str)] = &[
+        (
+            "messages",
+            &["chat_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS messages_chat_seq ON messages(chat_id, seq DESC)",
+        ),
+        (
+            "messages",
+            &["chat_id", "thread_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS messages_chat_thread_seq ON messages(chat_id, thread_id, seq DESC)",
+        ),
+        (
+            "messages",
+            &["run_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS messages_run_seq ON messages(run_id, seq)",
+        ),
+        (
+            "threads",
+            &["group_id", "last_activity_seq"],
+            "CREATE INDEX IF NOT EXISTS threads_group_activity ON threads(group_id, last_activity_seq DESC)",
+        ),
+        (
+            "threads",
+            &["group_id", "last_run_status", "last_activity_seq"],
+            "CREATE INDEX IF NOT EXISTS threads_group_status_activity ON threads(group_id, last_run_status, last_activity_seq DESC)",
+        ),
+        (
+            "files",
+            &["chat_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS files_chat_seq ON files(chat_id, seq DESC)",
+        ),
+        (
+            "files",
+            &["author", "seq"],
+            "CREATE INDEX IF NOT EXISTS files_author_seq ON files(author, seq DESC)",
+        ),
+        (
+            "files",
+            &["sha256"],
+            "CREATE INDEX IF NOT EXISTS files_sha256 ON files(sha256)",
+        ),
+        (
+            "file_scopes",
+            &["file_id"],
+            "CREATE INDEX IF NOT EXISTS file_scopes_file ON file_scopes(file_id)",
+        ),
+        (
+            "runs",
+            &["bot_id", "started_at"],
+            "CREATE INDEX IF NOT EXISTS runs_bot_started ON runs(bot_id, started_at)",
+        ),
+        (
+            "runs",
+            &["chat_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS runs_chat_seq ON runs(chat_id, seq DESC)",
+        ),
+        (
+            "runs",
+            &["status", "started_at"],
+            "CREATE INDEX IF NOT EXISTS runs_status_started ON runs(status, started_at)",
+        ),
+        (
+            "run_actions",
+            &["run_id", "step", "seq"],
+            "CREATE INDEX IF NOT EXISTS run_actions_run_step_seq ON run_actions(run_id, step, seq)",
+        ),
+        (
+            "run_actions",
+            &["run_id", "action_id"],
+            "CREATE INDEX IF NOT EXISTS run_actions_run_action ON run_actions(run_id, action_id)",
+        ),
+        (
+            "approvals",
+            &["chat_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS approvals_chat_seq ON approvals(chat_id, seq DESC)",
+        ),
+        (
+            "approvals",
+            &["chat_id", "expires_at", "decided", "expired"],
+            "CREATE INDEX IF NOT EXISTS approvals_pending ON approvals(chat_id, expires_at) WHERE decided IS NULL AND expired = 0",
+        ),
+        (
+            "questions",
+            &["chat_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS questions_chat_seq ON questions(chat_id, seq DESC)",
+        ),
+        (
+            "questions",
+            &[
+                "chat_id",
+                "expires_at",
+                "decision_json",
+                "expired",
+                "closed",
+            ],
+            "CREATE INDEX IF NOT EXISTS questions_pending ON questions(chat_id, expires_at) WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
+        ),
+        (
+            "pages",
+            &["owner_id", "updated"],
+            "CREATE INDEX IF NOT EXISTS pages_owner_updated ON pages(owner_id, updated DESC)",
+        ),
+        (
+            "pages",
+            &["bot_id", "updated"],
+            "CREATE INDEX IF NOT EXISTS pages_bot_updated ON pages(bot_id, updated DESC)",
+        ),
+        (
+            "pages",
+            &["chat_id", "updated"],
+            "CREATE INDEX IF NOT EXISTS pages_chat_updated ON pages(chat_id, updated DESC)",
+        ),
+        (
+            "page_versions",
+            &["page_id", "seq"],
+            "CREATE INDEX IF NOT EXISTS page_versions_page_seq ON page_versions(page_id, seq DESC)",
+        ),
+        (
+            "compactions",
+            &["chat_id", "bot_id"],
+            "CREATE INDEX IF NOT EXISTS compactions_chat_bot ON compactions(chat_id, bot_id)",
+        ),
+        (
+            "tasks",
+            &["group_id", "state", "changed_seq"],
+            "CREATE INDEX IF NOT EXISTS tasks_group_state_changed ON tasks(group_id, state, changed_seq DESC)",
+        ),
+        (
+            "tasks",
+            &["active_run_id"],
+            "CREATE INDEX IF NOT EXISTS tasks_active_run ON tasks(active_run_id)",
+        ),
+        (
+            "tasks",
+            &["owner_id", "changed_seq"],
+            "CREATE INDEX IF NOT EXISTS tasks_owner_changed ON tasks(owner_id, changed_seq DESC)",
+        ),
+        (
+            "standing_firings",
+            &["run_id"],
+            "CREATE INDEX IF NOT EXISTS standing_firings_run ON standing_firings(run_id)",
+        ),
+        (
+            "standing_firings",
+            &["work_id", "fired_at"],
+            "CREATE INDEX IF NOT EXISTS standing_firings_work_fired ON standing_firings(work_id, fired_at DESC)",
+        ),
+        (
+            "group_bot_activity",
+            &["bot_id", "group_id"],
+            "CREATE INDEX IF NOT EXISTS group_bot_activity_bot_group ON group_bot_activity(bot_id, group_id)",
+        ),
+        (
+            "group_bot_activity",
+            &["bot_id", "last_seq"],
+            "CREATE INDEX IF NOT EXISTS group_bot_activity_bot_seq ON group_bot_activity(bot_id, last_seq DESC)",
+        ),
+    ];
+
+    let mut cached_table: Option<(&str, Vec<String>)> = None;
+    for &(table, required_cols, ddl) in BASE_INDEXES {
+        let cols = match &cached_table {
+            Some((cached, cols)) if *cached == table => cols,
+            _ => {
+                let fetched: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT name FROM pragma_table_info('{table}')"
+                )))
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+                cached_table = Some((table, fetched));
+                &cached_table.as_ref().expect("just cached").1
+            }
+        };
+        if required_cols
+            .iter()
+            .all(|required| cols.iter().any(|known| known == required))
+        {
+            sqlx::query(ddl)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
+    }
     Ok(())
 }
 
 /// Adds the target Computer to an action table created before version 41.
 async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_actions'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -1576,12 +1914,12 @@ async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(
         return Ok(());
     }
     let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('run_actions')")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "computer_id") {
-        sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT")
+        sqlx::query("ALTER TABLE run_actions ADD COLUMN computer_id TEXT")
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -1592,7 +1930,7 @@ async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(
 /// Adds the durable taint flag to a Run table created before version 43.
 async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -1600,13 +1938,12 @@ async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<
     if present == 0 {
         return Ok(());
     }
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('runs')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "tainted") {
-        sqlx::query("ALTER TABLE proj_runs ADD COLUMN tainted INTEGER")
+        sqlx::query("ALTER TABLE runs ADD COLUMN tainted INTEGER")
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -1643,19 +1980,19 @@ async fn ensure_v48_commands_column(connection: &mut SqliteConnection) -> Result
     Ok(())
 }
 
-/// Adds `proj_run_actions.screenshot_generation`, `proj_messages.bot_id` (with
-/// one-time backfill for historical Bot messages), and the
-/// `proj_standing_firings_admitted` partial index idempotently.
+/// Adds `run_actions.screenshot_generation`, `messages.bot_id` (with one-time
+/// backfill for historical Bot messages), and the `standing_firings_admitted`
+/// partial index idempotently.
 async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let has_actions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_actions'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     if has_actions > 0 {
         let columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('run_actions')")
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
@@ -1663,7 +2000,7 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
             .iter()
             .any(|column| column == "screenshot_generation")
         {
-            sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN screenshot_generation BIGINT")
+            sqlx::query("ALTER TABLE run_actions ADD COLUMN screenshot_generation BIGINT")
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
@@ -1671,24 +2008,24 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     }
 
     let has_messages: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     if has_messages > 0 {
         let columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
         if !columns.iter().any(|column| column == "bot_id") {
-            sqlx::query("ALTER TABLE proj_messages ADD COLUMN bot_id TEXT")
+            sqlx::query("ALTER TABLE messages ADD COLUMN bot_id TEXT")
                 .execute(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
             sqlx::query(
-                "UPDATE proj_messages \
+                "UPDATE messages \
                  SET bot_id = json_extract(author, '$.id') \
                  WHERE bot_id IS NULL \
                    AND json_valid(author) \
@@ -1703,7 +2040,7 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     }
 
     let has_standing: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'standing_firings'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -1718,17 +2055,17 @@ async fn ensure_v49_schema(connection: &mut SqliteConnection) -> Result<(), Sche
 }
 
 /// Creates the schema 50 canonical tables (`memories`, `vault_requests`,
-/// `vault_uses`), installs the 3 `proj_tasks` indexes, and idempotently
-/// migrates existing `'memory'`, `'vault_request'`, and `'vault_use'` rows out
-/// of `space_entities`.
+/// `vault_uses`), installs the 3 `tasks` indexes, and idempotently migrates
+/// existing `'memory'`, `'vault_request'`, and `'vault_use'` rows out of
+/// `space_entities`.
 async fn ensure_v50_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let has_proj_runs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    let has_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_proj_runs > 0 {
+    if has_runs > 0 {
         for statement in V50_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
@@ -1746,7 +2083,7 @@ async fn ensure_v50_schema(connection: &mut SqliteConnection) -> Result<(), Sche
         }
     }
     let has_tasks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_tasks'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -1989,13 +2326,13 @@ pub(crate) fn push_v51_backfill_mutations(
 /// rows out of `space_entities`, and drops the retired `proj_message_cursors`
 /// table.
 async fn ensure_v51_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let has_proj_runs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    let has_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_proj_runs > 0 {
+    if has_runs > 0 {
         for statement in V51_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
@@ -2416,34 +2753,34 @@ impl V52BackfillAccumulator {
 }
 
 /// Creates the 18 schema 52 canonical entity tables, adds `call_index`,
-/// `answer_app_context_seq`, and `answer_app_context_json` to `proj_questions`,
+/// `answer_app_context_seq`, and `answer_app_context_json` to `questions`,
 /// and idempotently migrates all remaining 31 entity kinds out of
 /// `space_entities`.
 async fn ensure_v52_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let has_questions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_questions'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'questions'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     if has_questions > 0 {
         let columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_questions')")
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('questions')")
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(crate::schema::schema_database)?;
         for (column, ddl) in [
             (
                 "call_index",
-                "ALTER TABLE proj_questions ADD COLUMN call_index INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE questions ADD COLUMN call_index INTEGER NOT NULL DEFAULT 0",
             ),
             (
                 "answer_app_context_seq",
-                "ALTER TABLE proj_questions ADD COLUMN answer_app_context_seq BIGINT",
+                "ALTER TABLE questions ADD COLUMN answer_app_context_seq BIGINT",
             ),
             (
                 "answer_app_context_json",
-                "ALTER TABLE proj_questions ADD COLUMN answer_app_context_json TEXT",
+                "ALTER TABLE questions ADD COLUMN answer_app_context_json TEXT",
             ),
         ] {
             if !columns.iter().any(|known| known == column) {
@@ -2453,18 +2790,18 @@ async fn ensure_v52_schema(connection: &mut SqliteConnection) -> Result<(), Sche
                     .map_err(crate::schema::schema_database)?;
             }
         }
-        sqlx::query("CREATE INDEX IF NOT EXISTS proj_questions_run ON proj_questions(run_id)")
+        sqlx::query("CREATE INDEX IF NOT EXISTS questions_run ON questions(run_id)")
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
     }
-    let has_proj_runs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    let has_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'",
     )
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
-    if has_proj_runs > 0 {
+    if has_runs > 0 {
         for statement in V52_SQLITE_SCHEMA {
             sqlx::query(statement)
                 .execute(&mut *connection)
@@ -2494,10 +2831,10 @@ async fn ensure_v53_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     Ok(())
 }
 
-/// Adds `proj_messages.files_json` once the v37 baseline table exists.
-async fn ensure_v54_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+/// Adds `messages.files_json` once the schema 54 clean table exists.
+async fn ensure_v55_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let has_messages: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -2505,13 +2842,12 @@ async fn ensure_v54_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     if has_messages == 0 {
         return Ok(());
     }
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "files_json") {
-        sqlx::query("ALTER TABLE proj_messages ADD COLUMN files_json TEXT")
+        sqlx::query("ALTER TABLE messages ADD COLUMN files_json TEXT")
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -2616,7 +2952,7 @@ fn delete_promised_projection_marker_sql(first: u16) -> String {
 async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master \
-         WHERE type = 'table' AND name = 'proj_file_scopes'",
+         WHERE type = 'table' AND name = 'file_scopes'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -2770,15 +3106,16 @@ async fn ensure_v38_standing_history_column(
     connection: &mut SqliteConnection,
 ) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'standing_firings'",
     )
     .fetch_one(&mut *connection)
-    .await.map_err(crate::schema::schema_database)?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_standing_firings')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('standing_firings')")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -2796,7 +3133,7 @@ async fn ensure_message_automation_column(
     connection: &mut SqliteConnection,
 ) -> Result<(), SchemaError> {
     let present: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
     )
     .fetch_one(&mut *connection)
     .await
@@ -2804,11 +3141,10 @@ async fn ensure_message_automation_column(
     if present == 0 {
         return Ok(());
     }
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "automation_json") {
         sqlx::query(MESSAGE_AUTOMATION_COLUMN_STATEMENT)
             .execute(&mut *connection)
@@ -2820,11 +3156,10 @@ async fn ensure_message_automation_column(
 
 /// Adds the ready Task index once an expanded legacy projection has its columns.
 async fn ensure_v38_task_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_tasks')")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('tasks')")
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
     if ["group_id", "task_id", "state", "active_run_id"]
         .iter()
         .all(|column| columns.iter().any(|known| known == column))
@@ -2841,7 +3176,7 @@ async fn ensure_v38_task_index(connection: &mut SqliteConnection) -> Result<(), 
 /// the earlier full shape is replaced so existing databases converge too.
 async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let message_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -2853,7 +3188,7 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
     }
     let definition: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_master \
-         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+         WHERE type = 'index' AND name = 'messages_chat_file_seq'",
     )
     .fetch_optional(&mut *connection)
     .await
@@ -2862,7 +3197,7 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
         !sql.to_ascii_uppercase()
             .contains("WHERE FILE_ID IS NOT NULL")
     }) {
-        sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+        sqlx::query("DROP INDEX messages_chat_file_seq")
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -2889,26 +3224,26 @@ async fn ensure_v37_search_normalization(
     }
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master \
-         WHERE type = 'table' AND name IN ('proj_messages', 'proj_files', 'proj_messages_fts')",
+         WHERE type = 'table' AND name IN ('messages', 'files', 'messages_fts')",
     )
     .fetch_all(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
     let message_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('messages')")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
     let file_columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('files')")
             .fetch_all(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
-    let messages_ready = tables.iter().any(|table| table == "proj_messages")
+    let messages_ready = tables.iter().any(|table| table == "messages")
         && ["message_id", "chat_id", "text_folded"]
             .iter()
             .all(|column| message_columns.iter().any(|known| known == column));
-    let files_ready = tables.iter().any(|table| table == "proj_files")
+    let files_ready = tables.iter().any(|table| table == "files")
         && file_columns.iter().any(|column| column == "name_folded");
     if !messages_ready || !files_ready {
         return Ok(());
@@ -2917,31 +3252,31 @@ async fn ensure_v37_search_normalization(
     {
         let affected: Vec<(i64, String, String, String)> = sqlx::query_as(
             "SELECT rowid, message_id, chat_id, text_folded \
-             FROM proj_messages WHERE instr(text_folded, char(0)) > 0",
+             FROM messages WHERE instr(text_folded, char(0)) > 0",
         )
         .fetch_all(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
         if !affected.is_empty() {
-            if tables.iter().any(|table| table == "proj_messages_fts") {
+            if tables.iter().any(|table| table == "messages_fts") {
                 for (rowid, message, chat, folded) in affected {
                     let normalized = folded
                         .chars()
                         .map(normalize_search_character)
                         .collect::<String>();
-                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                    sqlx::query("UPDATE messages SET text_folded = ? WHERE rowid = ?")
                         .bind(&normalized)
                         .bind(rowid)
                         .execute(&mut *connection)
                         .await
                         .map_err(crate::schema::schema_database)?;
-                    sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+                    sqlx::query("DELETE FROM messages_fts WHERE rowid = ?")
                         .bind(rowid)
                         .execute(&mut *connection)
                         .await
                         .map_err(crate::schema::schema_database)?;
                     sqlx::query(
-                        "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                        "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
                          VALUES (?, ?, ?, ?)",
                     )
                     .bind(rowid)
@@ -2958,7 +3293,7 @@ async fn ensure_v37_search_normalization(
                         .chars()
                         .map(normalize_search_character)
                         .collect::<String>();
-                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                    sqlx::query("UPDATE messages SET text_folded = ? WHERE rowid = ?")
                         .bind(normalized)
                         .bind(rowid)
                         .execute(&mut *connection)
@@ -2970,7 +3305,7 @@ async fn ensure_v37_search_normalization(
     }
     {
         let files: Vec<(String, String)> = sqlx::query_as(
-            "SELECT file_id, name_folded FROM proj_files \
+            "SELECT file_id, name_folded FROM files \
              WHERE instr(name_folded, char(0)) > 0",
         )
         .fetch_all(&mut *connection)
@@ -2981,7 +3316,7 @@ async fn ensure_v37_search_normalization(
                 .chars()
                 .map(normalize_search_character)
                 .collect::<String>();
-            sqlx::query("UPDATE proj_files SET name_folded = ? WHERE file_id = ?")
+            sqlx::query("UPDATE files SET name_folded = ? WHERE file_id = ?")
                 .bind(normalized)
                 .bind(file)
                 .execute(&mut *connection)
@@ -3040,7 +3375,7 @@ mod standing_history_schema_tests {
 
     async fn seq_shape(connection: &mut SqliteConnection) -> (String, i64, Option<String>) {
         sqlx::query_as(
-            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_standing_firings') \
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('standing_firings') \
              WHERE name = 'seq'",
         )
         .fetch_one(&mut *connection)
@@ -3057,14 +3392,14 @@ mod standing_history_schema_tests {
             ("BIGINT".to_owned(), 0, None)
         );
         sqlx::query(
-            "INSERT INTO proj_standing_firings \
+            "INSERT INTO standing_firings \
              (work_id, scheduled_at, fired_at, outcome_json) \
              VALUES ('work', 1, 0, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
         )
         .execute(&mut connection)
         .await
         .unwrap();
-        sqlx::query("ALTER TABLE proj_standing_firings DROP COLUMN seq")
+        sqlx::query("ALTER TABLE standing_firings DROP COLUMN seq")
             .execute(&mut connection)
             .await
             .unwrap();
@@ -3077,7 +3412,7 @@ mod standing_history_schema_tests {
             ("BIGINT".to_owned(), 0, None)
         );
         let legacy_seq: Option<i64> = sqlx::query_scalar(
-            "SELECT seq FROM proj_standing_firings WHERE work_id = 'work' AND scheduled_at = 1",
+            "SELECT seq FROM standing_firings WHERE work_id = 'work' AND scheduled_at = 1",
         )
         .fetch_one(&mut connection)
         .await
@@ -3095,7 +3430,7 @@ mod standing_history_schema_tests {
                 .unwrap();
         assert_eq!(minimum, SCHEMA_VERSION.to_string());
 
-        sqlx::query("DROP TABLE proj_standing_firings")
+        sqlx::query("DROP TABLE standing_firings")
             .execute(&mut connection)
             .await
             .unwrap();
@@ -3103,7 +3438,7 @@ mod standing_history_schema_tests {
         migrate(&mut connection).await.unwrap();
         let present: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master \
-             WHERE type = 'table' AND name = 'proj_standing_firings'",
+             WHERE type = 'table' AND name = 'standing_firings'",
         )
         .fetch_one(&mut connection)
         .await

@@ -295,7 +295,7 @@ fn claim_run_belongs(task: &TaskView, run: &RunView) -> bool {
 /// holds.
 ///
 /// A binding Run that ended before a restart leaves Hot state, but its id and
-/// its own delivery link are still in `proj_runs`. The walk reads at most one
+/// its own delivery link are still in `runs`. The walk reads at most one
 /// missing Run per hop, and a read that fails leaves the chain incomplete so
 /// every caller stays conservative instead of settling on a partial claim.
 pub async fn resolve(

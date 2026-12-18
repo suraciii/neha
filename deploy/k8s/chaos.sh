@@ -1341,7 +1341,7 @@ def main() -> int:
         "FROM space_leases WHERE space_id = '" + args.space_id + "' "
         "UNION ALL "
         "SELECT 'run|' || run_id || '|' || status || '|' || seq "
-        "FROM proj_runs WHERE run_id IN (" + run_ids + ")"
+        "FROM runs WHERE run_id IN (" + run_ids + ")"
     )
 
     def sql(query: str) -> str:
@@ -2450,15 +2450,15 @@ PY
 }
 
 wait_run_action_db() {
-  local run=$1 actions
+  local run=$1 action_count
   for _ in $(seq 1 $((run_timeout * 2))); do
-    actions=$(sql "SELECT COALESCE(actions_json, '') FROM proj_runs WHERE run_id = '$run'")
-    if [[ -n "$actions" && "$actions" != "[]" && "$actions" != "null" ]]; then
+    action_count=$(sql "SELECT COUNT(*) FROM run_actions WHERE run_id = '$run'")
+    if [[ -n "$action_count" && "$action_count" -gt 0 ]]; then
       return 0
     fi
     sleep 0.5
   done
-  echo "Run $run never recorded an Action in proj_runs" >&2
+  echo "Run $run never recorded an Action in run_actions" >&2
   return 1
 }
 
@@ -3426,7 +3426,7 @@ run_protocol_probe before
 # 3. 0 failed or duplicated work: both Run traces hold exactly the expected
 #    Model steps and Actions, and every writer command wrote one event.
 # 4. 0 stalled unattended Runs: the lease watcher measures lease release to
-#    the first `proj_runs` advance, and the unattended Run must be active.
+#    the first `runs` advance, and the unattended Run must be active.
 # A running Worker Pod must also keep its UID and old image across the Space
 # and Supervisor rollouts.
 start_acceptance_loads

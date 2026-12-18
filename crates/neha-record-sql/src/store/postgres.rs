@@ -31,8 +31,7 @@ use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions}
 use crate::projection::ProjectionMetadata;
 use crate::schema::{
     BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
-    WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
@@ -158,38 +157,6 @@ impl CommandTtlReady {
     }
 }
 
-/// One-way mixed-version gate for stopping `proj_runs.actions_json` writes (`>= 49`).
-#[derive(Debug, Default)]
-struct RunActionsSotReady(AtomicBool);
-
-impl RunActionsSotReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-
-    async fn check(&self, pool: &PgPool) -> Result<bool, SqlError> {
-        if self.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(pool)
-                .await?;
-        Ok(self.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= RUN_ACTIONS_SOT_SCHEMA_VERSION),
-        ))
-    }
-}
-
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -220,8 +187,6 @@ pub struct PostgresStore {
     event_retention_ready: EventRetentionReady,
     /// Latches the mixed-version `commands` TTL gate open (`>= 48`).
     command_ttl_ready: CommandTtlReady,
-    /// Latches the mixed-version schema 49 gate open (`>= 49`).
-    run_actions_sot_ready: RunActionsSotReady,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -412,7 +377,6 @@ impl PostgresStore {
                 workspace_archives_ready: WorkspaceArchivesReady::default(),
                 event_retention_ready: EventRetentionReady::default(),
                 command_ttl_ready: CommandTtlReady::default(),
-                run_actions_sot_ready: RunActionsSotReady::default(),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -1070,7 +1034,6 @@ impl PostgresStore {
             }
         };
 
-        let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
         while cursor < last {
             let page = {
                 let mut read_tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
@@ -1103,14 +1066,13 @@ impl PostgresStore {
             } else {
                 PreloadBatch::empty_for_request(applied_seq, preload_req)
             };
-            let plan = CommitPlan::build_replay_with_options(
+            let plan = CommitPlan::build_replay_with_preload(
                 &state,
                 applied_seq,
                 events,
                 &wakeup,
                 Timestamp::now(),
                 Some(preload),
-                omit_run_actions_json,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -1216,7 +1178,6 @@ impl PostgresStore {
                 .map_err(SqlError::Corrupt)?
         };
 
-        let omit_run_actions_json = self.run_actions_sot_ready.check(&self.pool).await?;
         let mut cursor = from_seq;
         let mut applied_seq = from_seq;
         let mut marked_seq = from_seq;
@@ -1252,14 +1213,13 @@ impl PostgresStore {
             } else {
                 PreloadBatch::empty_for_request(applied_seq, preload_req)
             };
-            let plan = CommitPlan::build_replay_with_options(
+            let plan = CommitPlan::build_replay_with_preload(
                 &state,
                 applied_seq,
                 events,
                 &wakeup,
                 Timestamp::now(),
                 Some(preload),
-                omit_run_actions_json,
             )
             .map_err(|error| SqlError::Corrupt(format!("projection catch-up failed: {error}")))?;
             let (mut tx, _) = self.begin_fenced_write().await?;
@@ -2400,15 +2360,6 @@ impl RecordBackend for PostgresStore {
             (async move { self.archive_gate().await })
                 .await
                 .map_err(|error: SqlError| StoreError::from(error))
-        })
-    }
-
-    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.run_actions_sot_ready
-                .check(&self.pool)
-                .await
-                .map_err(StoreError::from)
         })
     }
 
@@ -4394,7 +4345,6 @@ pub async fn read_raw_events_from(
 pub async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
-    omit_run_actions_json: bool,
 ) -> Result<(), SqlError> {
     let uuid = *space_id.as_uuid();
     set_space_config(transaction, uuid).await?;
@@ -4402,7 +4352,7 @@ pub async fn rebuild_projections_in_transaction(
         conn: transaction,
         space_id: Some(uuid),
     };
-    projection_metadata::rebuild_projections_in_tx(&mut exec, omit_run_actions_json).await?;
+    projection_metadata::rebuild_projections_in_tx(&mut exec).await?;
     Ok(())
 }
 
@@ -4522,13 +4472,13 @@ mod tests {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         if seed.legacy {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
                  cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
-                 usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+                 usage_output, usage_reasoning, steps_json, plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -4547,15 +4497,15 @@ mod tests {
             .unwrap();
         } else {
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, standing_work_id, standing_scheduled_at, standing_command, \
                  standing_interval, standing_generation, standing_manual, status, seq, \
                  usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
                  plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -4579,7 +4529,7 @@ mod tests {
         }
         for (index, shell_json) in seed.action_shells.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO proj_run_actions (\
+                "INSERT INTO run_actions (\
                  space_id, action_id, run_id, step, seq, tool, arguments_json, finished, status, \
                  output, shell_json, truncated, omitted_bytes\
                  ) VALUES ($1, $2, $3, $4, $5, 'shell', '{}', 1, 'succeeded', '', $6, 0, 0)",
@@ -4596,7 +4546,7 @@ mod tests {
         }
         if let Some(outcome) = &seed.outcome_json {
             sqlx::query(
-                "INSERT INTO proj_standing_firings \
+                "INSERT INTO standing_firings \
                  (space_id, work_id, scheduled_at, fired_at, outcome_json, run_id) \
                  VALUES ($1, $2, $3, 0, $4, $5)",
             )
@@ -4687,7 +4637,7 @@ mod tests {
             (middle, chats[1], 20_i64),
         ] {
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES ($1, $2, $3, $4, 'needle', 'needle', 0, $5, '[]', '[]', 0, 0)",
@@ -4768,15 +4718,15 @@ mod tests {
     async fn insert_routing_run(pool: &PgPool, space: Id, run: Id, chat: Id, title: Option<&str>) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_runs (\
+            "INSERT INTO runs (\
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id,\
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable,\
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output,\
-                 usage_reasoning, steps_json, actions_json, plan_json, delivered,\
+                 usage_reasoning, steps_json, plan_json, delivered,\
                  subagent_title\
              ) VALUES (\
                  $1, $2, $3, NULL, $4, $5, $6, $7, 'user', 0, 'running', 1, 0, 0,\
-                 0, 0, 0, 0, 0, '[]', '[]', '[]', 0, $8\
+                 0, 0, 0, 0, 0, '[]', '[]', 0, $8\
              )",
         )
         .bind(*space.as_uuid())
@@ -4901,35 +4851,35 @@ mod tests {
             .fetch_one(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_subagent_history")
+        sqlx::query("DROP INDEX runs_subagent_history")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_history")
+        sqlx::query("DROP INDEX runs_history")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_subagent_thread")
+        sqlx::query("DROP INDEX runs_subagent_thread")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_active_bot")
+        sqlx::query("DROP INDEX runs_active_bot")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_pending_delivery")
+        sqlx::query("DROP INDEX runs_pending_delivery")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_active_subagent")
+        sqlx::query("DROP INDEX runs_active_subagent")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_standing_active")
+        sqlx::query("DROP INDEX runs_standing_active")
             .execute(&admin)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX proj_runs_standing_quiet")
+        sqlx::query("DROP INDEX runs_standing_quiet")
             .execute(&admin)
             .await
             .unwrap();
@@ -4942,7 +4892,7 @@ mod tests {
         let definition: String = sqlx::query_scalar(
             "SELECT indexdef FROM pg_indexes \
              WHERE schemaname = current_schema() \
-               AND indexname = 'proj_runs_subagent_history'",
+               AND indexname = 'runs_subagent_history'",
         )
         .fetch_one(&admin)
         .await
@@ -4950,7 +4900,7 @@ mod tests {
         assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
         let history: String = sqlx::query_scalar(
             "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'proj_runs_history'",
+             WHERE schemaname = current_schema() AND indexname = 'runs_history'",
         )
         .fetch_one(&admin)
         .await
@@ -4958,18 +4908,18 @@ mod tests {
         assert!(history.contains("COALESCE(started_seq, seq) DESC"));
         let thread: String = sqlx::query_scalar(
             "SELECT indexdef FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'proj_runs_subagent_thread'",
+             WHERE schemaname = current_schema() AND indexname = 'runs_subagent_thread'",
         )
         .fetch_one(&admin)
         .await
         .unwrap();
         assert!(thread.contains("chat_id, thread_id, bot_id, acting_id, subagent, seq DESC"));
         for (index, predicate) in [
-            ("proj_runs_active_bot", "subagent IS NULL"),
-            ("proj_runs_pending_delivery", "delivered = 0"),
-            ("proj_runs_active_subagent", "subagent IS NOT NULL"),
-            ("proj_runs_standing_active", "origin = 'standing_work'"),
-            ("proj_runs_standing_quiet", "quiet = 1"),
+            ("runs_active_bot", "subagent IS NULL"),
+            ("runs_pending_delivery", "delivered = 0"),
+            ("runs_active_subagent", "subagent IS NOT NULL"),
+            ("runs_standing_active", "origin = 'standing_work'"),
+            ("runs_standing_quiet", "quiet = 1"),
         ] {
             let definition: String = sqlx::query_scalar(
                 "SELECT indexdef FROM pg_indexes \
@@ -5108,7 +5058,7 @@ mod tests {
         insert_routing_run(&pool, other_space, run, other_chat, None).await;
         let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_approvals (\
+            "INSERT INTO approvals (\
                  space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
                  reason, expired, seq, handoff, card_json\
              ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', 0, 1, 0, '{}')",
@@ -5123,7 +5073,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_tasks (\
+            "INSERT INTO tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
                  created, changed_seq, tags_json, needs_json\
              ) VALUES ($1, $2, $3, $4, $5, $6, 'ready', 0, 1, '[]', '[]')",
@@ -5138,7 +5088,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_pages (\
+            "INSERT INTO pages (\
                  space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
                  current_version, media_type, size, sha256, created, updated, seq\
              ) VALUES ($1, $2, $3, $4, $5, 'Page', $6, 1, 1, 'text/html', 1, $7, 0, 0, 1)",
@@ -5159,7 +5109,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO proj_approvals (\
+            "INSERT INTO approvals (\
                  space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary,\
                  reason, expired, seq, handoff, card_json\
              ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', 0, 1, 0, '{}')",
@@ -5174,7 +5124,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_tasks (\
+            "INSERT INTO tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
                  created, changed_seq, tags_json, needs_json\
              ) VALUES ($1, $2, $3, $4, $5, $6, 'ready', 0, 1, '[]', '[]')",
@@ -5189,7 +5139,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO proj_pages (\
+            "INSERT INTO pages (\
                  space_id, page_id, chat_id, owner_id, bot_id, title, access, read_only,\
                  current_version, media_type, size, sha256, created, updated, seq\
              ) VALUES ($1, $2, $3, $4, $5, 'Page', $6, 0, 1, 'text/html', 1, $7, 0, 0, 1)",
@@ -7472,7 +7422,7 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages (\
+                "INSERT INTO messages (\
                      space_id, message_id, chat_id, author, text, text_folded, at, seq, \
                      runs_json, mentions_json, all_bots, compacted\
                  ) VALUES ($1, $2, $3, $4, 'hello', 'hello', 0, 1, '[]', '[]', 0, 0)",
@@ -7485,13 +7435,13 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                      usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                     steps_json, actions_json, plan_json, delivered\
+                     steps_json, plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, $8, $9, 0, 0, \
-                   0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+                   0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*space.as_uuid())
             .bind(run.to_string())
@@ -7510,13 +7460,13 @@ mod tests {
         {
             let mut tx = ScopedPgTx::begin_space_tx(&pool, first).await.unwrap();
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                      usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                     steps_json, actions_json, plan_json, delivered\
+                     steps_json, plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 'failed', 5, 0, 0, \
-                   0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+                   0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*first.as_uuid())
             .bind(old_run.to_string())
@@ -7529,7 +7479,7 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_approvals (\
+                "INSERT INTO approvals (\
                      space_id, approval_id, run_id, chat_id, bot_id, action_id, tool, summary, \
                      reason, decided, expired, seq, handoff, card_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, 'shell', 'summary', 'rule', NULL, 0, 1, 0, '{}')",
@@ -7789,13 +7739,13 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_runs (\
+            "INSERT INTO runs (\
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, actions_json, plan_json, subagent, delivered\
+                 usage_reasoning, steps_json, plan_json, subagent, delivered\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, 0, 0, \
-                       0, 0, 0, 0, 0, '[]', '[]', '[]', $12, $13)",
+                       0, 0, 0, 0, 0, '[]', '[]', $12, $13)",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
@@ -7827,7 +7777,7 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_tasks (\
+            "INSERT INTO tasks (\
                  space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
                  active_run_id, created, changed_seq, tags_json, needs_json\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, 1, '[]', $9)",
@@ -7857,7 +7807,7 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_questions (\
+            "INSERT INTO questions (\
                  space_id, question_id, message_id, run_id, chat_id, bot_id, acting_id, step, \
                  call, input_json, decision_json, expired, closed, seq\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 'call', '{}', $8, 0, 0, $9)",
@@ -8052,7 +8002,7 @@ mod runtime_read_tests {
             .await
             .unwrap();
         let plan: Vec<String> = sqlx::query(
-            "EXPLAIN (FORMAT TEXT) SELECT question_id FROM proj_questions \
+            "EXPLAIN (FORMAT TEXT) SELECT question_id FROM questions \
              WHERE space_id = $1 AND chat_id = $2 AND decision_json IS NULL \
                AND expired = 0 AND closed = 0",
         )
@@ -8064,10 +8014,7 @@ mod runtime_read_tests {
         .iter()
         .map(|row| row.get::<String, _>("QUERY PLAN"))
         .collect();
-        assert!(
-            plan.join("\n").contains("proj_questions_pending"),
-            "{plan:?}"
-        );
+        assert!(plan.join("\n").contains("questions_pending"), "{plan:?}");
         tx.rollback().await.unwrap();
 
         pool.close().await;
@@ -8088,13 +8035,13 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_runs (\
+            "INSERT INTO runs (\
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                 steps_json, actions_json, plan_json, delivered\
+                 steps_json, plan_json, delivered\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 0, 0, 0, 0, 0, 0, 0, \
-                       '[]', '[]', '[]', 0)",
+                       '[]', '[]', 0)",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
@@ -8124,7 +8071,7 @@ mod runtime_read_tests {
     ) {
         let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
-            "INSERT INTO proj_messages \
+            "INSERT INTO messages \
              (space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
               runs_json, mentions_json, all_bots, compacted, bot_id) \
              VALUES ($1, $2, $3, $4, '{}', '', '', 0, $5, '[]', '[]', 0, 0, $6)",
@@ -8191,7 +8138,7 @@ mod runtime_read_tests {
             )
             .await;
             let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
-            sqlx::query("UPDATE proj_runs SET subagent = $2 WHERE space_id = $1 AND run_id = $3")
+            sqlx::query("UPDATE runs SET subagent = $2 WHERE space_id = $1 AND run_id = $3")
                 .bind(*space.as_uuid())
                 .bind(subagent.to_string())
                 .bind(run.to_string())
@@ -8460,8 +8407,8 @@ mod runtime_read_tests {
         // non-partial indexes by OID), and prove every partial / cursor index
         // is chosen by `EXPLAIN`.
         for (index, columns) in [
-            ("proj_tasks_active_run", "(space_id, active_run_id)"),
-            ("proj_runs_chat_seq", "(space_id, chat_id, seq DESC)"),
+            ("tasks_active_run", "(space_id, active_run_id)"),
+            ("runs_chat_seq", "(space_id, chat_id, seq DESC)"),
         ] {
             let def: String = sqlx::query_scalar(
                 "SELECT indexdef FROM pg_indexes \
@@ -8481,23 +8428,23 @@ mod runtime_read_tests {
             .unwrap();
         for (sql, expected_index) in [
             (
-                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                  WHERE space_id = $1 AND bot_id = $2 AND subagent = $3 \
                    AND subagent IS NOT NULL \
                    AND status IN ('queued', 'running', 'waiting') AND status = 'queued' \
                  ORDER BY seq ASC LIMIT 1",
-                "proj_runs_active_subagent",
+                "runs_active_subagent",
             ),
             (
-                "EXPLAIN (FORMAT TEXT) SELECT COUNT(*) FROM proj_runs \
+                "EXPLAIN (FORMAT TEXT) SELECT COUNT(*) FROM runs \
                  WHERE space_id = $1 AND bot_id = $2 AND subagent IS NULL \
                    AND status IN ('queued', 'running') AND seq < 20",
-                "proj_runs_active_bot",
+                "runs_active_bot",
             ),
             (
-                "EXPLAIN (FORMAT TEXT) SELECT COALESCE(MAX(seq), 0) FROM proj_messages \
+                "EXPLAIN (FORMAT TEXT) SELECT COALESCE(MAX(seq), 0) FROM messages \
                  WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 AND bot_id IS NULL",
-                "proj_messages_chat_thread_seq",
+                "messages_chat_thread_seq",
             ),
         ] {
             let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -8543,7 +8490,7 @@ mod runtime_read_tests {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_file_scopes \
+                "INSERT INTO file_scopes \
                  (space_id, chat_id, file_id, name, name_folded, media_type, size, sha256, \
                   author, at, seq) \
                  VALUES ($1, $2, $3, $4, $5, 'text/plain', 10, 'abc', $6, 0, 1)",
@@ -8558,7 +8505,7 @@ mod runtime_read_tests {
             .await
             .unwrap();
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (space_id, message_id, chat_id, thread_id, author, text, text_folded, file_id, \
                   at, seq, runs_json, mentions_json, all_bots, compacted) \
                  VALUES ($1, $2, $3, NULL, $4, 'steer', 'steer', $5, 0, 10, '[]', '[]', 0, 0)",
@@ -8616,14 +8563,14 @@ mod runtime_read_tests {
                 .await
                 .unwrap();
             sqlx::query(
-                "INSERT INTO proj_runs (\
+                "INSERT INTO runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, standing_work_id, quiet, standing_scheduled_at, status, seq, \
                      usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                     usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, \
+                     usage_cache_write, usage_output, usage_reasoning, steps_json, \
                      plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, 'cmd', 'm', 'standing_work', $6, $7, $8, $9, $10, \
-                           0, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+                           0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*target_space.as_uuid())
             .bind(run.to_string())
@@ -8696,7 +8643,7 @@ mod runtime_read_tests {
         let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
         for (id, seq) in [(compacted_msg, 1i64), (boundary_msg, 2), (live_msg, 3)] {
             sqlx::query(
-                "INSERT INTO proj_messages \
+                "INSERT INTO messages \
                  (space_id, message_id, chat_id, thread_id, author, text, text_folded, at, seq, \
                   runs_json, mentions_json, all_bots, compacted) \
                  VALUES ($1, $2, $3, NULL, $4, 'm', 'm', $5, $6, '[]', '[]', 0, 0)",
@@ -8712,7 +8659,7 @@ mod runtime_read_tests {
             .unwrap();
         }
         sqlx::query(
-            "INSERT INTO proj_compactions \
+            "INSERT INTO compactions \
              (space_id, chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq) \
              VALUES ($1, $2, NULL, '', $3, 2, 'sum', 2)",
         )
@@ -8762,17 +8709,17 @@ mod runtime_read_tests {
             .unwrap();
         for (sql, expected_index) in [
             (
-                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                  WHERE space_id = $1 AND origin = 'standing_work' \
                    AND status IN ('queued', 'running', 'waiting') \
                    AND standing_work_id = $2 ORDER BY seq ASC",
-                "proj_runs_standing_active",
+                "runs_standing_active",
             ),
             (
-                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                "EXPLAIN (FORMAT TEXT) SELECT run_id FROM runs \
                  WHERE space_id = $1 AND quiet = 1 AND standing_work_id = $2 \
                    AND standing_scheduled_at = 100 ORDER BY seq ASC LIMIT 1",
-                "proj_runs_standing_quiet",
+                "runs_standing_quiet",
             ),
         ] {
             let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(sql))

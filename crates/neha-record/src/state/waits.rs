@@ -53,7 +53,7 @@ pub struct PendingVaultAnswer {
 /// Wait-slot surface implemented by [`RunView`].
 ///
 /// Keeping [`RunView`]'s existing wire-serialized fields untouched preserves
-/// exact `RunView` JSON, TypeScript wire types, snapshots, and `proj_runs`
+/// exact `RunView` JSON, TypeScript wire types, snapshots, and `runs`
 /// layout while executing one authoritative transition function.
 pub trait WaitSlots {
     fn status(&self) -> RunStatus;

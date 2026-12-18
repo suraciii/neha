@@ -250,7 +250,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     for view in &seeded_approvals {
         sqlx::query(
-            "INSERT INTO proj_approvals (
+            "INSERT INTO approvals (
                 approval_id, run_id, chat_id, bot_id, action_id, tool, summary,
                 reason, decided, expired, expires_at, seq, handoff, card_json
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, 0, ?)",

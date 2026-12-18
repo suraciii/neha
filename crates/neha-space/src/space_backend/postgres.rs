@@ -47,7 +47,7 @@ async fn check_additive_projections_present(
     if cached.load(Ordering::Relaxed) {
         return Ok(true);
     }
-    let tables = existing_tables(connection, &["proj_file_scopes"])
+    let tables = existing_tables(connection, &["file_scopes"])
         .await
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let present = tables.len() == 1;
@@ -667,7 +667,7 @@ impl PgSpaceBackend {
                 }
             }
             let pages = sqlx::query(
-                "SELECT owner_id, chat_id, access, read_only FROM proj_pages \
+                "SELECT owner_id, chat_id, access, read_only FROM pages \
                  WHERE space_id = $1 AND owner_id = $2",
             )
             .bind(*space_id.as_uuid())
@@ -1506,7 +1506,7 @@ mod tests {
                'event_count', (SELECT count(*) FROM events WHERE space_id = $1), \
                'space_users', (SELECT jsonb_agg(to_jsonb(u) ORDER BY u.user_id) FROM space_users u WHERE u.space_id = $1), \
                'space_settings', (SELECT to_jsonb(s) FROM space_settings s WHERE s.space_id = $1), \
-               'pages', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.page_id) FROM proj_pages p WHERE p.space_id = $1) \
+               'pages', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.page_id) FROM pages p WHERE p.space_id = $1) \
              )::text",
         )
         .bind(*space.as_uuid())
@@ -1846,7 +1846,7 @@ mod tests {
         assert_eq!(leaked, 0, "RLS must hide another Space's user rows");
         let leaked_pages: i64 = scoped_query(
             wrong_space,
-            "SELECT count(*) FROM proj_pages WHERE space_id = $1",
+            "SELECT count(*) FROM pages WHERE space_id = $1",
         )
         .bind(*fixture.space.as_uuid())
         .fetch_scalar_one(&fixture.pool)
@@ -2283,7 +2283,7 @@ mod tests {
             .unwrap();
         scoped_query(
             fixture.space,
-            "UPDATE proj_pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
+            "UPDATE pages SET access = '{\"kind\":\"owner_only\"}', read_only = 0 \
              WHERE space_id = $1 AND owner_id = $2",
         )
         .bind(*fixture.space.as_uuid())

@@ -116,23 +116,23 @@ const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";
 const LISTING_OUTPUT_TOOLS: &str =
     "'list_files', 'list_computers', 'space_list_computers', 'space_list_bots'";
 
-/// `RUN_COLUMNS` with `actions_json` stubbed out (full actions load from `proj_run_actions`).
+/// `RUN_COLUMNS` for Run detail reads (full actions load from `run_actions`).
 const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
     message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, \
     standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
     seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, steps_json, '[]' AS actions_json, \
+    usage_cache_write, usage_output, usage_reasoning, steps_json, \
     plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, \
     tainted";
 
-/// `RUN_COLUMNS` with `steps_json`, `actions_json`, and `plan_json` stubbed out for list reads.
+/// `RUN_COLUMNS` with `steps_json` and `plan_json` stubbed out for list reads.
 const RUN_SUMMARY_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
     message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, \
     standing_interval, standing_generation, standing_manual, status, started_at, started_seq, \
     seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, \
     cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, \
-    usage_cache_write, usage_output, usage_reasoning, '[]' AS steps_json, '[]' AS actions_json, \
+    usage_cache_write, usage_output, usage_reasoning, '[]' AS steps_json, \
     '[]' AS plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, \
     delivered, tainted";
 
@@ -170,7 +170,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(MESSAGE_COLUMNS)
-                .push(" FROM proj_messages WHERE ")
+                .push(" FROM messages WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(chat);
@@ -195,7 +195,7 @@ pub async fn read_projection_snapshot(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(MESSAGE_COLUMNS)
-                    .push(" FROM proj_messages WHERE ")
+                    .push(" FROM messages WHERE ")
                     .where_space()
                     .push("chat_id = ")
                     .bind(query.chat)
@@ -219,7 +219,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(MESSAGE_COLUMNS)
-                .push(" FROM proj_messages WHERE ")
+                .push(" FROM messages WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(query.chat);
@@ -280,8 +280,8 @@ pub async fn read_projection_snapshot(
                         .bind(json)
                         .push(
                             ") AS c \
-                             JOIN proj_messages AS m ON m.rowid = (\
-                               SELECT rowid FROM proj_messages \
+                             JOIN messages AS m ON m.rowid = (\
+                               SELECT rowid FROM messages \
                                WHERE chat_id = c.value \
                                ORDER BY seq DESC LIMIT 1\
                              )",
@@ -298,7 +298,7 @@ pub async fn read_projection_snapshot(
                             "::text[]) AS c(chat_id) \
                              CROSS JOIN LATERAL (\
                                SELECT text, file_id, card_json, at \
-                               FROM proj_messages WHERE ",
+                               FROM messages WHERE ",
                         )
                         .where_space()
                         .push(
@@ -335,7 +335,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(THREAD_COLUMNS)
-                .push(" FROM proj_threads WHERE ")
+                .push(" FROM threads WHERE ")
                 .where_space()
                 .push("group_id = ")
                 .bind(group)
@@ -351,7 +351,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(FILE_COLUMNS)
-                .push(" FROM proj_files WHERE ")
+                .push(" FROM files WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(chat)
@@ -374,7 +374,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(FILE_COLUMNS)
-                .push(" FROM proj_files WHERE ")
+                .push(" FROM files WHERE ")
                 .where_space()
                 .push("chat_id = ")
                 .bind(chat);
@@ -399,8 +399,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(FILE_COLUMNS)
-                .push(" FROM proj_files")
-                .indexed_by("proj_files_sha256")
+                .push(" FROM files")
+                .indexed_by("files_sha256")
                 .push(" WHERE ")
                 .where_space()
                 .push("sha256 = ")
@@ -435,7 +435,7 @@ pub async fn read_projection_snapshot(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(TASK_COLUMNS)
-                    .push(" FROM proj_tasks WHERE ")
+                    .push(" FROM tasks WHERE ")
                     .where_space()
                     .push("group_id ")
                     .in_strings(&group_ids);
@@ -465,7 +465,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks WHERE ")
+                .push(" FROM tasks WHERE ")
                 .where_space()
                 .push("task_id = ")
                 .bind(task);
@@ -480,7 +480,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(MESSAGE_COLUMNS)
-                .push(" FROM proj_messages WHERE ")
+                .push(" FROM messages WHERE ")
                 .where_space()
                 .push("message_id = ")
                 .bind(message);
@@ -495,7 +495,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(RUN_DETAIL_COLUMNS)
-                .push(" FROM proj_runs WHERE ")
+                .push(" FROM runs WHERE ")
                 .where_space()
                 .push("run_id = ")
                 .bind(run)
@@ -512,7 +512,7 @@ pub async fn read_projection_snapshot(
                 actions_q
                     .push("SELECT ")
                     .push(ACTION_COLUMNS)
-                    .push(" FROM proj_run_actions WHERE ")
+                    .push(" FROM run_actions WHERE ")
                     .where_space()
                     .push("run_id = ")
                     .bind(run)
@@ -530,7 +530,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push(
                 "SELECT run_id, chat_id, thread_id, bot_id, acting_id, subagent, origin, status, \
-                 seq FROM proj_runs WHERE ",
+                 seq FROM runs WHERE ",
             )
             .where_space()
             .push("run_id = ")
@@ -553,7 +553,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(FILE_COLUMNS)
-                .push(" FROM proj_files WHERE ")
+                .push(" FROM files WHERE ")
                 .where_space()
                 .push("file_id = ")
                 .bind(file);
@@ -568,7 +568,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push(
                 "SELECT r.run_id, r.chat_id, r.acting_id, r.status, r.seq, a.image_sha256 \
-                 FROM proj_run_actions a JOIN proj_runs r ON ",
+                 FROM run_actions a JOIN runs r ON ",
             )
             .join_space("r", "a")
             .push("r.run_id = a.run_id WHERE ")
@@ -588,7 +588,7 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(PAGE_COLUMNS)
-                .push(" FROM proj_pages WHERE ")
+                .push(" FROM pages WHERE ")
                 .where_space()
                 .push("page_id = ")
                 .bind(page);
@@ -610,7 +610,7 @@ pub async fn read_projection_snapshot(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(PAGE_COLUMNS)
-                    .push(" FROM proj_pages WHERE ")
+                    .push(" FROM pages WHERE ")
                     .where_space()
                     .push("page_id ")
                     .in_strings(&page_ids)
@@ -635,7 +635,7 @@ pub async fn read_projection_snapshot(
             pages_q
                 .push("SELECT ")
                 .push(PAGE_COLUMNS)
-                .push(" FROM proj_pages WHERE ")
+                .push(" FROM pages WHERE ")
                 .where_space()
                 .push("bot_id = ")
                 .bind(bot)
@@ -653,7 +653,7 @@ pub async fn read_projection_snapshot(
             files_q
                 .push("SELECT ")
                 .push(FILE_COLUMNS)
-                .push(" FROM proj_files WHERE ")
+                .push(" FROM files WHERE ")
                 .where_space()
                 .push("author = ")
                 .bind(author)
@@ -803,8 +803,8 @@ pub async fn read_projection_snapshot(
         )),
         ReadRequest::PendingQuestionIds { chat } => {
             let mut q = exec.sql();
-            q.push("SELECT question_id FROM proj_questions")
-                .indexed_by("proj_questions_pending")
+            q.push("SELECT question_id FROM questions")
+                .indexed_by("questions_pending")
                 .push(" WHERE ")
                 .where_space()
                 .push("chat_id = ")
@@ -819,8 +819,8 @@ pub async fn read_projection_snapshot(
         }
         ReadRequest::ActiveRunCount { bot } => {
             let mut q = exec.sql();
-            q.push("SELECT COUNT(*) FROM proj_runs")
-                .indexed_by("proj_runs_active_bot")
+            q.push("SELECT COUNT(*) FROM runs")
+                .indexed_by("runs_active_bot")
                 .push(" WHERE ")
                 .where_space()
                 .push("bot_id = ")
@@ -834,8 +834,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks")
-                .indexed_by("proj_tasks_group_thread")
+                .push(" FROM tasks")
+                .indexed_by("tasks_group_thread")
                 .push(" WHERE ")
                 .where_space()
                 .push("group_id = ")
@@ -855,8 +855,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks")
-                .indexed_by("proj_tasks_active_run")
+                .push(" FROM tasks")
+                .indexed_by("tasks_active_run")
                 .push(" WHERE ")
                 .where_space()
                 .push("active_run_id = ")
@@ -878,7 +878,7 @@ pub async fn read_projection_snapshot(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(TASK_COLUMNS)
-                    .push(" FROM proj_tasks WHERE ")
+                    .push(" FROM tasks WHERE ")
                     .where_space()
                     .push("task_id ")
                     .in_strings(&id_strs)
@@ -897,7 +897,7 @@ pub async fn read_projection_snapshot(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(TASK_COLUMNS)
-                    .push(" FROM proj_tasks WHERE ")
+                    .push(" FROM tasks WHERE ")
                     .where_space()
                     .push("active_run_id ")
                     .in_strings(&run_ids);
@@ -917,7 +917,7 @@ pub async fn read_projection_snapshot(
                 q.non_persistent()
                     .push("SELECT ")
                     .push(TASK_COLUMNS)
-                    .push(" FROM proj_tasks WHERE ")
+                    .push(" FROM tasks WHERE ")
                     .where_space()
                     .push("(group_id, thread_id) IN (");
                 for (index, (group, thread)) in chunk.iter().enumerate() {
@@ -935,11 +935,9 @@ pub async fn read_projection_snapshot(
         }
         ReadRequest::BoundTasks { group, claimed_by } => {
             let mut q = exec.sql();
-            q.push("SELECT ")
-                .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks");
+            q.push("SELECT ").push(TASK_COLUMNS).push(" FROM tasks");
             if claimed_by.is_some() || group.is_none() {
-                q.indexed_by("proj_tasks_bound");
+                q.indexed_by("tasks_bound");
             }
             q.push(" WHERE ")
                 .where_space()
@@ -963,8 +961,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks")
-                .indexed_by("proj_tasks_assignee")
+                .push(" FROM tasks")
+                .indexed_by("tasks_assignee")
                 .push(" WHERE ")
                 .where_space()
                 .push("assignee_id = ")
@@ -984,7 +982,7 @@ pub async fn read_projection_snapshot(
             for chunk in batch_chunks(exec.dialect(), &groups) {
                 let group_ids = id_strings(chunk);
                 let mut q = exec.sql();
-                q.push("SELECT group_id, state, COUNT(*) AS count FROM proj_tasks WHERE ")
+                q.push("SELECT group_id, state, COUNT(*) AS count FROM tasks WHERE ")
                     .where_space()
                     .push("group_id ")
                     .in_strings(&group_ids)
@@ -1010,8 +1008,8 @@ pub async fn read_projection_snapshot(
             with_expiry_only,
         } => {
             let mut q = exec.sql();
-            q.push("SELECT card_json FROM proj_approvals")
-                .indexed_by("proj_approvals_pending")
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_pending")
                 .push(" WHERE ")
                 .where_space()
                 .push("decided IS NULL AND expired = 0");
@@ -1032,8 +1030,8 @@ pub async fn read_projection_snapshot(
         }
         ReadRequest::ApprovalsForRun { run } => {
             let mut q = exec.sql();
-            q.push("SELECT card_json FROM proj_approvals")
-                .indexed_by("proj_approvals_run")
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_run")
                 .push(" WHERE ")
                 .where_space()
                 .push("run_id = ")
@@ -1049,8 +1047,8 @@ pub async fn read_projection_snapshot(
         }
         ReadRequest::ApprovalForAction { run, action } => {
             let mut q = exec.sql();
-            q.push("SELECT card_json FROM proj_approvals")
-                .indexed_by("proj_approvals_run")
+            q.push("SELECT card_json FROM approvals")
+                .indexed_by("approvals_run")
                 .push(" WHERE ")
                 .where_space()
                 .push("run_id = ")
@@ -1071,7 +1069,7 @@ pub async fn read_projection_snapshot(
             for chunk in batch_chunks(exec.dialect(), &runs) {
                 let run_ids = id_strings(chunk);
                 let mut q = exec.sql();
-                q.push("SELECT run_id, card_json FROM proj_approvals WHERE ")
+                q.push("SELECT run_id, card_json FROM approvals WHERE ")
                     .where_space()
                     .push("run_id ")
                     .in_strings(&run_ids)
@@ -1090,8 +1088,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(PAGE_COLUMNS)
-                .push(" FROM proj_pages")
-                .indexed_by("proj_pages_chat_updated")
+                .push(" FROM pages")
+                .indexed_by("pages_chat_updated")
                 .push(" WHERE ")
                 .where_space()
                 .push("chat_id = ")
@@ -1112,8 +1110,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(PAGE_COLUMNS)
-                .push(" FROM proj_pages")
-                .indexed_by("proj_pages_owner_updated")
+                .push(" FROM pages")
+                .indexed_by("pages_owner_updated")
                 .push(" WHERE ")
                 .where_space()
                 .push("owner_id = ")
@@ -1131,8 +1129,8 @@ pub async fn read_projection_snapshot(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(PAGE_COLUMNS)
-                .push(" FROM proj_pages")
-                .indexed_by("proj_pages_bot_updated")
+                .push(" FROM pages")
+                .indexed_by("pages_bot_updated")
                 .push(" WHERE ")
                 .where_space()
                 .push("bot_id = ")
@@ -1318,7 +1316,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
         let mut q = exec.sql();
         q.push(
             "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id, computer_id \
-             FROM proj_runs WHERE ",
+             FROM runs WHERE ",
         )
         .where_space()
         .push("run_id ")
@@ -1345,7 +1343,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     for chunk in batch_chunks(exec.dialect(), &ids.approvals) {
         let approval_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT approval_id, chat_id, run_id FROM proj_approvals WHERE ")
+        q.push("SELECT approval_id, chat_id, run_id FROM approvals WHERE ")
             .where_space()
             .push("approval_id ")
             .in_strings(&approval_ids);
@@ -1364,7 +1362,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     for chunk in batch_chunks(exec.dialect(), &ids.tasks) {
         let task_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT task_id, group_id FROM proj_tasks WHERE ")
+        q.push("SELECT task_id, group_id FROM tasks WHERE ")
             .where_space()
             .push("task_id ")
             .in_strings(&task_ids);
@@ -1382,7 +1380,7 @@ pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Rou
     for chunk in batch_chunks(exec.dialect(), &ids.pages) {
         let page_ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT page_id, owner_id, access, chat_id, read_only FROM proj_pages WHERE ")
+        q.push("SELECT page_id, owner_id, access, chat_id, read_only FROM pages WHERE ")
             .where_space()
             .push("page_id ")
             .in_strings(&page_ids);
@@ -1597,7 +1595,7 @@ async fn read_preload_rows(
         q.non_persistent()
             .push("SELECT ")
             .push(FILE_COLUMNS)
-            .push(" FROM proj_file_scopes WHERE ")
+            .push(" FROM file_scopes WHERE ")
             .where_space()
             .push("(chat_id, file_id) IN (");
         for (index, (file, chat)) in chunk.iter().enumerate() {
@@ -1618,7 +1616,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(FILE_COLUMNS)
-            .push(" FROM proj_file_scopes WHERE ")
+            .push(" FROM file_scopes WHERE ")
             .where_space()
             .push("chat_id ")
             .in_strings(&chat_ids)
@@ -1642,7 +1640,7 @@ async fn read_preload_rows(
                 let mut q = exec.sql();
                 q.push("SELECT run_id, (status IN (")
                     .push(ACTIVE_RUN_STATUSES)
-                    .push(")) AS active FROM proj_runs WHERE ")
+                    .push(")) AS active FROM runs WHERE ")
                     .where_space()
                     .push("bot_id = ")
                     .bind(*bot);
@@ -1660,7 +1658,7 @@ async fn read_preload_rows(
         for chunk in chats.chunks(PRELOAD_CHUNK) {
             let chat_ids = id_strings(chunk);
             let mut q = exec.sql();
-            q.push("SELECT run_id FROM proj_runs WHERE ")
+            q.push("SELECT run_id FROM runs WHERE ")
                 .where_space()
                 .push("chat_id ")
                 .in_strings(&chat_ids);
@@ -1738,7 +1736,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(RUN_DETAIL_COLUMNS)
-            .push(" FROM proj_runs WHERE ")
+            .push(" FROM runs WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&ids);
@@ -1754,7 +1752,7 @@ async fn read_preload_rows(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(ACTION_COLUMNS)
-                .push(" FROM proj_run_actions WHERE ")
+                .push(" FROM run_actions WHERE ")
                 .where_space()
                 .push("run_id ")
                 .in_strings(&ids)
@@ -1803,7 +1801,7 @@ async fn read_preload_rows(
     }
 
     // Load requested Messages by (chat, message_id) and (chat, up_to_seq)
-    // directly from `proj_messages`.
+    // directly from `messages`.
     let mut messages_by_key: HashMap<(Id, Seq), MessageView> = HashMap::new();
     let msg_pair_list: Vec<(Id, Id)> = message_pairs.iter().copied().collect();
     for chunk in msg_pair_list.chunks(PRELOAD_PAIR_CHUNK) {
@@ -1811,7 +1809,7 @@ async fn read_preload_rows(
         q.non_persistent()
             .push("SELECT ")
             .push(MESSAGE_COLUMNS)
-            .push(" FROM proj_messages WHERE ")
+            .push(" FROM messages WHERE ")
             .where_space()
             .push("(chat_id, message_id) IN (");
         for (index, (msg, chat)) in chunk.iter().enumerate() {
@@ -1832,7 +1830,7 @@ async fn read_preload_rows(
         q.non_persistent()
             .push("SELECT ")
             .push(MESSAGE_COLUMNS)
-            .push(" FROM proj_messages WHERE ")
+            .push(" FROM messages WHERE ")
             .where_space()
             .push("(chat_id, seq) IN (");
         for (index, (chat, seq)) in chunk.iter().enumerate() {
@@ -1876,7 +1874,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(PAGE_COLUMNS)
-            .push(" FROM proj_pages WHERE ")
+            .push(" FROM pages WHERE ")
             .where_space()
             .push("page_id ")
             .in_strings(&ids);
@@ -1898,7 +1896,7 @@ async fn read_preload_rows(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(PAGE_VERSION_COLUMNS)
-                .push(" FROM proj_page_versions WHERE ")
+                .push(" FROM page_versions WHERE ")
                 .where_space()
                 .push("page_id ")
                 .in_strings(&ids);
@@ -1917,7 +1915,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(PAGE_COLUMNS)
-            .push(" FROM proj_pages WHERE ")
+            .push(" FROM pages WHERE ")
             .where_space()
             .push("owner_id ")
             .in_strings(&ids);
@@ -1947,7 +1945,7 @@ async fn read_preload_rows(
     for chunk in approval_list.chunks(PRELOAD_CHUNK) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT card_json FROM proj_approvals WHERE ")
+        q.push("SELECT card_json FROM approvals WHERE ")
             .where_space()
             .push("approval_id ")
             .in_strings(&ids);
@@ -1988,7 +1986,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(TASK_COLUMNS)
-            .push(" FROM proj_tasks WHERE ")
+            .push(" FROM tasks WHERE ")
             .where_space()
             .push("task_id ")
             .in_strings(&ids);
@@ -2004,7 +2002,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(TASK_COLUMNS)
-            .push(" FROM proj_tasks WHERE ")
+            .push(" FROM tasks WHERE ")
             .where_space()
             .push("active_run_id ")
             .in_strings(&ids);
@@ -2034,7 +2032,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(TASK_COLUMNS)
-            .push(" FROM proj_tasks WHERE ")
+            .push(" FROM tasks WHERE ")
             .where_space()
             .push("task_id ")
             .in_strings(&ids);
@@ -2074,7 +2072,7 @@ async fn read_preload_rows(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(TASK_COLUMNS)
-                    .push(" FROM proj_tasks WHERE ")
+                    .push(" FROM tasks WHERE ")
                     .where_space()
                     .push("task_id ")
                     .in_strings(&ids);
@@ -2110,7 +2108,7 @@ async fn read_preload_rows(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(TASK_COLUMNS)
-                .push(" FROM proj_tasks WHERE ")
+                .push(" FROM tasks WHERE ")
                 .where_space()
                 .push("task_id ")
                 .in_strings(&ids);
@@ -2129,7 +2127,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(QUESTION_COLUMNS)
-            .push(" FROM proj_questions WHERE ")
+            .push(" FROM questions WHERE ")
             .where_space()
             .push("question_id ")
             .in_strings(&ids);
@@ -2148,7 +2146,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-             FROM proj_standing_firings WHERE ",
+             FROM standing_firings WHERE ",
         )
         .where_space()
         .push("work_id = ")
@@ -2166,7 +2164,7 @@ async fn read_preload_rows(
         let mut q = exec.sql();
         q.push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-             FROM proj_standing_firings WHERE ",
+             FROM standing_firings WHERE ",
         )
         .where_space()
         .push("work_id = ")
@@ -2197,7 +2195,7 @@ async fn read_preload_rows(
         q.non_persistent()
             .push("SELECT ")
             .push(THREAD_COLUMNS)
-            .push(" FROM proj_threads WHERE ")
+            .push(" FROM threads WHERE ")
             .where_space()
             .push("(group_id, thread_id) IN (");
         for (index, (group, thread)) in chunk.iter().enumerate() {
@@ -2261,7 +2259,7 @@ pub async fn read_history_snapshot(
     current_q
         .push("SELECT ")
         .push(RUN_DETAIL_COLUMNS)
-        .push(" FROM proj_runs WHERE ")
+        .push(" FROM runs WHERE ")
         .where_space()
         .push("run_id = ")
         .bind(run);
@@ -2277,7 +2275,7 @@ pub async fn read_history_snapshot(
     comp_q
         .push(
             "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-             FROM proj_compactions WHERE ",
+             FROM compactions WHERE ",
         )
         .where_space()
         .push("chat_id = ")
@@ -2309,7 +2307,7 @@ pub async fn read_history_snapshot(
     range_q
         .push("SELECT ")
         .push(MESSAGE_COLUMNS)
-        .push(" FROM proj_messages WHERE ")
+        .push(" FROM messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(chat);
@@ -2351,7 +2349,7 @@ pub async fn read_history_snapshot(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(MESSAGE_COLUMNS)
-            .push(" FROM proj_messages WHERE ")
+            .push(" FROM messages WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(chat)
@@ -2389,7 +2387,7 @@ pub async fn read_history_snapshot(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(FILE_COLUMNS)
-            .push(" FROM proj_file_scopes WHERE ")
+            .push(" FROM file_scopes WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(chat)
@@ -2408,7 +2406,7 @@ pub async fn read_history_snapshot(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(RUN_DETAIL_COLUMNS)
-            .push(" FROM proj_runs WHERE ")
+            .push(" FROM runs WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&ids);
@@ -2421,7 +2419,7 @@ pub async fn read_history_snapshot(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(RUN_DETAIL_COLUMNS)
-            .push(" FROM proj_runs WHERE ")
+            .push(" FROM runs WHERE ")
             .where_space()
             .push("subagent = ")
             .bind(subagent)
@@ -2443,9 +2441,9 @@ pub async fn read_history_snapshot(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(RUN_DETAIL_COLUMNS)
-            .push(" FROM proj_runs WHERE ")
+            .push(" FROM runs WHERE ")
             .where_space()
-            .push("run_id IN (SELECT r.run_id FROM proj_runs r JOIN proj_messages m ON ")
+            .push("run_id IN (SELECT r.run_id FROM runs r JOIN messages m ON ")
             .join_space("m", "r")
             .push("m.message_id = r.message_id WHERE ")
             .where_space_of("r")
@@ -2478,7 +2476,7 @@ pub async fn read_history_snapshot(
                 anchor_q
                     .push("SELECT ")
                     .push(MESSAGE_COLUMNS)
-                    .push(" FROM proj_messages WHERE ")
+                    .push(" FROM messages WHERE ")
                     .where_space()
                     .push("chat_id = ")
                     .bind(chat)
@@ -2517,26 +2515,26 @@ fn push_run_read_select(q: &mut Sql<'_>, detail: bool) {
         } else {
             RUN_SUMMARY_COLUMNS
         })
-        .push(", CASE WHEN proj_runs.status IN (")
+        .push(", CASE WHEN runs.status IN (")
         .push(TERMINAL_RUN_STATUSES)
         .push(") THEN (SELECT at FROM events WHERE ")
-        .join_space("events", "proj_runs")
+        .join_space("events", "runs")
         .push(
-            "seq = proj_runs.usage_seq) END AS finished_at, \
+            "seq = runs.usage_seq) END AS finished_at, \
              m.model_name, m.thinking_level, \
              CASE WHEN EXISTS(SELECT 1 FROM run_reasoning rr WHERE ",
         )
-        .join_space("rr", "proj_runs")
+        .join_space("rr", "runs")
         .push(
-            "rr.run = proj_runs.run_id) THEN 1 ELSE 0 END AS reasoning_present \
-             FROM proj_runs LEFT JOIN run_metadata m ON ",
+            "rr.run = runs.run_id) THEN 1 ELSE 0 END AS reasoning_present \
+             FROM runs LEFT JOIN run_metadata m ON ",
         )
-        .join_space("m", "proj_runs")
-        .push("m.run = proj_runs.run_id");
+        .join_space("m", "runs")
+        .push("m.run = runs.run_id");
 }
 
 fn push_run_list_filter(q: &mut Sql<'_>, query: &RunListQuery, chat_ids: &[String]) {
-    q.where_space_of("proj_runs")
+    q.where_space_of("runs")
         .push("acting_id = ")
         .bind(query.acting)
         .push(" AND subagent IS NULL AND chat_id ")
@@ -2569,7 +2567,7 @@ async fn load_run_actions(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(ACTION_COLUMNS)
-            .push(" FROM proj_run_actions WHERE ")
+            .push(" FROM run_actions WHERE ")
             .where_space()
             .push("run_id = ")
             .bind(run)
@@ -2626,7 +2624,7 @@ async fn load_run_actions(
             .push(") THEN output ELSE NULL END AS listing_output, ")
             .push("CASE WHEN server_id IS NULL AND tool = 'space_create_bot' AND status = 'succeeded' AND truncated = 0 THEN output END AS create_result, ")
             .push("CASE WHEN server_id IS NULL AND tool = 'space_update_bot' THEN arguments_json END AS bot_update ")
-            .push("FROM proj_run_actions WHERE ")
+            .push("FROM run_actions WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&run_ids)
@@ -2877,7 +2875,7 @@ async fn read_runs(
             let mut q = exec.sql();
             push_run_read_select(&mut q, true);
             q.push(" WHERE ")
-                .where_space_of("proj_runs")
+                .where_space_of("runs")
                 .push("run_id = ")
                 .bind(run);
             if let Some(row) = exec.fetch_optional(q).await? {
@@ -2891,7 +2889,7 @@ async fn read_runs(
                 let mut q = exec.sql();
                 push_run_read_select(&mut q, false);
                 q.push(" WHERE ")
-                    .where_space_of("proj_runs")
+                    .where_space_of("runs")
                     .push("run_id ")
                     .in_strings(&run_ids);
                 for row in exec.fetch_all(q).await? {
@@ -2905,7 +2903,7 @@ async fn read_runs(
             let mut q = exec.sql();
             push_run_read_select(&mut q, false);
             q.push(" WHERE ")
-                .where_space_of("proj_runs")
+                .where_space_of("runs")
                 .push("subagent_parent = ")
                 .bind(children.parent)
                 .push(" AND acting_id = ")
@@ -2982,9 +2980,9 @@ async fn read_subagents(
             .json_array_len("plan_json")
             .push(" AS plan_count, tainted");
     }
-    q.push(" FROM proj_runs");
+    q.push(" FROM runs");
     if query.thread.is_some() {
-        q.indexed_by("proj_runs_subagent_thread");
+        q.indexed_by("runs_subagent_thread");
     }
     q.push(" WHERE ").where_space().push("subagent IS NOT NULL");
     if let Some(chat) = query.chat {
@@ -3045,7 +3043,7 @@ async fn read_push_notifications(
              r.message_id, r.origin, r.quiet, r.subagent, r.subagent_parent, \
              r.reply_id, \
              m.reply_to_id AS source_reply_to_id \
-             FROM proj_runs r LEFT JOIN proj_messages m ON ",
+             FROM runs r LEFT JOIN messages m ON ",
         )
         .join_space("m", "r")
         .push("m.message_id = r.message_id WHERE ")
@@ -3074,7 +3072,7 @@ async fn read_push_notifications(
         let mut q = exec.sql();
         q.push(
             "SELECT message_id, chat_id, thread_id, author, mentions_json, reply_to_id \
-             FROM proj_messages WHERE ",
+             FROM messages WHERE ",
         )
         .where_space()
         .push("message_id ")
@@ -3108,7 +3106,7 @@ async fn read_push_notifications(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(TASK_COLUMNS)
-            .push(" FROM proj_tasks WHERE ")
+            .push(" FROM tasks WHERE ")
             .where_space()
             .push("task_id ")
             .in_strings(&ids);
@@ -3127,7 +3125,7 @@ async fn read_push_notifications(
     for chunk in task_threads.chunks(PRELOAD_PAIR_CHUNK) {
         let mut q = exec.sql();
         q.non_persistent()
-            .push("SELECT group_id, thread_id FROM proj_tasks WHERE ")
+            .push("SELECT group_id, thread_id FROM tasks WHERE ")
             .where_space()
             .push("(group_id, thread_id) IN (");
         for (index, (group, thread)) in chunk.iter().enumerate() {
@@ -3160,8 +3158,8 @@ async fn read_pending_deliveries(
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(RUN_DETAIL_COLUMNS)
-        .push(" FROM proj_runs")
-        .indexed_by("proj_runs_pending_delivery")
+        .push(" FROM runs")
+        .indexed_by("runs_pending_delivery")
         .push(" WHERE ")
         .where_space()
         .push("bot_id = ")
@@ -3190,7 +3188,7 @@ async fn read_pending_deliveries(
     for run in &mut runs {
         let mut anchor_q = exec.sql();
         anchor_q
-            .push("SELECT thread_id FROM proj_messages WHERE ")
+            .push("SELECT thread_id FROM messages WHERE ")
             .where_space()
             .push("message_id = ")
             .bind(run.message)
@@ -3216,7 +3214,7 @@ async fn read_completion_tasks(
     let mut tasks = CompletionTaskIds::default();
     let mut active_q = exec.sql();
     active_q
-        .push("SELECT task_id, group_id FROM proj_tasks WHERE ")
+        .push("SELECT task_id, group_id FROM tasks WHERE ")
         .where_space()
         .push("active_run_id = ")
         .bind(run)
@@ -3231,7 +3229,7 @@ async fn read_completion_tasks(
         };
         let mut dep_q = exec.sql();
         dep_q
-            .push("SELECT d.task_id FROM proj_tasks AS d WHERE ")
+            .push("SELECT d.task_id FROM tasks AS d WHERE ")
             .where_space_of("d")
             .push("d.group_id = ")
             .bind(&group)
@@ -3241,7 +3239,7 @@ async fn read_completion_tasks(
             .bind(&task)
             .push(") AND NOT EXISTS (SELECT 1 FROM ")
             .push(need_source)
-            .push(" LEFT JOIN proj_tasks AS completed ON ")
+            .push(" LEFT JOIN tasks AS completed ON ")
             .join_space("completed", "d")
             .push("completed.task_id = need.value WHERE need.value <> ")
             .bind(&task)
@@ -3264,7 +3262,7 @@ async fn read_completion_tasks(
 async fn read_run_status_counts(exec: &mut DbExec<'_>) -> Result<RunStatusCounts, StoreError> {
     let mut counts = RunStatusCounts::default();
     let mut q = exec.sql();
-    q.push("SELECT status, COUNT(*) AS count FROM proj_runs")
+    q.push("SELECT status, COUNT(*) AS count FROM runs")
         .where_space_only()
         .push(" GROUP BY status");
     for row in exec.fetch_all(q).await? {
@@ -3283,8 +3281,8 @@ async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreE
     let status = read_run_status_counts(exec).await?;
     let mut approvals_q = exec.sql();
     approvals_q
-        .push("SELECT COUNT(*) FROM proj_approvals")
-        .indexed_by("proj_approvals_pending")
+        .push("SELECT COUNT(*) FROM approvals")
+        .indexed_by("approvals_pending")
         .push(" WHERE ")
         .where_space()
         .push("decided IS NULL AND expired = 0");
@@ -3296,7 +3294,7 @@ async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetrics, StoreE
         .push(
             "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
              usage_uncached_input, usage_cache_read, usage_cache_write, \
-             usage_output, usage_reasoning FROM proj_runs",
+             usage_output, usage_reasoning FROM runs",
         )
         .where_space_only()
         .push(" ORDER BY seq DESC LIMIT 10");
@@ -3321,7 +3319,7 @@ async fn read_bot_replied_since(
     query: BotReplyQuery,
 ) -> Result<bool, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT EXISTS(SELECT 1 FROM proj_messages WHERE ")
+    q.push("SELECT EXISTS(SELECT 1 FROM messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(query.chat);
@@ -3346,7 +3344,7 @@ async fn read_handoff_count(
     request: HandoffBudgetRequest,
 ) -> Result<u64, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT COUNT(*) FROM proj_messages WHERE ")
+    q.push("SELECT COUNT(*) FROM messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(request.chat);
@@ -3360,7 +3358,7 @@ async fn read_handoff_count(
     }
     q.push(
         " AND handoff_json IS NOT NULL \
-         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM proj_messages WHERE ",
+         AND seq > (SELECT COALESCE(MAX(seq), 0) FROM messages WHERE ",
     )
     .where_space()
     .push("chat_id = ")
@@ -3385,8 +3383,8 @@ async fn read_lane_runs(
         Some(subagent) => {
             let mut queued_q = exec.sql();
             queued_q
-                .push("SELECT run_id FROM proj_runs")
-                .indexed_by("proj_runs_active_subagent")
+                .push("SELECT run_id FROM runs")
+                .indexed_by("runs_active_subagent")
                 .push(" WHERE ")
                 .where_space()
                 .push("bot_id = ")
@@ -3402,8 +3400,8 @@ async fn read_lane_runs(
 
             let mut active_q = exec.sql();
             active_q
-                .push("SELECT run_id FROM proj_runs")
-                .indexed_by("proj_runs_active_subagent")
+                .push("SELECT run_id FROM runs")
+                .indexed_by("runs_active_subagent")
                 .push(" WHERE ")
                 .where_space()
                 .push("bot_id = ")
@@ -3422,8 +3420,8 @@ async fn read_lane_runs(
         None => {
             let mut queued_q = exec.sql();
             queued_q
-                .push("SELECT run_id FROM proj_runs")
-                .indexed_by("proj_runs_active_bot")
+                .push("SELECT run_id FROM runs")
+                .indexed_by("runs_active_bot")
                 .push(" WHERE ")
                 .where_space()
                 .push("bot_id = ")
@@ -3446,8 +3444,8 @@ async fn read_active_subagent_runs(
     bot: Id,
 ) -> Result<Vec<ActiveSubagentRun>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT run_id, subagent FROM proj_runs")
-        .indexed_by("proj_runs_active_subagent")
+    q.push("SELECT run_id, subagent FROM runs")
+        .indexed_by("runs_active_subagent")
         .push(" WHERE ")
         .where_space()
         .push("bot_id = ")
@@ -3475,8 +3473,8 @@ async fn read_delivery_context(
 ) -> Result<DeliveryContext, StoreError> {
     let mut active_q = exec.sql();
     active_q
-        .push("SELECT run_id FROM proj_runs")
-        .indexed_by("proj_runs_active_bot")
+        .push("SELECT run_id FROM runs")
+        .indexed_by("runs_active_bot")
         .push(" WHERE ")
         .where_space()
         .push("bot_id = ")
@@ -3499,7 +3497,7 @@ async fn read_delivery_context(
         // before it and a Task Thread still resets on what the User wrote.
         let mut user_q = exec.sql();
         user_q
-            .push("SELECT COALESCE(MAX(seq), 0) FROM proj_messages WHERE ")
+            .push("SELECT COALESCE(MAX(seq), 0) FROM messages WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(query.chat);
@@ -3520,8 +3518,8 @@ async fn read_delivery_context(
 
         let mut count_q = exec.sql();
         count_q
-            .push("SELECT COUNT(*) FROM proj_runs AS r")
-            .indexed_by("proj_runs_chat_seq")
+            .push("SELECT COUNT(*) FROM runs AS r")
+            .indexed_by("runs_chat_seq")
             .push(" WHERE ")
             .where_space_of("r")
             .push("r.chat_id = ")
@@ -3543,7 +3541,7 @@ async fn read_delivery_context(
             " AND r.subagent_parent IS NULL"
         });
         count_q
-            .push(" AND (SELECT m.thread_id FROM proj_messages AS m WHERE ")
+            .push(" AND (SELECT m.thread_id FROM messages AS m WHERE ")
             .join_space("m", "r")
             .push("m.message_id = r.message_id AND m.chat_id = r.chat_id)");
         match query.thread {
@@ -3570,8 +3568,8 @@ async fn read_queue_place(
     query: QueuePlaceQuery,
 ) -> Result<u32, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT COUNT(*) FROM proj_runs")
-        .indexed_by("proj_runs_active_bot")
+    q.push("SELECT COUNT(*) FROM runs")
+        .indexed_by("runs_active_bot")
         .push(" WHERE ")
         .where_space()
         .push("bot_id = ")
@@ -3590,8 +3588,8 @@ async fn read_active_task_for_run(
     run: Id,
 ) -> Result<Option<Id>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT task_id FROM proj_tasks")
-        .indexed_by("proj_tasks_active_run")
+    q.push("SELECT task_id FROM tasks")
+        .indexed_by("tasks_active_run")
         .push(" WHERE ")
         .where_space()
         .push("active_run_id = ")
@@ -3613,7 +3611,7 @@ async fn read_steer_messages(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(MESSAGE_COLUMNS)
-            .push(" FROM proj_messages WHERE ")
+            .push(" FROM messages WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(chat)
@@ -3632,7 +3630,7 @@ async fn read_steer_messages(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(FILE_COLUMNS)
-            .push(" FROM proj_file_scopes WHERE ")
+            .push(" FROM file_scopes WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(chat)
@@ -3651,8 +3649,8 @@ async fn read_standing_active_runs(
     work: Option<Id>,
 ) -> Result<Vec<Id>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT run_id FROM proj_runs")
-        .indexed_by("proj_runs_standing_active")
+    q.push("SELECT run_id FROM runs")
+        .indexed_by("runs_standing_active")
         .push(" WHERE ")
         .where_space()
         .push("origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')");
@@ -3676,7 +3674,7 @@ async fn read_standing_occurrence(
     firing_q
         .push(
             "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-             FROM proj_standing_firings WHERE ",
+             FROM standing_firings WHERE ",
         )
         .where_space()
         .push("work_id = ")
@@ -3693,8 +3691,8 @@ async fn read_standing_occurrence(
 
     let mut check_q = exec.sql();
     check_q
-        .push("SELECT run_id FROM proj_runs")
-        .indexed_by("proj_runs_standing_quiet")
+        .push("SELECT run_id FROM runs")
+        .indexed_by("runs_standing_quiet")
         .push(" WHERE ")
         .where_space()
         .push("quiet = 1 AND standing_work_id = ")
@@ -3717,7 +3715,7 @@ async fn read_standing_handled_occurrences(
 ) -> Result<BTreeSet<Timestamp>, StoreError> {
     let mut fired_q = exec.sql();
     fired_q
-        .push("SELECT scheduled_at FROM proj_standing_firings WHERE ")
+        .push("SELECT scheduled_at FROM standing_firings WHERE ")
         .where_space()
         .push("work_id = ")
         .bind(work)
@@ -3730,8 +3728,8 @@ async fn read_standing_handled_occurrences(
 
     let mut checked_q = exec.sql();
     checked_q
-        .push("SELECT DISTINCT standing_scheduled_at FROM proj_runs")
-        .indexed_by("proj_runs_standing_quiet")
+        .push("SELECT DISTINCT standing_scheduled_at FROM runs")
+        .indexed_by("runs_standing_quiet")
         .push(" WHERE ")
         .where_space()
         .push("quiet = 1 AND standing_work_id = ")
@@ -3755,8 +3753,8 @@ async fn read_standing_handled_occurrences(
 
 async fn read_standing_unfired_checks(exec: &mut DbExec<'_>) -> Result<Vec<Id>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT r.run_id FROM proj_runs AS r")
-        .indexed_by("proj_runs_standing_quiet")
+    q.push("SELECT r.run_id FROM runs AS r")
+        .indexed_by("runs_standing_quiet")
         .push(" WHERE ")
         .where_space_of("r")
         .push("r.quiet = 1 AND r.status IN (")
@@ -3764,7 +3762,7 @@ async fn read_standing_unfired_checks(exec: &mut DbExec<'_>) -> Result<Vec<Id>, 
         .push(
             ") AND r.standing_work_id IS NOT NULL \
              AND r.standing_scheduled_at IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f WHERE ",
+             AND NOT EXISTS (SELECT 1 FROM standing_firings AS f WHERE ",
         )
         .join_space("f", "r")
         .push(
@@ -3787,7 +3785,7 @@ pub(crate) async fn read_wakeup_hydration(
     for chunk in batch_chunks(exec.dialect(), &work_ids) {
         let ids = id_strings(chunk);
         let mut q = exec.sql();
-        q.push("SELECT work_id, scheduled_at FROM proj_standing_firings WHERE ")
+        q.push("SELECT work_id, scheduled_at FROM standing_firings WHERE ")
             .where_space()
             .push("work_id ")
             .in_strings(&ids)
@@ -3804,9 +3802,9 @@ pub(crate) async fn read_wakeup_hydration(
     quiet_q
         .push(
             "SELECT run_id, standing_work_id, bot_id, chat_id, standing_scheduled_at \
-             FROM proj_runs",
+             FROM runs",
         )
-        .indexed_by("proj_runs_standing_quiet")
+        .indexed_by("runs_standing_quiet")
         .push(" WHERE ")
         .where_space()
         .push(
@@ -3830,9 +3828,9 @@ pub(crate) async fn read_wakeup_hydration(
     approval_exp_q
         .push(
             "SELECT approval_id, run_id, bot_id, chat_id, expires_at \
-             FROM proj_approvals",
+             FROM approvals",
         )
-        .indexed_by("proj_approvals_pending")
+        .indexed_by("approvals_pending")
         .push(" WHERE ")
         .where_space()
         .push("decided IS NULL AND expired = 0 AND expires_at IS NOT NULL");
@@ -3875,7 +3873,7 @@ pub(crate) async fn read_wakeup_hydration(
 
     let mut denied_q = exec.sql();
     denied_q
-        .push("SELECT r.run_id FROM proj_runs AS r JOIN proj_approvals AS a ON ")
+        .push("SELECT r.run_id FROM runs AS r JOIN approvals AS a ON ")
         .join_space("a", "r")
         .push("a.approval_id = r.approval_id WHERE ")
         .where_space_of("r")
@@ -3897,7 +3895,7 @@ async fn read_thread(
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(THREAD_COLUMNS)
-        .push(" FROM proj_threads WHERE ")
+        .push(" FROM threads WHERE ")
         .where_space();
     if let Some(group) = group {
         q.push("group_id = ").bind(group).push(" AND ");
@@ -3922,7 +3920,7 @@ async fn read_files_in_scope(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(FILE_COLUMNS)
-            .push(" FROM proj_file_scopes WHERE ")
+            .push(" FROM file_scopes WHERE ")
             .where_space()
             .push("chat_id = ")
             .bind(chat)
@@ -3946,7 +3944,7 @@ async fn read_compaction(
     let mut q = exec.sql();
     q.push(
         "SELECT chat_id, thread_id, thread_key, bot_id, up_to_seq, summary, seq \
-         FROM proj_compactions WHERE ",
+         FROM compactions WHERE ",
     )
     .where_space()
     .push("chat_id = ")
@@ -3971,7 +3969,7 @@ async fn read_questions_in(
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(QUESTION_COLUMNS)
-        .push(" FROM proj_questions WHERE ")
+        .push(" FROM questions WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(chat)
@@ -3991,7 +3989,7 @@ async fn read_question(
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(QUESTION_COLUMNS)
-        .push(" FROM proj_questions WHERE ")
+        .push(" FROM questions WHERE ")
         .where_space()
         .push("question_id = ")
         .bind(question)
@@ -4023,7 +4021,7 @@ async fn read_waiting_dependents(
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(TASK_COLUMNS)
-        .push(" FROM proj_tasks AS d WHERE ")
+        .push(" FROM tasks AS d WHERE ")
         .where_space_of("d")
         .push("d.group_id = ")
         .bind(group)
@@ -4045,7 +4043,7 @@ async fn read_approval(
     approval: Id,
 ) -> Result<Option<ApprovalView>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT card_json FROM proj_approvals WHERE ")
+    q.push("SELECT card_json FROM approvals WHERE ")
         .where_space()
         .push("approval_id = ")
         .bind(approval)
@@ -4064,7 +4062,7 @@ async fn read_bot_affected_groups(exec: &mut DbExec<'_>, bot: Id) -> Result<Vec<
 
     let mut activity_q = exec.sql();
     activity_q
-        .push("SELECT DISTINCT group_id FROM proj_group_bot_activity WHERE ")
+        .push("SELECT DISTINCT group_id FROM group_bot_activity WHERE ")
         .where_space()
         .push("bot_id = ")
         .bind(&bot_id);
@@ -4074,7 +4072,7 @@ async fn read_bot_affected_groups(exec: &mut DbExec<'_>, bot: Id) -> Result<Vec<
 
     let mut msg_q = exec.sql();
     msg_q
-        .push("SELECT DISTINCT chat_id FROM proj_messages WHERE ")
+        .push("SELECT DISTINCT chat_id FROM messages WHERE ")
         .where_space()
         .push("author = ")
         .bind(&author);
@@ -4085,7 +4083,7 @@ async fn read_bot_affected_groups(exec: &mut DbExec<'_>, bot: Id) -> Result<Vec<
     let handoff_like = format!("%{bot_id}%");
     let mut handoff_q = exec.sql();
     handoff_q
-        .push("SELECT chat_id, handoff_json FROM proj_messages WHERE ")
+        .push("SELECT chat_id, handoff_json FROM messages WHERE ")
         .where_space()
         .push("handoff_json IS NOT NULL AND handoff_json LIKE ")
         .bind(&handoff_like);
@@ -4101,7 +4099,7 @@ async fn read_bot_affected_groups(exec: &mut DbExec<'_>, bot: Id) -> Result<Vec<
 
     let mut file_q = exec.sql();
     file_q
-        .push("SELECT DISTINCT chat_id FROM proj_file_scopes WHERE ")
+        .push("SELECT DISTINCT chat_id FROM file_scopes WHERE ")
         .where_space()
         .push("author = ")
         .bind(&author);
@@ -4119,7 +4117,7 @@ async fn read_standing_history(
 ) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
     let mut legacy_q = exec.sql();
     legacy_q
-        .push("SELECT COUNT(*) FROM proj_standing_firings WHERE ")
+        .push("SELECT COUNT(*) FROM standing_firings WHERE ")
         .where_space()
         .push("work_id = ")
         .bind(work)
@@ -4131,7 +4129,7 @@ async fn read_standing_history(
     let mut q = exec.sql();
     q.push(
         "SELECT scheduled_at, fired_at, outcome_json, run_status, run_error \
-         FROM proj_standing_firings WHERE ",
+         FROM standing_firings WHERE ",
     )
     .where_space()
     .push("work_id = ")
@@ -4156,11 +4154,11 @@ async fn read_standing_admissions_in_window(
     let since_us = since.as_microseconds();
     let until_us = until.as_microseconds();
 
-    // 1. Admitted firings already recorded in `proj_standing_firings`
-    //    (backed by partial index `proj_standing_firings_admitted`).
+    // 1. Admitted firings already recorded in `standing_firings`
+    //    (backed by partial index `standing_firings_admitted`).
     let mut fired_q = exec.sql();
     fired_q
-        .push("SELECT COUNT(*) FROM proj_standing_firings WHERE ")
+        .push("SELECT COUNT(*) FROM standing_firings WHERE ")
         .where_space()
         .push("run_id IS NOT NULL AND fired_at > ")
         .bind(since_us)
@@ -4175,8 +4173,8 @@ async fn read_standing_admissions_in_window(
     //    have not yet written `StandingWorkFired` (reserves the slot until the
     //    check either stays quiet or transfers its slot on escalation).
     //    First bound the `(since, until]` window to `[min_seq, max_seq]` via
-    //    `events_at` so `proj_runs` scans only Runs from the last hour via
-    //    `proj_runs_seq_desc` rather than every historical quiet Run.
+    //    `events_at` so `runs` scans only Runs from the last hour via
+    //    `runs_seq_desc` rather than every historical quiet Run.
     let mut bounds_q = exec.sql();
     bounds_q
         .push("SELECT MIN(seq), MAX(seq) FROM events WHERE ")
@@ -4193,8 +4191,8 @@ async fn read_standing_admissions_in_window(
 
     let mut quiet_q = exec.sql();
     quiet_q
-        .push("SELECT COUNT(*) FROM proj_runs AS r")
-        .indexed_by("proj_runs_seq_desc")
+        .push("SELECT COUNT(*) FROM runs AS r")
+        .indexed_by("runs_seq_desc")
         .push(" JOIN events AS e ON ")
         .join_space("e", "r")
         .push("e.seq = r.seq WHERE ")
@@ -4215,7 +4213,7 @@ async fn read_standing_admissions_in_window(
         .bind(since_us)
         .push(" AND e.at <= ")
         .bind(until_us)
-        .push(" AND NOT EXISTS (SELECT 1 FROM proj_standing_firings AS f WHERE ")
+        .push(" AND NOT EXISTS (SELECT 1 FROM standing_firings AS f WHERE ")
         .join_space("f", "r")
         .push("f.work_id = r.standing_work_id AND f.scheduled_at = r.standing_scheduled_at)");
     let unfired_quiet = exec.fetch_i64(quiet_q).await?;
@@ -4237,7 +4235,7 @@ async fn read_standing_baseline(
     //    lacks its Watcher identity columns, fall back to Hot state.
     let mut legacy_q = exec.sql();
     legacy_q
-        .push("SELECT EXISTS(SELECT 1 FROM proj_runs WHERE ")
+        .push("SELECT EXISTS(SELECT 1 FROM runs WHERE ")
         .where_space()
         .push("standing_work_id = ")
         .bind(request.work)
@@ -4261,16 +4259,16 @@ async fn read_standing_baseline(
     }
 
     // 2. Walk prior matching quiet Runs in bounded keyset pages (index-backed by
-    //    `proj_runs_standing_baseline`), verify firing proof via point lookups on
-    //    `proj_standing_firings`, and point-read the last action's `shell_json`
-    //    directly from `proj_run_actions` (zero `proj_runs.actions_json` reads).
+    //    `runs_standing_baseline`), verify firing proof via point lookups on
+    //    `standing_firings`, and point-read the last action's `shell_json`
+    //    directly from `run_actions` (zero `runs.actions_json` reads).
     const PAGE_LIMIT: i64 = 32;
     let mut cursor_scheduled_at = initial_scheduled_at;
     let mut cursor_seq = initial_seq;
     loop {
         let mut runs_q = exec.sql();
         runs_q
-            .push("SELECT run_id, standing_scheduled_at, seq FROM proj_runs WHERE ")
+            .push("SELECT run_id, standing_scheduled_at, seq FROM runs WHERE ")
             .where_space()
             .push("standing_work_id = ")
             .bind(request.work)
@@ -4311,7 +4309,7 @@ async fn read_standing_baseline(
             };
             let mut firing_q = exec.sql();
             firing_q
-                .push("SELECT outcome_json FROM proj_standing_firings WHERE ")
+                .push("SELECT outcome_json FROM standing_firings WHERE ")
                 .where_space()
                 .push("work_id = ")
                 .bind(request.work)
@@ -4334,7 +4332,7 @@ async fn read_standing_baseline(
             }
             let mut action_q = exec.sql();
             action_q
-                .push("SELECT shell_json FROM proj_run_actions WHERE ")
+                .push("SELECT shell_json FROM run_actions WHERE ")
                 .where_space()
                 .push("run_id = ")
                 .bind(run_id)
@@ -4375,11 +4373,11 @@ async fn search_messages(
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(MESSAGE_COLUMNS)
-                    .push(" FROM proj_messages WHERE ");
+                    .push(" FROM messages WHERE ");
                 if let Some(ref fts) = fts_query {
                     q.push(
-                        "rowid IN (SELECT rowid FROM proj_messages_fts \
-                         WHERE proj_messages_fts MATCH ",
+                        "rowid IN (SELECT rowid FROM messages_fts \
+                         WHERE messages_fts MATCH ",
                     )
                     .bind(fts.as_str())
                     .push(") AND instr(text_folded, ")
@@ -4415,7 +4413,7 @@ async fn search_messages(
             let mut q = exec.sql();
             q.push("SELECT ")
                 .push(MESSAGE_COLUMNS)
-                .push(" FROM proj_messages WHERE ")
+                .push(" FROM messages WHERE ")
                 .where_space()
                 .push("chat_id ")
                 .in_strings(&chat_ids)
@@ -4448,12 +4446,12 @@ async fn search_messages(
 fn push_search_files_select(q: &mut Sql<'_>) {
     q.push("SELECT ")
         .push(FILE_COLUMNS)
-        .push(", (SELECT message_id FROM proj_messages WHERE ")
-        .join_space("proj_messages", "proj_files")
+        .push(", (SELECT message_id FROM messages WHERE ")
+        .join_space("messages", "files")
         .push(
-            "chat_id = proj_files.chat_id AND file_id = proj_files.file_id \
+            "chat_id = files.chat_id AND file_id = files.file_id \
              ORDER BY seq ASC LIMIT 1) AS carrier_message_id \
-             FROM proj_files WHERE ",
+             FROM files WHERE ",
         )
         .where_space();
 }
@@ -4526,7 +4524,7 @@ async fn search_files(
         let mut q = exec.sql();
         q.push("SELECT ")
             .push(MESSAGE_COLUMNS)
-            .push(" FROM proj_messages WHERE ")
+            .push(" FROM messages WHERE ")
             .where_space()
             .push("message_id ")
             .in_strings(chunk);
@@ -4559,7 +4557,7 @@ async fn search_conversation_history(
     q.non_persistent()
         .push("SELECT ")
         .push(MESSAGE_COLUMNS)
-        .push(" FROM proj_messages WHERE ")
+        .push(" FROM messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(request.chat);
@@ -4578,8 +4576,8 @@ async fn search_conversation_history(
                     .max_by_key(|term| term.chars().count());
                 if let Some(term) = fts_term {
                     q.push(
-                        "rowid IN (SELECT rowid FROM proj_messages_fts \
-                         WHERE proj_messages_fts MATCH ",
+                        "rowid IN (SELECT rowid FROM messages_fts \
+                         WHERE messages_fts MATCH ",
                     )
                     .bind(sqlite_fts_query(term))
                     .push(" AND chat_id = ")
@@ -4595,10 +4593,10 @@ async fn search_conversation_history(
                         .push(") > 0");
                 }
                 q.push(
-                    ") OR (proj_messages.file_id IS NOT NULL \
-                     AND EXISTS (SELECT 1 FROM proj_file_scopes f \
-                     WHERE f.chat_id = proj_messages.chat_id \
-                     AND f.file_id = proj_messages.file_id",
+                    ") OR (messages.file_id IS NOT NULL \
+                     AND EXISTS (SELECT 1 FROM file_scopes f \
+                     WHERE f.chat_id = messages.chat_id \
+                     AND f.file_id = messages.file_id",
                 );
                 for term in &request.terms {
                     q.push(" AND instr(f.name_folded, ")
@@ -4618,11 +4616,11 @@ async fn search_conversation_history(
                         .push(" ESCAPE '\\'");
                 }
                 q.push(
-                    ") OR (proj_messages.file_id IS NOT NULL \
-                     AND EXISTS (SELECT 1 FROM proj_file_scopes f WHERE ",
+                    ") OR (messages.file_id IS NOT NULL \
+                     AND EXISTS (SELECT 1 FROM file_scopes f WHERE ",
                 )
-                .join_space("f", "proj_messages")
-                .push("f.chat_id = proj_messages.chat_id AND f.file_id = proj_messages.file_id");
+                .join_space("f", "messages")
+                .push("f.chat_id = messages.chat_id AND f.file_id = messages.file_id");
                 for term in &request.terms {
                     q.push(" AND f.name_folded LIKE ")
                         .bind(search_like_pattern(term))
@@ -4681,12 +4679,12 @@ async fn read_group_thread_activity(
     q.push(
         "SELECT m.thread_id, m.seq, m.at, \
          (SELECT CAST(COALESCE(SUM(CASE WHEN m3.message_id <> m3.thread_id THEN 1 ELSE 0 END), 0) AS BIGINT) \
-            FROM proj_messages m3 WHERE ",
+            FROM messages m3 WHERE ",
     )
     .join_space("m3", "m")
     .push("m3.chat_id = m.chat_id AND m3.thread_id = m.thread_id AND m3.seq <= ")
     .bind(bound)
-    .push(") AS reply_count FROM proj_messages m WHERE ")
+    .push(") AS reply_count FROM messages m WHERE ")
     .where_space_of("m")
     .push("m.chat_id = ")
     .bind(request.group)
@@ -4696,7 +4694,7 @@ async fn read_group_thread_activity(
     .bind(bound)
     .push(
         " AND m.thread_id IS NOT NULL \
-         AND m.seq = (SELECT MAX(m2.seq) FROM proj_messages m2 WHERE ",
+         AND m.seq = (SELECT MAX(m2.seq) FROM messages m2 WHERE ",
     )
     .join_space("m2", "m")
     .push("m2.chat_id = m.chat_id AND m2.thread_id = m.thread_id AND m2.seq <= ")
@@ -4720,7 +4718,7 @@ async fn read_group_thread_activity(
 fn push_history_window_base(q: &mut Sql<'_>, request: &HistoryWindowRequest) {
     q.push("SELECT ")
         .push(MESSAGE_COLUMNS)
-        .push(" FROM proj_messages WHERE ")
+        .push(" FROM messages WHERE ")
         .where_space()
         .push("chat_id = ")
         .bind(request.chat);
@@ -4923,7 +4921,7 @@ async fn read_bot_usages(
     {
         push_saturating_sum(&mut q, dialect, expr, pg, hi, lo);
     }
-    q.push(" FROM proj_runs CROSS JOIN bounds WHERE ")
+    q.push(" FROM runs CROSS JOIN bounds WHERE ")
         .where_space()
         .push("started_at IS NOT NULL");
     if let Some(bot) = bot {
@@ -4948,14 +4946,14 @@ async fn read_bot_usages(
         let bot_id = row
             .get_str("bot_id")?
             .parse::<Id>()
-            .map_err(|_| corrupt("invalid bot_id in proj_runs"))?;
+            .map_err(|_| corrupt("invalid bot_id in runs"))?;
         if row.get_i64("has_negative")? != 0 {
-            return Err(corrupt("negative usage count in proj_runs"));
+            return Err(corrupt("negative usage count in runs"));
         }
         let min_started = Timestamp::from_microseconds(row.get_i64("min_started")?)
-            .ok_or_else(|| corrupt("invalid min started_at in proj_runs"))?;
+            .ok_or_else(|| corrupt("invalid min started_at in runs"))?;
         let _max_started = Timestamp::from_microseconds(row.get_i64("max_started")?)
-            .ok_or_else(|| corrupt("invalid max started_at in proj_runs"))?;
+            .ok_or_else(|| corrupt("invalid max started_at in runs"))?;
         usages.insert(
             bot_id,
             BotUsage {

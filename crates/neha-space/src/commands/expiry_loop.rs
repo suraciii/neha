@@ -675,7 +675,7 @@ mod tests {
             .task_by_id(task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks");
+            .expect("Task stays in tasks");
         assert_eq!(stored_task.state, neha::record::TaskState::Failed);
         assert!(stored_task.active_run.is_none());
         assert_eq!(stored_task.changed_seq, task_failed.seq);

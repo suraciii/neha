@@ -2424,7 +2424,7 @@ mod tests {
         hot.page_acls.clear();
         let state = SharedState::from_state(hot);
         let mut routing = fixture_routing(&fixture);
-        // SQL `proj_pages` is the authoritative live Page table: a deleted
+        // SQL `pages` is the authoritative live Page table: a deleted
         // Page has no row in `routing.pages`.
         routing.pages.remove(&page);
         let (reader, backend) = routed_reader(events, routing, false);
@@ -2737,7 +2737,7 @@ mod tests {
                     .routing_calls
                     .load(std::sync::atomic::Ordering::SeqCst),
                 1,
-                "Page-only catch-up reads authoritative ACLs from SQL proj_pages"
+                "Page-only catch-up reads authoritative ACLs from SQL pages"
             );
         }
     }
@@ -3727,7 +3727,7 @@ mod tests {
             assert!(
                 project_for_viewer(member, saved_event.clone(), &view, &all_capabilities())
                     .is_none(),
-                "revoked PageSaved must be dropped at live dequeue by re-checking SQL proj_pages"
+                "revoked PageSaved must be dropped at live dequeue by re-checking SQL pages"
             );
         }
 
@@ -3771,7 +3771,7 @@ mod tests {
             assert!(
                 project_for_viewer(owner, saved_event.clone(), &view, &all_capabilities())
                     .is_none(),
-                "deleted PageSaved must be dropped even for owner once removed from proj_pages"
+                "deleted PageSaved must be dropped even for owner once removed from pages"
             );
         }
         running.shutdown().await;

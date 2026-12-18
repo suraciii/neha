@@ -32,13 +32,13 @@ async fn seed_push_projection(
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO proj_runs (\
+        "INSERT INTO runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
              status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
-             usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,\
+             usage_cache_write, usage_output, usage_reasoning, steps_json,\
              plan_json, delivered\
          ) VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 'running', 1, 0, 0, 0, 0, 0, 0, 0, \
-                   '[]', '[]', '[]', 0)",
+                   '[]', '[]', 0)",
     )
     .bind(run.to_string())
     .bind(chat.to_string())
@@ -54,7 +54,7 @@ async fn seed_push_projection(
         (reply, Author::Bot(bot), "done", 2),
     ] {
         sqlx::query(
-            "INSERT INTO proj_messages (\
+            "INSERT INTO messages (\
                  message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
                  mentions_json, all_bots, compacted\
              ) VALUES (?, ?, ?, ?, ?, 0, ?, '[]', '[]', 0, 0)",
@@ -808,8 +808,8 @@ async fn a_reply_only_group_finish_uses_the_replied_bot_projection() {
         .unwrap();
     let (mentions, reply_to, author): (String, Option<String>, String) = sqlx::query_as(
         "SELECT s.mentions_json, s.reply_to_id, r.author \
-         FROM proj_messages s \
-         JOIN proj_messages r ON r.message_id = s.reply_to_id \
+         FROM messages s \
+         JOIN messages r ON r.message_id = s.reply_to_id \
          WHERE s.message_id = ?",
     )
     .bind(source.to_string())

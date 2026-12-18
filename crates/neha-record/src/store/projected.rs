@@ -703,7 +703,7 @@ impl ProjectedStore {
             }
         };
         // Terminal Subagent Runs are evicted from Hot `state.runs` on commit;
-        // check `proj_runs` through its partial pending-delivery index so an
+        // check `runs` through its partial pending-delivery index so an
         // undelivered finished Subagent still publishes a due-now wakeup and
         // wakes the next Owner.
         if drain && !unfinished && !bots_to_check.is_empty() {
@@ -1047,7 +1047,6 @@ impl ProjectedStoreInner {
                 preload_request,
             ))
         };
-        let omit_run_actions_json = self.record.run_actions_sot_ready().await?;
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1080,14 +1079,13 @@ impl ProjectedStoreInner {
                         })?;
                         cache.wakeup_dirty = false;
                     }
-                    CommitPlan::build_with_options(
+                    CommitPlan::build_with_preload(
                         &state,
                         expected_seq,
                         events.to_vec(),
                         &cache.wakeup,
                         now,
                         preload_batch.clone(),
-                        omit_run_actions_json,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
@@ -1603,9 +1601,6 @@ impl RecordBackend for ProjectedStore {
     }
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.workspace_archives_ready()
-    }
-    fn run_actions_sot_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.run_actions_sot_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         self.inner.record.set_workspace_archive_policy(policy)

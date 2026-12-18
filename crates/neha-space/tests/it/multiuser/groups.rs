@@ -1934,7 +1934,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             .task_by_id(third_task)
             .await
             .unwrap()
-            .expect("Task stays in proj_tasks")
+            .expect("Task stays in tasks")
             .state,
         neha::record::TaskState::Canceled
     );
