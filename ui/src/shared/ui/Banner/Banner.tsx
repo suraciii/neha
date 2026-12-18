@@ -20,6 +20,7 @@ export interface BannerProps {
   onRetry?: () => void;
   id?: string;
   tabIndex?: number;
+  ariaLive?: "off" | "polite" | "assertive";
   ref?: (element: HTMLDivElement) => void;
   children?: JSX.Element;
   [key: `data-${string}`]: string | boolean | undefined;
@@ -39,6 +40,7 @@ export default function Banner(props: BannerProps) {
       ref={(element) => props.ref?.(element)}
       id={props.id}
       tabindex={props.tabIndex}
+      aria-live={props.ariaLive}
       class={["banner", `banner--${tone()}`, props.class ?? ""].filter(Boolean).join(" ")}
       role={resolvedRole()}
     >

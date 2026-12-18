@@ -70,6 +70,15 @@ export default function Tooltip(props: TooltipProps) {
     if (!focused) setOpen(false);
   }
 
+  // Turning the tooltip off dismisses a surface that is already open; the
+  // timer and aria-describedby link follow the same close path.
+  createEffect(
+    () => props.disabled,
+    (disabled) => {
+      if (disabled) hide();
+    },
+  );
+
   onCleanup(clearTimer);
 
   // The description belongs on the focusable trigger, not on this wrapper.

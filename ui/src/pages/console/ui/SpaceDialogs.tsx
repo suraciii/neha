@@ -80,6 +80,8 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
   );
 }
 
+// Space deletion stays on DialogShell: it owns a typed-name confirmation form
+// and a custom refresh footer when the Space is already gone.
 export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
   const [confirmation, setConfirmation] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -235,6 +237,8 @@ interface SpaceLeaveDialogProps {
   onLeft: (space: Space, cleanupPending?: boolean) => void;
 }
 
+// Space leaving stays on DialogShell: it previews live departure impact and
+// submits its own form.
 export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);

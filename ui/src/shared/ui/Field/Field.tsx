@@ -10,9 +10,9 @@ import {
 import "./Field.css";
 
 // The form family: one field wraps a label, an optional hint, and its control.
-// A field is a 40px control on a form, and a 32px inline control in a filter
-// bar; a textarea always grows from 88px instead of inheriting the input
-// height, and a native select inherits the interface font.
+// A field is a form-height (`--h-ctl-md`) control, and a compact (`--h-ctl-sm`)
+// control in a filter bar; a textarea always grows from 88px instead of
+// inheriting the input height, and a native select inherits the interface font.
 export type FieldSize = "sm" | "md";
 
 // The field lends its control id and message ids to the Input, Textarea, or
@@ -93,6 +93,8 @@ export interface InputProps {
   onKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>;
   onFocus?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
   onBlur?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
+  onCompositionStart?: JSX.EventHandlerUnion<HTMLInputElement, CompositionEvent>;
+  onCompositionEnd?: JSX.EventHandlerUnion<HTMLInputElement, CompositionEvent>;
   ref?: (element: HTMLInputElement) => void;
 }
 
@@ -134,6 +136,8 @@ export function Input(props: InputProps) {
       onKeyDown={props.onKeyDown}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
+      onCompositionStart={props.onCompositionStart}
+      onCompositionEnd={props.onCompositionEnd}
     />
   );
 }

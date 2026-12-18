@@ -36,6 +36,7 @@ import { Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import { LoadingState } from "@/shared/ui/Spinner";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -867,9 +868,7 @@ export default function SpaceUsageSection(props: {
         </Show>
 
         <Show when={awaitingSummary()}>
-          <p class="rows__empty" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState class="rows__empty" label={t("common.loading")} />
         </Show>
 
         <Show when={summary()}>
@@ -1198,16 +1197,19 @@ export default function SpaceUsageSection(props: {
             quota read, not to the period's usage summary: they stay visible
             when the period read is still loading or failed. */}
         <Show when={unpriced().length > 0}>
-          <div class="space-usage__warning">
-            <p class="panel__note">
-              {t("settings.spaceUsage.unpricedWarning", {
-                count: String(unpriced().length),
-              })}
-            </p>
-            <Button variant="quiet" size="sm" onClick={() => props.onOpenModels()}>
-              {t("settings.spaceUsage.openModels")}
-            </Button>
-          </div>
+          <Banner
+            tone="warning"
+            class="space-usage__warning"
+            action={
+              <Button variant="quiet" size="sm" onClick={() => props.onOpenModels()}>
+                {t("settings.spaceUsage.openModels")}
+              </Button>
+            }
+          >
+            {t("settings.spaceUsage.unpricedWarning", {
+              count: String(unpriced().length),
+            })}
+          </Banner>
         </Show>
 
         <Show when={credit()}>
@@ -1268,9 +1270,7 @@ export default function SpaceUsageSection(props: {
           when={quotaReady()}
           fallback={
             <Show when={props.quotaStatus === "loading" || props.quotaStatus === "idle"}>
-              <p class="rows__empty" role="status">
-                {t("common.loading")}
-              </p>
+              <LoadingState class="rows__empty" label={t("common.loading")} />
             </Show>
           }
         >

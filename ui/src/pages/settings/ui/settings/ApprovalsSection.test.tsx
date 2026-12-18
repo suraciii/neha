@@ -491,8 +491,35 @@ describe("ApprovalsSection saved rules", () => {
       name: 'Remove the rule for tool "search" on server "Search"',
     }) as HTMLButtonElement;
     flush(() => fireEvent.click(remove));
+    // Arming stays local: nothing is removed until the row confirms.
+    expect(onRemoveRule).not.toHaveBeenCalled();
+    const actions = view.container.querySelector<HTMLElement>(".inline-confirm__actions");
+    expect(
+      Array.from(actions?.querySelectorAll("button") ?? []).map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Cancel", "Remove rule"]);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", {
+          name: 'Remove the rule for tool "search" on server "Search"',
+        }),
+      ),
+    );
+    expect(onRemoveRule).not.toHaveBeenCalled();
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", {
+          name: 'Remove the rule for tool "search" on server "Search"',
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
     await waitFor(() => expect(onRemoveRule).toHaveBeenCalledWith("r2"));
-    expect(remove.disabled).toBe(true);
+    expect(view.container.querySelector(".row[aria-busy='true']")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Remove rule" }).hasAttribute("disabled")).toBe(true);
     expect(view.getByText("Removing…")).toBeTruthy();
     finishRemove();
     await waitFor(() => expect(view.queryByText('tool "search" on server "Search"')).toBeNull());
@@ -510,6 +537,8 @@ describe("ApprovalsSection saved rules", () => {
     });
     const remove = refused.getByRole("button", { name: /Remove the rule for/ });
     flush(() => fireEvent.click(remove));
+    expect(refused.getByRole("button", { name: "Remove rule" })).toBeTruthy();
+    flush(() => fireEvent.click(refused.getByRole("button", { name: "Remove rule" })));
     await waitFor(() =>
       expect(refused.getByRole("alert").textContent).toBe("The rule was not removed."),
     );

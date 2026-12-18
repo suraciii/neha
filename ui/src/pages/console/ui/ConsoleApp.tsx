@@ -17,6 +17,7 @@ import { TerminalApprovalPage } from "@/shared/terminal";
 import Banner from "@/shared/ui/Banner";
 import Brand from "@/shared/ui/Brand";
 import Button from "@/shared/ui/Button";
+import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
@@ -1174,9 +1175,7 @@ export default function ConsoleApp() {
                   href="/"
                   ariaLabel={t("console.backToSpace", { name: spaceLabel() })}
                 >
-                  <span class="console__back-icon" aria-hidden="true">
-                    ←
-                  </span>
+                  <Icon name="arrow-left" size="sm" class="console__back-icon" />
                   <span class="console__back-label">
                     {t("console.backToSpace", { name: spaceLabel() })}
                   </span>

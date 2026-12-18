@@ -81,6 +81,39 @@ describe("VaultFieldForm", () => {
     expect(screen.container.textContent).toContain("Saved write-only");
   });
 
+  it("reveals a secret through the shared password toggle without losing the draft", () => {
+    const [values, setValues] = createSignal<Record<string, unknown>>({});
+    const [secrets, setSecrets] = createSignal<Record<string, string>>({});
+    const screen = render(() => (
+      <VaultFieldForm
+        schema={login}
+        values={values()}
+        secrets={secrets()}
+        canReveal
+        onChange={(nextValues, nextSecrets) => {
+          setValues(nextValues);
+          setSecrets(nextSecrets);
+        }}
+      />
+    ));
+    const password = control<HTMLInputElement>(screen.container, "vault-field-password");
+    const reveal = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show entered Password"]',
+    );
+    if (!reveal) throw new Error("missing reveal toggle");
+    expect(password.type).toBe("password");
+    flush(() => fireEvent.input(password, { target: { value: "s3cret" } }));
+    flush(() => fireEvent.click(reveal));
+    expect(password.type).toBe("text");
+    expect(password.value).toBe("s3cret");
+    expect(secrets()).toEqual({ password: "s3cret" });
+    expect(reveal.getAttribute("aria-label")).toBe("Hide value");
+    flush(() => fireEvent.click(reveal));
+    expect(password.type).toBe("password");
+    expect(password.value).toBe("s3cret");
+    expect(reveal.getAttribute("aria-label")).toBe("Show entered Password");
+  });
+
   it("loads a multiline secret from a local file", async () => {
     const screen = form(ssh);
     const textarea = control<HTMLTextAreaElement>(screen.container, "vault-field-private_key");

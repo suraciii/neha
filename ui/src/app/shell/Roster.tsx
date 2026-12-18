@@ -32,6 +32,7 @@ import { botStateOf } from "@/shared/lib/botState";
 import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
+import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
@@ -1007,13 +1008,13 @@ export default function Roster(props: RosterProps) {
                                 than inside it, so a long name still truncates. */}
                             <Show when={ownerOf(bot)}>
                               {(owner) => (
-                                <span
-                                  class="roster__badge badge"
-                                  role="note"
-                                  aria-label={t("roster.sharedBy", { name: owner() })}
+                                <Badge
+                                  class="roster__badge"
+                                  note
+                                  ariaLabel={t("roster.sharedBy", { name: owner() })}
                                 >
                                   {owner()}
-                                </span>
+                                </Badge>
                               )}
                             </Show>
                             <Show when={time()}>

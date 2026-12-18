@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { canManageGroup } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
+import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -176,7 +177,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   </span>
                   <Show
                     when={canManage() && known.member.id !== props.group.owner}
-                    fallback={<span class="badge">{roleLabel(roleOf(known))}</span>}
+                    fallback={<Badge>{roleLabel(roleOf(known))}</Badge>}
                   >
                     <select
                       class="input group-members__role-select"
@@ -256,15 +257,15 @@ export default function GroupMembers(props: GroupMembersProps) {
                     )}
                   </Show>
                 </span>
-                <span class="badge">{roleLabel(roleOf(known))}</span>
+                <Badge>{roleLabel(roleOf(known))}</Badge>
                 <Show
                   when={canManage()}
                   fallback={
-                    <span class="badge">
+                    <Badge>
                       {known.subscription === "new_threads"
                         ? t("group.members.subscription.new")
                         : t("group.members.subscription.mentions")}
-                    </span>
+                    </Badge>
                   }
                 >
                   <select
@@ -351,10 +352,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                     <Icon name="users" size="sm" />
                   </span>
                   <span class="group-members__name">{t("group.members.everyone")}</span>
-                  <Show
-                    when={canManage()}
-                    fallback={<span class="badge">{roleLabel(everyone())}</span>}
-                  >
+                  <Show when={canManage()} fallback={<Badge>{roleLabel(everyone())}</Badge>}>
                     <select
                       class="input group-members__role-select"
                       aria-label={t("group.members.roleFor", {

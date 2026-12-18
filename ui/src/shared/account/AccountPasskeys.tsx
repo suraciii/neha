@@ -4,6 +4,7 @@ import { ApiError as ApiFailure, api } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createPasskey, passkeySupported } from "@/shared/lib/webauthn";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
@@ -308,9 +309,7 @@ export default function AccountPasskeys(props: {
                     </span>
                     <div class="row__actions">
                       <Show when={key.currentSession === true}>
-                        <span class="chip chip--default">
-                          {t("settings.account.passkeys.currentSession")}
-                        </span>
+                        <Badge tone="accent">{t("settings.account.passkeys.currentSession")}</Badge>
                       </Show>
                       <Show when={renaming() !== key.id}>
                         <Button
@@ -352,16 +351,12 @@ export default function AccountPasskeys(props: {
                         aria-label={t("settings.account.passkeys.rename")}
                         onKeyDown={onRenameEditorKey}
                       >
-                        <label class="field">
-                          <span class="field__label">
-                            {t("settings.account.passkeys.nameLabel")}
-                          </span>
-                          <input
+                        <Field label={t("settings.account.passkeys.nameLabel")}>
+                          <Input
                             ref={(element) => {
                               renameInput = element;
                               if (element?.isConnected) focusRenameInput();
                             }}
-                            class="input"
                             name="passkey_rename"
                             type="text"
                             autocomplete="off"
@@ -385,7 +380,7 @@ export default function AccountPasskeys(props: {
                               void rename(key.id);
                             }}
                           />
-                        </label>
+                        </Field>
                         <div class="panel__foot panel__foot--end">
                           <Button variant="quiet" disabled={busy()} onClick={() => cancelRename()}>
                             {t("common.cancel")}

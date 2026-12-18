@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isMultilineField, isOneTimeCodeField, isSecretField } from "@/shared/lib/vault";
@@ -6,7 +6,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import "./VaultFieldForm.css";
 
 // The one renderer for a Vault schema: a Bot's request and every Vault editor
@@ -54,24 +54,24 @@ export function VaultSecretInput(props: {
   ariaDescribedBy?: string;
   onInput: (event: InputEvent & { currentTarget: HTMLInputElement }) => void;
 }) {
-  const [shown, setShown] = createSignal(false);
   return (
-    <div class="vault-secret">
-      <Input
-        {...props}
-        type={shown() ? "text" : "password"}
-        autocomplete="off"
-        autocapitalize="off"
-        spellcheck={false}
-      />
-      <IconButton
-        icon={shown() ? "eye-off" : "eye"}
-        label={t("vault.field.showInput", { title: props.title })}
-        ariaPressed={shown()}
-        disabled={props.disabled}
-        onClick={() => setShown((value) => !value)}
-      />
-    </div>
+    <PasswordInput
+      class="vault-secret"
+      id={props.id}
+      name={props.name}
+      value={props.value}
+      disabled={props.disabled}
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck={false}
+      ariaLabel={props.ariaLabel}
+      ariaRequired={props.ariaRequired}
+      ariaInvalid={props.ariaInvalid}
+      ariaDescribedBy={props.ariaDescribedBy}
+      onInput={props.onInput}
+      showLabel={t("vault.field.showInput", { title: props.title })}
+      hideLabel={t("common.hideSecret")}
+    />
   );
 }
 

@@ -931,9 +931,17 @@
     outline: none;
   }
 
-  .computers-detail__name:focus-visible {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    .computers-detail__name:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .computers-detail__name:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   .computer-bots__titlebar {

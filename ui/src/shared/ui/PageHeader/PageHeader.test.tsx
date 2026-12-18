@@ -21,5 +21,9 @@ describe("PageHeader", () => {
     expect(named.container.querySelector(".page__back")?.getAttribute("aria-label")).toBe(
       "Back to settings",
     );
+
+    // An empty label is not a name: the shared default takes over.
+    const blank = render(() => <PageHeader title="Details" backLabel="" onBack={onBack} />);
+    expect(blank.container.querySelector(".page__back")?.getAttribute("aria-label")).toBe("Back");
   });
 });

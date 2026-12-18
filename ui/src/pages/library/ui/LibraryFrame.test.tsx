@@ -92,8 +92,13 @@ describe("LibraryFrame", () => {
     second.view.unmount();
 
     const third = renderFrame({ mobile: true });
-    expect(document.querySelector("[data-plugins-back]")).toBeTruthy();
+    expect(document.querySelector("[data-plugins-back]")).toBeNull();
+    expect(document.querySelector("[data-plugins-close]")).toBeTruthy();
     expect(document.querySelector("[data-plugins-resize]")).toBeNull();
     third.view.unmount();
+
+    const fourth = renderFrame({ mobile: true, nested: true });
+    expect(document.querySelector("[data-plugins-back]")).toBeTruthy();
+    fourth.view.unmount();
   });
 });

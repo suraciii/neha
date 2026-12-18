@@ -11,6 +11,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
@@ -1122,14 +1123,15 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                   hintId="host-plugin-oauth-secret-hint"
                   hint={secretHint()}
                 >
-                  <Input
+                  <PasswordInput
                     id="host-plugin-oauth-secret"
-                    type="password"
                     name="oauth_client_secret"
                     autocomplete="off"
                     value={clientSecret()}
                     disabled={locked() || clientAuthMethod() === "none"}
                     onInput={(event) => setClientSecret(event.currentTarget.value)}
+                    showLabel={t("common.showSecret")}
+                    hideLabel={t("common.hideSecret")}
                   />
                 </Field>
               </div>

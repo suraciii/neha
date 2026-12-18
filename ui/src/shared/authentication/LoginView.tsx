@@ -12,6 +12,7 @@ import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
@@ -479,15 +480,16 @@ export default function LoginView(props: LoginViewProps) {
                     </Show>
                     <Show when={mode() !== "otp" && passwordLogin()}>
                       <Field label={t("auth.password")}>
-                        <Input
+                        <PasswordInput
                           name="password"
-                          type="password"
                           autocomplete={mode() === "register" ? "new-password" : "current-password"}
                           minlength={mode() === "register" ? 8 : undefined}
                           required
                           disabled={pending()}
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
+                          showLabel={t("common.showSecret")}
+                          hideLabel={t("common.hideSecret")}
                         />
                       </Field>
                     </Show>

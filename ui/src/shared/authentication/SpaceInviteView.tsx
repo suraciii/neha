@@ -10,6 +10,7 @@ import { browserLocation } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
@@ -515,15 +516,16 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         />
                       </Field>
                       <Field label={t("auth.password")}>
-                        <Input
+                        <PasswordInput
                           name="password"
-                          type="password"
                           autocomplete="new-password"
                           minlength={8}
                           required
                           disabled={pending()}
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
+                          showLabel={t("common.showSecret")}
+                          hideLabel={t("common.hideSecret")}
                         />
                       </Field>
                       <Show when={error()}>
@@ -619,15 +621,16 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
                         />
                       </Field>
                       <Field label={t("auth.password")}>
-                        <Input
+                        <PasswordInput
                           name="password"
-                          type="password"
                           autocomplete="new-password"
                           minlength={8}
                           required
                           disabled={pending()}
                           value={password()}
                           onInput={(event) => setPassword(event.currentTarget.value)}
+                          showLabel={t("common.showSecret")}
+                          hideLabel={t("common.hideSecret")}
                         />
                       </Field>
                       <Show when={error()}>

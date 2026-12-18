@@ -117,7 +117,7 @@ export default function PageHeader(props: PageHeaderProps) {
             <IconButton
               {...backData()}
               icon="chevron-left"
-              label={props.backLabel ?? t("common.back")}
+              label={props.backLabel || t("common.back")}
               class={["page__back", props.backClass ?? ""].filter(Boolean).join(" ")}
               shape="square"
               ref={(element) => props.backRef?.(element)}

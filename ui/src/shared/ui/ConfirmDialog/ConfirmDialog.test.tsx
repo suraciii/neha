@@ -104,4 +104,27 @@ describe("ConfirmDialog", () => {
       "Could not delete the Bot. Try again.",
     );
   });
+
+  it("forwards a caller class and describedBy to the alertdialog", () => {
+    render(() => (
+      <ConfirmDialog
+        title="Delete Bot"
+        class="delete-bot-dialog"
+        describedBy="delete-consequences"
+        confirmLabel="Delete Bot"
+        cancelLabel="Cancel"
+        onCancel={() => undefined}
+        onConfirm={() => undefined}
+      >
+        <ul id="delete-consequences">
+          <li>Its Chats are removed.</li>
+        </ul>
+      </ConfirmDialog>
+    ));
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    if (!dialog) throw new Error("no alertdialog");
+    expect(dialog.classList.contains("delete-bot-dialog")).toBe(true);
+    expect(dialog.getAttribute("aria-describedby")).toBe("delete-consequences");
+    expect(dialog.textContent).toContain("Its Chats are removed.");
+  });
 });

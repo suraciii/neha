@@ -32,4 +32,15 @@ describe("Badge", () => {
     expect(badge.querySelector(".badge__count")?.textContent).toBe("3");
     expect(badge.textContent).toContain("Inbox");
   });
+
+  it("marks a note badge and names it for assistive technology", () => {
+    const view = render(() => (
+      <Badge note ariaLabel="Shared by Grace">
+        Grace
+      </Badge>
+    ));
+    const badge = view.container.firstElementChild as HTMLElement;
+    expect(badge.getAttribute("role")).toBe("note");
+    expect(badge.getAttribute("aria-label")).toBe("Shared by Grace");
+  });
 });

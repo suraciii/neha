@@ -126,10 +126,6 @@
     background: var(--raised);
   }
 
-  .board-lanes__card:hover:not(:disabled) {
-    box-shadow: var(--elev-card);
-  }
-
   .board-lanes__card.is-selected {
     border-color: var(--ink);
     outline: 1px solid var(--ink);

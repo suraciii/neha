@@ -58,7 +58,7 @@ export default function LibraryFrame(props: {
       inertSiblings
       class={`library-frame${props.nested ? " library-frame--read" : ""}`}
       headerStart={
-        <Show when={props.nested || props.added || props.mobile}>
+        <Show when={props.nested || props.added}>
           <IconButton
             icon="chevron-left"
             label={t("common.back")}

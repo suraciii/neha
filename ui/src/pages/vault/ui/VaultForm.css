@@ -86,9 +86,9 @@
     min-width: 0;
   }
 
-  /* A two-column row shares its three tracks — label, control, message — across
-     both columns. A wrapped label or a hint under one control therefore never
-     pushes the other column's input off its line. */
+  /* A two-column row shares its four tracks — label, control, hint, and error —
+     across both columns. A wrapped label or a hint under one control therefore
+     never pushes the other column's input off its line. */
   .vault-form .field-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(4, auto);
@@ -273,8 +273,8 @@
   }
 
   @media (max-width: 560px) {
-    /* A page sheets its fields on a phone; the shared label, control, and
-       message tracks are no longer needed in one column. */
+    /* A page sheets its fields on a phone; the shared label, control, hint,
+       and error tracks are no longer needed in one column. */
     .vault-form .field-row {
       grid-template-columns: 1fr;
       grid-template-rows: none;

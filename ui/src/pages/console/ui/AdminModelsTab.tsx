@@ -12,6 +12,7 @@ import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
@@ -286,8 +287,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                       />
                     </Field>
                     <Field label={t("console.admin.models.providerKey")}>
-                      <Input
-                        type="password"
+                      <PasswordInput
                         name="deployment_provider_key"
                         required
                         autocomplete="off"
@@ -297,6 +297,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                           setApiKey(event.currentTarget.value);
                           resetDiscovery();
                         }}
+                        showLabel={t("common.showSecret")}
+                        hideLabel={t("common.hideSecret")}
                       />
                     </Field>
                   </div>
@@ -438,8 +440,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                   </Show>
                 </div>
                 <Field label={t("console.admin.models.providerKey")}>
-                  <Input
-                    type="password"
+                  <PasswordInput
                     name="deployment_provider_key"
                     required
                     autocomplete="off"
@@ -449,6 +450,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                       setApiKey(event.currentTarget.value);
                       resetDiscovery();
                     }}
+                    showLabel={t("common.showSecret")}
+                    hideLabel={t("common.hideSecret")}
                   />
                 </Field>
                 <Field label={t("console.admin.models.providerName")}>

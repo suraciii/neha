@@ -1051,7 +1051,8 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
             <Button
               variant="quiet"
               class="run-details__stop"
-              icon={stopping() ? "clock" : "stop"}
+              icon="stop"
+              loading={stopping()}
               disabled={stopping()}
               onClick={() => void stopRun()}
             >

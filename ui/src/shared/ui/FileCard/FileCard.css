@@ -6,6 +6,21 @@
     box-shadow: var(--elev-card);
   }
 
+  /* The card is itself a download link in a browser, so its own elevation
+     would otherwise replace the shared keyboard ring. */
+  @media (forced-colors: none) {
+    .file-card:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .file-card:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
   /* The desktop shell's open and save controls sit where the download link
      would, and a revealed executable leaves one quiet line under them. */
   .file-card__actions {
@@ -64,6 +79,7 @@
 
   .file-card-row__preview[data-pointer-return]:focus-visible {
     outline: none;
+    box-shadow: none;
   }
 
   .file-card-row__image {

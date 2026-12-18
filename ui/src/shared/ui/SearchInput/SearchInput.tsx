@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import Kbd from "@/shared/ui/Kbd";
 import "./SearchInput.css";
 
 export interface SearchInputProps {
@@ -135,9 +136,9 @@ export default function SearchInput(props: SearchInputProps) {
         </button>
       </Show>
       <Show when={props.shortcut && props.value.length === 0 && !props.disabled}>
-        <span class="search-input__shortcut" aria-hidden="true">
+        <Kbd size="sm" class="search-input__shortcut" ariaHidden>
           {props.shortcut}
-        </span>
+        </Kbd>
       </Show>
     </div>
   );

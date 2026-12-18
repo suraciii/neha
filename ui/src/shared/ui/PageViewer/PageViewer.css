@@ -112,13 +112,33 @@
     outline: none;
   }
 
-  /* Move the ring only when the browser can outline the rounded card. The
-     download link and browsers without :has() keep their own focus rings. */
-  .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
-    outline: 2px solid var(--ink-3);
-    outline-offset: 2px;
+  /* Move the ring to the rounded card only when the browser can draw it
+     there; the download link and browsers without :has() keep their own focus
+     rings. */
+  @media (forced-colors: none) {
+    .file-card__preview[data-pointer-return]:focus-visible {
+      box-shadow: none;
+    }
 
-    & > .file-card__preview {
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+      box-shadow: var(--focus-ring);
+    }
+
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return]))
+      > .file-card__preview {
+      outline: none;
+      box-shadow: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return]))
+      > .file-card__preview {
       outline: none;
     }
   }
@@ -355,6 +375,21 @@
 
   button.page-card:active {
     transform: translateY(1px);
+  }
+
+  /* The Page Card carries the shared elevation, so its own focus stop names
+     the shared ring explicitly. */
+  @media (forced-colors: none) {
+    .page-card:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .page-card:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   .page-card__icon {

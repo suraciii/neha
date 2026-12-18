@@ -584,19 +584,6 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .package-detail__script pre {
-    max-width: 100%;
-    margin: 0;
-    padding: var(--sp-3);
-    overflow: auto;
-    border-radius: var(--r-md);
-    background: var(--sunken);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
   .plugin-skill-editor {
     display: grid;
     gap: var(--sp-4);

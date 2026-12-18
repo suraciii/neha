@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 export interface ManualAddProps {
@@ -159,12 +160,13 @@ function CustomMcp(props: {
               </Field>
             </div>
             <Field label={t("integrations.token")}>
-              <Input
+              <PasswordInput
                 name="server_token"
-                type="password"
                 autocomplete="off"
                 value={token()}
                 onInput={(event) => setToken(event.currentTarget.value)}
+                showLabel={t("common.showSecret")}
+                hideLabel={t("common.hideSecret")}
               />
             </Field>
             <div class="plugin-manual__actions">

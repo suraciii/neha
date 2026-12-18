@@ -616,7 +616,7 @@ describe("the desktop Connect phone entry", () => {
     history.replaceState({}, "", "/");
   });
 
-  it("opens Settings at Account and the dialog from #connect-phone", async () => {
+  it("opens Settings at Account and the pairing subview from #connect-phone", async () => {
     history.replaceState({}, "", "/#connect-phone");
     vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
     const view = render(() => <App />);
@@ -624,10 +624,24 @@ describe("the desktop Connect phone entry", () => {
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     // The fragment is consumed at boot, so a refresh opens the plain Space.
     expect(location.hash).toBe("");
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Connect phone" })).toBeTruthy());
     await waitFor(() =>
       expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy(),
     );
+    // One modal only: the pairing replaces the Account pane inside Settings
+    // instead of opening a second dialog over it.
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("Connect phone");
+    flush(() => fireEvent.click(element(view, ".settings__back")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-phone-connect-open]")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector("[data-phone-connect-open]"),
+      ),
+    );
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(view.baseElement.textContent).toContain("Sessions");
   });
 
@@ -651,8 +665,12 @@ describe("the desktop Connect phone entry", () => {
     await waitFor(() => expect(request).toBeTruthy());
     request?.();
 
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Connect phone" })).toBeTruthy());
-    expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy(),
+    );
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("Connect phone");
   });
 
   it("ignores the deep link on a signed-out page", async () => {
@@ -662,6 +680,6 @@ describe("the desktop Connect phone entry", () => {
 
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(location.hash).toBe("");
-    expect(screen.queryByRole("dialog", { name: "Connect phone" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

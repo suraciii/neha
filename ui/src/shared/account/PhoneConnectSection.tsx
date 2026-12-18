@@ -35,8 +35,19 @@ export default function PhoneConnectSection(props: {
   // The shell's "Connect phone…" request: open the dialog directly, whether the
   // request arrives before this pane mounts or while it is already open.
   autoOpen?: boolean;
+  // The Settings pane opens the pairing in place as a subview instead of a
+  // second dialog: it owns the open state and draws the subview's head. Omitted
+  // (the Console page and the standalone tests) keeps the modal dialog.
+  inline?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [localOpen, setLocalOpen] = createSignal(false);
+  const open = () => props.open ?? localOpen();
+  const setOpen = (next: boolean) => {
+    if (props.onOpenChange !== undefined) props.onOpenChange(next);
+    else setLocalOpen(next);
+  };
   createEffect(
     () => props.autoOpen === true,
     (wanted) => {
@@ -103,28 +114,35 @@ export default function PhoneConnectSection(props: {
           </Disclosure>
         }
       >
-        <div class="settings-account__device">
-          <div class="row">
-            <span class="row__text">
-              <span class="row__name">{t("settings.account.phone.title")}</span>
-              <span class="row__meta">{t("settings.account.phone.note")}</span>
-            </span>
-            <div class="row__actions">
-              <Button variant="quiet" onClick={() => setOpen(true)}>
-                {t("settings.account.phone.open")}
-              </Button>
+        <Show
+          when={props.inline === true && open()}
+          fallback={
+            <div class="settings-account__device">
+              <div class="row">
+                <span class="row__text">
+                  <span class="row__name">{t("settings.account.phone.title")}</span>
+                  <span class="row__meta">{t("settings.account.phone.note")}</span>
+                </span>
+                <div class="row__actions">
+                  <Button variant="quiet" data-phone-connect-open="" onClick={() => setOpen(true)}>
+                    {t("settings.account.phone.open")}
+                  </Button>
+                </div>
+              </div>
+              <Show when={props.inline !== true && open()}>
+                <PhoneConnectView onClose={() => setOpen(false)} />
+              </Show>
             </div>
-          </div>
-          <Show when={open()}>
-            <PhoneConnectDialog onClose={() => setOpen(false)} />
-          </Show>
-        </div>
+          }
+        >
+          <PhoneConnectView inline onClose={() => setOpen(false)} />
+        </Show>
       </Show>
     </Show>
   );
 }
 
-function PhoneConnectDialog(props: { onClose: () => void }) {
+function PhoneConnectView(props: { inline?: boolean; onClose: () => void }) {
   const [state, setState] = createSignal<PairState>("opening");
   const [pair, setPair] = createSignal<ConnectPairResponse | null>(null);
   const [waiting, setWaiting] = createSignal<{ code: string; client: string } | null>(null);
@@ -329,6 +347,9 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
 
   onSettled(() => {
     void createPair();
+    // A pane subview takes the keyboard when it replaces the row that opened
+    // it; the modal shell focuses its own panel.
+    if (props.inline) page?.focus({ preventScroll: true });
   });
 
   onCleanup(() => {
@@ -407,120 +428,139 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
     </div>
   );
 
+  let page: HTMLDivElement | undefined;
+
+  const body = (
+    <div class="panel__form" aria-busy={busy() ? "true" : "false"}>
+      <Show when={state() === "opening"}>
+        <p class="panel__note" role="status">
+          {t("settings.account.phone.opening")}
+        </p>
+      </Show>
+
+      <Show when={state() === "idle" && pair()}>
+        {(answer) => (
+          <>
+            <div class="phone-connect__qr">
+              <p class="panel__note">{t("settings.account.phone.scan")}</p>
+              <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
+            </div>
+            <Disclosure
+              class="phone-connect__fallback"
+              title={t("settings.account.phone.cantScan")}
+            >
+              <div class="phone-connect__fallback-body">
+                <div class="field">
+                  <span class="field__label">{t("settings.account.phone.url")}</span>
+                  <code class="invite__link mono">{answer().connect_url}</code>
+                </div>
+                {manualEntry()}
+              </div>
+            </Disclosure>
+          </>
+        )}
+      </Show>
+
+      <Show when={state() === "waiting" && waiting()}>
+        {(entry) => (
+          <>
+            <p class="panel__note" role="status">
+              {t("settings.account.phone.waiting", { client: entry().client })}
+            </p>
+            <VerificationCode
+              class="phone-connect__code"
+              code={formatDeviceCode(entry().code)}
+              copyLabel={t("device.code.copy")}
+              copiedLabel={t("device.code.copied")}
+              failedLabel={t("device.code.copyFailed")}
+            />
+            <div class="invite__actions">
+              <Button
+                variant="quiet"
+                disabled={busy()}
+                onClick={() => void decide(false, entry().code)}
+              >
+                {t("settings.account.phone.deny")}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={busy()}
+                onClick={() => void decide(true, entry().code)}
+              >
+                {t("settings.account.phone.approve")}
+              </Button>
+            </div>
+            {manualEntry()}
+          </>
+        )}
+      </Show>
+
+      <Show when={state() === "approved"}>
+        <p class="panel__note" role="status">
+          {t("settings.account.phone.approved")}
+        </p>
+        <p class="panel__note">{t("settings.account.phone.approved.hint")}</p>
+      </Show>
+
+      <Show when={state() === "denied"}>
+        <p class="panel__note" role="status">
+          {t("settings.account.phone.denied")}
+        </p>
+        <p class="panel__note">{t("settings.account.phone.denied.hint")}</p>
+        <div class="invite__actions">
+          <Button variant="primary" onClick={() => void createPair()}>
+            {t("settings.account.phone.newCode")}
+          </Button>
+        </div>
+      </Show>
+
+      <Show when={state() === "expired"}>
+        <p class="panel__note" role="status">
+          {t("settings.account.phone.expired")}
+        </p>
+        <p class="panel__note">{t("settings.account.phone.expired.hint")}</p>
+        <div class="invite__actions">
+          <Button variant="primary" onClick={() => void createPair()}>
+            {t("settings.account.phone.newCode")}
+          </Button>
+        </div>
+      </Show>
+
+      <Show when={state() === "failed"}>
+        <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
+        <div class="invite__actions">
+          <Button variant="primary" onClick={() => void createPair()}>
+            {t("settings.account.phone.newCode")}
+          </Button>
+        </div>
+      </Show>
+
+      <Show when={state() === "waiting" || state() === "idle"}>
+        <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
+      </Show>
+    </div>
+  );
+
+  if (props.inline) {
+    return (
+      <div
+        class="phone-connect-page"
+        tabindex={-1}
+        ref={(element) => {
+          page = element;
+        }}
+      >
+        {body}
+      </div>
+    );
+  }
   return (
     <DialogShell
       title={t("settings.account.phone.title")}
       closeLabel={t("settings.account.phone.close")}
       onClose={props.onClose}
     >
-      <div class="panel__form" aria-busy={busy() ? "true" : "false"}>
-        <Show when={state() === "opening"}>
-          <p class="panel__note" role="status">
-            {t("settings.account.phone.opening")}
-          </p>
-        </Show>
-
-        <Show when={state() === "idle" && pair()}>
-          {(answer) => (
-            <>
-              <div class="phone-connect__qr">
-                <p class="panel__note">{t("settings.account.phone.scan")}</p>
-                <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
-              </div>
-              <Disclosure
-                class="phone-connect__fallback"
-                title={t("settings.account.phone.cantScan")}
-              >
-                <div class="phone-connect__fallback-body">
-                  <div class="field">
-                    <span class="field__label">{t("settings.account.phone.url")}</span>
-                    <code class="invite__link mono">{answer().connect_url}</code>
-                  </div>
-                  {manualEntry()}
-                </div>
-              </Disclosure>
-            </>
-          )}
-        </Show>
-
-        <Show when={state() === "waiting" && waiting()}>
-          {(entry) => (
-            <>
-              <p class="panel__note" role="status">
-                {t("settings.account.phone.waiting", { client: entry().client })}
-              </p>
-              <VerificationCode
-                class="phone-connect__code"
-                code={formatDeviceCode(entry().code)}
-                copyLabel={t("device.code.copy")}
-                copiedLabel={t("device.code.copied")}
-                failedLabel={t("device.code.copyFailed")}
-              />
-              <div class="invite__actions">
-                <Button
-                  variant="quiet"
-                  disabled={busy()}
-                  onClick={() => void decide(false, entry().code)}
-                >
-                  {t("settings.account.phone.deny")}
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={busy()}
-                  onClick={() => void decide(true, entry().code)}
-                >
-                  {t("settings.account.phone.approve")}
-                </Button>
-              </div>
-              {manualEntry()}
-            </>
-          )}
-        </Show>
-
-        <Show when={state() === "approved"}>
-          <p class="panel__note" role="status">
-            {t("settings.account.phone.approved")}
-          </p>
-          <p class="panel__note">{t("settings.account.phone.approved.hint")}</p>
-        </Show>
-
-        <Show when={state() === "denied"}>
-          <p class="panel__note" role="status">
-            {t("settings.account.phone.denied")}
-          </p>
-          <p class="panel__note">{t("settings.account.phone.denied.hint")}</p>
-          <div class="invite__actions">
-            <Button variant="primary" onClick={() => void createPair()}>
-              {t("settings.account.phone.newCode")}
-            </Button>
-          </div>
-        </Show>
-
-        <Show when={state() === "expired"}>
-          <p class="panel__note" role="status">
-            {t("settings.account.phone.expired")}
-          </p>
-          <p class="panel__note">{t("settings.account.phone.expired.hint")}</p>
-          <div class="invite__actions">
-            <Button variant="primary" onClick={() => void createPair()}>
-              {t("settings.account.phone.newCode")}
-            </Button>
-          </div>
-        </Show>
-
-        <Show when={state() === "failed"}>
-          <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
-          <div class="invite__actions">
-            <Button variant="primary" onClick={() => void createPair()}>
-              {t("settings.account.phone.newCode")}
-            </Button>
-          </div>
-        </Show>
-
-        <Show when={state() === "waiting" || state() === "idle"}>
-          <Show when={error()}>{(message) => <Banner tone="error">{message()}</Banner>}</Show>
-        </Show>
-      </div>
+      {body}
     </DialogShell>
   );
 }

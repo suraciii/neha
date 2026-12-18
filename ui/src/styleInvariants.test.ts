@@ -1690,11 +1690,11 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   {
     path: "pages/settings/ui/SettingsDialog.css",
-    selector: ".settings__item",
+    selector: ".settings__item, .settings__nav-link",
     prop: "min-height",
     value: "48px",
     media: ["(max-width: 900px)"],
-    reason: "settings navigation row hit area on a phone",
+    reason: "settings section row and mobile navigation link hit area on a phone",
   },
   // Compact inline actions and visual swatches with their own larger hit area.
   {
@@ -2269,6 +2269,38 @@ function heightValueAllowed(value: string): boolean {
   return !/\d+(?:\.\d+)?(?:px|rem|em|%|vh|dvh|vw)/.test(stripped);
 }
 
+// A pointer state sits on top of the element a selector otherwise names. The
+// resting identity is what decides whether two rules paint the same box, so
+// `:hover`, `:active`, and the `:not(...)` conditions that narrow them are
+// stripped before the selector is compared with its base. A state wrapped in
+// `:where(...)` / `:is(...)` leaves that wrapper empty and drops with it,
+// including a list whose every arm was a pointer state.
+function restingSelector(selector: string): string {
+  let result = "";
+  let index = 0;
+  while (index < selector.length) {
+    if (selector.startsWith(":not(", index)) {
+      let depth = 1;
+      index += 5;
+      while (index < selector.length && depth > 0) {
+        const char = selector[index];
+        if (char === "(") depth += 1;
+        else if (char === ")") depth -= 1;
+        index += 1;
+      }
+      continue;
+    }
+    result += selector[index];
+    index += 1;
+  }
+  return result
+    .replace(/:(?:hover|active)\b/g, "")
+    .replace(/:(?:where|is)\(\s*\)/g, "")
+    .replace(/:(?:where|is)\(\s*(?:,\s*)*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function borderShadowFindings(entries: FlatRule[]): string[] {
   const isBorder = (declaration: Declaration): boolean =>
     declaration.prop.startsWith("border") &&
@@ -2279,22 +2311,25 @@ function borderShadowFindings(entries: FlatRule[]): string[] {
   // Two rules split across a base block and a media block still land on one
   // element, so the choice is aggregated per selector within a file. One
   // element may be styled by several rules, and a comma list names several
-  // elements: aggregate per (file, selector arm) so a border on one arm and a
-  // shadow on another arm of the same list cannot slip past.
+  // elements: aggregate per (file, resting selector arm) so a border on the
+  // resting element and a shadow on its hover/active state cannot slip past,
+  // and a border on one arm and a shadow on another arm of the same list
+  // cannot either.
   const bySelector = new Map<string, { path: string; selector: string; entries: FlatRule[] }>();
   for (const entry of entries) {
     for (const arm of entry.selectors) {
-      const key = `${entry.path}\u0000${arm}`;
+      const resting = restingSelector(arm);
+      // A keyboard focus stop is the one place the shared ring stacks over a
+      // bordered field; nothing else mixes the two surfaces.
+      if (/:focus-visible|:focus-within/.test(resting)) continue;
+      const key = `${entry.path}\u0000${resting}`;
       const known = bySelector.get(key);
       if (known) known.entries.push(entry);
-      else bySelector.set(key, { path: entry.path, selector: arm, entries: [entry] });
+      else bySelector.set(key, { path: entry.path, selector: resting, entries: [entry] });
     }
   }
   const findings: string[] = [];
   for (const { path, selector, entries: scoped } of bySelector.values()) {
-    // A keyboard focus stop is the one place the shared ring stacks over a
-    // bordered field; nothing else mixes the two surfaces.
-    if (/:focus-visible|:focus-within/.test(selector)) continue;
     const border = scoped.some((entry) => entry.declarations.some(isBorder));
     const shadow = scoped.some((entry) => entry.declarations.some(isShadow));
     if (border && shadow) findings.push(`${path} :: ${selector}`);
@@ -2998,6 +3033,22 @@ describe("the stylesheet invariants", () => {
           border: 1px solid var(--line);
           box-shadow: var(--focus-ring);
         }
+        .probe-hover { border: 1px solid var(--line); }
+        .probe-hover:hover { box-shadow: var(--elev-card); }
+        .probe-hover-not { border: 1px solid var(--line); }
+        .probe-hover-not:hover:not(:disabled) { box-shadow: var(--elev-card); }
+        .probe-active { border: 1px solid var(--line); }
+        .probe-active:active { box-shadow: var(--elev-card); }
+        .probe-where-hover { border: 1px solid var(--line); }
+        .probe-where-hover:where(:hover) { box-shadow: var(--elev-card); }
+        .probe-is-hover { border: 1px solid var(--line); }
+        .probe-is-hover:is(:hover, :active) { box-shadow: var(--elev-card); }
+        .probe-not-focus { border: 1px solid var(--line); }
+        .probe-not-focus:hover:not(:focus-visible) { box-shadow: var(--elev-card); }
+        .probe-hover-border { border: 1px solid var(--line); }
+        .probe-hover-border:hover { border-color: var(--line-strong); }
+        .probe-hover-focus { border: 1px solid var(--line); }
+        .probe-hover-focus:hover:focus-visible { box-shadow: var(--focus-ring); }
       }
       @layer primitives {
         .probe-popover { border: 1px solid var(--line); }
@@ -3007,6 +3058,12 @@ describe("the stylesheet invariants", () => {
       "fixture.css :: .probe-mix",
       "fixture.css :: .probe-popover",
       "fixture.css :: .probe-focus-pair",
+      "fixture.css :: .probe-hover",
+      "fixture.css :: .probe-hover-not",
+      "fixture.css :: .probe-active",
+      "fixture.css :: .probe-where-hover",
+      "fixture.css :: .probe-is-hover",
+      "fixture.css :: .probe-not-focus",
     ]);
   });
 

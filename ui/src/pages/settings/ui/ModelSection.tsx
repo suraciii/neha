@@ -30,6 +30,7 @@ import {
 } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { formatMicroUsd } from "@/shared/lib/usage";
+import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
@@ -41,6 +42,7 @@ import ProviderConnectForm, {
   type ProviderConnectInput,
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
+import { LoadingState } from "@/shared/ui/Spinner";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsReadStatus } from "../model/store";
 import ModelConfigDialog from "./ModelConfigDialog";
@@ -173,10 +175,10 @@ export default function ModelSection(props: ModelSectionProps) {
     setConfiguring(null);
     if (!model) return;
     queueMicrotask(() => {
-      const row = Array.from(document.querySelectorAll<HTMLElement>(".model-row")).find(
-        (element) => element.dataset.model === model.id,
-      );
-      row?.querySelector<HTMLButtonElement>('button[aria-label^="Configure "]')?.focus();
+      // The gear carries the Model's id, so the same selector finds it whatever
+      // language the button's accessible name is in.
+      const escaped = model.id.replace(/["\\]/g, "\\$&");
+      document.querySelector<HTMLButtonElement>(`[data-model-configure="${escaped}"]`)?.focus();
     });
   }
 
@@ -471,38 +473,42 @@ export default function ModelSection(props: ModelSectionProps) {
               </Show>
             </Show>
             <Show when={props.deploymentCredit}>
-              {(credit) => (
-                <div class="model-credit">
-                  <div class="model-credit__line">
-                    <span>
-                      {t("settings.models.credit.progress", {
-                        remaining: formatMicroUsd(credit().remaining_micro_usd),
-                        granted: formatMicroUsd(credit().granted_micro_usd),
-                      })}
-                    </span>
-                    <Show when={credit().global_paused}>
-                      <span class="badge">{t("settings.models.deployment.paused")}</span>
-                    </Show>
-                    <Show when={!credit().global_paused && credit().suspended}>
-                      <span class="badge">{t("settings.models.deployment.suspended")}</span>
-                    </Show>
+              {(credit) => {
+                // The meter fills by what the Space has spent of its grant, the
+                // same reading as Usage: a grant of zero stays a full, spent bar.
+                const spentOfGrant = () =>
+                  t("settings.spaceUsage.credit.detail", {
+                    spent: formatMicroUsd(credit().spent_micro_usd),
+                    granted: formatMicroUsd(credit().granted_micro_usd),
+                  });
+                return (
+                  <div class="model-credit">
+                    <div class="model-credit__line">
+                      <span>
+                        {t("settings.spaceUsage.credit.remaining", {
+                          remaining: formatMicroUsd(credit().remaining_micro_usd),
+                        })}{" "}
+                        · {spentOfGrant()}
+                      </span>
+                      <Show when={credit().global_paused}>
+                        <Badge>{t("settings.models.deployment.paused")}</Badge>
+                      </Show>
+                      <Show when={!credit().global_paused && credit().suspended}>
+                        <Badge>{t("settings.models.deployment.suspended")}</Badge>
+                      </Show>
+                    </div>
+                    <Meter
+                      class="model-credit__meter"
+                      label={t("settings.spaceUsage.credit.title")}
+                      value={credit().spent_micro_usd}
+                      max={credit().granted_micro_usd}
+                      zeroMax="full"
+                      tone={credit().exhausted ? "danger" : "accent"}
+                      valueText={spentOfGrant()}
+                    />
                   </div>
-                  <Meter
-                    class="model-credit__meter"
-                    label={t("settings.models.credit.progress", {
-                      remaining: formatMicroUsd(credit().remaining_micro_usd),
-                      granted: formatMicroUsd(credit().granted_micro_usd),
-                    })}
-                    value={credit().remaining_micro_usd}
-                    max={credit().granted_micro_usd}
-                    zeroMax="full"
-                    valueText={t("settings.models.credit.progress", {
-                      remaining: formatMicroUsd(credit().remaining_micro_usd),
-                      granted: formatMicroUsd(credit().granted_micro_usd),
-                    })}
-                  />
-                </div>
-              )}
+                );
+              }}
             </Show>
           </div>
         </section>
@@ -520,9 +526,7 @@ export default function ModelSection(props: ModelSectionProps) {
           </Banner>
         </Show>
         <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
-          <p class="rows__empty" role="status">
-            {t("common.loading")}
-          </p>
+          <LoadingState class="rows__empty" label={t("common.loading")} />
         </Show>
 
         <Show when={note()}>

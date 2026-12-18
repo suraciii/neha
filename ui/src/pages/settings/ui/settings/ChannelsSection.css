@@ -77,8 +77,6 @@
 
   .channels-scan__expired,
   .channels-scan__loading {
-    display: grid;
-    place-items: center;
     width: 100%;
     min-height: 200px;
     padding: var(--sp-4);
@@ -89,7 +87,15 @@
     text-align: center;
   }
 
+  .channels-scan__expired {
+    display: grid;
+    place-items: center;
+  }
+
   .channels-scan__loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     color: var(--ink-2);
   }
 }

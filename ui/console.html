@@ -9,9 +9,12 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#ffffff" />
     <meta name="description" content="An AI assistant that is with you every day." />
+    <!-- No style-src 'unsafe-inline': the Console positions popovers and
+         applies Solid's style prop through CSSOM property writes, which CSP
+         does not gate; it never writes an inline style attribute or <style>. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; worker-src 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; worker-src 'none'"
     />
     <title>Neha</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />

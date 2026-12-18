@@ -15,19 +15,21 @@ export interface BadgeProps {
   count?: number;
   icon?: IconName;
   class?: string;
+  /** Render the pill as an ARIA note, for a marker that is read as one. */
+  note?: boolean;
+  ariaLabel?: string;
   children?: JSX.Element;
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
 export default function Badge(props: BadgeProps) {
   const tone = () => props.tone ?? "neutral";
-  return (
-    <span
-      {...dataAttrs(props)}
-      class={["badge", tone() !== "neutral" ? `badge--${tone()}` : "", props.class ?? ""]
-        .filter(Boolean)
-        .join(" ")}
-    >
+  const classes = () =>
+    ["badge", tone() !== "neutral" ? `badge--${tone()}` : "", props.class ?? ""]
+      .filter(Boolean)
+      .join(" ");
+  const content = () => (
+    <>
       <Show when={props.dot}>
         <span class="badge__dot" aria-hidden="true" />
       </Show>
@@ -36,6 +38,20 @@ export default function Badge(props: BadgeProps) {
       <Show when={props.count !== undefined}>
         <span class="badge__count">{props.count}</span>
       </Show>
-    </span>
+    </>
+  );
+  return (
+    <Show
+      when={props.note}
+      fallback={
+        <span {...dataAttrs(props)} class={classes()}>
+          {content()}
+        </span>
+      }
+    >
+      <span {...dataAttrs(props)} class={classes()} role="note" aria-label={props.ariaLabel}>
+        {content()}
+      </span>
+    </Show>
   );
 }

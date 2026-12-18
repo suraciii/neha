@@ -186,16 +186,11 @@ describe("the static style audit", () => {
       },
       {
         shell: "pages/desktop-launcher/ui/DesktopLauncher.tsx",
-        sheets: [
-          "shared/ui/Banner/Banner.css",
-          "shared/ui/Field/Field.css",
-          "shared/ui/FilterChip/FilterChip.css",
-          "shared/ui/Switch/Switch.css",
-        ],
+        sheets: ["shared/ui/Banner/Banner.css", "shared/ui/Field/Field.css"],
       },
       {
         shell: "pages/spaces/ui/SpacesMenu.tsx",
-        sheets: ["shared/ui/Field/Field.css", "shared/ui/Switch/Switch.css"],
+        sheets: ["shared/ui/Field/Field.css"],
       },
     ];
     const srcRoot = resolve(process.cwd(), "src");

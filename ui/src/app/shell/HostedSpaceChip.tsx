@@ -261,7 +261,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
             props.onSettings();
           }}
         >
-          <Icon name="settings" size="sm" />
+          <Icon name="gear" size="sm" />
           {t("spaces.hosted.settings")}
         </button>
       </Popover>

@@ -20,6 +20,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import Tooltip from "@/shared/ui/Tooltip";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
@@ -522,7 +523,7 @@ export default function UsageSection(props: {
   const multiSourceDay = (point: UsageSummaryResult["daily"][number]): boolean =>
     daySources(point).length > 1 || (showModel() && point.unpriced_calls > 0);
 
-  // The bar's title is a pointer extra only: a day with several paid sources
+  // The bar's tooltip is a pointer extra only: a day with several paid sources
   // expands to name each amount.
   const dailyTooltip = (point: UsageSummaryResult["daily"][number]): string => {
     if (runtimeOnly()) {
@@ -862,7 +863,10 @@ export default function UsageSection(props: {
                                 <>
                                   <span class="usage-daily__day">{chartDay(point.day)}</span>
                                   <Show when={!runtimeOnly()}>
-                                    <span class="usage-daily__track" title={dailyTooltip(point)}>
+                                    <Tooltip
+                                      content={dailyTooltip(point)}
+                                      class="usage-daily__track"
+                                    >
                                       <Show
                                         when={showModel() && point.deployment_cost_micro_usd > 0}
                                       >
@@ -905,7 +909,7 @@ export default function UsageSection(props: {
                                           }}
                                         />
                                       </Show>
-                                    </span>
+                                    </Tooltip>
                                   </Show>
                                   <span class="usage-daily__val">{dayAmount(point)}</span>
                                 </>

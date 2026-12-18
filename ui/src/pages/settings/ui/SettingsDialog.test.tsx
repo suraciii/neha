@@ -11,11 +11,14 @@ import {
   type Bot,
   type Computer,
   type DeploymentConfig,
+  type Model,
+  type Provider,
   type Session,
   type SpaceMember,
   type User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import type { SettingsSection } from "../model/settings";
 import type { AdminComputer } from "../model/store";
@@ -365,6 +368,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  forgetShortcutLayers();
   vi.restoreAllMocks();
 });
 
@@ -1478,5 +1482,111 @@ describe("SettingsDialog Computer pages", () => {
     expect(view.baseElement.querySelector(".dialog__head .settings__back")).toBeTruthy();
     expect(view.baseElement.querySelector(".computers-detail .settings__back")).toBeNull();
     expect(view.baseElement.querySelector(".page__head--inline")).toBeNull();
+  });
+});
+
+describe("SettingsDialog phone pairing", () => {
+  const localDeployment: DeploymentConfig = {
+    ...deployment,
+    deployment_mode: "local",
+    connect_enabled: true,
+    external_origin: "https://phone.space.test",
+  };
+
+  it("opens Connect phone in the Account pane with Back, Escape, and focus return", async () => {
+    vi.spyOn(api, "connectPair").mockResolvedValue({
+      nonce: "nonce-1",
+      connect_url: "https://phone.space.test/connect?pair=nonce-1",
+      expires_in: 300,
+    });
+    const view = renderDialog("account", {
+      mobile: true,
+      state: { deployment: localDeployment },
+    });
+
+    flush(() => fireEvent.click(button(view.baseElement, "Connect phone…")));
+    await waitFor(() => expect(view.baseElement.querySelector(".phone-connect__qr")).toBeTruthy());
+    // The pairing replaces the Account body: Settings is the only modal.
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Connect phone" })).toBeTruthy();
+    expect(view.baseElement.querySelectorAll(".dialog-layer")).toHaveLength(1);
+    expect(view.baseElement.querySelector(".settings-account")).toBeNull();
+    expect(view.baseElement.querySelector(".phone-connect-page")).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.baseElement.querySelector(".phone-connect-page")),
+    );
+
+    // Back leaves the subview and returns the keyboard to its opener.
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings-account")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector("[data-phone-connect-open]"),
+      ),
+    );
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    // Escape owns one step inside Settings instead of closing the dialog.
+    flush(() => fireEvent.click(button(view.baseElement, "Connect phone…")));
+    await waitFor(() => expect(view.baseElement.querySelector(".phone-connect__qr")).toBeTruthy());
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings-account")).toBeTruthy());
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.baseElement.querySelector("[data-phone-connect-open]"),
+      ),
+    );
+  });
+});
+
+describe("SettingsDialog personal Model focus", () => {
+  it("returns to a personal Model's gear in Chinese", async () => {
+    setLocale("zh-CN");
+    const personalProvider: Provider = {
+      id: "pp1",
+      protocol: "chat_completions",
+      base_url: "https://api.openai.com/v1",
+      vendor: "openai",
+      owner: "u1",
+      scope: "personal",
+    };
+    const personalModel: Model = {
+      id: "pm1",
+      name: "o3",
+      provider: "pp1",
+      context_limit: 128_000,
+      max_output: 8_192,
+      reads_images: false,
+      thinks: false,
+      tools: true,
+      thinking: null,
+      thinking_levels: [],
+      is_default: false,
+    };
+    const view = renderDialog("models", {
+      state: {
+        users,
+        allowPersonalProviders: true,
+        providers: [personalProvider],
+        models: [personalModel],
+        providersStatus: "ready",
+      },
+    });
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "我的模型" })));
+    const card = view.baseElement.querySelector<HTMLElement>(".provider-card");
+    if (!card) throw new Error("no personal Provider card");
+    flush(() => fireEvent.click(within(card).getByRole("button", { name: /展开 .* 的模型/ })));
+    const configure = within(card).getByRole("button", { name: "配置 o3" });
+    expect(configure.getAttribute("data-model-configure")).toBe("pm1");
+    flush(() => fireEvent.click(configure));
+    expect(view.baseElement.querySelector(".model-config")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("o3");
+
+    flush(() => fireEvent.click(element(view.baseElement, ".settings__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".model-config")).toBeNull());
+    const restored = view.baseElement.querySelector('[data-model-configure="pm1"]');
+    await waitFor(() => expect(document.activeElement).toBe(restored));
   });
 });

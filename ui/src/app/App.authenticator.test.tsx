@@ -1,16 +1,8 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { space, TOTP_CODE } from "@/test/fakeSpace";
-import {
-  button,
-  element,
-  maybeButton,
-  openSettingsSection,
-  panelText,
-  renderApp,
-  useView,
-} from "@/test/view";
+import { button, element, openSettingsSection, panelText, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -69,8 +61,12 @@ describe("Authenticator settings", () => {
         element(view, 'input[name="authenticator_confirm_code"]'),
       ),
     );
-    flush(() => fireEvent.click(button(view, "Copy key")));
-    await waitFor(() => expect(button(view, "Key copied")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Copy key" })),
+    );
+    await waitFor(() =>
+      expect(within(view.baseElement).getByRole("button", { name: "Key copied" })).toBeTruthy(),
+    );
     expect(writeText).toHaveBeenCalledWith(secret);
     flush(() =>
       fireEvent.input(element(view, 'input[name="authenticator_confirm_code"]'), {
@@ -83,7 +79,7 @@ describe("Authenticator settings", () => {
     expect(enabledRow?.querySelector(".detail-row__label")?.textContent).toBe("Authenticator");
     expect(enabledRow?.textContent).not.toContain("Authenticator —");
     expect(panelText(view, "Account")).not.toContain("JBSWY3DPEHPK3PXP");
-    expect(maybeButton(view, "Key copied")).toBeNull();
+    expect(within(view.baseElement).queryByRole("button", { name: "Key copied" })).toBeNull();
     expect(view.container.querySelector('input[name="authenticator_confirm_code"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Remove")));
     expect(space.sent).toEqual([{}, { code: "123456" }]);
@@ -101,7 +97,9 @@ describe("Authenticator settings", () => {
     flush(() => fireEvent.click(button(view, "Add an Authenticator")));
     await waitFor(() => expect(panelText(view, "Account")).toContain(secret));
 
-    flush(() => fireEvent.click(button(view, "Copy key")));
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Copy key" })),
+    );
     await waitFor(() =>
       expect(panelText(view, "Account")).toContain(
         "The key could not be copied. Select it and copy it yourself.",

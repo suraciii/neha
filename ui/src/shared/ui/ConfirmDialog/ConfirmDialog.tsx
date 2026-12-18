@@ -8,6 +8,10 @@ import "./ConfirmDialog.css";
 export interface ConfirmDialogProps {
   title: string;
   titleId?: string;
+  /** Id of the element that explains what the action does. */
+  describedBy?: string;
+  /** Caller class for the dialog surface (for example a dialog-specific hook). */
+  class?: string;
   /** Plain confirmation sentence shown above any children. */
   message?: string;
   /** Failure from the last attempt; announced as an alert. */
@@ -44,6 +48,8 @@ export default function ConfirmDialog(props: ConfirmDialogProps) {
     <DialogShell
       title={props.title}
       titleId={props.titleId}
+      describedBy={props.describedBy}
+      class={props.class}
       role="alertdialog"
       size={props.size ?? "sm"}
       closeLabel={props.closeLabel ?? props.cancelLabel}

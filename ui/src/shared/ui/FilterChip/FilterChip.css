@@ -34,9 +34,17 @@
   /* A chip that wraps a checkbox is a label; the ring follows the control it
      holds, because the label itself never takes focus. A button chip keeps the
      global keyboard-only ring. */
-  .chip--button:where(:has(input:focus-visible)) {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    .chip--button:where(:has(input:focus-visible)) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chip--button:where(:has(input:focus-visible)) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   .chip--button:hover {
@@ -66,12 +74,6 @@
     color: var(--ink-2);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
-  }
-
-  .chip--default {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent);
   }
 
   /* A press reads the same wherever it lands: every control gives one pixel. */

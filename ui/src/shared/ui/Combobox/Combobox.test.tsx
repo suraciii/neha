@@ -18,7 +18,9 @@ const ITEMS: ComboboxOption[] = [
   { value: "delta", label: "Delta", disabled: true },
 ];
 
-function picker(options: { groups?: boolean; disabled?: boolean; readonly?: boolean } = {}) {
+function picker(
+  options: { groups?: boolean; disabled?: boolean; readonly?: boolean; describedBy?: string } = {},
+) {
   const [value, setValue] = createSignal("alpha");
   const onChange = vi.fn((next: string) => setValue(next));
   const view = render(() => (
@@ -41,6 +43,7 @@ function picker(options: { groups?: boolean; disabled?: boolean; readonly?: bool
       }
       disabled={options.disabled}
       readonly={options.readonly}
+      describedBy={options.describedBy}
     />
   ));
   const trigger = () => view.container.querySelector<HTMLButtonElement>(".combobox__trigger");
@@ -72,7 +75,10 @@ describe("Combobox", () => {
 
     const input = await open();
     expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("role")).toBe("combobox");
     expect(input.getAttribute("aria-label")).toBe("Search models");
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("aria-autocomplete")).toBe("list");
     expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
 
     fireEvent.input(input, { target: { value: "be" } });
@@ -83,6 +89,8 @@ describe("Combobox", () => {
     flush();
     expect(listbox()).toBeNull();
     expect(document.querySelector(".empty-state__title")?.textContent).toBe("No models match");
+    expect(input.hasAttribute("aria-controls")).toBe(false);
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
     // Escape closes even from the empty state and gives the keyboard back.
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(trigger()?.getAttribute("aria-expanded")).toBe("false"));
@@ -122,6 +130,12 @@ describe("Combobox", () => {
     await waitFor(() => expect(trigger()?.textContent).toContain("Beta"));
     expect(field()).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger()));
+  });
+
+  it("passes the caller's description to the filter field", async () => {
+    const { field, open } = picker({ describedBy: "model-help" });
+    await open();
+    expect(field()?.getAttribute("aria-describedby")).toBe("model-help");
   });
 
   it("groups options, skips a disabled option, and supports the readonly display", async () => {
