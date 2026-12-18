@@ -928,6 +928,28 @@ pub(crate) fn lasting_scope_text(data: &ApprovalRequested) -> Option<String> {
     Some(scope_text(display))
 }
 
+/// Summarises an outgoing draft for a plain-text channel card.
+pub(crate) fn outgoing_draft_text(draft: &neha::record::OutgoingDraft) -> String {
+    let values = &draft.values;
+    let mut out = format!("外发草稿（{}）", one_line(&draft.source));
+    out.push_str(&format!("\n收件人：{}", one_line(&values.to)));
+    if let Some(subject) = values
+        .subject
+        .as_deref()
+        .map(one_line)
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str(&format!("\n主题：{}", truncate_chars(&subject, 200)));
+    }
+    if !values.body.trim().is_empty() {
+        out.push_str(&format!(
+            "\n正文：{}",
+            truncate_chars(&one_line(&values.body), 300)
+        ));
+    }
+    out
+}
+
 /// Truncates one approval summary to the length a channel card carries.
 pub(crate) fn truncate_summary(summary: &str) -> String {
     summary.chars().take(SUMMARY_TEXT_LIMIT).collect()
@@ -3057,7 +3079,15 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             if !approval_pending(server, data.approval).await {
                 return None;
             }
-            let lasting_scope = lasting_scope_text(&data);
+            let lasting_scope = data
+                .outgoing_draft
+                .is_none()
+                .then(|| lasting_scope_text(&data))
+                .flatten();
+            let summary = match &data.outgoing_draft {
+                Some(draft) => format!("{}\n{}", data.summary.trim(), outgoing_draft_text(draft)),
+                None => data.summary,
+            };
             Some(WaitingPayload {
                 run: data.run,
                 chat: data.chat,
@@ -3067,7 +3097,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 card: PendingCard::Approval {
                     approval: data.approval,
                     tool: data.tool,
-                    summary: data.summary,
+                    summary,
                     cwd: data.cwd,
                     cautions: data.cautions,
                     lasting_scope,
@@ -4829,6 +4859,8 @@ mod tests {
             decided: None,
             expires_at: None,
             review_reason: None,
+            outgoing_draft: None,
+            decided_outgoing_draft: None,
             expired: false,
             handoff: false,
             seq: Seq::from_i64(1).unwrap(),

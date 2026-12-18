@@ -338,6 +338,8 @@ impl SourceSpace {
         let has_v50_tables = V50_TABLES.iter().all(|table| tables.contains(*table));
         let has_v51_tables = V51_TABLES.iter().all(|table| tables.contains(*table));
         let has_v52_tables = V52_TABLES.iter().all(|table| tables.contains(*table));
+        let has_v56_tables = schema_version < crate::schema::PAGE_PUBLIC_LINKS_SCHEMA_VERSION
+            || V56_TABLES.iter().all(|table| tables.contains(*table));
         let fts_prefix = source_fts_prefix(schema_version);
         for table in &tables {
             require(
@@ -484,11 +486,12 @@ impl SourceSpace {
             || !has_v50_tables
             || !has_v51_tables
             || !has_v52_tables
-            || !has_v52_question_columns)
+            || !has_v52_question_columns
+            || !has_v56_tables)
             && floor_seq > Seq::ZERO
         {
             return Err(invalid(format!(
-                "source has pruned events (floor_seq = {}) and lacks schema 49/50/51/52 projection tables; open with this build first",
+                "source has pruned events (floor_seq = {}) and lacks schema 49/50/51/52/56 projection tables; open with this build first",
                 floor_seq.as_i64()
             )));
         }
@@ -498,6 +501,7 @@ impl SourceSpace {
             && has_v51_tables
             && has_v52_tables
             && has_v52_question_columns
+            && has_v56_tables
         {
             let metadata = sqlite::SqliteStore::read_projection_metadata_for_schema(
                 &mut connection,
@@ -509,7 +513,7 @@ impl SourceSpace {
                     "cannot read source projection trust metadata: {error}"
                 ))
             })?;
-            // Accepted schema 54 and 55 sources: rebuild when the source
+            // Accepted schema 56 and 57 sources: rebuild when the source
             // marker lags (`CatchUp`) or is untrusted (`Rebuild`), or when an
             // older source predates any additive projection table/column. Fail
             // closed on `Corrupt` (including a pruned source whose markers
@@ -533,7 +537,8 @@ impl SourceSpace {
             || !has_v50_tables
             || !has_v51_tables
             || !has_v52_tables
-            || !has_v52_question_columns;
+            || !has_v52_question_columns
+            || !has_v56_tables;
         let state = if rebuild_projections {
             if floor_seq > Seq::ZERO {
                 return Err(invalid(format!(
@@ -1266,8 +1271,11 @@ async fn postgres_v37_checksum(
 /// Additive Space columns that an N-1 stopped SQLite source may lack. When
 /// absent from the source, PostgreSQL supplies the column's `DEFAULT`; when
 /// present, migration copies them faithfully.
-const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 2] =
-    [("commands", "created_at"), ("messages", "files_json")];
+const OPTIONAL_SPACE_SOURCE_COLUMNS: [(&str, &str); 3] = [
+    ("commands", "created_at"),
+    ("messages", "files_json"),
+    ("runs", "finished_at"),
+];
 
 /// Retired columns present on an N-1 (schema 53) stopped SQLite source that
 /// were dropped in schema 54 and must be ignored when validating and copying
@@ -1287,8 +1295,7 @@ async fn build_space_plans(
     include_v45: bool,
     include_v56: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
-    let mut plans = Vec::new();
-    for table in SPACE_SOURCE_TABLES
+    let tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
         .chain(SPACE_TARGET_ONLY_TABLES)
         .chain(V37_TABLES)
@@ -1302,9 +1309,14 @@ async fn build_space_plans(
         .chain(V51_TABLES)
         .chain(V52_TABLES)
         .chain(V56_TABLES)
-    {
+        .collect();
+    let mut columns_by_table = target_columns_map(connection, &tables).await?;
+    let mut plans = Vec::with_capacity(tables.len());
+    for table in tables {
         let source_name = source_table_name(table, source_schema_version);
-        let columns = target_columns(connection, table).await?;
+        let columns = columns_by_table.remove(table).ok_or_else(|| {
+            MigrationError::Invalid(format!("PostgreSQL table {table} is missing"))
+        })?;
         require(
             columns
                 .first()
@@ -1353,44 +1365,57 @@ async fn build_space_plans(
                 || (!include_projections && V50_TABLES.contains(&table))
                 || (!include_projections && V51_TABLES.contains(&table))
                 || (!include_projections && V52_TABLES.contains(&table))
-                || (!include_v56 && V56_TABLES.contains(&table)),
+                || ((!include_projections || !include_v56) && V56_TABLES.contains(&table)),
         });
     }
     Ok(plans)
+}
+
+pub async fn target_columns_map(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<BTreeMap<String, Vec<TargetColumn>>, MigrationError> {
+    if tables.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT c.relname::text AS table_name, \
+                a.attname::text AS column_name, \
+                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+         ORDER BY c.relname, a.attnum",
+    )
+    .bind(tables)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut map: BTreeMap<String, Vec<TargetColumn>> = BTreeMap::new();
+    for row in rows {
+        let table_name: String = row.get("table_name");
+        map.entry(table_name).or_default().push(TargetColumn {
+            name: row.get("column_name"),
+            data_type: row.get("data_type"),
+        });
+    }
+    Ok(map)
 }
 
 pub async fn target_columns(
     connection: &mut PgConnection,
     table: &str,
 ) -> Result<Vec<TargetColumn>, MigrationError> {
-    let rows = sqlx::query(
-        "SELECT a.attname::text AS column_name, \
-                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type \
-         FROM pg_catalog.pg_attribute a \
-         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() \
-           AND c.relname = $1 \
-           AND c.relkind IN ('r', 'p', 'v', 'f') \
-           AND a.attnum > 0 \
-           AND NOT a.attisdropped \
-           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
-         ORDER BY a.attnum",
-    )
-    .bind(table)
-    .fetch_all(&mut *connection)
-    .await?;
-    require(!rows.is_empty(), || {
-        format!("PostgreSQL table {table} is missing")
-    })?;
-    Ok(rows
-        .into_iter()
-        .map(|row| TargetColumn {
-            name: row.get("column_name"),
-            data_type: row.get("data_type"),
-        })
-        .collect())
+    target_columns_map(connection, &[table])
+        .await?
+        .remove(table)
+        .ok_or_else(|| MigrationError::Invalid(format!("PostgreSQL table {table} is missing")))
 }
 
 pub fn validate_source_plan(
@@ -1502,7 +1527,7 @@ pub async fn verify_target_space_version(
 }
 
 /// Validates that target Space schema has v37, v38, v40, v42, v44, v45, v46,
-/// v48, v49, v50, v51, v52, v54, v55, and v56 objects present.
+/// v48, v49, v50, v51, v52, v54, v55, v56, and v57 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1523,9 +1548,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v54_schema_present(connection).await?
         || !postgres::v55_schema_present(connection).await?
         || !postgres::v56_schema_present(connection).await?
+        || !postgres::v57_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, or 56 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, or 57 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1610,36 +1636,80 @@ pub async fn table_exists(
     .await?)
 }
 
+/// Returns the subset of `tables` that exist in `current_schema()` and are
+/// visible to `current_user` under the same privilege filter as [`table_exists`].
+pub async fn existing_tables(
+    connection: &mut PgConnection,
+    tables: &[&str],
+) -> Result<BTreeSet<String>, MigrationError> {
+    if tables.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1) \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .bind(tables)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Returns whether any Space table in PostgreSQL already has rows for any of `space_ids`.
 pub async fn target_spaces_have_data(
     connection: &mut PgConnection,
     space_ids: &BTreeSet<Id>,
 ) -> Result<bool, MigrationError> {
+    if space_ids.is_empty() {
+        return Ok(false);
+    }
+    let all_tables: Vec<&str> = SPACE_SOURCE_TABLES
+        .into_iter()
+        .chain(SPACE_TARGET_ONLY_TABLES)
+        .chain(V37_TABLES)
+        .chain(V38_TABLES)
+        .chain(V38_PROJECTION_TABLES)
+        .chain(V40_TABLES)
+        .chain(V42_TABLES)
+        .chain(V44_TABLES)
+        .chain(V45_TABLES)
+        .chain(V50_TABLES)
+        .chain(V51_TABLES)
+        .chain(V52_TABLES)
+        .chain(V56_TABLES)
+        .chain(SPACE_SKIPPED_TABLES)
+        .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
+        .collect();
+    let present = existing_tables(connection, &all_tables).await?;
+    let checks: Vec<String> = all_tables
+        .into_iter()
+        .filter(|table| present.contains(*table))
+        .map(|table| {
+            format!(
+                "EXISTS(SELECT 1 FROM {} WHERE space_id = $1)",
+                quote_ident(table)
+            )
+        })
+        .collect();
+    if checks.is_empty() {
+        return Ok(false);
+    }
+    let sql = format!("SELECT {}", checks.join(" OR "));
     for space in space_ids {
         set_space_scope(connection, *space).await?;
-        for table in SPACE_SOURCE_TABLES
-            .into_iter()
-            .chain(SPACE_TARGET_ONLY_TABLES)
-            .chain(V37_TABLES)
-            .chain(V38_TABLES)
-            .chain(V38_PROJECTION_TABLES)
-            .chain(V40_TABLES)
-            .chain(V42_TABLES)
-            .chain(V44_TABLES)
-            .chain(V45_TABLES)
-            .chain(V50_TABLES)
-            .chain(V51_TABLES)
-            .chain(V52_TABLES)
-            .chain(V56_TABLES)
-            .chain(SPACE_SKIPPED_TABLES)
-            .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
-        {
-            if table_exists(connection, table).await? {
-                let count = count_target_space(connection, table, *space).await?;
-                if count > 0 {
-                    return Ok(true);
-                }
-            }
+        let has_data: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(*space.as_uuid())
+            .fetch_one(&mut *connection)
+            .await?;
+        if has_data {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -2050,50 +2120,42 @@ fn add_source_value(
     Ok(())
 }
 
+/// Removes one Space's target rows inside an owner-role transaction (used by
+/// atomic small `--resume`). Because the caller connects as the schema owner,
+/// `events` is cleared directly without any runtime-role GUC bypass; the
+/// caller must already have called [`set_space_scope`] so `NOSUPERUSER
+/// NOBYPASSRLS` owners satisfy `FORCE ROW LEVEL SECURITY`.
 async fn delete_space_rows(
-    target: &mut PgConnection,
+    owner_tx: &mut PgConnection,
     plans: &[TablePlan],
     space: Id,
 ) -> Result<(), MigrationError> {
-    // `events` is append-only for the runtime role. An offline resume clears it
-    // through the owner-owned guard, which accepts this explicit transaction
-    // scope in place of a draining lease.
-    sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
-        .execute(&mut *target)
-        .await?;
     for plan in plans.iter().rev() {
-        if plan.target == "events" {
-            sqlx::query("SELECT neha_purge_space_events($1::uuid)")
-                .bind(*space.as_uuid())
-                .execute(&mut *target)
-                .await?;
-        } else {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DELETE FROM {} WHERE space_id = $1::uuid",
-                quote_ident(&plan.target)
-            )))
-            .bind(*space.as_uuid())
-            .execute(&mut *target)
-            .await?;
-        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {} WHERE space_id = $1::uuid",
+            quote_ident(&plan.target)
+        )))
+        .bind(*space.as_uuid())
+        .execute(&mut *owner_tx)
+        .await?;
     }
-    if table_exists(target, "space_worker_cleanups").await? {
+    if table_exists(owner_tx, "space_worker_cleanups").await? {
         sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
             .bind(*space.as_uuid())
-            .execute(&mut *target)
+            .execute(&mut *owner_tx)
             .await?;
     }
-    // On an expanded pre-contract 53/53 target, reverse DELETE triggers on
-    // clean tables already mirror deletes into `proj_*`; also drain any stray
-    // legacy rows if a partial prior run left them behind.
+    // On an expanded pre-contract target, reverse DELETE triggers on clean
+    // tables already mirror deletes into `proj_*`; also drain any stray legacy
+    // rows if a partial prior run left them behind.
     for (legacy, _) in V54_TABLE_RENAMES {
-        if table_exists(target, legacy).await? {
+        if table_exists(owner_tx, legacy).await? {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {} WHERE space_id = $1::uuid",
                 quote_ident(legacy)
             )))
             .bind(*space.as_uuid())
-            .execute(&mut *target)
+            .execute(&mut *owner_tx)
             .await?;
         }
     }
@@ -2101,29 +2163,35 @@ async fn delete_space_rows(
 }
 
 /// Removes one Space's target rows in bounded `DELETE_BATCH_ROWS` transactions
-/// (using `neha_purge_space_events_batch` for `events`) so cleanup or large
-/// `--resume` never triggers single-transaction WAL bloat.
+/// through the schema owner pool so cleanup or large `--resume` deletes
+/// `events` directly without any runtime-role GUC bypass and without
+/// single-transaction WAL bloat.
 async fn delete_space_rows_chunked(
-    runtime: &PgPool,
+    owner: &PgPool,
     plans: &[TablePlan],
     space: Id,
 ) -> Result<(), MigrationError> {
     for plan in plans.iter().rev() {
         if plan.target == "events" {
             loop {
-                let mut tx = runtime.begin().await?;
+                let mut tx = owner.begin().await?;
                 set_space_scope(&mut tx, space).await?;
-                sqlx::query("SELECT set_config('neha.migration_resume', 'events', true)")
-                    .execute(&mut *tx)
-                    .await?;
-                let deleted: i64 =
-                    sqlx::query_scalar("SELECT neha_purge_space_events_batch($1::uuid, $2)")
-                        .bind(*space.as_uuid())
-                        .bind(DELETE_BATCH_ROWS)
-                        .fetch_one(&mut *tx)
-                        .await?;
+                let result = sqlx::query(
+                    "WITH doomed AS ( \
+                         SELECT seq FROM events \
+                         WHERE space_id = $1::uuid \
+                         ORDER BY seq ASC \
+                         LIMIT $2 \
+                     ) \
+                     DELETE FROM events \
+                     WHERE space_id = $1::uuid AND seq IN (SELECT seq FROM doomed)",
+                )
+                .bind(*space.as_uuid())
+                .bind(i64::from(DELETE_BATCH_ROWS))
+                .execute(&mut *tx)
+                .await?;
                 tx.commit().await?;
-                if deleted < i64::from(DELETE_BATCH_ROWS) {
+                if result.rows_affected() < u64::try_from(DELETE_BATCH_ROWS).unwrap_or(u64::MAX) {
                     break;
                 }
             }
@@ -2134,7 +2202,7 @@ async fn delete_space_rows_chunked(
                  (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
             );
             loop {
-                let mut tx = runtime.begin().await?;
+                let mut tx = owner.begin().await?;
                 set_space_scope(&mut tx, space).await?;
                 let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(*space.as_uuid())
@@ -2149,11 +2217,11 @@ async fn delete_space_rows_chunked(
         }
     }
     {
-        let mut check = runtime.acquire().await?;
+        let mut check = owner.acquire().await?;
         let exists = table_exists(&mut check, "space_worker_cleanups").await?;
         drop(check);
         if exists {
-            let mut tx = runtime.begin().await?;
+            let mut tx = owner.begin().await?;
             set_space_scope(&mut tx, space).await?;
             sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1::uuid")
                 .bind(*space.as_uuid())
@@ -2163,7 +2231,7 @@ async fn delete_space_rows_chunked(
         }
     }
     for (legacy, _) in V54_TABLE_RENAMES {
-        let mut check = runtime.acquire().await?;
+        let mut check = owner.acquire().await?;
         let exists = table_exists(&mut check, legacy).await?;
         drop(check);
         if !exists {
@@ -2175,7 +2243,7 @@ async fn delete_space_rows_chunked(
              (SELECT ctid FROM {quoted} WHERE space_id = $1::uuid LIMIT $2)"
         );
         loop {
-            let mut tx = runtime.begin().await?;
+            let mut tx = owner.begin().await?;
             set_space_scope(&mut tx, space).await?;
             let result = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(*space.as_uuid())
@@ -2195,15 +2263,19 @@ async fn delete_space_rows_chunked(
 ///
 /// Fresh migrations (`!options.resume`) and large `--resume` runs
 /// (`> RESUME_ATOMIC_ROW_LIMIT` source rows) copy in bounded per-batch
-/// transactions (`<= COPY_BATCH_ROWS` rows/tx) to avoid single-transaction WAL
-/// bloat and `statement_timeout`. Any failure in the chunked path (fresh or
-/// large `--resume`) cleans up every partially committed chunk via
-/// [`delete_space_rows_chunked`] so no unverified rows remain. Small `--resume`
-/// runs execute in a single atomic transaction so a failed resume preserves
-/// prior target rows.
+/// transactions (`<= COPY_BATCH_ROWS` rows/tx) through `runtime` to avoid
+/// single-transaction WAL bloat and `statement_timeout`. Any failure in the
+/// chunked path (fresh or large `--resume`) cleans up every partially committed
+/// chunk through `owner` via [`delete_space_rows_chunked`] so no unverified
+/// rows remain. Small `--resume` runs execute in a single atomic transaction on
+/// `owner` (scoped by [`set_space_scope`] under `FORCE RLS`) so a failed resume
+/// preserves prior target rows without needing any runtime-role event-delete
+/// bypass.
+#[allow(clippy::too_many_arguments)]
 pub async fn migrate_space(
     source: &SourceSpace,
     plans: &[TablePlan],
+    owner: &PgPool,
     runtime: &PgPool,
     keys: &SpaceKeyConfig,
     space_min_reader_version: i64,
@@ -2241,7 +2313,7 @@ pub async fn migrate_space(
     let atomic_small_resume =
         options.resume && source.total_source_rows() <= RESUME_ATOMIC_ROW_LIMIT;
     let counts = if atomic_small_resume {
-        let mut transaction = runtime.begin().await?;
+        let mut transaction = owner.begin().await?;
         set_space_scope(&mut transaction, source.id).await?;
         delete_space_rows(&mut transaction, plans, source.id).await?;
         for plan in plans {
@@ -2287,7 +2359,7 @@ pub async fn migrate_space(
         counts
     } else {
         if options.resume {
-            delete_space_rows_chunked(runtime, plans, source.id).await?;
+            delete_space_rows_chunked(owner, plans, source.id).await?;
         }
         let chunked_outcome: Result<Vec<TableVerification>, MigrationError> = async {
             for plan in plans {
@@ -2344,7 +2416,7 @@ pub async fn migrate_space(
                 // Prior target rows for a large `--resume` were already cleared
                 // above; always purge any partially committed chunks so no
                 // unverified rows remain in PostgreSQL.
-                let _ = delete_space_rows_chunked(runtime, plans, source.id).await;
+                let _ = delete_space_rows_chunked(owner, plans, source.id).await;
                 return Err(error);
             }
         }
@@ -3313,15 +3385,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schema_fifty_five_source_without_the_public_link_table_loads_as_optional() {
+    async fn schema_fifty_six_source_loads_without_finished_at_and_rebuilds_when_public_links_missing()
+     {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = crate::store::Store::open(&home).await.unwrap();
+        let projected = crate::store::ProjectedStore::open(store.backend())
+            .await
+            .unwrap();
         let owner = Id::new();
-        store
+        projected
             .append(crate::store::AppendRequest::new(
                 Id::new(),
-                "public-link-optional".to_owned(),
+                "v56-source-boundary".to_owned(),
                 vec![neha::record::EventDraft::new(
                     neha::record::EventKind::UserJoined,
                     neha::record::Author::User(owner),
@@ -3330,43 +3406,93 @@ mod tests {
             ))
             .await
             .unwrap();
+        drop(projected);
         store.close().await.unwrap();
 
-        // A stopped N-1 Space predates the schema 56 projection: its record
-        // cannot hold a public-link event, so the missing table is not damage.
         let db_path = dir.path().join("db").join(DATABASE_FILE);
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
+
+        // 1. A schema 55 source is now older than N-1 (56) and must be refused.
         for sql in [
-            "DROP TABLE page_public_links".to_owned(),
-            "PRAGMA user_version = 55".to_owned(),
-            "UPDATE meta SET value = '55' WHERE key = 'min_reader_version'".to_owned(),
+            "PRAGMA user_version = 55",
+            "UPDATE meta SET value = '55' WHERE key = 'min_reader_version'",
         ] {
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .execute(&mut conn)
-                .await
-                .unwrap();
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        }
+        conn.close().await.unwrap();
+        let refused = match SourceSpace::load(dir.path(), None).await {
+            Ok(_) => panic!("a schema 55 source must be refused once N-1 is 56"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            refused.contains("schema version 55"),
+            "unexpected schema 55 refusal: {refused}"
+        );
+
+        // 2. An authentic N-1 schema 56 source (lacking `runs.finished_at` and
+        //    the v57 indexes, keeping `page_public_links`) loads cleanly without
+        //    rebuilding projections.
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        for sql in [
+            "DROP INDEX IF EXISTS messages_bot_chat",
+            "DROP INDEX IF EXISTS messages_handoff_chat",
+            "DROP INDEX IF EXISTS file_scopes_author_chat",
+            "ALTER TABLE runs DROP COLUMN finished_at",
+            "PRAGMA user_version = 56",
+            "UPDATE meta SET value = '56' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
 
         let source = SourceSpace::load(dir.path(), None)
             .await
-            .expect("a schema 55 source without page_public_links loads");
-        assert_eq!(source.schema_version, 55);
+            .expect("a certified N-1 schema 56 source without runs.finished_at loads");
+        assert_eq!(source.schema_version, 56);
         assert!(
-            !source.columns.contains_key("page_public_links"),
+            !source.rebuild_projections,
+            "certified N-1 schema 56 source copies directly without rebuild"
+        );
+        assert!(source.can_copy_v56());
+        assert!(
+            !source
+                .columns
+                .get("runs")
+                .is_some_and(|cols| cols.contains("finished_at")),
+            "v56 source lacks runs.finished_at"
+        );
+
+        // 3. A schema 56 source missing `page_public_links` triggers projection
+        //    rebuild cleanly instead of failing plan validation.
+        let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE page_public_links")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        let rebuilt = SourceSpace::load(dir.path(), None)
+            .await
+            .expect("a schema 56 source missing page_public_links falls back to rebuild");
+        assert!(
+            rebuilt.rebuild_projections,
+            "missing page_public_links on schema 56+ must trigger projection rebuild"
+        );
+        assert!(
+            !rebuilt.columns.contains_key("page_public_links"),
             "the absent table is not inspected"
         );
-        assert!(
-            !source.can_copy_v56(),
-            "a source that predates schema 56 has no link rows to copy"
-        );
         let mut report = String::new();
-        source.render_source_only(&mut report);
+        rebuilt.render_source_only(&mut report);
         assert!(
             report.contains("page_public_links: 0 -> -"),
-            "the dry run lists the optional table: {report}"
+            "the dry run lists the missing table: {report}"
         );
     }
 }

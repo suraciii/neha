@@ -3986,9 +3986,13 @@ def png(w, h):
             + chunk(b"IEND", b""))
 
 pid_file = os.environ.get("FAKE_PID_FILE")
+def write_atomic(path, text):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
 if pid_file:
-    with open(pid_file, "w") as handle:
-        handle.write(str(os.getpid()))
+    write_atomic(pid_file, str(os.getpid()))
 marker = os.environ.get("FAKE_MARKER_FILE")
 call_log = os.environ.get("FAKE_CALL_LOG")
 pending_list = None
@@ -4087,14 +4091,12 @@ for line in sys.stdin:
             }})
         elif name == "slow":
             if marker:
-                with open(marker, "w") as handle:
-                    handle.write(str(os.getpid()))
+                write_atomic(marker, str(os.getpid()))
             time.sleep(30)
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
         elif name == "cancellable":
             if marker:
-                with open(marker, "w") as handle:
-                    handle.write(str(os.getpid()))
+                write_atomic(marker, str(os.getpid()))
             deadline = time.time() + 20
             settled = False
             while time.time() < deadline:
@@ -4112,8 +4114,7 @@ for line in sys.stdin:
                 send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
         elif name == "late_cancellable":
             if marker:
-                with open(marker, "w") as handle:
-                    handle.write(str(os.getpid()))
+                write_atomic(marker, str(os.getpid()))
             deadline = time.time() + 20
             while time.time() < deadline:
                 ready, _, _ = select.select([sys.stdin], [], [], 0.1)
@@ -4462,6 +4463,19 @@ for line in sys.stdin:
             host.shutdown().await;
         }
 
+        async fn wait_for_pid_file(path: &std::path::Path, message: &str) -> i32 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Ok(raw) = std::fs::read_to_string(path)
+                    && let Ok(pid) = raw.trim().parse::<i32>()
+                {
+                    return pid;
+                }
+                assert!(Instant::now() < deadline, "{message}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
         #[tokio::test]
         async fn cancelling_an_in_flight_call_stops_its_server() {
             let directory = tempfile::tempdir().unwrap();
@@ -4471,16 +4485,7 @@ for line in sys.stdin:
                 tokio::spawn(async move { host.call(7, "fake", "slow", json!({})).await })
             };
             let marker = directory.path().join("marker");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !marker.exists() && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(marker.exists(), "the slow call reached the server");
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid = wait_for_pid_file(&marker, "the slow call reached the server").await;
             host.cancel(7);
             let result = tokio::time::timeout(Duration::from_secs(5), worker)
                 .await
@@ -4541,16 +4546,7 @@ for line in sys.stdin:
                 tokio::spawn(async move { host.call(43, "fake", "slow", json!({})).await })
             };
             let marker = directory.path().join("marker");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !marker.exists() && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(marker.exists(), "the slow call reached the server");
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid = wait_for_pid_file(&marker, "the slow call reached the server").await;
             let queued = notify_call_wait_for_test(44);
             let second = {
                 let host = host.clone();
@@ -4682,16 +4678,7 @@ for line in sys.stdin:
                 tokio::spawn(async move { host.call(45, "fake", "slow", json!({})).await })
             };
             let marker = directory.path().join("marker");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !marker.exists() && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(marker.exists(), "the slow call reached the server");
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid = wait_for_pid_file(&marker, "the slow call reached the server").await;
             host.shutdown().await;
             let result = tokio::time::timeout(Duration::from_secs(5), worker)
                 .await
@@ -4820,16 +4807,7 @@ for line in sys.stdin:
                 tokio::spawn(async move { host.call(60, "fake", "cancellable", json!({})).await })
             };
             let marker = directory.path().join("marker");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !marker.exists() && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(marker.exists(), "the cancellable call reached the server");
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid = wait_for_pid_file(&marker, "the cancellable call reached the server").await;
             host.cancel(60);
             let result = tokio::time::timeout(Duration::from_secs(5), worker)
                 .await
@@ -4866,19 +4844,8 @@ for line in sys.stdin:
                 )
             };
             let marker = directory.path().join("marker");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !marker.exists() && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert!(
-                marker.exists(),
-                "the late-cancelling call reached the server"
-            );
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid =
+                wait_for_pid_file(&marker, "the late-cancelling call reached the server").await;
             host.cancel(64);
             let result = tokio::time::timeout(Duration::from_secs(5), worker)
                 .await
@@ -4917,11 +4884,7 @@ for line in sys.stdin:
                 "the configured call timeout fires: {error}"
             );
             let marker = directory.path().join("marker");
-            let pid: i32 = std::fs::read_to_string(&marker)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid = wait_for_pid_file(&marker, "the timed-out call reached the server").await;
             assert!(
                 !process_dead(pid),
                 "the server settled the timed-out call and stayed alive"

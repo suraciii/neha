@@ -216,3 +216,174 @@ fn package_and_skill_updates_keep_identities_bindings_and_rules_on_replay() {
     assert_eq!(old.plugins[0].version.as_deref(), Some("1.0.0"));
     assert_eq!(old.skill(skill).unwrap().description, "Old description.");
 }
+
+#[test]
+fn script_external_read_history_survives_restoring_the_same_bytes() {
+    let owner = Id::new();
+    let mut state = State::default();
+    let skill = Id::new();
+    let x_sha = "a".repeat(64);
+    let y_sha = "b".repeat(64);
+    let apply = |state: &mut State,
+                 kind: EventKind,
+                 sha: &str,
+                 external_read: bool,
+                 always_ask: bool,
+                 outgoing_draft: bool,
+                 seq: i64| {
+        let mut script = serde_json::json!({
+            "name": "mail-read.sh",
+            "sha256": sha,
+            "external_read": external_read,
+            "always_ask": always_ask,
+        });
+        if outgoing_draft {
+            script["outgoing_draft"] = serde_json::json!({
+                "source": "email",
+                "kind": "email",
+                "flags": {
+                    "to": "--to",
+                    "subject": "--subject",
+                    "body": "--body",
+                },
+            });
+        }
+        state
+            .apply(&event(
+                kind,
+                Author::User(owner),
+                serde_json::json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "email",
+                    "description": "Mail",
+                    "body": "Mail",
+                    "scripts": [script],
+                }),
+                seq,
+            ))
+            .unwrap();
+    };
+    apply(
+        &mut state,
+        EventKind::SkillAdded,
+        &x_sha,
+        true,
+        true,
+        true,
+        1,
+    );
+    assert!(state.skills[0].scripts[0].external_read);
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &y_sha,
+        false,
+        false,
+        false,
+        2,
+    );
+    assert!(
+        !state.skills[0].scripts[0].external_read
+            && !state.skills[0].scripts[0].always_ask
+            && state.skills[0].scripts[0].outgoing_draft.is_none(),
+        "new bytes that never declared protection stay ordinary"
+    );
+    assert!(!crate::state::taint::skill_script_external_read(
+        &state,
+        Some(skill),
+        Some("mail-read.sh"),
+        Some(&y_sha)
+    ));
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &x_sha,
+        false,
+        false,
+        false,
+        3,
+    );
+
+    assert!(
+        state.skills[0].scripts[0].external_read
+            && state.skills[0].scripts[0].always_ask
+            && state.skills[0].scripts[0].outgoing_draft.is_some(),
+        "restoring the earlier bytes restores their full safety metadata"
+    );
+    assert!(
+        crate::state::taint::skill_script_external_read(
+            &state,
+            Some(skill),
+            Some("mail-read.sh"),
+            Some(&x_sha)
+        ),
+        "restoring the earlier bytes must not erase their external-read history"
+    );
+}
+
+#[test]
+fn script_outgoing_draft_history_keeps_the_strongest_declaration() {
+    let owner = Id::new();
+    let skill = Id::new();
+    let sha = "c".repeat(64);
+    let mut state = State::default();
+    let apply = |state: &mut State, kind: EventKind, fields: &[(&str, &str)], seq: i64| {
+        let flags: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|(field, flag)| ((*field).to_owned(), serde_json::json!(flag)))
+            .collect();
+        state
+            .apply(&event(
+                kind,
+                Author::User(owner),
+                serde_json::json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "email",
+                    "description": "Mail",
+                    "body": "Mail",
+                    "scripts": [{
+                        "name": "mail-send.sh",
+                        "sha256": sha,
+                        "outgoing_draft": {
+                            "source": "email",
+                            "kind": "email",
+                            "flags": flags,
+                        },
+                    }],
+                }),
+                seq,
+            ))
+            .unwrap();
+    };
+    apply(
+        &mut state,
+        EventKind::SkillAdded,
+        &[("to", "--to"), ("subject", "--subject")],
+        1,
+    );
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &[("to", "--to"), ("subject", "--subject"), ("body", "--body")],
+        2,
+    );
+    let strong = state.skills[0].scripts[0]
+        .outgoing_draft
+        .as_ref()
+        .expect("a stronger declaration is kept");
+    assert!(strong.flags.contains_key("body"));
+
+    apply(
+        &mut state,
+        EventKind::SkillUpdated,
+        &[("to", "--to"), ("subject", "--subject")],
+        3,
+    );
+    let current = state.skills[0].scripts[0]
+        .outgoing_draft
+        .as_ref()
+        .expect("a weaker declaration cannot downgrade the recorded one");
+    assert!(current.flags.contains_key("body"));
+}

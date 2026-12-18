@@ -227,6 +227,20 @@ impl McpServerView {
 /// The most MCP servers one Space connects.
 pub const MAX_MCP_SERVERS: usize = 64;
 
+/// The immutable strongest safety metadata one script digest declared.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptSafetyRecord {
+    /// Whether the script reads content from outside the Computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external_read: bool,
+    /// Whether every run forces an Approval without a lasting scope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_ask: bool,
+    /// The editable outgoing draft the script sends, when it sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing_draft: Option<neha::record::OutgoingDraftSpec>,
+}
+
 /// An installed package.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginView {
@@ -253,6 +267,13 @@ pub struct PluginView {
     pub servers: Vec<Id>,
     /// The skills it brought.
     pub skills: Vec<Id>,
+    /// MCP tools whose calls become editable outgoing drafts.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_outgoing_drafts: std::collections::BTreeMap<String, neha::record::OutgoingDraftSpec>,
+    /// The package declared MCP outgoing drafts that could not be trusted, so
+    /// every MCP tool it brought keeps an ordinary forced approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_outgoing_drafts_forced: bool,
     /// The parts the install skipped, one line each.
     #[serde(default)]
     pub skipped: Vec<String>,
@@ -278,6 +299,16 @@ pub struct SkillView {
     pub body: String,
     /// The scripts it carries, each stored in the File store by digest.
     pub scripts: Vec<neha::record::SkillScript>,
+    /// Immutable safety history for scripts this Skill has carried.
+    ///
+    /// Each entry binds one script name and digest to whether the Skill ever
+    /// declared safety metadata. The projection stores it in the existing
+    /// `scripts_json` column, so no SQL column is added; it survives a plugin
+    /// replacing the bytes and later restoring the same ones. Records are
+    /// kept only for protective declarations and only grow stronger, so a
+    /// later manifest cannot wash historical taint or remove a gate.
+    #[serde(default, skip)]
+    pub script_safety_history: std::collections::BTreeMap<String, ScriptSafetyRecord>,
     /// The reference documents it carries, each stored by digest.
     #[serde(default)]
     pub references: Vec<SkillFile>,

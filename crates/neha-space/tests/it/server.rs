@@ -1661,7 +1661,10 @@ async fn wait_status(socket: &mut Socket, run: Id, status: &str) -> Value {
             &mut events,
             deadline,
             |event: &neha::record::Event| event.data["run"] == json!(run),
-            &format!("run {run} never became {status}"),
+            &format!(
+                "run {run} never became {status} (last status: {})",
+                shown["status"]
+            ),
         )
         .await;
     }
@@ -1749,6 +1752,7 @@ async fn allow_first_use(socket: &mut Socket, chat: Id) -> Id {
                     approval,
                     allow: true,
                     lasting: false,
+                    outgoing_draft: None,
                 },
             )
             .await;
@@ -3874,6 +3878,7 @@ async fn decide_approval(socket: &mut Socket, approval: Id, allow: bool, lasting
             approval,
             allow,
             lasting,
+            outgoing_draft: None,
         },
     )
     .await

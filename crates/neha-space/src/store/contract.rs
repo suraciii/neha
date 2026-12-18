@@ -28,10 +28,10 @@ mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
-    _directory: TempDir,
     pub(super) home: Home,
     pub(super) store: Arc<Store>,
     pub(super) identity: Arc<Identity>,
+    _directory: TempDir,
 }
 
 #[cfg(feature = "postgres")]

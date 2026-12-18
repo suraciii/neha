@@ -3442,6 +3442,7 @@ async fn a_hosted_approval_does_not_start_the_worker_until_allowed() {
             approval,
             allow: true,
             lasting: false,
+            outgoing_draft: None,
         },
     )
     .await;
@@ -5884,6 +5885,7 @@ async fn decide_run_approval(socket: &mut Socket, chat: Id, run: Id) {
                     approval,
                     allow: true,
                     lasting: false,
+                    outgoing_draft: None,
                 },
             )
             .await;

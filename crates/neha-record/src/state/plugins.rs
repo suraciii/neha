@@ -37,6 +37,8 @@ where
         enabled: true,
         servers: data.servers,
         skills: data.skills,
+        mcp_outgoing_drafts: data.mcp_outgoing_drafts,
+        mcp_outgoing_drafts_forced: data.mcp_outgoing_drafts_forced,
         skipped: Vec::new(),
         seq: event.seq,
     });
@@ -72,6 +74,8 @@ where
     view.source_identity = data.source_identity;
     view.servers = data.servers;
     view.skills = data.skills;
+    view.mcp_outgoing_drafts = data.mcp_outgoing_drafts;
+    view.mcp_outgoing_drafts_forced = data.mcp_outgoing_drafts_forced;
     view.seq = event.seq;
     Ok(())
 }

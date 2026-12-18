@@ -12,6 +12,7 @@ import type {
 } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { compareSeq } from "@/shared/lib/seq";
+import { readOutgoingDraft, readOutgoingDraftValues } from "./outgoingDraft";
 
 // Approvals arrive in order of their identifiers, which carry the time.
 export function byApproval(left: Approval, right: Approval): number {
@@ -199,6 +200,14 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   card.seq = event.seq;
   // The sentence Auto review gave for asking; a card it did not judge has none.
   card.review_reason = text("review_reason") ?? undefined;
+  // The editable outgoing draft, when this card asks to send externally. An
+  // older Space strips the field and the card keeps the ordinary shape.
+  const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
+  if (outgoingDraft !== undefined) card.outgoing_draft = outgoingDraft;
+  const decidedOutgoingDraft = readOutgoingDraftValues(
+    (data as { decided_outgoing_draft?: unknown }).decided_outgoing_draft,
+  );
+  if (decidedOutgoingDraft !== undefined) card.decided_outgoing_draft = decidedOutgoingDraft;
 
   return card;
 }
@@ -241,6 +250,12 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   if (reviewReason) view.review_reason = reviewReason;
   const thread = text("thread");
   if (thread) view.thread = thread;
+  const outgoingDraft = readOutgoingDraft((data as { outgoing_draft?: unknown }).outgoing_draft);
+  if (outgoingDraft !== undefined) view.outgoing_draft = outgoingDraft;
+  const decidedOutgoingDraft = readOutgoingDraftValues(
+    (data as { decided_outgoing_draft?: unknown }).decided_outgoing_draft,
+  );
+  if (decidedOutgoingDraft !== undefined) view.decided_outgoing_draft = decidedOutgoingDraft;
   return view;
 }
 

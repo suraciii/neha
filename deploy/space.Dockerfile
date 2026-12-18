@@ -217,6 +217,25 @@ RUN uv pip install --system --break-system-packages --no-cache "python-pptx==1.0
     && pandoc --version \
     && fc-list | grep -qi 'Noto Sans CJK SC'
 
+# himalaya is the single-file Rust mail CLI the official email plugin drives.
+# Verify the pinned release archive for both Worker architectures before the
+# static binary is installed; the root filesystem stays read-only at run time.
+ARG HIMALAYA_VERSION=3.0.0
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+        amd64) himalaya_arch=x86_64-linux; himalaya_sha=508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b ;; \
+        arm64) himalaya_arch=aarch64-linux; himalaya_sha=2045bb610f8c6829866a5f89f5e0e91606c3612c66533ff93c7eebbf36c1815f ;; \
+        *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/himalaya.tgz \
+        "https://github.com/pimalaya/himalaya/releases/download/v${HIMALAYA_VERSION}/himalaya.${himalaya_arch}.tgz"; \
+    echo "${himalaya_sha}  /tmp/himalaya.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/himalaya.tgz -C /tmp himalaya; \
+    install -m 0755 /tmp/himalaya /usr/local/bin/himalaya; \
+    rm -f /tmp/himalaya.tgz /tmp/himalaya; \
+    himalaya --version
+
 # A Bot's tools write only under its Workspace: the root filesystem is
 # read-only and `/tmp` cannot execute anything. The Worker process carries
 # these values, and its shell inherits exactly this list

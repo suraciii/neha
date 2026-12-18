@@ -20,6 +20,9 @@ class FakeSocket {
   // The version the fake Space speaks; a test sets another to model a Space
   // that is not the one this client expects.
   static accepts = SERVER_PROTOCOL_VERSION;
+  // The version the fake Space echoes when it accepts a newer client, to
+  // model a negotiation that landed on an older protocol.
+  static helloVersion: number | null = null;
   // A socket that closes before it ever opens, so no session is established.
   static failsToOpen = false;
   // A test sets this to model an upgrade the Space refuses with HTTP 401: the
@@ -131,7 +134,7 @@ class FakeSocket {
         }
         this.message({
           type: "hello",
-          version: FakeSocket.accepts,
+          version: FakeSocket.helloVersion ?? FakeSocket.accepts,
           capabilities: FakeSocket.capabilities,
           ...(FakeSocket.release === null ? {} : { release: FakeSocket.release }),
         });
@@ -205,6 +208,7 @@ afterEach(() => {
   FakeSocket.instances = [];
   FakeSocket.pages = [{ cursor: "5" }];
   FakeSocket.accepts = SERVER_PROTOCOL_VERSION;
+  FakeSocket.helloVersion = null;
   FakeSocket.failsToOpen = false;
   FakeSocket.refuseUpgrade = false;
   FakeSocket.asyncRefuseUpgrade = false;
@@ -240,6 +244,8 @@ describe("record subscription", () => {
     expect(commands.supportsBackgroundProcesses()).toBe(false);
     expect(commands.supportsChatSuggestions()).toBe(false);
     expect(commands.supportsMessageFiles()).toBe(false);
+    expect(commands.supportsOutgoingDraftEdits()).toBe(false);
+    expect(commands.serverProtocolVersion()).toBeNull();
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
@@ -248,6 +254,8 @@ describe("record subscription", () => {
     expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(commands.supportsChatSuggestions()).toBe(true);
     expect(commands.supportsMessageFiles()).toBe(true);
+    expect(commands.supportsOutgoingDraftEdits()).toBe(true);
+    expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
@@ -292,8 +300,19 @@ describe("record subscription", () => {
         "run_working_dir",
         "message_pagination_v1",
         "message_files_v1",
+        "outgoing_draft_v1",
       ],
     });
+    await commands.close();
+  });
+
+  it("keeps outgoing draft edits off when the hello negotiates an older version", async () => {
+    FakeSocket.helloVersion = 42;
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    await commands.subscribe({ onSnapshot: vi.fn() });
+    expect(commands.serverProtocolVersion()).toBe(42);
+    expect(commands.supportsOutgoingDraftEdits()).toBe(false);
     await commands.close();
   });
 
@@ -480,6 +499,7 @@ describe("record subscription", () => {
         "run_working_dir",
         "message_pagination_v1",
         "message_files_v1",
+        "outgoing_draft_v1",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

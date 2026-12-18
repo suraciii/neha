@@ -453,6 +453,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     let listed: Value = listed.json().await.expect("the empty channel list");
     assert_eq!(listed["channels"].as_array().map(Vec::len), Some(0));
 
+    fixture.shutdown().await;
     mock_server.abort();
 }
 
@@ -789,6 +790,7 @@ async fn a_channel_target_follows_the_primary_bot_and_keeps_the_connection_when_
         "the sealed token survives the Primary Bot's deletion"
     );
 
+    fixture.shutdown().await;
     mock_server.abort();
 }
 
@@ -1016,6 +1018,7 @@ async fn a_wechat_question_card_is_answered_in_place() {
         "the result follows the in-place answer"
     );
 
+    fixture.shutdown().await;
     provider_task.abort();
     mock_server.abort();
 }
@@ -1259,6 +1262,7 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
         "the private WeChat message never entered the shared Group"
     );
 
+    fixture.shutdown().await;
     provider_task.abort();
     mock_server.abort();
 }
@@ -1591,6 +1595,9 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         .expect("the Space opens after the freeze");
     assert!(reopened.server.channels.connections().is_empty());
 
+    drop(reopened);
+    drop(offline);
+    fixture.shutdown().await;
     mock_server.abort();
 }
 

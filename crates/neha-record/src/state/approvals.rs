@@ -139,6 +139,8 @@ where
         decided: None,
         expires_at: data.expires_at,
         review_reason: data.review_reason,
+        outgoing_draft: data.outgoing_draft,
+        decided_outgoing_draft: None,
         expired: false,
         handoff: data.handoff,
         seq: event.seq,
@@ -271,6 +273,7 @@ where
             .approval_mut(&data.approval)
             .ok_or("a decided approval must have been requested")?;
         approval.decided = Some(data.allow);
+        approval.decided_outgoing_draft = data.outgoing_draft.clone();
         (
             data.allow,
             approval.reason,
@@ -819,6 +822,8 @@ impl State {
             summary: visible.summary,
             reason: view.reason,
             review_reason: view.review_reason.clone(),
+            outgoing_draft: view.outgoing_draft.clone(),
+            decided_outgoing_draft: view.decided_outgoing_draft.clone(),
             cautions: view.cautions.clone(),
             lasting_scope: visible.lasting_scope,
             cwd: visible.cwd,

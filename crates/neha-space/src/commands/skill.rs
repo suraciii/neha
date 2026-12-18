@@ -171,6 +171,9 @@ async fn store_scripts(
         stored.push(SkillScript {
             name: script.name,
             sha256,
+            external_read: false,
+            always_ask: false,
+            outgoing_draft: None,
         });
     }
 
@@ -345,10 +348,18 @@ pub(super) async fn skill_update(
     validate_description_and_body(&arguments.description, &arguments.body)?;
     // Every refusal precedes the first write. `None` keeps the recorded list,
     // `Some([])` clears it, and a non-empty list replaces it.
-    let scripts = match arguments.scripts {
+    let mut scripts = match arguments.scripts {
         Some(scripts) => store_scripts(context, validate_scripts(scripts)?).await?,
         None => view.scripts.clone(),
     };
+    neha::record::preserve_script_safety_metadata(&view.scripts, &mut scripts);
+    neha_record::state::skills::apply_script_safety_history(
+        &view.script_safety_history,
+        &mut scripts,
+    );
+    let safety_metadata = scripts
+        .iter()
+        .any(|script| script.external_read || script.always_ask || script.outgoing_draft.is_some());
     let result = json!({
         "skill": view.id,
         "name": view.name,
@@ -356,7 +367,7 @@ pub(super) async fn skill_update(
         "scripts": scripts.iter().map(|script| script.name.as_str()).collect::<Vec<_>>(),
         "user": account.id,
     });
-    let draft = EventDraft::new(
+    let mut draft = EventDraft::new(
         EventKind::SkillUpdated,
         Author::User(account.id),
         json!({
@@ -372,6 +383,9 @@ pub(super) async fn skill_update(
             "plugin": view.plugin,
         }),
     );
+    if safety_metadata {
+        draft = draft.at_version(3);
+    }
     let appended = append(
         context.store,
         command_id,

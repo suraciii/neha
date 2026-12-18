@@ -16,9 +16,9 @@ use neha_host::test_support::plugins::{
 };
 
 struct Seeded {
-    _directory: TempDir,
     hosting: Arc<Hosting>,
     operator: HostAccount,
+    _directory: TempDir,
 }
 
 fn test_config(root: &std::path::Path) -> Config {

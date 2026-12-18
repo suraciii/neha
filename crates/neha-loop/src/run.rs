@@ -790,6 +790,9 @@ pub struct Dispatched {
     /// A Run with one Computer leaves it absent and the runtime uses its Home
     /// Computer.
     pub computer: Option<neha::id::Id>,
+    /// The arguments an answered outgoing-draft card replaced for this
+    /// action; absent keeps the recorded call's own arguments.
+    pub effective_arguments: Option<serde_json::Value>,
 }
 
 /// What the Space decided about one action before it starts.
@@ -1330,12 +1333,22 @@ where
                 if let Some(outcome) = budget_outcome(recorder, usage).await {
                     return Ok(outcome);
                 }
+                let effective_arguments = dispatched
+                    .effective_arguments
+                    .as_ref()
+                    .unwrap_or(&call.recorded.arguments)
+                    .clone();
+                let effective_parsed = if dispatched.effective_arguments.is_some() {
+                    tools::parse(&call.recorded.tool, &effective_arguments.to_string())
+                } else {
+                    call.parsed.clone()
+                };
                 recorder
                     .action_started(
                         step,
                         action,
                         call.recorded.tool.clone(),
-                        call.recorded.arguments.clone(),
+                        effective_arguments.clone(),
                         &dispatched,
                         &skipped,
                     )
@@ -1345,11 +1358,11 @@ where
                 // under a server's or a script's answer.
                 let mismatch = match (dispatched.script.is_some(), dispatched.mcp.is_some()) {
                     (true, _) => !matches!(
-                        call.parsed,
+                        effective_parsed,
                         Ok(tools::Call::Space(tools::SpaceCall::Script { .. }))
                     ),
                     (_, true) => !matches!(
-                        call.parsed,
+                        effective_parsed,
                         Ok(tools::Call::Space(tools::SpaceCall::Mcp { .. }))
                     ),
                     (false, false) => false,
@@ -1360,7 +1373,7 @@ where
                 // A call the Space served may ask the run to wait: its result
                 // is recorded like any action's, and the run ends after it.
                 let mut aside = None;
-                let result = match (refused, mismatch, call.parsed) {
+                let result = match (refused, mismatch, effective_parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
                         "the recorded action is not the one the answer names, so it did not run",
@@ -1412,7 +1425,7 @@ where
                 };
                 let observation = tools::observes_screen_result(
                     &call.recorded.tool,
-                    &call.recorded.arguments,
+                    &effective_arguments,
                     picture.is_some(),
                 );
                 let clears_observation = tools::clears_observation(&call.recorded.tool);

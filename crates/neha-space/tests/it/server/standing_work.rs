@@ -211,6 +211,7 @@ async fn answer_group_creation(fixture: &Fixture, socket: &mut Socket, group: Id
                         approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
                         allow: true,
                         lasting: false,
+                        outgoing_draft: None,
                     },
                 )
                 .await;
@@ -1316,12 +1317,16 @@ async fn a_finished_quiet_action_settles_before_recovery_checks_the_budget() {
         .await;
     fixture
         .wait_for_full(
-            "the finished Action settles successfully after restart",
+            "the finished Action settles successfully and records its history after restart",
             |state| {
                 state
                     .runs
                     .get(&run)
                     .is_some_and(|run| run.status == RunStatus::Succeeded)
+                    && state.standing_history(work, 20).iter().any(|entry| {
+                        entry.run_status == Some(RunStatus::Succeeded)
+                            && matches!(entry.outcome, StandingOutcome::Checked { run: checked } if checked == run)
+                    })
             },
         )
         .await;

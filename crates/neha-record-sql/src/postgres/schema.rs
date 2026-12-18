@@ -239,7 +239,7 @@ const V37_TABLE_STATEMENTS: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS messages (space_id UUID NOT NULL, message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, bot_id TEXT, files_json TEXT, PRIMARY KEY(space_id, message_id))",
     "CREATE TABLE IF NOT EXISTS threads (space_id UUID NOT NULL, thread_id TEXT NOT NULL, group_id TEXT NOT NULL, author TEXT NOT NULL, preview TEXT NOT NULL, card_kind TEXT, file_id TEXT, created BIGINT NOT NULL, created_seq BIGINT NOT NULL, reply_count INTEGER NOT NULL, latest_json TEXT, participants_json TEXT NOT NULL, last_activity BIGINT NOT NULL, last_activity_seq BIGINT NOT NULL, last_run_status TEXT NOT NULL, PRIMARY KEY(space_id, thread_id))",
     "CREATE TABLE IF NOT EXISTS files (space_id UUID NOT NULL, file_id TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY(space_id, file_id))",
-    "CREATE TABLE IF NOT EXISTS runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, PRIMARY KEY(space_id, run_id))",
+    "CREATE TABLE IF NOT EXISTS runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, finished_at BIGINT, PRIMARY KEY(space_id, run_id))",
     "CREATE TABLE IF NOT EXISTS run_actions (space_id UUID NOT NULL, action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, error TEXT, image_sha256 TEXT, screenshot_generation BIGINT, PRIMARY KEY(space_id, action_id))",
     "CREATE TABLE IF NOT EXISTS approvals (space_id UUID NOT NULL, approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY(space_id, approval_id))",
     "CREATE TABLE IF NOT EXISTS questions (space_id UUID NOT NULL, question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, call_index INTEGER NOT NULL DEFAULT 0, answer_app_context_seq BIGINT, answer_app_context_json TEXT, PRIMARY KEY(space_id, question_id))",
@@ -532,6 +532,13 @@ const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_assigne
 const V52_QUESTIONS_RUN_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS questions_run ON questions(space_id, run_id)";
 
+const V57_MESSAGES_BOT_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_bot_chat ON messages(space_id, bot_id, chat_id) WHERE bot_id IS NOT NULL";
+
+const V57_MESSAGES_HANDOFF_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_handoff_chat ON messages(space_id, chat_id) WHERE handoff_json IS NOT NULL";
+
+const V57_FILE_SCOPES_AUTHOR_CHAT_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS file_scopes_author_chat ON file_scopes(space_id, author, chat_id)";
+
 #[cfg(test)]
 const V46_MESSAGES_TEXT_TRGM_INDEX: &str = "CREATE INDEX IF NOT EXISTS messages_text_trgm ON messages USING gin (space_id, text_folded gin_trgm_ops)";
 
@@ -553,12 +560,14 @@ struct CleanIndexSpec {
     ddl: &'static str,
 }
 
-/// Authoritative catalog of all 50 B-tree secondary indexes across the 14
-/// canonical tables renamed in schema 54. Built non-blockingly with
+/// Authoritative catalog of all 53 B-tree secondary indexes across the 14
+/// canonical tables renamed in schema 54 (including the 3 Bot/handoff/FileScope
+/// indexes added in schema 57). Built non-blockingly with
 /// `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3 after backfill, and
-/// required `indisvalid = true` before `--contract` may drop `proj_*`.
-const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 50] = [
-    // messages (4 B-tree)
+/// required `indisvalid = true` before `--contract` may drop `proj_*` or
+/// complete rollout.
+const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 53] = [
+    // messages (6 B-tree)
     CleanIndexSpec {
         name: "messages_chat_seq",
         table: "messages",
@@ -582,6 +591,18 @@ const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 50] = [
         table: "messages",
         required_columns: &["space_id", "chat_id", "file_id", "seq"],
         ddl: V37_SEARCH_INDEX,
+    },
+    CleanIndexSpec {
+        name: "messages_bot_chat",
+        table: "messages",
+        required_columns: &["space_id", "bot_id", "chat_id"],
+        ddl: V57_MESSAGES_BOT_CHAT_INDEX,
+    },
+    CleanIndexSpec {
+        name: "messages_handoff_chat",
+        table: "messages",
+        required_columns: &["space_id", "chat_id", "handoff_json"],
+        ddl: V57_MESSAGES_HANDOFF_CHAT_INDEX,
     },
     // threads (2 B-tree)
     CleanIndexSpec {
@@ -620,12 +641,18 @@ const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 50] = [
         required_columns: &["space_id", "sha256"],
         ddl: "CREATE INDEX IF NOT EXISTS files_sha256 ON files(space_id, sha256)",
     },
-    // file_scopes (1 B-tree)
+    // file_scopes (2 B-tree)
     CleanIndexSpec {
         name: "file_scopes_file",
         table: "file_scopes",
         required_columns: &["space_id", "file_id"],
         ddl: V38_FILE_SCOPES_INDEX,
+    },
+    CleanIndexSpec {
+        name: "file_scopes_author_chat",
+        table: "file_scopes",
+        required_columns: &["space_id", "author", "chat_id"],
+        ddl: V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
     },
     // runs (15 B-tree)
     CleanIndexSpec {
@@ -1040,6 +1067,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         V50_TASKS_BOUND_INDEX,
         V50_TASKS_ASSIGNEE_INDEX,
         V52_QUESTIONS_RUN_INDEX,
+        V57_MESSAGES_BOT_CHAT_INDEX,
+        V57_MESSAGES_HANDOFF_CHAT_INDEX,
+        V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
     ] {
         push(statement);
     }
@@ -1393,9 +1423,10 @@ fn trgm_index_ddl(
     )
 }
 
-/// Verifies that all 53 indexes (50 B-tree + 3 `pg_trgm` GIN) on the 14
-/// canonical schema 54 renamed tables exist in `current_schema()` and have
-/// `indisvalid = true`. Required by `--contract` before dropping `proj_*`.
+/// Verifies that all 56 indexes (53 B-tree + 3 `pg_trgm` GIN) on the 14
+/// canonical schema 54 renamed tables (including the 3 schema 57 lookup
+/// indexes) exist in `current_schema()` and have `indisvalid = true`. Required
+/// by `--contract` before dropping `proj_*` or completing rollout.
 pub async fn v54_clean_indexes_valid(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let valid_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) \
@@ -1432,51 +1463,51 @@ async fn all_concurrent_space_indexes_valid(
     Ok(valid_count == CONCURRENT_SPACE_INDEX_NAMES.len() as i64)
 }
 
-async fn ensure_concurrent_index(
-    connection: &mut PgConnection,
-    quoted_schema: &str,
-    index_name: &str,
-    table: &str,
-    required_columns: &[&str],
-    create_sql: &str,
-) -> Result<(), SchemaError> {
-    if !table_exists(connection, table).await? {
-        return Ok(());
-    }
-    if existing_column_count(connection, table, required_columns).await? != required_columns.len() {
-        return Ok(());
-    }
-    let valid: Option<bool> = sqlx::query_scalar(
-        "SELECT i.indisvalid \
-         FROM pg_catalog.pg_index i \
-         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = current_schema() AND c.relname = $1",
-    )
-    .bind(index_name)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    match valid {
-        Some(true) => return Ok(()),
-        Some(false) => {
-            let quoted = quote_pg_identifier(index_name);
-            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {quoted_schema}.{quoted}");
-            sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-                .execute(&mut *connection)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        }
-        None => {}
-    }
-    sqlx::query(sqlx::AssertSqlSafe(create_sql.to_owned()))
-        .execute(&mut *connection)
-        .await
-        .map_err(crate::schema::schema_database)?;
-    Ok(())
+struct ConcurrentIndexCatalog {
+    quoted_schema: String,
+    table_columns: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    index_validity: std::collections::HashMap<String, bool>,
 }
 
-/// Ensures all 55 concurrent Space indexes (all 50 B-tree + 3 `pg_trgm` GIN
+impl ConcurrentIndexCatalog {
+    async fn ensure(
+        &self,
+        connection: &mut PgConnection,
+        index_name: &str,
+        table: &str,
+        required_columns: &[&str],
+        create_sql: &str,
+    ) -> Result<(), SchemaError> {
+        let Some(columns) = self.table_columns.get(table) else {
+            return Ok(());
+        };
+        if !required_columns.iter().all(|col| columns.contains(*col)) {
+            return Ok(());
+        }
+        match self.index_validity.get(index_name).copied() {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                let quoted = quote_pg_identifier(index_name);
+                let drop_sql = format!(
+                    "DROP INDEX CONCURRENTLY IF EXISTS {}.{quoted}",
+                    self.quoted_schema
+                );
+                sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+            }
+            None => {}
+        }
+        sqlx::query(sqlx::AssertSqlSafe(create_sql.to_owned()))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        Ok(())
+    }
+}
+
+/// Ensures all 58 concurrent Space indexes (all 53 B-tree + 3 `pg_trgm` GIN
 /// indexes on the 14 canonical schema 54 tables, plus `events_at` and
 /// `commands_created_at`) non-blockingly using `CREATE INDEX CONCURRENTLY`.
 /// Must run outside a transaction on an autocommit connection while holding
@@ -1484,40 +1515,63 @@ async fn ensure_concurrent_index(
 pub async fn ensure_concurrent_space_indexes(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
+    if all_concurrent_space_indexes_valid(connection).await? {
+        return Ok(());
+    }
     let schema = current_schema_name(connection).await?;
     let quoted_schema = quote_pg_identifier(&schema);
-    let ext = match read_search_extensions(connection).await? {
-        (Some(pg_trgm), Some(btree_gin)) => SearchExtensionSchemas { pg_trgm, btree_gin },
-        _ => {
-            let mut tx = connection
-                .begin()
-                .await
-                .map_err(crate::schema::schema_database)?;
-            let resolved = match ensure_search_extensions_in_tx(&mut tx).await {
-                Ok(resolved) => resolved,
-                Err(err) => {
-                    let _ = tx.rollback().await;
-                    return Err(err);
-                }
-            };
-            tx.commit().await.map_err(crate::schema::schema_database)?;
-            resolved
-        }
+    // Bulk-fetch table columns and existing index validity in two catalog
+    // queries instead of three round-trips per index across all 55 specs.
+    let column_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, a.attname::text \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relkind IN ('r', 'p') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let mut table_columns: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for (table, column) in column_rows {
+        table_columns.entry(table).or_default().insert(column);
+    }
+    let index_rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, i.indisvalid \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = ANY($1)",
+    )
+    .bind(&CONCURRENT_SPACE_INDEX_NAMES[..])
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    let catalog = ConcurrentIndexCatalog {
+        quoted_schema,
+        table_columns,
+        index_validity: index_rows.into_iter().collect(),
     };
+
     for spec in CLEAN_TABLE_BTREE_INDEXES {
         let concurrent_sql = spec.ddl.replace(
             "CREATE INDEX IF NOT EXISTS ",
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
         );
-        ensure_concurrent_index(
-            connection,
-            &quoted_schema,
-            spec.name,
-            spec.table,
-            spec.required_columns,
-            &concurrent_sql,
-        )
-        .await?;
+        catalog
+            .ensure(
+                connection,
+                spec.name,
+                spec.table,
+                spec.required_columns,
+                &concurrent_sql,
+            )
+            .await?;
     }
     let events_at_sql = V47_EVENTS_AT_INDEX.replace(
         "CREATE INDEX IF NOT EXISTS ",
@@ -1527,35 +1581,58 @@ pub async fn ensure_concurrent_space_indexes(
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ",
     );
-    ensure_concurrent_index(
-        connection,
-        &quoted_schema,
-        "events_at",
-        "events",
-        &["space_id", "at"],
-        &events_at_sql,
-    )
-    .await?;
-    ensure_concurrent_index(
-        connection,
-        &quoted_schema,
-        "commands_created_at",
-        "commands",
-        &["space_id", "created_at"],
-        &commands_created_at_sql,
-    )
-    .await?;
-    for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
-        let ddl = trgm_index_ddl(true, index_name, table, col, &ext);
-        ensure_concurrent_index(
+    catalog
+        .ensure(
             connection,
-            &quoted_schema,
-            index_name,
-            table,
-            &["space_id", col],
-            &ddl,
+            "events_at",
+            "events",
+            &["space_id", "at"],
+            &events_at_sql,
         )
         .await?;
+    catalog
+        .ensure(
+            connection,
+            "commands_created_at",
+            "commands",
+            &["space_id", "created_at"],
+            &commands_created_at_sql,
+        )
+        .await?;
+    let needs_trgm = CLEAN_TABLE_TRGM_INDEXES
+        .iter()
+        .any(|(index_name, table, col)| {
+            catalog
+                .table_columns
+                .get(*table)
+                .is_some_and(|cols| cols.contains("space_id") && cols.contains(*col))
+                && catalog.index_validity.get(*index_name).copied() != Some(true)
+        });
+    if needs_trgm {
+        let ext = match read_search_extensions(connection).await? {
+            (Some(pg_trgm), Some(btree_gin)) => SearchExtensionSchemas { pg_trgm, btree_gin },
+            _ => {
+                let mut tx = connection
+                    .begin()
+                    .await
+                    .map_err(crate::schema::schema_database)?;
+                let resolved = match ensure_search_extensions_in_tx(&mut tx).await {
+                    Ok(resolved) => resolved,
+                    Err(err) => {
+                        let _ = tx.rollback().await;
+                        return Err(err);
+                    }
+                };
+                tx.commit().await.map_err(crate::schema::schema_database)?;
+                resolved
+            }
+        };
+        for (index_name, table, col) in CLEAN_TABLE_TRGM_INDEXES {
+            let ddl = trgm_index_ddl(true, index_name, table, col, &ext);
+            catalog
+                .ensure(connection, index_name, table, &["space_id", col], &ddl)
+                .await?;
+        }
     }
     Ok(())
 }
@@ -1654,9 +1731,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v54_schema_present(connection).await?
         || !v55_schema_present(connection).await?
         || !v56_schema_present(connection).await?
+        || !v57_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, or 56 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 56, or 57 objects; run migrate-schema --expand before startup"
                 .into(),
         ).to_string()));
     }
@@ -1684,7 +1762,8 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
-    ensure_event_delete_guard(connection).await?;
+    Box::pin(ensure_v57_schema(connection)).await?;
+    ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     Ok(())
@@ -1735,7 +1814,8 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
-    ensure_event_delete_guard(connection).await?;
+    Box::pin(ensure_v57_schema(connection)).await?;
+    ensure_event_delete_guard_for_gate(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
     grant_runtime_role(connection).await?;
@@ -1768,8 +1848,9 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     Box::pin(ensure_v52_schema(connection)).await?;
     Box::pin(ensure_v55_schema(connection)).await?;
     ensure_v56_schema(connection).await?;
+    Box::pin(ensure_v57_schema(connection)).await?;
     ensure_cluster_schema(connection).await?;
-    ensure_event_delete_guard(connection).await?;
+    ensure_event_delete_guard_for_gate(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -2283,7 +2364,66 @@ pub(super) async fn ensure_v56_schema(connection: &mut PgConnection) -> Result<(
     Ok(())
 }
 
-const BOT_ID_BACKFILL_BATCH_SIZE: u64 = 5_000;
+/// Adds `runs.finished_at` to an existing schema without changing the
+/// baseline. The column is nullable so N-1 schema 56 readers keep working, and
+/// existing terminal Runs are backfilled in bounded autocommit batches by
+/// [`backfill_run_finished_at`].
+pub(super) async fn ensure_v57_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "runs").await? {
+        return Ok(());
+    }
+    sqlx::query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS finished_at BIGINT")
+        .execute(&mut *connection)
+        .await
+        .map_err(crate::schema::schema_database)?;
+    Ok(())
+}
+
+const BACKFILL_BATCH_SIZE: u64 = 5_000;
+
+/// Enumerates every Space present in `space_cursors` under `FORCE ROW LEVEL
+/// SECURITY` without holding an `ACCESS EXCLUSIVE` policy lock when the owner
+/// already bypasses RLS.
+async fn list_cursor_spaces(connection: &mut PgConnection) -> Result<Vec<uuid::Uuid>, SchemaError> {
+    let bypasses_rls: bool = sqlx::query_scalar(
+        "SELECT COALESCE(bool_or(rolsuper OR rolbypassrls), false) \
+         FROM pg_catalog.pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if bypasses_rls {
+        sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)
+    } else {
+        let mut tx = connection
+            .begin()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        let owner: String = sqlx::query_scalar("SELECT current_user")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+        let owner = quote_pg_identifier(&owner);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE POLICY neha_backfill_space_list ON space_cursors FOR SELECT TO {owner} USING (true)"
+        )))
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::schema::schema_database)?;
+        let rows: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        tx.rollback()
+            .await
+            .map_err(crate::schema::schema_database)?;
+        Ok(rows)
+    }
+}
 
 /// Backfills `messages.bot_id` from `author` JSON in bounded 5,000-row
 /// per-Space transactions under `FORCE ROW LEVEL SECURITY`.
@@ -2298,49 +2438,7 @@ pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u
     {
         return Ok(0);
     }
-    // `space_cursors` carries `FORCE ROW LEVEL SECURITY`, so a non-superuser
-    // owner (`NOSUPERUSER NOBYPASSRLS`) cannot enumerate Spaces without an
-    // owner-only read policy. Skip `CREATE POLICY` (and its `ACCESS EXCLUSIVE`
-    // table lock) when `current_user` already bypasses RLS; otherwise install
-    // the policy inside a short rolled-back transaction so it never commits.
-    let bypasses_rls: bool = sqlx::query_scalar(
-        "SELECT COALESCE(bool_or(rolsuper OR rolbypassrls), false) \
-         FROM pg_catalog.pg_roles WHERE rolname = current_user",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(crate::schema::schema_database)?;
-    let spaces: Vec<uuid::Uuid> = if bypasses_rls {
-        sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(crate::schema::schema_database)?
-    } else {
-        let mut tx = connection
-            .begin()
-            .await
-            .map_err(crate::schema::schema_database)?;
-        let owner: String = sqlx::query_scalar("SELECT current_user")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(crate::schema::schema_database)?;
-        let owner = quote_pg_identifier(&owner);
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE POLICY neha_v49_bot_id_space_list ON space_cursors FOR SELECT TO {owner} USING (true)"
-        )))
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::schema::schema_database)?;
-        let rows: Vec<uuid::Uuid> =
-            sqlx::query_scalar("SELECT space_id FROM space_cursors ORDER BY space_id ASC")
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(crate::schema::schema_database)?;
-        tx.rollback()
-            .await
-            .map_err(crate::schema::schema_database)?;
-        rows
-    };
+    let spaces = list_cursor_spaces(connection).await?;
     let mut total_updated = 0_u64;
     for space_id in spaces {
         let mut cursor: Option<String> = None;
@@ -2389,7 +2487,7 @@ pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u
             )
             .bind(space_id)
             .bind(cursor.as_deref())
-            .bind(BOT_ID_BACKFILL_BATCH_SIZE as i64)
+            .bind(BACKFILL_BATCH_SIZE as i64)
             .fetch_one(&mut *tx)
             .await
             .map_err(crate::schema::schema_database)?;
@@ -2399,7 +2497,83 @@ pub async fn backfill_message_bot_ids(connection: &mut PgConnection) -> Result<u
                 break;
             };
             cursor = Some(next_cursor);
-            if u64::try_from(scanned).unwrap_or(0) < BOT_ID_BACKFILL_BATCH_SIZE {
+            if u64::try_from(scanned).unwrap_or(0) < BACKFILL_BATCH_SIZE {
+                break;
+            }
+        }
+    }
+    Ok(total_updated)
+}
+
+/// Backfills `runs.finished_at` from unpruned `events` rows in bounded
+/// 5,000-row per-Space transactions under `FORCE ROW LEVEL SECURITY`.
+///
+/// Keyset-paginates strictly monotonically over PK `(space_id, run_id)` so
+/// terminal Runs whose finish event was already pruned (`floor_seq > 0`) are
+/// skipped cleanly without stalling, and checks `e.seq = r.usage_seq` inside
+/// the `UPDATE` so concurrent live Run transitions can never record a stale
+/// timestamp. Safe to re-run during both `--expand` and `--contract`.
+pub async fn backfill_run_finished_at(connection: &mut PgConnection) -> Result<u64, SchemaError> {
+    if !table_exists(connection, "space_cursors").await?
+        || !table_exists(connection, "runs").await?
+        || !table_exists(connection, "events").await?
+        || !column_exists(connection, "runs", "finished_at").await?
+    {
+        return Ok(0);
+    }
+    let spaces = list_cursor_spaces(connection).await?;
+    let mut total_updated = 0_u64;
+    for space_id in spaces {
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut tx = connection
+                .begin()
+                .await
+                .map_err(crate::schema::schema_database)?;
+            sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+                .bind(space_id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(crate::schema::schema_database)?;
+            let (scanned, last_id, updated): (i64, Option<String>, i64) = sqlx::query_as(
+                "WITH page AS ( \
+                     SELECT run_id, usage_seq \
+                     FROM runs \
+                     WHERE space_id = $1 \
+                       AND ($2::text IS NULL OR run_id > $2) \
+                     ORDER BY run_id ASC \
+                     LIMIT $3 \
+                 ), \
+                 updated AS ( \
+                     UPDATE runs r \
+                     SET finished_at = e.at \
+                     FROM page p \
+                     JOIN events e ON e.space_id = $1 AND e.seq = p.usage_seq \
+                     WHERE r.space_id = $1 \
+                       AND r.run_id = p.run_id \
+                       AND e.seq = r.usage_seq \
+                       AND r.status IN ('succeeded', 'failed', 'cancelled') \
+                       AND r.finished_at IS NULL \
+                     RETURNING 1 \
+                 ) \
+                 SELECT \
+                     (SELECT COUNT(*) FROM page) AS scanned, \
+                     (SELECT MAX(run_id) FROM page) AS last_id, \
+                     (SELECT COUNT(*) FROM updated) AS updated_count",
+            )
+            .bind(space_id)
+            .bind(cursor.as_deref())
+            .bind(BACKFILL_BATCH_SIZE as i64)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::schema::schema_database)?;
+            tx.commit().await.map_err(crate::schema::schema_database)?;
+            total_updated = total_updated.saturating_add(u64::try_from(updated).unwrap_or(0));
+            let Some(next_cursor) = last_id else {
+                break;
+            };
+            cursor = Some(next_cursor);
+            if u64::try_from(scanned).unwrap_or(0) < BACKFILL_BATCH_SIZE {
                 break;
             }
         }
@@ -2836,6 +3010,9 @@ pub async fn finalize_event_delete_guard(
     connection: &mut PgConnection,
     require_runtime_role: bool,
 ) -> Result<(), SchemaError> {
+    // Tighten `neha_purge_space_events*` to draining-only (removing the legacy
+    // `neha.migration_resume` GUC bypass) before locking down direct event ACLs.
+    ensure_event_delete_guard(connection).await?;
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await
@@ -2908,27 +3085,88 @@ async fn revoke_runtime_event_mutation(
     Ok(())
 }
 
-/// Creates the owner-owned functions that are the only paths deleting event rows.
+/// Creates the strict owner-owned event-delete guard functions (`draining`
+/// Spaces only — no `neha.migration_resume` GUC bypass).
 ///
 /// Once contract finalizes the guard ACL, the runtime role may append events
 /// but never update or delete them directly:
-/// - `neha_purge_space_events(UUID)` clears a draining Space or migration-resume
-///   target in one call (kept for N-1 rolling-upgrade compatibility).
+/// - `neha_purge_space_events(UUID)` clears a draining Space in one call.
 /// - `neha_purge_space_events_batch(UUID, INT)` clears at most `batch_limit`
-///   event rows per transaction for a draining Space or migration-resume target.
+///   event rows per transaction for a draining Space.
 /// - `neha_prune_space_events(UUID, BIGINT, INT)` deletes at most `batch_limit`
 ///   bounded-retention event rows with `seq <= max_seq` once
 ///   `neha_schema.min_reader_version >= EVENT_RETENTION_SCHEMA_VERSION` and
 ///   both `meta.floor_seq` and `meta.projection_seq` are `>= max_seq`.
 ///
-/// Every function re-checks the transaction's `neha.space_id` scope against
-/// `target_space` and locks `search_path` to `{schema}, pg_catalog, pg_temp`.
+/// Offline `migrate-db --resume` deletes `events` through the owner connection
+/// directly and no longer needs any runtime GUC bypass. Every function
+/// re-checks the transaction's `neha.space_id` scope against `target_space`
+/// and locks `search_path` to `{schema}, pg_catalog, pg_temp`.
 pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_event_delete_guard_with_resume(connection, false).await
+}
+
+/// Installs the event-delete guard appropriate for the database's active
+/// `neha_schema.min_reader_version`:
+/// - While `min_reader_version < RUN_FINISHED_AT_SCHEMA_VERSION` (an expanded
+///   pre-contract rollout where N-1 schema 56 `migrate-db` tools may still
+///   run), keeps the temporary `neha.migration_resume = 'events'` bypass.
+/// - Once `min_reader_version >= RUN_FINISHED_AT_SCHEMA_VERSION` (fresh or
+///   contracted schema 57+), installs the strict `draining`-only guard so an
+///   idempotent re-`--expand` or startup convergence never re-opens the GUC
+///   bypass.
+pub async fn ensure_event_delete_guard_for_gate(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let allow_migration_resume = if table_exists(connection, "neha_schema").await?
+        && column_exists(connection, "neha_schema", "min_reader_version").await?
+    {
+        let min_reader: Option<i64> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema LIMIT 1")
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?
+                .flatten();
+        min_reader.is_some_and(|version| version < crate::schema::RUN_FINISHED_AT_SCHEMA_VERSION)
+    } else {
+        false
+    };
+    ensure_event_delete_guard_with_resume(connection, allow_migration_resume).await
+}
+
+async fn ensure_event_delete_guard_with_resume(
+    connection: &mut PgConnection,
+    allow_migration_resume: bool,
+) -> Result<(), SchemaError> {
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await
         .map_err(crate::schema::schema_database)?;
     let schema = quote_pg_identifier(&schema);
+    let purge_guard_check = if allow_migration_resume {
+        "IF NOT draining \
+            AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
+           RAISE EXCEPTION \
+             'neha_purge_space_events: the Space is not draining and no migration resume scope is set'; \
+         END IF;"
+    } else {
+        "IF NOT draining THEN \
+           RAISE EXCEPTION \
+             'neha_purge_space_events: the Space is not draining'; \
+         END IF;"
+    };
+    let purge_batch_guard_check = if allow_migration_resume {
+        "IF NOT draining \
+            AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
+           RAISE EXCEPTION \
+             'neha_purge_space_events_batch: the Space is not draining and no migration resume scope is set'; \
+         END IF;"
+    } else {
+        "IF NOT draining THEN \
+           RAISE EXCEPTION \
+             'neha_purge_space_events_batch: the Space is not draining'; \
+         END IF;"
+    };
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events(target_space UUID) \
          RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER \
@@ -2945,11 +3183,7 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            END IF; \
            SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
              FROM space_leases lease WHERE lease.space_id = target_space; \
-           IF NOT draining \
-              AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
-             RAISE EXCEPTION \
-               'neha_purge_space_events: the Space is not draining and no migration resume scope is set'; \
-           END IF; \
+           {purge_guard_check} \
            DELETE FROM events WHERE space_id = target_space; \
            GET DIAGNOSTICS deleted = ROW_COUNT; \
            RETURN deleted; \
@@ -2974,11 +3208,7 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
            END IF; \
            SELECT COALESCE(bool_or(lease.draining), false) INTO draining \
              FROM space_leases lease WHERE lease.space_id = target_space; \
-           IF NOT draining \
-              AND current_setting('neha.migration_resume', true) IS DISTINCT FROM 'events' THEN \
-             RAISE EXCEPTION \
-               'neha_purge_space_events_batch: the Space is not draining and no migration resume scope is set'; \
-           END IF; \
+           {purge_batch_guard_check} \
            WITH doomed AS ( \
              SELECT seq FROM events \
              WHERE space_id = target_space \
@@ -3759,6 +3989,29 @@ pub async fn v56_schema_present(connection: &mut PgConnection) -> Result<bool, S
     Ok(valid == 1)
 }
 
+/// Checks for the additive schema 57 `runs.finished_at` column.
+pub async fn v57_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = 'runs' \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND a.attname = 'finished_at' \
+           AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'bigint' \
+           AND NOT a.attnotnull \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(present == 1)
+}
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -4654,6 +4907,9 @@ mod tests {
             super::V50_TASKS_BOUND_INDEX,
             super::V50_TASKS_ASSIGNEE_INDEX,
             super::V52_QUESTIONS_RUN_INDEX,
+            super::V57_MESSAGES_BOT_CHAT_INDEX,
+            super::V57_MESSAGES_HANDOFF_CHAT_INDEX,
+            super::V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
             V46_MESSAGES_TEXT_TRGM_INDEX,
             V46_FILES_NAME_TRGM_INDEX,
             V46_FILE_SCOPES_NAME_TRGM_INDEX,
@@ -5910,7 +6166,7 @@ mod tests {
         );
         let residual_backfill_policy: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_policies \
-             WHERE schemaname = $1 AND policyname = 'neha_v49_bot_id_space_list'",
+             WHERE schemaname = $1 AND policyname = 'neha_backfill_space_list'",
         )
         .bind(&schema)
         .fetch_one(&mut *owner_conn)
@@ -5919,6 +6175,107 @@ mod tests {
         assert_eq!(
             residual_backfill_policy, 0,
             "temporary space_cursors policy must roll back cleanly"
+        );
+
+        // Verify `backfill_run_finished_at` backfills unpruned terminal Runs,
+        // skips pruned terminal Runs (without stalling) and active Runs, and
+        // leaves no temporary RLS policy behind as a `NOSUPERUSER NOBYPASSRLS`
+        // table owner.
+        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO events \
+                 (space_id, seq, kind, class, version, at, author, command, data) \
+                 VALUES ($1, 10, 'run_finished', 'record', 1, 1700000000777000, '{}', NULL, '{}')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            for (run_id, status, usage_seq) in [
+                (format!("{prefix}-done"), "succeeded", 10_i64),
+                (format!("{prefix}-pruned"), "failed", 3_i64),
+                (format!("{prefix}-running"), "running", 10_i64),
+            ] {
+                sqlx::query(
+                    "INSERT INTO runs \
+                     (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
+                      origin, quiet, status, seq, usage_seq, cwd_writable, \
+                      usage_uncached_input, usage_cache_read, usage_cache_write, \
+                      usage_output, usage_reasoning, steps_json, plan_json, delivered, finished_at) \
+                     VALUES ($1, $2, 'chat', 'bot', 'user', 'cmd', 'msg', 'user', 0, \
+                             $3, $4, $4, 0, 0, 0, 0, 0, 0, '[]', '[]', 0, NULL)",
+                )
+                .bind(*space.as_uuid())
+                .bind(run_id)
+                .bind(status)
+                .bind(usage_seq)
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+        }
+        let runs_backfilled = super::backfill_run_finished_at(&mut owner_conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            runs_backfilled, 2,
+            "NOSUPERUSER NOBYPASSRLS owner must backfill unpruned terminal Runs across Spaces"
+        );
+        assert_eq!(
+            super::backfill_run_finished_at(&mut owner_conn)
+                .await
+                .unwrap(),
+            0,
+            "second backfill_run_finished_at pass must be a clean no-op even with pruned Runs"
+        );
+        for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            let done: Option<i64> = sqlx::query_scalar(
+                "SELECT finished_at FROM runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(format!("{prefix}-done"))
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            let pruned: Option<i64> = sqlx::query_scalar(
+                "SELECT finished_at FROM runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(format!("{prefix}-pruned"))
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            let running: Option<i64> = sqlx::query_scalar(
+                "SELECT finished_at FROM runs WHERE space_id = $1 AND run_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(format!("{prefix}-running"))
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(done, Some(1_700_000_000_777_000));
+            assert_eq!(pruned, None);
+            assert_eq!(running, None);
+        }
+        let residual_run_policy: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_policies \
+             WHERE schemaname = $1 AND policyname = 'neha_backfill_space_list'",
+        )
+        .bind(&schema)
+        .fetch_one(&mut *owner_conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            residual_run_policy, 0,
+            "temporary space_cursors policy must roll back cleanly after backfill_run_finished_at"
         );
         drop(owner_conn);
         for (space, prefix) in [(v2, "v2"), (v3, "v3")] {
@@ -6141,7 +6498,10 @@ mod tests {
                 .columns
                 .keys()
                 .map(String::as_str)
-                .filter(|column| !(*column == "files_json" && spec.clean == "messages"))
+                .filter(|column| {
+                    !(*column == "files_json" && spec.clean == "messages")
+                        && !(*column == "finished_at" && spec.clean == "runs")
+                })
                 .collect();
             let spec_cols: BTreeSet<&str> = spec.clean_columns.iter().copied().collect();
             assert_eq!(

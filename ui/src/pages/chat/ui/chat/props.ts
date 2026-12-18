@@ -20,6 +20,7 @@ import type {
   MessageRoute,
   Model,
   NotificationScope,
+  OutgoingDraftValues,
   Provider,
   QuestionDecision,
   QuestionView,
@@ -273,7 +274,12 @@ export interface ChatViewProps {
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  onDecide: (approval: Approval | ApprovalAudienceView, allow: boolean, lasting: boolean) => void;
+  onDecide: (
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ) => void;
   onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
   // Saves the value the User typed for one request. A secret leaves with the
   // command and is never kept on this page.

@@ -17,10 +17,10 @@ use neha_host::test_support::security_tests;
 use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave};
 
 struct ContractStores {
-    _directory: TempDir,
     host: Arc<HostStore>,
     #[cfg(feature = "postgres")]
     postgres: Option<PostgresCleanup>,
+    _directory: TempDir,
 }
 
 #[cfg(feature = "postgres")]

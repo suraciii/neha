@@ -620,7 +620,7 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let done = running
+                let sql_done = running
                     .server
                     .store
                     .reader()
@@ -628,14 +628,18 @@ mod tests {
                     .await
                     .unwrap()
                     .is_some_and(|view| view.state == neha::record::TaskState::Failed);
-                if done {
+                let hot_done = {
+                    let state = running.server.state.read().unwrap();
+                    !state.runs.contains_key(&run) && state.tasks.is_empty()
+                };
+                if sql_done && hot_done {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("fail_stale_runs moves the bound Board Task to failed");
+        .expect("fail_stale_runs moves the bound Board Task to failed and evicts hot state");
 
         let events = running
             .server

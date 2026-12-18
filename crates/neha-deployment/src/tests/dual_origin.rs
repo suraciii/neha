@@ -19,13 +19,13 @@ const EXTERNAL_AUTHORITY: &str = "pc.example.test";
 
 /// One Local deployment with remote access enabled.
 struct DualFixture {
-    _directory: TempDir,
     _running: RunningHosting,
     base: String,
     domain: String,
     local_authority: String,
     local_origin: String,
     client: reqwest::Client,
+    _directory: TempDir,
 }
 
 impl DualFixture {

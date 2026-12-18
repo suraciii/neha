@@ -19,8 +19,6 @@ use serde_json::json;
 /// A Space whose record holds two Users, each with a Bot, a Chat, a Message
 /// and a File that carry the same word.
 struct Seeded {
-    // Dropped after the Space: it holds the directories the Space uses.
-    directory: tempfile::TempDir,
     running: Running,
     ada: Account,
     eve: Account,
@@ -28,6 +26,8 @@ struct Seeded {
     scout_chat: Id,
     /// Ada's private Group, whose Canvas carries the word "harbor".
     group: Id,
+    // Dropped after the Space: it holds the directories the Space uses.
+    directory: tempfile::TempDir,
 }
 
 async fn seeded() -> Seeded {
@@ -302,6 +302,9 @@ async fn a_search_names_each_kind_it_matched() {
         bots.at.is_some(),
         "a Bot result names when the record created it"
     );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -328,6 +331,9 @@ async fn a_search_never_reads_another_users_record() {
         group(&ada, SearchKind::File).is_some(),
         "Ada reads the File her Chat holds"
     );
+
+    seeded.running.shutdown().await;
+    drop(seeded.directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]

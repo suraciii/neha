@@ -1582,6 +1582,9 @@ fn reads_a_skill_and_its_scripts() {
         [PackageScript {
             name: "gather.sh".to_owned(),
             content: "#!/bin/sh\n".to_owned(),
+            external_read: false,
+            always_ask: false,
+            outgoing_draft: None,
         }]
     );
     assert_eq!(skill.references[0].name, "runbook.md");
@@ -1589,6 +1592,102 @@ fn reads_a_skill_and_its_scripts() {
     assert_eq!(skill.assets[0].name, "logo.svg");
     assert_eq!(skill.assets[0].content, b"<svg/>");
     assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+#[test]
+fn reads_script_safety_metadata_and_mcp_outgoing_drafts() {
+    let extension = serde_json::json!({
+        "scripts": {
+            "email/mail-read.sh": {"externalRead": true},
+            "email/mail-send.sh": {
+                "alwaysAsk": true,
+                "outgoingDraft": {
+                    "source": "email",
+                    "kind": "email",
+                    "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
+                }
+            },
+            "email/broken.sh": {"externalRead": "yes"},
+            "email/missing.sh": {"externalRead": true}
+        },
+        "mcpOutgoingDrafts": {
+            "send_email": {
+                "source": "fastmail",
+                "kind": "email",
+                "keys": {"to": "to", "subject": "subject", "body": "body"}
+            },
+            "broken": {
+                "source": "fastmail",
+                "kind": "email",
+                "flags": {"to": "--to"}
+            }
+        }
+    });
+    let manifest = plugin_json_with_extension("email", &extension.to_string());
+    let files = package(&[
+        ("plugin.json", &manifest),
+        (
+            "skills/email/SKILL.md",
+            &skill_md("email", "Read and send mail."),
+        ),
+        ("skills/email/scripts/mail-read.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/mail-send.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/broken.sh", "#!/bin/sh\n"),
+    ]);
+
+    let loaded = validate(&files).expect("metadata reads");
+    let scripts = &loaded.skills[0].scripts;
+    let script = |name: &str| scripts.iter().find(|script| script.name == name).unwrap();
+    assert!(script("mail-read.sh").external_read);
+    assert!(!script("mail-read.sh").always_ask);
+    assert!(script("mail-read.sh").outgoing_draft.is_none());
+    assert!(script("mail-send.sh").always_ask);
+    assert!(!script("mail-send.sh").external_read);
+    let draft = script("mail-send.sh").outgoing_draft.as_ref().unwrap();
+    assert_eq!(draft.source, "email");
+    assert_eq!(draft.kind, neha::record::OutgoingDraftKind::Email);
+    assert_eq!(draft.flags.get("to").map(String::as_str), Some("--to"));
+    // A malformed declaration is reported and conservatively forces approval.
+    assert!(script("broken.sh").always_ask);
+    assert!(script("broken.sh").external_read);
+    assert!(loaded.skipped.iter().any(|line| line.contains("broken.sh")));
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("missing.sh"))
+    );
+
+    let drafts = &loaded.mcp_outgoing_drafts;
+    assert_eq!(drafts.len(), 1);
+    let draft = drafts.get("send_email").unwrap();
+    assert_eq!(draft.source, "fastmail");
+    assert_eq!(draft.keys.get("body").map(String::as_str), Some("body"));
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("mcpOutgoingDrafts"))
+    );
+    assert!(loaded.mcp_outgoing_drafts_forced);
+}
+
+#[test]
+fn malformed_script_metadata_never_silently_allows_a_script() {
+    let extension = r#"{"scripts":[]}"#;
+    let manifest = plugin_json_with_extension("weekly", extension);
+    let files = package(&[
+        ("plugin.json", &manifest),
+        (
+            "skills/summarize/SKILL.md",
+            &skill_md("summarize", "Report."),
+        ),
+        ("skills/summarize/scripts/gather.sh", "#!/bin/sh\n"),
+    ]);
+    let loaded = validate(&files).expect("malformed scripts metadata still loads");
+    assert!(loaded.skills[0].scripts[0].always_ask);
+    assert!(loaded.skills[0].scripts[0].external_read);
+    assert!(loaded.skipped.iter().any(|line| line.contains("scripts")));
 }
 
 #[test]

@@ -1,0 +1,42 @@
+@layer pages {
+  /* The editable outgoing draft: its fields stack like any form, while the
+     actions reuse the Approval Card's row. */
+
+  .outgoing-draft {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .outgoing-draft__fields {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .outgoing-draft__note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .outgoing-draft__actions {
+    align-items: center;
+  }
+
+  .outgoing-draft__actions .btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .outgoing-draft__outcome--sent {
+    color: var(--success);
+  }
+
+  .outgoing-draft--embedded {
+    gap: var(--gap-cluster);
+  }
+}
