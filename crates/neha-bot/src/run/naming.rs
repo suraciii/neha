@@ -131,6 +131,7 @@ pub fn summary_names(
         | SpaceManagementCall::ReadContext(_)
         | SpaceManagementCall::ListCapabilities
         | SpaceManagementCall::Info
+        | SpaceManagementCall::AttentionSummary
         | SpaceManagementCall::CreateGroup(_) => (None, None),
     }
 }

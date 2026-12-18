@@ -1081,6 +1081,7 @@ impl SpaceServer {
                 secrets: Arc::clone(&secrets),
                 assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
                 suggestions: crate::commands::suggestions::SuggestionCache::new(),
+                digests: crate::commands::attention::DigestCache::new(),
                 catalog,
                 events,
                 fanout: Arc::clone(&fanout),

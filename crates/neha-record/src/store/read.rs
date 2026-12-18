@@ -775,6 +775,23 @@ impl StoreReader {
             .task_state_counts()
     }
 
+    /// Reads one User's completed or failed Tasks above a digest cursor,
+    /// newest first.
+    ///
+    /// The caller still checks that the User may read the Task's Board or
+    /// Group; this query only narrows the projection to the owner, the two
+    /// terminal states, and rows newer than `floor`.
+    pub async fn terminal_tasks_for_owner(
+        &self,
+        owner: Id,
+        floor: Option<Seq>,
+    ) -> Result<Vec<TaskView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::OutcomeTasks { owner, floor })
+            .await?
+            .tasks()
+    }
+
     /// Reads `Waiting` Tasks in `group` whose `needs` list references `completed_task`.
     pub async fn waiting_dependents(
         &self,
@@ -1402,6 +1419,10 @@ pub enum ReadRequest {
         ready_only: bool,
         after_task: Option<Id>,
         limit: Option<usize>,
+    },
+    OutcomeTasks {
+        owner: Id,
+        floor: Option<Seq>,
     },
     Task {
         task: Id,

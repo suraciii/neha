@@ -7,7 +7,12 @@
   }
 
   .board-requests-sheet__error {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
     margin: 0;
+    padding-block: var(--sp-1);
+    background: var(--raised);
     color: var(--danger);
     font-size: var(--text-sm);
   }
@@ -23,6 +28,13 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-weight: 600;
+  }
+
+  .board-requests-sheet__section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
   }
 
   .board-requests-sheet__group + .board-requests-sheet__group {
@@ -87,6 +99,13 @@
     white-space: nowrap;
   }
 
+  /* The kind or time beside the name keeps its own width while the name
+     yields. */
+  .board-requests-sheet__meta > span {
+    flex: none;
+    white-space: nowrap;
+  }
+
   .board-requests-sheet__summary {
     margin: 0;
     overflow-wrap: anywhere;
@@ -113,5 +132,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+@layer pages {
+  /* The sheet's rows are flat hairline bands; the Answer Cards inside keep
+     their own content and controls but drop their raised nested surface. */
+  .board-requests-sheet .approval {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    padding-inline: 0;
   }
 }

@@ -218,7 +218,7 @@ command_specs! {
         // The digest reads the projection and may call the shared read-only
         // assist helper, which can bill a Model usage row. It appends no event
         // and changes no shared state, so it stays a read.
-        CommandCall::DigestSnapshot => Spec::read(),
+        CommandCall::DigestSnapshot { .. } => Spec::read(),
         CommandCall::ApprovalList { .. } => Spec::read(),
         CommandCall::QuestionList { .. } => Spec::read(),
         CommandCall::RuleList { .. } => Spec::read(),
@@ -262,7 +262,7 @@ command_specs! {
         // The digest watermark is process-local state, so it is a write even
         // though it appends no event; repeating it with no newer outcome only
         // advances the reported time.
-        CommandCall::DigestAck => Spec::write(),
+        CommandCall::DigestAck { .. } => Spec::write(),
         CommandCall::StandingWorkUpdate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),
         CommandCall::StandingWorkRemove { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),
         CommandCall::StandingWorkRun { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),

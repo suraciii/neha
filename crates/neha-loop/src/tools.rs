@@ -36,17 +36,18 @@ pub use space_management::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, MoveBotArguments,
     ReadBoardArguments, ReadContextArguments, RouteToBoardArguments, SPACE_ADD_COMPUTER,
-    SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT,
-    SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_INFO,
-    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
-    SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
-    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
-    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval, SpaceManagementCall,
-    SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments, is_space_management,
-    is_space_management_read, space_management_always_asks, space_management_call,
-    space_management_lasting_scope, space_management_risk, space_management_rule_may_cover,
-    space_management_specs, space_management_tool_always_asks, space_management_tool_never_covered,
+    SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_ATTENTION_SUMMARY, SPACE_CREATE_BOARD,
+    SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
+    SPACE_GRANT_COMPUTER, SPACE_INFO, SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES,
+    SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT,
+    SPACE_READ_BOARD, SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
+    SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER,
+    SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementApproval,
+    SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments, UpdateGroupArguments,
+    is_space_management, is_space_management_read, space_management_always_asks,
+    space_management_call, space_management_lasting_scope, space_management_risk,
+    space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
+    space_management_tool_never_covered,
 };
 
 pub use neha::tool::{
@@ -185,7 +186,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The version-gated legacy application tools live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
 /// slots in this current vocabulary.
-pub const NAMES: [&str; 74] = [
+pub const NAMES: [&str; 75] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -249,6 +250,7 @@ pub const NAMES: [&str; 74] = [
     SPACE_GRANT_COMPUTER,
     SPACE_UNGRANT_COMPUTER,
     SPACE_MOVE_BOT,
+    SPACE_ATTENTION_SUMMARY,
     SCREENSHOT,
     SCREEN_ACT,
     BROWSER_NAVIGATE,
@@ -5226,8 +5228,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            74,
-            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools leaves 74 built-in slots"
+            75,
+            "replacing the seven legacy app tools with app_windows, app_observe, and app_act plus the browser tools, and space_attention_summary leaves 75 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {

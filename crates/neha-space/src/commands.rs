@@ -77,7 +77,7 @@ use neha_computer::LocalRuntime;
 mod accounts;
 mod admission;
 pub(crate) mod approvals;
-mod attention;
+pub(crate) mod attention;
 pub(crate) mod authority;
 mod billing;
 mod board;
@@ -1164,8 +1164,12 @@ async fn execute_inner(
         CommandCall::ChatSuggestions { bot, locale } => {
             suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
         }
-        CommandCall::DigestSnapshot => attention::digest_snapshot(context, account).await,
-        CommandCall::DigestAck => attention::digest_ack(context, account).await,
+        CommandCall::DigestSnapshot { locale } => {
+            attention::digest_snapshot(context, account, locale.as_deref()).await
+        }
+        CommandCall::DigestAck { up_to_seq } => {
+            attention::digest_ack(context, account, up_to_seq).await
+        }
         CommandCall::ApprovalList { chat } => {
             let pending_approvals = context
                 .store

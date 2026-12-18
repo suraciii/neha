@@ -63,12 +63,14 @@ pub const SPACE_GRANT_COMPUTER: &str = "space_grant_computer";
 pub const SPACE_UNGRANT_COMPUTER: &str = "space_ungrant_computer";
 /// Moves a Bot to another Home Computer.
 pub const SPACE_MOVE_BOT: &str = "space_move_bot";
+/// Summarizes what waits for the acting User and their recent Task outcomes.
+pub const SPACE_ATTENTION_SUMMARY: &str = "space_attention_summary";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 27] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 28] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -96,6 +98,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 27] = [
     SPACE_GRANT_COMPUTER,
     SPACE_UNGRANT_COMPUTER,
     SPACE_MOVE_BOT,
+    SPACE_ATTENTION_SUMMARY,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -117,6 +120,7 @@ pub fn is_space_management_read(name: &str) -> bool {
             | SPACE_READ_CONTEXT
             | SPACE_LIST_CAPABILITIES
             | SPACE_INFO
+            | SPACE_ATTENTION_SUMMARY
     )
 }
 
@@ -143,6 +147,7 @@ impl SpaceManagementCall {
             Self::ReadContext(_) => SPACE_READ_CONTEXT,
             Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
             Self::Info => SPACE_INFO,
+            Self::AttentionSummary => SPACE_ATTENTION_SUMMARY,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
@@ -178,6 +183,7 @@ impl SpaceManagementCall {
                 | Self::ReadContext(_)
                 | Self::ListCapabilities
                 | Self::Info
+                | Self::AttentionSummary
         )
     }
 
@@ -250,6 +256,7 @@ impl SpaceManagementCall {
             | Self::ReadContext(_)
             | Self::ListCapabilities
             | Self::Info
+            | Self::AttentionSummary
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. }
@@ -572,6 +579,8 @@ pub enum SpaceManagementCall {
     ListCapabilities,
     /// Reports this Space's name, external origin, and supported Computers.
     Info,
+    /// Summarizes the acting User's waiting requests and recent Task outcomes.
+    AttentionSummary,
     /// Creates a Bot with management off on the owner's Space Computer.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's name, Model, or thinking level.
@@ -1387,6 +1396,12 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SPACE_ATTENTION_SUMMARY.to_owned(),
+            description: "Summarize what waits for you and your recent finished or failed Board Tasks: waiting Approvals, Questions, credential requests, and takeovers, plus outcomes with bounded titles, hints, File names, and Page titles. Read-only; never exposes another User's work or Vault values."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
     ]
 }
 
@@ -1416,7 +1431,8 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         | SPACE_LIST_GROUPS
         | SPACE_LIST_BOARDS
         | SPACE_LIST_CAPABILITIES
-        | SPACE_INFO => {
+        | SPACE_INFO
+        | SPACE_ATTENTION_SUMMARY => {
             parse_value::<super::EmptyArguments>(arguments)?;
             return Ok(match name {
                 SPACE_LIST_BOTS => SpaceManagementCall::ListBots,
@@ -1424,6 +1440,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
                 SPACE_LIST_GROUPS => SpaceManagementCall::ListGroups,
                 SPACE_LIST_BOARDS => SpaceManagementCall::ListBoards,
                 SPACE_LIST_CAPABILITIES => SpaceManagementCall::ListCapabilities,
+                SPACE_ATTENTION_SUMMARY => SpaceManagementCall::AttentionSummary,
                 _ => SpaceManagementCall::Info,
             });
         }
@@ -2190,6 +2207,7 @@ mod tests {
                 SPACE_GRANT_COMPUTER,
                 SPACE_UNGRANT_COMPUTER,
                 SPACE_MOVE_BOT,
+                SPACE_ATTENTION_SUMMARY,
             ]
         );
     }
@@ -2945,5 +2963,36 @@ mod tests {
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert_eq!(spec.parameters.get("required"), None);
         assert!(spec.description.contains("read-only"));
+    }
+
+    #[test]
+    fn space_attention_summary_is_a_read_that_never_asks() {
+        let call = parse(SPACE_ATTENTION_SUMMARY, "{}").expect("the summary takes an empty object");
+        assert_eq!(call, SpaceManagementCall::AttentionSummary);
+        assert_eq!(call.name(), SPACE_ATTENTION_SUMMARY);
+        assert!(call.is_read());
+        assert!(call.named_bots().is_empty());
+        assert!(is_space_management_read(SPACE_ATTENTION_SUMMARY));
+        assert!(!space_management_always_asks(
+            &call,
+            SpaceManagementApproval::default()
+        ));
+        assert_eq!(
+            space_management_risk(&call, SpaceManagementApproval::default()),
+            SpaceManagementRisk::Allow
+        );
+        assert!(space_management_lasting_scope(&call).is_none());
+        assert!(
+            parse(SPACE_ATTENTION_SUMMARY, r#"{"query":"waiting"}"#).is_err(),
+            "the tool takes no arguments"
+        );
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_ATTENTION_SUMMARY)
+            .expect("the attention summary tool has a schema");
+        assert_eq!(spec.parameters["properties"], json!({}));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(spec.parameters.get("required"), None);
+        assert!(spec.description.contains("Read-only"));
     }
 }

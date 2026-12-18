@@ -148,6 +148,7 @@ impl TestSpace {
                 None => crate::assist_llm::Assist::new(Arc::clone(&model)),
             },
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
+            digests: crate::commands::attention::DigestCache::new(),
             identity,
             links: Arc::new(if hosted_workers {
                 ComputerLinks::with_hosted_workers()
