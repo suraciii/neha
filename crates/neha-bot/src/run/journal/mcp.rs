@@ -336,19 +336,127 @@ impl McpCatalog {
         &self.pending_computer
     }
 
+    /// Returns every pending Computer MCP group one recorded tool name could
+    /// belong to, when that name is not resolved by the current catalog.
+    ///
+    /// A recorded name is either the readable catalog name
+    /// `computer:<server>/<tool>` or the model-facing
+    /// `mcp__computer_<server>__<tool>`. The catalog name has a slash boundary
+    /// and is exact. Model-facing names fold `.` and `_` both to `_`, so
+    /// distinct pending servers (for example `foo.bar` and `foo_bar`, or
+    /// `foo` and `foo__bar`) can share one prefix; return every candidate so
+    /// recovery starts all possible servers instead of guessing one.
+    pub fn pending_computer_groups_for_name(&self, name: &str) -> Vec<&PendingComputerMcp> {
+        let catalog_matches: Vec<&PendingComputerMcp> = self
+            .pending_computer
+            .iter()
+            .filter(|group| {
+                name.strip_prefix(&group.server_name)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|tool| !tool.is_empty())
+            })
+            .collect();
+        if !catalog_matches.is_empty() {
+            return catalog_matches;
+        }
+        self.pending_computer
+            .iter()
+            .filter(|group| {
+                let prefix = format!("mcp__{}__", normalized_tool_name(&group.server_name));
+                name.strip_prefix(&prefix)
+                    .is_some_and(|tool| !tool.is_empty())
+            })
+            .collect()
+    }
+
     /// Adds one Computer MCP server's tools after an on-demand cold start.
     pub fn extend_computer_server(
         &mut self,
         group: &PendingComputerMcp,
         tools: Vec<ExposedMcpTool>,
     ) {
-        let builtin = std::mem::take(&mut self.builtin);
-        let pending = std::mem::take(&mut self.pending_computer);
-        let mut all: Vec<ExposedMcpTool> = self.by_name.values().cloned().collect();
-        all.extend(tools);
-        *self = Self::build(all);
-        self.builtin = builtin;
-        self.pending_computer = pending;
+        let server_id = neha::computer::computer_mcp_server_id(group.computer, &group.server);
+        let mut unique: HashMap<(Id, String), ExposedMcpTool> = HashMap::new();
+        for tool in tools {
+            if tool.server != server_id
+                || self
+                    .by_identity
+                    .contains_key(&(tool.server, tool.tool.clone()))
+            {
+                continue;
+            }
+            unique
+                .entry((tool.server, tool.tool.clone()))
+                .or_insert(tool);
+        }
+        let mut added: Vec<ExposedMcpTool> = unique.into_values().collect();
+        added.sort_by(|left, right| (left.server, &left.tool).cmp(&(right.server, &right.tool)));
+
+        // Existing tools keep every model-facing, identity, and catalog name.
+        // Only the newly loaded server's tools are named and hashed around
+        // whatever names the catalog already offers.
+        let mut base_counts: HashMap<String, usize> = HashMap::new();
+        for tool in &added {
+            *base_counts.entry(mcp_tool_name(tool)).or_default() += 1;
+        }
+        let mut used_names: HashSet<String> = self.by_name.keys().cloned().collect();
+        for tool in &mut added {
+            let base = mcp_tool_name(tool);
+            tool.model_name = if base_counts.get(&base).copied().unwrap_or(0) > 1
+                || self.by_name.contains_key(&base)
+            {
+                mcp_tool_name_hashed(tool)
+            } else {
+                base
+            };
+            let mut attempt = 0_u32;
+            while !used_names.insert(tool.model_name.clone()) {
+                attempt = attempt.saturating_add(1);
+                let digest = neha::blob::digest(
+                    format!("{}/{}/{}", tool.server, tool.tool, attempt).as_bytes(),
+                );
+                let suffix = format!("_{}", &digest[..8]);
+                let available = MAX_TOOL_NAME_BYTES.saturating_sub(suffix.len());
+                let truncated: String = tool
+                    .model_name
+                    .chars()
+                    .scan(0_usize, |length, character| {
+                        *length += character.len_utf8();
+                        (*length <= available).then_some(character)
+                    })
+                    .collect();
+                tool.model_name = format!("{truncated}{suffix}");
+            }
+        }
+        let mut catalog_base_counts: HashMap<String, usize> = HashMap::new();
+        for tool in &added {
+            *catalog_base_counts
+                .entry(catalog_base_name(tool))
+                .or_default() += 1;
+        }
+        let mut used_catalog: HashSet<String> = self.catalog_of.values().cloned().collect();
+        for tool in &added {
+            let base = catalog_base_name(tool);
+            let unique = catalog_base_counts.get(&base) == Some(&1)
+                && base.chars().count() <= MAX_CATALOG_NAME_CHARS
+                && !used_catalog.contains(&base);
+            let mut attempt = 0_u32;
+            let mut candidate = if unique {
+                base.clone()
+            } else {
+                catalog_name_with_hash(&base, tool, attempt)
+            };
+            while !used_catalog.insert(candidate.clone()) {
+                attempt = attempt.saturating_add(1);
+                candidate = catalog_name_with_hash(&base, tool, attempt);
+            }
+            self.catalog_of.insert(tool.model_name.clone(), candidate);
+        }
+        for tool in added {
+            self.by_identity
+                .insert((tool.server, tool.tool.clone()), tool.model_name.clone());
+            self.by_name.insert(tool.model_name.clone(), tool);
+        }
         self.pending_computer.retain(|pending| {
             !(pending.computer == group.computer && pending.server == group.server)
         });
@@ -692,15 +800,20 @@ impl McpCatalog {
             model_names: Vec::new(),
         };
         let mut not_found: Vec<String> = Vec::new();
+        let mut remaining: Vec<String> = Vec::new();
         for name in &request.tools {
             let Some(tool) = self.resolve(name) else {
                 not_found.push(name.clone());
                 continue;
             };
             let model_name = tool.model_name().to_owned();
-            if loaded.model_names.contains(&model_name)
-                || loaded.model_names.len() >= LOAD_MAX_PER_CALL
-            {
+            if loaded.model_names.contains(&model_name) {
+                continue;
+            }
+            if loaded.model_names.len() >= LOAD_MAX_PER_CALL {
+                if !remaining.contains(name) {
+                    remaining.push(name.clone());
+                }
                 continue;
             }
             loaded.model_names.push(model_name);
@@ -716,7 +829,12 @@ impl McpCatalog {
             .map(str::trim)
             .filter(|query| !query.is_empty())
             .map(|query| self.search_answer(query));
-        loaded.text = self.load_text(&loaded.model_names, &not_found, matches.as_ref());
+        loaded.text = self.load_text(
+            &loaded.model_names,
+            &not_found,
+            &remaining,
+            matches.as_ref(),
+        );
 
         loaded
     }
@@ -734,6 +852,7 @@ impl McpCatalog {
         &self,
         model_names: &[String],
         not_found: &[String],
+        remaining: &[String],
         search: Option<&SearchAnswer>,
     ) -> String {
         let mut answer = serde_json::Map::new();
@@ -764,6 +883,18 @@ impl McpCatalog {
                 "hint".to_owned(),
                 Value::String(self.truncation_hint(search.total)),
             );
+        }
+        if !remaining.is_empty() {
+            answer.insert("remaining".to_owned(), serde_json::json!(remaining));
+            answer.insert("truncated".to_owned(), serde_json::json!(true));
+            let hint = format!(
+                "Only the first {LOAD_MAX_PER_CALL} tools load in one call; call `load_tools` again with the names in `remaining` (or use `query`) for the rest."
+            );
+            let combined = match answer.get("hint").and_then(Value::as_str) {
+                Some(existing) => format!("{existing} {hint}"),
+                None => hint,
+            };
+            answer.insert("hint".to_owned(), Value::String(combined));
         }
 
         Value::Object(answer).to_string()
@@ -1007,8 +1138,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CatalogTool, DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
-        PROMPT_CATALOG_MAX_BYTES, SEARCH_MAX_HITS, description_summary,
+        CatalogTool, ComputerMcpSource, DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool,
+        LOAD_MAX_PER_CALL, McpCatalog, PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp,
+        SEARCH_MAX_HITS, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -1460,6 +1592,24 @@ mod tests {
         });
         assert_eq!(loaded.model_names.len(), LOAD_MAX_PER_CALL);
         assert_eq!(loaded.specs.len(), LOAD_MAX_PER_CALL);
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(
+            answer["remaining"],
+            json!([
+                "docs/tool_16",
+                "docs/tool_17",
+                "docs/tool_18",
+                "docs/tool_19"
+            ]),
+            "tools over the per-call bound are reported instead of silently dropped"
+        );
+        assert_eq!(answer["truncated"], json!(true));
+        assert!(
+            answer["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("remaining") && hint.contains("load_tools")),
+            "{answer}"
+        );
     }
     /// A catalog of one built-in group and no MCP servers.
     fn neha_only() -> McpCatalog {
@@ -1764,6 +1914,174 @@ mod tests {
             neha_loop::tools::SPACE_MANAGEMENT_NAMES[..4],
             "built-ins keep canonical names up to the shared bound"
         );
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(
+            answer["remaining"],
+            json!(neha_loop::tools::SPACE_MANAGEMENT_NAMES[4..8]),
+            "built-ins past the shared bound are listed as remaining"
+        );
+    }
+
+    #[test]
+    fn extend_computer_server_keeps_existing_names_when_a_new_server_collides() {
+        let space_server = Id::new();
+        // Its model-facing name is `mcp__computer_fake__echo`, the same base
+        // the new `computer:fake` server derives after folding punctuation.
+        let existing = tool(space_server, "computer_fake", "echo", "Space tool.");
+        let catalog = McpCatalog::build(vec![existing]);
+        let old_model_name = "mcp__computer_fake__echo";
+        let old_catalog_name = match catalog.resolve(old_model_name).expect("the Space tool") {
+            CatalogTool::Mcp(tool) => catalog.catalog_name(tool),
+            CatalogTool::Builtin(_) => panic!("an MCP tool expected"),
+        };
+
+        let computer = Id::new();
+        let server_id = neha::computer::computer_mcp_server_id(computer, "fake");
+        let group = PendingComputerMcp {
+            computer,
+            server: "fake".to_owned(),
+            server_name: "computer:fake".to_owned(),
+        };
+        let mut catalog = catalog.with_pending_computer(vec![group.clone()]);
+        let new_tool = ExposedMcpTool {
+            model_name: String::new(),
+            server: server_id,
+            server_name: "computer:fake".to_owned(),
+            tool: "echo".to_owned(),
+            description: "Computer tool.".to_owned(),
+            input_schema: json!({"type": "object"}),
+            ui_resource: None,
+            read_only_hint: None,
+            destructive_hint: false,
+            computer: Some(ComputerMcpSource {
+                computer,
+                server: "fake".to_owned(),
+            }),
+        };
+        catalog.extend_computer_server(&group, vec![new_tool]);
+
+        let preserved = match catalog.resolve(old_model_name).expect("old name resolves") {
+            CatalogTool::Mcp(tool) => tool,
+            CatalogTool::Builtin(_) => panic!("an MCP tool expected"),
+        };
+        assert_eq!(preserved.server, space_server);
+        assert!(preserved.computer.is_none());
+        assert_eq!(preserved.tool, "echo");
+        assert_eq!(
+            catalog.catalog_name(preserved),
+            old_catalog_name,
+            "the old Space MCP tool keeps its catalog name"
+        );
+
+        let new_names = catalog.model_names_for_server(server_id);
+        assert_eq!(new_names.len(), 1);
+        assert_ne!(
+            new_names[0], old_model_name,
+            "the new Computer MCP tool is disambiguated around the existing name"
+        );
+        assert!(new_names[0].starts_with("mcp__computer_fake__echo_"));
+        let new = match catalog.resolve(&new_names[0]).expect("new name resolves") {
+            CatalogTool::Mcp(tool) => tool,
+            CatalogTool::Builtin(_) => panic!("an MCP tool expected"),
+        };
+        assert_eq!(new.server, server_id);
+        assert_eq!(new.tool, "echo");
+        assert_eq!(
+            new.computer.as_ref().map(|source| source.computer),
+            Some(computer)
+        );
+        assert!(catalog.pending_computer_groups().is_empty());
+    }
+
+    #[test]
+    fn pending_computer_group_name_resolution_returns_every_possible_server() {
+        let computer = Id::new();
+        let foo = PendingComputerMcp {
+            computer,
+            server: "foo".to_owned(),
+            server_name: "computer:foo".to_owned(),
+        };
+        let foo_bar = PendingComputerMcp {
+            computer,
+            server: "foo__bar".to_owned(),
+            server_name: "computer:foo__bar".to_owned(),
+        };
+        let foo_dot_bar = PendingComputerMcp {
+            computer,
+            server: "foo.bar".to_owned(),
+            server_name: "computer:foo.bar".to_owned(),
+        };
+        let foo_underscore_bar = PendingComputerMcp {
+            computer,
+            server: "foo_bar".to_owned(),
+            server_name: "computer:foo_bar".to_owned(),
+        };
+        for pending in [
+            vec![foo.clone(), foo_bar.clone()],
+            vec![foo_bar.clone(), foo.clone()],
+        ] {
+            let catalog = McpCatalog::default().with_pending_computer(pending);
+            let resolved = |name: &str| -> std::collections::BTreeSet<String> {
+                catalog
+                    .pending_computer_groups_for_name(name)
+                    .into_iter()
+                    .map(|group| group.server.clone())
+                    .collect()
+            };
+            assert_eq!(
+                resolved("mcp__computer_foo__bar__echo"),
+                ["foo", "foo__bar"].into_iter().map(str::to_owned).collect(),
+                "a model name that could belong to either server returns every candidate"
+            );
+            assert_eq!(
+                resolved("mcp__computer_foo__echo"),
+                ["foo".to_owned()].into_iter().collect(),
+                "the shorter server still resolves its own tool"
+            );
+            assert_eq!(
+                resolved("computer:foo/bar__echo"),
+                ["foo".to_owned()].into_iter().collect(),
+                "a catalog name keeps its tool's underscores"
+            );
+            assert_eq!(
+                resolved("computer:foo__bar/echo"),
+                ["foo__bar".to_owned()].into_iter().collect(),
+                "a catalog name uses the exact slash boundary"
+            );
+            assert!(
+                resolved("mcp__computer_foobar__echo").is_empty(),
+                "a different server name never matches by prefix"
+            );
+        }
+        for pending in [
+            vec![foo_dot_bar.clone(), foo_underscore_bar.clone()],
+            vec![foo_underscore_bar.clone(), foo_dot_bar.clone()],
+        ] {
+            let catalog = McpCatalog::default().with_pending_computer(pending);
+            let resolved = |name: &str| -> std::collections::BTreeSet<String> {
+                catalog
+                    .pending_computer_groups_for_name(name)
+                    .into_iter()
+                    .map(|group| group.server.clone())
+                    .collect()
+            };
+            assert_eq!(
+                resolved("mcp__computer_foo_bar__echo"),
+                ["foo.bar", "foo_bar"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                "folded model names return both normalized servers, whatever the pending order"
+            );
+            assert_eq!(
+                resolved("computer:foo.bar/echo"),
+                ["foo.bar".to_owned()].into_iter().collect()
+            );
+            assert_eq!(
+                resolved("computer:foo_bar/echo"),
+                ["foo_bar".to_owned()].into_iter().collect()
+            );
+        }
     }
 
     #[test]

@@ -210,11 +210,14 @@ fn string_targets(value: &str, key: &str) -> Vec<Target> {
         }];
     }
     let mut targets: Vec<Target> = Vec::new();
+    let mut hosts: HashSet<String> = HashSet::new();
     // A multi-word string (a shell command, a process start, or a batch
     // argument) can name destinations inside its text. Reuse the review's URL
     // scanner so an embedded `https://host/path` still yields its host.
-    for url in super::urls_in(value) {
-        if let Some(host) = http_host(&url) {
+    super::visit_urls(value, |url| {
+        if let Some(host) = http_host(url)
+            && hosts.insert(host.clone())
+        {
             push_target(
                 &mut targets,
                 Target {
@@ -223,7 +226,8 @@ fn string_targets(value: &str, key: &str) -> Vec<Target> {
                 },
             );
         }
-    }
+        true
+    });
     // An address inside `mailto:a@b.example`, `scp f root@evil.example:/x`,
     // or a quoted header is a destination too: `:` and `/` end the token
     // exactly as whitespace and angle brackets do.

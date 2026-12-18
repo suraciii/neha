@@ -654,23 +654,12 @@ fn check_lasting_grant(
         ));
     }
     // A Space MCP server's card is judged by the server's own access. A
-    // Computer MCP card names a synthetic server id with no Space record (or
-    // a `computer:` lasting scope), and a built-in card names none, so both
-    // still need the Bot on the Computer the card was written for.
+    // Computer MCP card names a synthetic server id with no Space record, and
+    // a built-in or legacy card names none, so they still need the Bot on the
+    // Computer the card was written for.
     let computer_target = match view.server {
         None => true,
-        Some(server) => {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state.mcp(server).is_none()
-                || matches!(
-                    view.lasting_scope.as_ref(),
-                    Some(ApprovalScope::Server { server: name })
-                        if name.strip_prefix("computer:").is_some()
-                )
-        }
+        Some(server) => neha::computer::is_computer_mcp_server(server),
     };
     if computer_target {
         let state = context
@@ -1024,8 +1013,9 @@ fn ensure_lasting_target_exists(
     {
         // A Computer MCP server has no Space record: the card's synthetic id
         // is valid only while its Computer is still known and reports that
-        // server, or while its `computer:<name>` lasting scope still names a
-        // configured server of the same Computer.
+        // configured server. A deleted Space MCP server fails the same check
+        // below as an unavailable Space server, without a Computer-moved
+        // message.
         let known = state.computers.contains_key(&view.computer)
             && context
                 .links
@@ -1034,20 +1024,7 @@ fn ensure_lasting_target_exists(
                 .any(|known| {
                     neha::computer::computer_mcp_server_id(view.computer, &known.name) == server
                 });
-        let scoped = state.computers.contains_key(&view.computer)
-            && matches!(
-                view.lasting_scope.as_ref(),
-                Some(ApprovalScope::Server { server: name })
-                    if name.strip_prefix("computer:").is_some_and(|name| {
-                        neha::computer::computer_mcp_server_id(view.computer, name) == server
-                            && context
-                                .links
-                                .mcp_servers(view.computer)
-                                .iter()
-                                .any(|known| known.name == name)
-                    })
-            );
-        if !known && !scoped {
+        if !known {
             let message = if neha_record::state::approvals::is_legacy_computer_mcp_card(view) {
                 "this approval was recorded before Computer MCP rules named their server, and that server is no longer available; allow this action once and try again"
             } else {

@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{ApprovalDecided, Event, EventDraft, EventKind, RuleAdded, RuleEffect};
+use neha::record::{
+    ApprovalDecided, ApprovalScope, Author, Event, EventDraft, EventKind, RuleEffect,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use tokio::sync::oneshot;
@@ -20,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use crate::commit::CommitPlan;
 use crate::projection::HydratedProjectionTrust;
-use crate::state::{FatalHandlers, RuleView, SharedState, State, WakeupState};
+use crate::state::{ApprovalView, FatalHandlers, RuleView, SharedState, State, WakeupState};
 
 use crate::config::WorkspaceArchivePolicy;
 use crate::ownership::OwnershipGuard;
@@ -63,128 +65,251 @@ pub type CommitReactor = Arc<
         + Sync,
 >;
 
-/// A legacy Computer MCP-derived serverless Allow rule repaired to its
-/// synthetic server scope so it can no longer cover a built-in tool.
-struct LegacyRuleRepair {
-    rule: Id,
-    server: Id,
-    tool: Option<String>,
-    computer: Option<Id>,
+/// The exact old Computer MCP derivation shape one legacy card could write.
+#[derive(Clone, Debug)]
+struct LegacyRuleShape {
+    tool: String,
+    command_prefix: Option<String>,
 }
 
-impl LegacyRuleRepair {
-    fn apply(&self, rule: &mut RuleView) {
-        rule.server = Some(self.server);
-        if let Some(tool) = &self.tool {
-            rule.computer = self.computer;
-            rule.tool = tool.clone();
-            rule.command_prefix = None;
-            rule.path_prefix = None;
-            rule.skill = None;
-            rule.script = None;
-            rule.screen = false;
-            rule.app_computer = None;
+/// A decided legacy Computer MCP card that could have written one serverless
+/// Allow rule when its User answered "Always allow".
+#[derive(Clone, Debug)]
+struct LegacyComputerMcpCard {
+    approval: Id,
+    bot: Id,
+    computer: Id,
+    acting: Id,
+    original_tool: String,
+    shape: LegacyRuleShape,
+    /// Absent when the legacy summary (`computer:<server>: <tool>`) is
+    /// malformed. Such a card still proves a rule came from a legacy Computer
+    /// MCP card, but its exact server cannot be recovered.
+    server: Option<Id>,
+}
+
+/// The old derivation shape of one legacy Computer MCP card, when the card
+/// had the `Tool` scope its "Always allow" answer required.
+fn legacy_rule_shape(approval: &ApprovalView) -> Option<LegacyRuleShape> {
+    if !matches!(
+        approval.lasting_scope.as_ref(),
+        Some(ApprovalScope::Tool { tool }) if *tool == approval.tool
+    ) {
+        return None;
+    }
+    let plain = |tool: &str| LegacyRuleShape {
+        tool: tool.to_owned(),
+        command_prefix: None,
+    };
+    match approval.tool.as_str() {
+        // Old `recorded_derived_rule` required `ApprovalScope::Shell` for
+        // `shell`, `Root`/`Files` for file tools, and old cards carried
+        // `skill: null`/`script: null` for `run_skill_script`. A Tool-scope
+        // legacy card could therefore not write a rule for these tools;
+        // excluding them keeps legitimate manual shell/file/script rules
+        // untouched.
+        "shell" | "read_file" | "write_file" | "list_files" | "run_skill_script" => None,
+        "process_start" => {
+            let command = approval
+                .arguments
+                .get("command")
+                .and_then(serde_json::Value::as_str)?;
+            let word = command.split_whitespace().next()?;
+            Some(LegacyRuleShape {
+                tool: "shell".to_owned(),
+                command_prefix: Some(word.to_owned()),
+            })
+        }
+        tool => Some(plain(tool)),
+    }
+}
+
+/// Returns the attributable legacy card one decided approval describes.
+fn legacy_computer_mcp_card(approval: &ApprovalView) -> Option<LegacyComputerMcpCard> {
+    if approval.decided != Some(true)
+        || !crate::state::approvals::is_legacy_computer_mcp_card(approval)
+    {
+        return None;
+    }
+    let shape = legacy_rule_shape(approval)?;
+    let server = crate::state::approvals::legacy_computer_mcp_server(approval)
+        .map(|server_name| neha::computer::computer_mcp_server_id(approval.computer, server_name));
+    Some(LegacyComputerMcpCard {
+        approval: approval.approval,
+        bot: approval.bot,
+        computer: approval.computer,
+        acting: approval.acting,
+        original_tool: approval.tool.clone(),
+        shape,
+        server,
+    })
+}
+
+/// Whether a serverless Allow rule has a shape an old legacy card could have
+/// written.
+fn could_be_legacy_computer_mcp_rule(rule: &RuleView) -> bool {
+    rule.effect == RuleEffect::Allow
+        && rule.server.is_none()
+        && rule.path_prefix.is_none()
+        && rule.skill.is_none()
+        && rule.script.is_none()
+        && !rule.screen
+        && rule.app_computer.is_none()
+}
+
+/// Whether one candidate rule matches the exact old derivation of one card,
+/// including the same Bot, Computer, acting User, tool, prefixes, skill and
+/// script.
+fn rule_matches_legacy_card(rule: &RuleView, card: &LegacyComputerMcpCard) -> bool {
+    rule.bot == card.bot
+        && rule.user == card.acting
+        && rule.computer == Some(card.computer)
+        && rule.tool == card.shape.tool
+        && rule.command_prefix == card.shape.command_prefix
+        && rule.path_prefix.is_none()
+        && rule.skill.is_none()
+        && rule.script.is_none()
+}
+
+/// The exact old-card attribution key used to pre-filter rules and to match
+/// pruned-history candidates without an O(rules × cards) walk.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LegacyRuleMatchKey {
+    bot: Id,
+    computer: Id,
+    acting: Id,
+    tool: String,
+    command_prefix: Option<String>,
+    path_prefix: Option<String>,
+    skill: Option<Id>,
+    script: Option<String>,
+}
+
+impl LegacyRuleMatchKey {
+    fn from_card(card: &LegacyComputerMcpCard) -> Self {
+        Self {
+            bot: card.bot,
+            computer: card.computer,
+            acting: card.acting,
+            tool: card.shape.tool.clone(),
+            command_prefix: card.shape.command_prefix.clone(),
+            path_prefix: None,
+            skill: None,
+            script: None,
         }
     }
-}
 
-/// Whether a serverless Allow rule has a shape the old Computer MCP
-/// derivation could actually write.
-///
-/// The old card's scope was always `Tool`, so its rule never carried a path
-/// prefix or a skill script, and it was never a screen or app-control rule.
-/// Only a plain tool-only Allow (or the shell prefix `process_start` derived)
-/// can be a legacy Computer MCP rule. Cheap shape filtering keeps startup
-/// from reading event history for every ordinary file or skill Allow rule.
-fn could_be_legacy_computer_mcp_rule(
-    effect: RuleEffect,
-    server: Option<Id>,
-    path_prefix: Option<&String>,
-    skill: Option<Id>,
-    script: Option<&String>,
-    screen: bool,
-    app_computer: Option<Id>,
-) -> bool {
-    effect == RuleEffect::Allow
-        && server.is_none()
-        && path_prefix.is_none()
-        && skill.is_none()
-        && script.is_none()
-        && !screen
-        && app_computer.is_none()
-}
-
-/// A rule whose origin cannot be read fails closed as an inert server rule.
-fn blocked_legacy_rule_repair(rule: Id, computer: Option<Id>) -> LegacyRuleRepair {
-    let computer = computer.unwrap_or_default();
-    LegacyRuleRepair {
-        rule,
-        server: neha::computer::computer_mcp_server_id(computer, "\0legacy-computer-mcp-rule"),
-        tool: None,
-        computer: None,
+    fn from_rule(rule: &RuleView) -> Option<Self> {
+        Some(Self {
+            bot: rule.bot,
+            computer: rule.computer?,
+            acting: rule.user,
+            tool: rule.tool.clone(),
+            command_prefix: rule.command_prefix.clone(),
+            path_prefix: rule.path_prefix.clone(),
+            skill: rule.skill,
+            script: rule.script.clone(),
+        })
     }
 }
 
-/// Repairs one pre-upgrade serverless Allow rule when its preceding decision
-/// proves it came from a legacy Computer MCP card.
-///
-/// The pre-fix card wrote `server: null` with a `computer:<server>: <tool>`
-/// summary. Its following `RuleAdded` was immediately after the
-/// `ApprovalDecided` event that named the rule. Reading that event and the
-/// card's summary recovers the exact synthetic server, or fails closed when
-/// the retained history cannot prove a built-in origin.
-async fn legacy_rule_repair(
+/// What retained event history proves about one candidate rule.
+enum LegacyRuleProvenance {
+    /// The immediately preceding ApprovalDecided created this rule from the
+    /// named legacy card.
+    Exact(usize),
+    /// Readable history proves the rule is not one of these legacy cards.
+    NotLegacy,
+    /// The preceding history was pruned; only matching a decided card's old
+    /// derivation shape can identify this as a legacy candidate.
+    Pruned,
+    /// A history read failed for another reason; leave the rule untouched.
+    Unreadable,
+}
+
+async fn legacy_rule_provenance(
     record: &Arc<dyn RecordBackend>,
-    rule_id: Id,
-    rule_seq: Seq,
-    computer: Option<Id>,
-) -> Result<Option<LegacyRuleRepair>, StoreError> {
-    let Some(previous) = rule_seq.as_i64().checked_sub(1) else {
-        return Ok(None);
+    rule: &RuleView,
+    legacy_by_approval: &HashMap<Id, usize>,
+) -> LegacyRuleProvenance {
+    let Some(previous) = rule.seq.as_i64().checked_sub(1) else {
+        return LegacyRuleProvenance::NotLegacy;
     };
     if previous <= 0 {
-        return Ok(None);
+        return LegacyRuleProvenance::NotLegacy;
     }
     let Some(cursor) = Seq::from_i64(previous - 1) else {
-        return Ok(None);
+        return LegacyRuleProvenance::NotLegacy;
     };
     let page = match record.reader().events_from(cursor, 1).await {
         Ok(page) => page,
-        Err(StoreError::CursorExpired { .. }) => {
-            return Ok(Some(blocked_legacy_rule_repair(rule_id, computer)));
+        Err(StoreError::CursorExpired { .. }) => return LegacyRuleProvenance::Pruned,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::store",
+                rule = %rule.rule,
+                %error,
+                "could not read rule provenance; leaving rule untouched"
+            );
+            return LegacyRuleProvenance::Unreadable;
         }
-        Err(error) => return Err(error),
     };
     let Some(event) = page.events.into_iter().next() else {
-        return Ok(None);
+        return LegacyRuleProvenance::NotLegacy;
     };
     if event.seq.as_i64() != previous || event.kind != EventKind::ApprovalDecided {
-        return Ok(None);
+        return LegacyRuleProvenance::NotLegacy;
     }
     let Ok(decision) = serde_json::from_value::<ApprovalDecided>(event.data) else {
-        return Ok(None);
+        return LegacyRuleProvenance::NotLegacy;
     };
-    if decision.rule != Some(rule_id) {
-        return Ok(None);
+    if decision.rule != Some(rule.rule) {
+        return LegacyRuleProvenance::NotLegacy;
     }
-    let Some(approval) = record.reader().approval_by_id(decision.approval).await? else {
-        return Ok(Some(blocked_legacy_rule_repair(rule_id, computer)));
-    };
-    if !crate::state::approvals::is_legacy_computer_mcp_card(&approval) {
-        return Ok(None);
+    legacy_by_approval
+        .get(&decision.approval)
+        .copied()
+        .map_or(LegacyRuleProvenance::NotLegacy, LegacyRuleProvenance::Exact)
+}
+
+struct LegacyRuleRepair {
+    old_rule: Id,
+    new_rule: Id,
+    bot: Id,
+    user: Id,
+    computer: Id,
+    tool: String,
+    server: Id,
+}
+
+impl LegacyRuleRepair {
+    fn new(rule: &RuleView, card: &LegacyComputerMcpCard) -> Option<Self> {
+        Some(Self {
+            old_rule: rule.rule,
+            new_rule: Id::new(),
+            bot: rule.bot,
+            user: rule.user,
+            computer: card.computer,
+            tool: card.original_tool.clone(),
+            server: card.server?,
+        })
     }
-    let Some(server_name) = crate::state::approvals::legacy_computer_mcp_server(&approval) else {
-        return Ok(Some(blocked_legacy_rule_repair(
-            rule_id,
-            Some(approval.computer),
-        )));
-    };
-    Ok(Some(LegacyRuleRepair {
-        rule: rule_id,
-        server: neha::computer::computer_mcp_server_id(approval.computer, server_name),
-        tool: Some(approval.tool),
-        computer: Some(approval.computer),
-    }))
+}
+
+struct LegacyRuleRemoval {
+    old_rule: Id,
+    bot: Id,
+    user: Id,
+}
+
+impl LegacyRuleRemoval {
+    fn new(rule: &RuleView) -> Self {
+        Self {
+            old_rule: rule.rule,
+            bot: rule.bot,
+            user: rule.user,
+        }
+    }
 }
 
 struct ProjectionCache {
@@ -300,11 +425,53 @@ impl ProjectedStore {
         Ok(projected)
     }
 
-    /// Repairs pre-upgrade serverless Allow rules whose approval card was a
-    /// legacy Computer MCP card. Built-in and manual rules have no such card
-    /// and stay untouched.
+    /// Repairs or neutralizes pre-upgrade serverless Allow rules that provably
+    /// came from a decided legacy Computer MCP card.
+    ///
+    /// One query on the never-pruned `approvals` table is the O(1) guard. A
+    /// Space with no old Computer MCP card never reads rule history or
+    /// touches its rules. Rules that do not match any decided card's old
+    /// derivation shape are also skipped before any history read.
+    ///
+    /// - With readable history (`ApprovalDecided.rule`) and a resolved old
+    ///   card server, the old rule is replaced by an exact synthetic-server
+    ///   rule (`RuleRemoved` + `RuleAdded`).
+    /// - When the server cannot be recovered from a malformed legacy summary,
+    ///   or when history was pruned and the rule's shape matches a decided
+    ///   legacy card, provenance cannot safely establish a server. The rule
+    ///   is removed through a real `RuleRemoved` event (fail-closed) instead
+    ///   of being guessed into a synthetic MCP grant.
+    ///
+    /// This fail-closed choice may remove a manual serverless rule whose
+    /// shape and owner match a pruned legacy card; the User can allow the
+    /// action again to write a fresh rule. Without a matching decided card,
+    /// manual and built-in rules stay untouched. Repairs and removals commit
+    /// as ordinary events so the in-memory State and SQL `approval_rules`
+    /// projection stay one record.
     async fn repair_legacy_serverless_rules(&self) -> Result<(), StoreError> {
-        let candidates: Vec<(Id, Seq, Option<Id>)> = {
+        let legacy_approvals = self
+            .inner
+            .record
+            .reader()
+            .legacy_computer_mcp_approvals()
+            .await?;
+        let legacy_cards: Vec<LegacyComputerMcpCard> = legacy_approvals
+            .iter()
+            .filter_map(legacy_computer_mcp_card)
+            .collect();
+        if legacy_cards.is_empty() {
+            return Ok(());
+        }
+        let legacy_by_approval: HashMap<Id, usize> = legacy_cards
+            .iter()
+            .enumerate()
+            .map(|(index, card)| (card.approval, index))
+            .collect();
+        let legacy_keys: std::collections::HashSet<LegacyRuleMatchKey> = legacy_cards
+            .iter()
+            .map(LegacyRuleMatchKey::from_card)
+            .collect();
+        let candidates: Vec<RuleView> = {
             let state =
                 self.inner.state.read().map_err(|_| {
                     StoreError::FatalProjection("the Space state is locked".to_owned())
@@ -313,40 +480,121 @@ impl ProjectedStore {
                 .rules
                 .iter()
                 .filter(|rule| {
-                    could_be_legacy_computer_mcp_rule(
-                        rule.effect,
-                        rule.server,
-                        rule.path_prefix.as_ref(),
-                        rule.skill,
-                        rule.script.as_ref(),
-                        rule.screen,
-                        rule.app_computer,
-                    )
+                    could_be_legacy_computer_mcp_rule(rule)
+                        && LegacyRuleMatchKey::from_rule(rule)
+                            .is_some_and(|key| legacy_keys.contains(&key))
                 })
-                .map(|rule| (rule.rule, rule.seq, rule.computer))
+                .cloned()
                 .collect()
         };
-        let mut repairs = Vec::new();
-        for (rule, seq, computer) in candidates {
-            if let Some(repair) =
-                legacy_rule_repair(&self.inner.record, rule, seq, computer).await?
-            {
-                repairs.push(repair);
-            }
-        }
-        if repairs.is_empty() {
+        if candidates.is_empty() {
             return Ok(());
         }
-        let mut state = self
-            .inner
-            .state
-            .write()
-            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
-        for repair in &repairs {
-            if let Some(rule) = state.rules.iter_mut().find(|rule| rule.rule == repair.rule) {
-                repair.apply(rule);
+        let mut repairs: Vec<LegacyRuleRepair> = Vec::new();
+        let mut removals: Vec<LegacyRuleRemoval> = Vec::new();
+        for rule in &candidates {
+            match legacy_rule_provenance(&self.inner.record, rule, &legacy_by_approval).await {
+                LegacyRuleProvenance::Exact(index) => {
+                    let card = &legacy_cards[index];
+                    if rule_matches_legacy_card(rule, card) {
+                        if let Some(repair) = LegacyRuleRepair::new(rule, card) {
+                            repairs.push(repair);
+                        } else {
+                            removals.push(LegacyRuleRemoval::new(rule));
+                        }
+                    } else {
+                        // The exact decision proves this rule came from a
+                        // legacy Computer MCP card, but not in a shape we can
+                        // safely turn into a server grant. Fail closed.
+                        removals.push(LegacyRuleRemoval::new(rule));
+                    }
+                }
+                LegacyRuleProvenance::Pruned => {
+                    // The pre-filter already proved this shape matches a
+                    // decided legacy card. Pruned history cannot distinguish
+                    // the old buggy rule from a same-shape manual one, so
+                    // never grant an MCP server: remove only.
+                    removals.push(LegacyRuleRemoval::new(rule));
+                }
+                LegacyRuleProvenance::NotLegacy | LegacyRuleProvenance::Unreadable => {}
             }
         }
+        if repairs.is_empty() && removals.is_empty() {
+            return Ok(());
+        }
+        let mut events = Vec::with_capacity(repairs.len() * 2 + removals.len());
+        for repair in &repairs {
+            let user = repair.user;
+            events.push(
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(user),
+                    serde_json::json!({
+                        "rule": repair.old_rule,
+                        "bot": repair.bot,
+                        "user": user,
+                    }),
+                )
+                .acting(user),
+            );
+            events.push(
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(user),
+                    serde_json::json!({
+                        "rule": repair.new_rule,
+                        "bot": repair.bot,
+                        "computer": repair.computer,
+                        "user": user,
+                        "effect": RuleEffect::Allow,
+                        "tool": repair.tool,
+                        "command_prefix": serde_json::Value::Null,
+                        "path_prefix": serde_json::Value::Null,
+                        "server": repair.server,
+                        "skill": serde_json::Value::Null,
+                        "script": serde_json::Value::Null,
+                        "screen": false,
+                        "app_computer": serde_json::Value::Null,
+                    }),
+                )
+                .acting(user),
+            );
+        }
+        for removal in &removals {
+            tracing::warn!(
+                target: "neha::store",
+                rule = %removal.old_rule,
+                bot = %removal.bot,
+                "removing a serverless Allow rule whose legacy Computer MCP provenance cannot resolve a server; allow the action again to restore access"
+            );
+            events.push(
+                EventDraft::new(
+                    EventKind::RuleRemoved,
+                    Author::User(removal.user),
+                    serde_json::json!({
+                        "rule": removal.old_rule,
+                        "bot": removal.bot,
+                        "user": removal.user,
+                    }),
+                )
+                .acting(removal.user),
+            );
+        }
+        let fingerprint = format!(
+            "repair-legacy-computer-mcp-rules:r={};x={}",
+            repairs
+                .iter()
+                .map(|repair| repair.old_rule.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            removals
+                .iter()
+                .map(|removal| removal.old_rule.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        self.append(AppendRequest::new(Id::new(), fingerprint, events))
+            .await?;
         Ok(())
     }
 
@@ -1291,42 +1539,6 @@ impl ProjectedStoreInner {
         let Some(plan) = plan else {
             return Ok(result);
         };
-        // A legacy Computer MCP card could still be replayed by a test or
-        // an older writer in the same append; repair its serverless Allow
-        // rule before publishing the new state.
-        let mut legacy_repairs = Vec::new();
-        for event in &result.events {
-            if event.kind != EventKind::RuleAdded {
-                continue;
-            }
-            let Ok(added) = serde_json::from_value::<RuleAdded>(event.data.clone()) else {
-                continue;
-            };
-            if !could_be_legacy_computer_mcp_rule(
-                added.effect,
-                added.server,
-                added.path_prefix.as_ref(),
-                added.skill,
-                added.script.as_ref(),
-                added.screen,
-                added.app_computer,
-            ) {
-                continue;
-            }
-            match legacy_rule_repair(&self.record, added.rule, event.seq, added.computer).await {
-                Ok(Some(repair)) => legacy_repairs.push(repair),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::store",
-                        rule = %added.rule,
-                        %error,
-                        "could not prove the origin of a serverless Allow rule; blocking it"
-                    );
-                    legacy_repairs.push(blocked_legacy_rule_repair(added.rule, added.computer));
-                }
-            }
-        }
 
         let seq = result.events.last().map_or(Seq::ZERO, |event| event.seq);
         #[cfg(any(test, feature = "test-support"))]
@@ -1356,11 +1568,6 @@ impl ProjectedStoreInner {
             })?;
             plan.apply(cache.seq, &mut state, &mut cache.wakeup)
                 .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-            for repair in &legacy_repairs {
-                if let Some(rule) = state.rules.iter_mut().find(|rule| rule.rule == repair.rule) {
-                    repair.apply(rule);
-                }
-            }
             state.evict_cold_history();
             cache.seq = seq;
             Ok::<_, StoreError>(())
