@@ -9489,6 +9489,373 @@ async fn an_existing_serverless_rule_from_legacy_computer_mcp_is_repaired_to_its
 }
 
 #[tokio::test]
+async fn legacy_computer_mcp_process_start_rule_is_repaired_in_append_and_open() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_computer::channel::{McpServerInfo, McpServerState};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture._link.set_mcp_servers(vec![McpServerInfo {
+        name: "fake".to_owned(),
+        state: McpServerState::Idle,
+        tool_count: None,
+    }]);
+    let approval = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        Id::new(),
+        "process_start",
+        json!({"command": "git status"}),
+        "computer:fake: process_start",
+    )
+    .await;
+    let rule_id = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "legacy-process-start-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": rule_id,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": rule_id,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "shell",
+                        "command_prefix": "git",
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_shell = LoopCall {
+        call: "builtin-shell".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({"command": "git status"}),
+        ..LoopCall::default()
+    };
+    let other_server = neha::computer::computer_mcp_server_id(fixture.computer, "other");
+    let check = |label: &str, rule: &crate::state::RuleView| {
+        assert_eq!(
+            rule.server,
+            Some(fixture.server),
+            "{label}: the old shell prefix rule moves to its exact synthetic server"
+        );
+        assert_ne!(
+            rule.server,
+            Some(other_server),
+            "{label}: another Computer MCP server never owns the repaired rule"
+        );
+        assert_eq!(
+            rule.tool, "process_start",
+            "{label}: the old tool is restored"
+        );
+        assert_eq!(
+            rule.command_prefix, None,
+            "{label}: the built-in shell prefix is cleared"
+        );
+        assert_eq!(rule.computer, Some(fixture.computer), "{label}");
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                rule,
+                &builtin_shell,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: the repaired rule never allows the built-in shell"
+        );
+    };
+    let live = {
+        let state = fixture.space.plane.state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == rule_id)
+            .cloned()
+            .expect("the legacy process_start rule is recorded")
+    };
+    check("append", &live);
+
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let restarted = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        state
+            .rules
+            .iter()
+            .find(|rule| rule.rule == rule_id)
+            .cloned()
+            .expect("the legacy process_start rule survives a restart")
+    };
+    check("open", &restarted);
+}
+
+#[tokio::test]
+async fn unproven_serverless_plain_rules_fail_closed_after_history_is_pruned() {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let manual = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "manual-serverless-plain-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": manual,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let approval = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-plain-card",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "chat": fixture.chat,
+                        "acting": fixture.owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "builtin-call",
+                        "tool": "app_act",
+                        "arguments": {"app": "Notes", "action": "type", "text": "hi"},
+                        "summary": "app_act on this Computer",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": { "tool": { "tool": "app_act" } },
+                        "lasting_scope_display": { "tool": { "tool": "app_act" } },
+                        "cwd": null,
+                        "path_style": "posix",
+                        "cautions": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "builtin-plain-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fixture.owner),
+                    json!({
+                        "approval": approval,
+                        "run": fixture.run,
+                        "allow": true,
+                        "lasting": true,
+                        "user": fixture.owner,
+                        "rule": builtin,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(fixture.owner),
+                    json!({
+                        "rule": builtin,
+                        "bot": fixture.bot,
+                        "computer": fixture.computer,
+                        "user": fixture.owner,
+                        "effect": "allow",
+                        "tool": "app_act",
+                        "command_prefix": null,
+                        "path_prefix": null,
+                        "server": null,
+                        "skill": null,
+                        "script": null,
+                        "screen": false,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let builtin_call = LoopCall {
+        call: "builtin-app-act".to_owned(),
+        tool: "app_act".to_owned(),
+        arguments: json!({"app": "Notes", "action": "type", "text": "hi"}),
+        ..LoopCall::default()
+    };
+    let check_usable = |label: &str, rule: &crate::state::RuleView| {
+        assert_eq!(
+            rule.server, None,
+            "{label}: still serverless before pruning"
+        );
+        assert!(
+            neha_bot::approval::rule_matches_at_for_target(
+                rule,
+                &builtin_call,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: a legitimate plain Allow rule uses its readable history"
+        );
+    };
+    {
+        let state = fixture.space.plane.state.read().unwrap();
+        check_usable(
+            "manual",
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == manual)
+                .expect("the manual rule is recorded"),
+        );
+        check_usable(
+            "builtin",
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == builtin)
+                .expect("the built-in rule is recorded"),
+        );
+    }
+
+    // Keep one fresh tail event while pruning every preceding event, so the
+    // projection still has both rules but none of their origin history.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "prune-tail",
+            vec![EventDraft::new(
+                EventKind::SpaceUpdated,
+                Author::User(fixture.owner),
+                json!({"welcome_bot": false, "standing_work_paused": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let report = fixture
+        .space
+        .plane
+        .store
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("the fixture history is pruned");
+    assert!(
+        report.deleted_events > 0 && report.floor_seq > neha::seq::Seq::ZERO,
+        "pruning advanced the floor: {report:?}"
+    );
+
+    let record = std::sync::Arc::new(
+        crate::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens again"),
+    );
+    let reopened = crate::store::ProjectedStore::open(record)
+        .await
+        .expect("the restarted projection opens");
+    let rules = {
+        let state = reopened.shared_state();
+        let state = state.read().unwrap();
+        [manual, builtin].map(|id| {
+            state
+                .rules
+                .iter()
+                .find(|rule| rule.rule == id)
+                .cloned()
+                .expect("the rule survives projection hydration")
+        })
+    };
+    for (label, rule) in ["manual", "builtin"].into_iter().zip(rules) {
+        assert!(
+            rule.server.is_some(),
+            "{label}: unproven history puts the plain rule into the fail-closed server scope"
+        );
+        assert!(
+            !neha_bot::approval::rule_matches_at_for_target(
+                &rule,
+                &builtin_call,
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                false,
+            ),
+            "{label}: a pruned plain rule never matches the built-in tool"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_legacy_computer_mcp_allow_once_resumes_only_its_offered_tool() {
     use neha::record::{Author, EventDraft, EventKind};
 
