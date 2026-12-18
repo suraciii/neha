@@ -1172,6 +1172,7 @@ async fn a_wechat_bare_reply_never_answers_a_shared_group_question_or_leaves_the
             chat: group,
             text: "Ask the group".to_owned(),
             file: None,
+            files: Vec::new(),
             cwd: None,
             cwd_writable: None,
             mentions: vec![bot],
